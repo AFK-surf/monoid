@@ -317,11 +317,13 @@ test("an owner's device brings a station of a pinned chain that did not move a n
   const again = post(was, [w.first, w.moved], v);
   assert.equal(again[0], 200, JSON.stringify(again[1]));
   assert.equal(was.chain()!.state!.moved, w.alice.genesis);
-  // The tests' stations alone take one (scripts/e2e-local.sh's moved rounds).
+  // Runtime env vars never bypass handover_disabled on production stations.
   process.env.STILLFAIL_ALLOW_MOVED_FOR_TESTS = "1";
   try {
     const open = stationOf(S0, chain);
-    assert.notEqual(post(open, [movedNow])[0], 403);
+    const [st, body] = post(open, [movedNow]);
+    assert.equal(st, 403);
+    assert.equal((body as { code?: string }).code, "handover_disabled");
   } finally {
     delete process.env.STILLFAIL_ALLOW_MOVED_FOR_TESTS;
   }

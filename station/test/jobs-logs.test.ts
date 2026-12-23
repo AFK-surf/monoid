@@ -177,6 +177,7 @@ describe("jobs' files", { concurrency: true }, () => {
     assert.equal(single, 0, "no job read one at a time");
     assert.ok(!read.includes("up"), "a job up is not read");
     assert.equal(new Set(read).size, N, "each kept job read");
+    assert.deepEqual(read, [...read].sort(), "primary key order across batches");
     assert.equal(read.length, N, "each kept job read once, for its log and its exit file both");
     assert.equal(batches.length, Math.ceil(N / COLLECT_BATCH_SIZE), `read in ${batches.join(", ")}`);
     assert.ok(batches.every((n) => n <= COLLECT_BATCH_SIZE), `read in ${batches.join(", ")}`);

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 // @ts-expect-error: a plain .mjs of the station's assets
-import { CLI, KEEP_WARM_MS, MUX_PERSIST_S, MUX_RETRY_MS, PER_ACCOUNT, PYTHON_CANDIDATES, REFUSED_MS, acquire, cliHomeOf, controlPathOf, ensureCli, ensureControlMaster, markNodeReady, reap, release, sshTo, syncKeyring } from "../assets/agents/colab-sandbox.mjs";
+import { CLI, KEEP_WARM_MS, MUX_PERSIST_S, MUX_RETRY_MS, NO_ENTITLEMENT_MS, PER_ACCOUNT, PYTHON_CANDIDATES, REFUSED_MAX_MS, REFUSED_MS, WAIT_MS, acquire, cliHomeOf, controlPathOf, ensureCli, ensureControlMaster, markNodeReady, reap, release, sshTo, syncKeyring } from "../assets/agents/colab-sandbox.mjs";
 
 type Account = { id: string; authFile: string };
 type Call = { account: string; vm: string | null; args: string[] };
@@ -509,5 +509,161 @@ describe("Colab sandboxes' pool", () => {
     const again = acquire(pool, "G4", "s1", accts, io);
     assert.equal(again.vm, first.vm);
     assert.equal(again.nodeReady, true);
+  });
+
+  test("accelerator entitlement/quota rejection backs off for NO_ENTITLEMENT_MS (1 attempt per account in 30m)", () => {
+    const accts = makeAccounts("a", "b");
+    const fake = fakeColab();
+    const startClock = fake.io.now();
+    fake.io.colab = (account: Account, vm: string | null, args: string[]) => {
+      fake.calls.push({ account: account.id, vm, args });
+      return { code: 1, out: "Backend rejected accelerator 'L4'. You may not have quota or entitlement for this GPU." };
+    };
+    assert.throws(() => acquire(pool, "L4", "s1", accts, fake.io, WAIT_MS), /no L4 VM came free/);
+    const newCalls = fake.calls.filter((c) => c.args[0] === "new");
+    assert.deepEqual(newCalls.map((c) => c.account), ["a", "b"]);
+    assert.equal(state().refused["a:L4"], startClock + NO_ENTITLEMENT_MS);
+    assert.equal(state().refused["b:L4"], startClock + NO_ENTITLEMENT_MS);
+  });
+
+  test("412 refusals back off exponentially to REFUSED_MAX_MS, reset on success, and do not block warm VM reuse", () => {
+    const accts = makeAccounts("a");
+    const fake = fakeColab({ limits: { a: 0 } });
+    // Seed an older state.json without refusedStreak to verify backward compatibility.
+    writeFileSync(join(pool, "state.json"), JSON.stringify({ vms: {}, queue: [], refused: {} }));
+    const attemptTimes: number[] = [];
+    const origColab = fake.io.colab;
+    fake.io.colab = (account: Account, vm: string | null, args: string[]) => {
+      if (args[0] === "new") attemptTimes.push(fake.io.now());
+      return origColab(account, vm, args);
+    };
+    // 1m + 2m + 4m + 8m + 16m + 30m + 30m = 91m; wait 95m to observe full ladder + cap.
+    assert.throws(() => acquire(pool, "G4", "s1", accts, fake.io, 95 * 60_000), /no G4 VM came free/);
+    const gaps = attemptTimes.slice(1).map((t, i) => t - attemptTimes[i]!);
+    assert.deepEqual(gaps, [
+      REFUSED_MS,
+      REFUSED_MS * 2,
+      REFUSED_MS * 4,
+      REFUSED_MS * 8,
+      REFUSED_MS * 16,
+      REFUSED_MAX_MS,
+      REFUSED_MAX_MS,
+    ]);
+    assert.equal(state().refusedStreak["a:G4"], 8);
+    assert.ok(state().refused["a:G4"] > fake.io.now());
+
+    // Even while account a is in refused cooldown, a warm ready VM on account a is reused immediately.
+    const st = state();
+    st.vms["g4-warm0001"] = { account: "a", gpu: "G4", state: "ready", holder: null, chat: "s1", ws: "", used: fake.io.now() };
+    writeFileSync(join(pool, "state.json"), JSON.stringify(st));
+    const reused = acquire(pool, "G4", "s1", accts, fake.io);
+    assert.equal(reused.vm, "g4-warm0001");
+    assert.equal(reused.reused, true);
+
+    // Once cooldown expires and colab new succeeds, streak and refused are cleared.
+    fake.advance(REFUSED_MAX_MS + 1000);
+    fake.io.colab = (account: Account, vm: string | null, args: string[]) => {
+      fake.calls.push({ account: account.id, vm, args });
+      return { code: 0, out: `[colab] Creating session '${vm}'...\n[colab] Session READY.\n` };
+    };
+    const started = acquire(pool, "G4", "s2", accts, fake.io);
+    assert.equal(started.account, "a");
+    assert.equal(state().refused["a:G4"], undefined);
+    assert.equal(state().refusedStreak["a:G4"], undefined);
+
+    // Next 412 starts back at REFUSED_MS (streak = 1).
+    const beforeFail = fake.io.now();
+    fake.io.colab = (account: Account, vm: string | null, args: string[]) => {
+      fake.calls.push({ account: account.id, vm, args });
+      return { code: 1, out: "[colab] Allocation refused (precondition failed)." };
+    };
+    assert.throws(() => acquire(pool, "G4", "s3", accts, fake.io, 5_000), /no G4 VM came free/);
+    assert.equal(state().refusedStreak["a:G4"], 1);
+    assert.equal(state().refused["a:G4"], beforeFail + REFUSED_MS);
+  });
+
+  test("late-returning shorter failure cooldown does not overwrite a longer st.refused entry", () => {
+    const accts = makeAccounts("a");
+    const fake = fakeColab();
+    const longerUntil = fake.io.now() + NO_ENTITLEMENT_MS;
+    fake.io.colab = (account: Account, vm: string | null, args: string[]) => {
+      fake.calls.push({ account: account.id, vm, args });
+      // Simulate another caller recording a 60m no-entitlement cooldown while this call was in flight.
+      const st = state();
+      st.refused["a:G4"] = longerUntil;
+      writeFileSync(join(pool, "state.json"), JSON.stringify(st));
+      return { code: 1, out: "transient unknown error" };
+    };
+    assert.throws(() => acquire(pool, "G4", "s1", accts, fake.io, 10_000), /no G4 VM came free/);
+    assert.equal(state().refused["a:G4"], longerUntil);
+  });
+
+  test("queue serializes colab new while another task is starting, without blocking warm VM reuse", () => {
+    const accts = makeAccounts("a", "b");
+    const otherPid = process.pid + 12345;
+    const fake = fakeColab();
+    fake.io.alive = (pid: number) => pid === process.pid || pid === otherPid;
+
+    // 1. Live starting ticket in st.queue prevents a second concurrent colab new.
+    writeFileSync(join(pool, "state.json"), JSON.stringify({
+      vms: {},
+      queue: [{ ticket: "other-1", gpu: "G4", pid: otherPid, starting: true }],
+      refused: {},
+      refusedStreak: {},
+    }));
+    assert.throws(() => acquire(pool, "G4", "s2", accts, fake.io, 10_000), /no G4 VM came free/);
+    assert.equal(fake.calls.filter((c) => c.args[0] === "new").length, 0);
+    assert.deepEqual(state().queue.map((q: { ticket: string }) => q.ticket), ["other-1"]);
+
+    // 2. Live starting VM in st.vms (even without a queue entry) also prevents concurrent colab new.
+    writeFileSync(join(pool, "state.json"), JSON.stringify({
+      vms: { "g4-inprog": { account: "a", gpu: "G4", state: "starting", holder: otherPid, chat: "s1", ws: "", used: fake.io.now(), started: fake.io.now() } },
+      queue: [],
+      refused: {},
+      refusedStreak: {},
+    }));
+    assert.throws(() => acquire(pool, "G4", "s2", accts, fake.io, 10_000), /no G4 VM came free/);
+    assert.equal(fake.calls.filter((c) => c.args[0] === "new").length, 0);
+
+    // 3. While otherPid is starting, a ready VM freed mid-wait is immediately reused by the waiting task.
+    writeFileSync(join(pool, "state.json"), JSON.stringify({
+      vms: {
+        "g4-busy": { account: "a", gpu: "G4", state: "ready", holder: otherPid, chat: "s0", ws: "", used: fake.io.now() },
+      },
+      queue: [{ ticket: "other-1", gpu: "G4", pid: otherPid, starting: true }],
+      refused: {},
+      refusedStreak: {},
+    }));
+    const origSleep = fake.io.sleep;
+    let slept = 0;
+    fake.io.sleep = (ms: number) => {
+      origSleep(ms);
+      slept++;
+      if (slept === 2) {
+        const st = state();
+        st.vms["g4-busy"].holder = null;
+        writeFileSync(join(pool, "state.json"), JSON.stringify(st));
+      }
+    };
+    const reused = acquire(pool, "G4", "s2", accts, fake.io, 30_000);
+    assert.equal(reused.vm, "g4-busy");
+    assert.equal(reused.reused, true);
+    assert.equal(fake.calls.filter((c) => c.args[0] === "new").length, 0);
+    assert.deepEqual(state().queue.map((q: { ticket: string }) => q.ticket), ["other-1"]);
+
+    // 4. Caller keeps its own ticket with starting: true in st.queue during colab new.
+    writeFileSync(join(pool, "state.json"), JSON.stringify({ vms: {}, queue: [], refused: {}, refusedStreak: {} }));
+    let sawSelfStarting = false;
+    const origColab = fake.io.colab;
+    fake.io.colab = (account: Account, vm: string | null, args: string[]) => {
+      if (args[0] === "new") {
+        const q = state().queue;
+        sawSelfStarting = q.length === 1 && q[0].pid === process.pid && q[0].starting === true;
+      }
+      return origColab(account, vm, args);
+    };
+    acquire(pool, "G4", "s3", accts, fake.io);
+    assert.equal(sawSelfStarting, true);
+    assert.deepEqual(state().queue, []);
   });
 });

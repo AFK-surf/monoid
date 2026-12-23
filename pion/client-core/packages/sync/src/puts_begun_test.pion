@@ -1,0 +1,445 @@
+// A run on a station shown under way from the press (`cc_puts_begun.pion`): an install, an update or a removal of a
+// piece of its software shown `updating` in the turn it is asked (its last run's progress, percent and failure taken
+// out, its words those of an install or update with none), while the call stays under way on `doing`; kept across the
+// gap between the station's answer and its stream's next word, let go of by the station's word (said under way, or a
+// read of its overview begun after the answer), at once where refused, and held till a read where its answer never
+// came. A batch of updates shows the first it updates from the press.
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "present"
+
+/// Maple's overview, its Codex item as `codex` says it (`{…}` fields after its id).
+fn pbg_ov(codex : String) -> String {
+  pmx_ov0().replace("{\"id\":\"codex\",\"name\":\"Codex\"}", "{\"id\":\"codex\",\"name\":\"Codex\"" + codex + "}")
+}
+
+/// Codex as its last install left it: failed, said why, at 40 %.
+fn pbg_failed() -> String {
+  ",\"installed\":false,\"updatable\":true,\"state\":\"failed\",\"message\":\"npm said no\",\"percent\":40"
+}
+
+fn pbg_core(rt : effect::Runtime, st1 : ChStation, codex : String) -> ClientCore {
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", pbg_ov(codex))
+  core.invalidate_overview_cache(ch_st("st1"))
+  core
+}
+
+fn pbg_item(core : ClientCore, id : String) -> base_codec::Json {
+  for x in present::cj_arr(pmx_shown(core), "updates") {
+    if present::cj_text(x, "id") == Some(id) {
+      return x
+    }
+  }
+  base_codec::Json::Null
+}
+
+/// Whether call `call` is under way on `doing` (what the app's `is_doing` reads).
+fn pbg_doing(core : ClientCore, call : String) -> Bool {
+  for e in core.doing.entries_snapshot() {
+    if e.call == call && e.failed.is_none() {
+      return true
+    }
+  }
+  false
+}
+
+/// Request `method path` not yet answered ended with no answer (it may have been sent).
+fn pbg_lost(st1 : ChStation, method : String, path : String) -> Unit {
+  for i in 0..<st1.asked.length() {
+    let (m, p, _, k) = st1.asked[i]
+    if !st1.answered[i] && m == method && p == path {
+      st1.answered[i] = true
+      k(effect::Exit::Failed(effect::EffectError::Custom("connection reset")))
+      return
+    }
+  }
+  ch_must(false, "nothing asked as " + method + " " + path)
+}
+
+test "software.update: Codex shown installing at once, under way on doing, its last failure taken out" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_core(rt, st1, pbg_failed())
+  ch_must(pmx_call(core, 1, "software.update", "\"id\":\"codex\"").is_none(), "answered later")
+  let c = pbg_item(core, "codex")
+  ch_must(present::cj_text(c, "state") == Some("updating"), "shown under way before the station answers: " + base_codec::json_stringify(c))
+  ch_must(present::cj_get(c, "percent").is_none() && present::cj_get(c, "progress").is_none() && present::cj_get(c, "message").is_none(), "the last run's percent, words and failure taken out")
+  ch_must(present::cj_text(present::present_software(c, "zh"), "updatingText") == Some(i18n::tr("zh", "core-views.software.installing")), "said installing, as one not installed is")
+  ch_must(pbg_doing(core, "software.update"), "the call under way on doing (its buttons busy)")
+  ch_must(st1.count("POST", "/updates") == 1 && st1.body_of("POST", "/updates") == "{\"id\":\"codex\"}", "one write, as asked")
+  core.stop()
+}
+
+test "software.update answered under way: the station's own word kept at once, its progress shown, nothing held" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_core(rt, st1, pbg_failed())
+  let _ = pmx_call(core, 1, "software.update", "\"id\":\"codex\"")
+  st1.answer("POST", "/updates", 200, "[{\"id\":\"station\",\"name\":\"still.fail\",\"channel\":\"stable\",\"auto\":true},{\"id\":\"codex\",\"name\":\"Codex\",\"state\":\"updating\",\"progress\":\"下载中\",\"percent\":5}]")
+  let _ = rt.run_ready()
+  ch_must(!core.puts_shown(), "said under way by its answer: let go of")
+  let c = pbg_item(core, "codex")
+  ch_must(present::cj_text(c, "state") == Some("updating") && present::cj_text(c, "progress") == Some("下载中"), "its own progress shown, never back to install: " + base_codec::json_stringify(c))
+  ch_must(!pbg_doing(core, "software.update"), "answered: no longer under way on doing")
+  ch_must(st1.count("GET", "/overview") == 0, "nothing read again")
+  core.stop()
+}
+
+test "software.update answered done before its stream says it: held across the gap, let go of by a read begun after" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_core(rt, st1, pbg_failed())
+  let _ = pmx_call(core, 1, "software.update", "\"id\":\"codex\"")
+  // (an older word of its stream between the press and the answer: still shown under way)
+  ch_overview(core, "st1", pbg_ov(pbg_failed()))
+  core.invalidate_overview_cache(ch_st("st1"))
+  core.puts_known(ch_st("st1"))
+  ch_must(present::cj_text(pbg_item(core, "codex"), "state") == Some("updating"), "an older word never shows it back")
+  st1.answer("POST", "/updates", 200, "[{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"state\":\"idle\"}]")
+  let _ = rt.run_ready()
+  ch_must(core.puts_shown() && present::cj_text(pbg_item(core, "codex"), "state") == Some("updating"), "answered, not said under way: held, never flashing back to install")
+  ch_must(st1.count("GET", "/overview") == 1, "its overview read again")
+  pmx_read(core, st1, pbg_ov(",\"installed\":true,\"state\":\"idle\""))
+  ch_must(!core.puts_shown(), "the read begun after answered: let go of, never stuck")
+  ch_must(present::cj_text(pbg_item(core, "codex"), "state") == Some("idle") && present::cj_true(pbg_item(core, "codex"), "installed"), "the station's word shown")
+  core.stop()
+}
+
+test "software.update refused: shown as before at once, said failed" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_core(rt, st1, pbg_failed())
+  let _ = pmx_call(core, 1, "software.update", "\"id\":\"codex\"")
+  st1.answer("POST", "/updates", 400, "{\"error\":\"Codex is already updating\"}")
+  let _ = rt.run_ready()
+  ch_must(!core.puts_shown(), "let go of at once")
+  let c = pbg_item(core, "codex")
+  ch_must(present::cj_text(c, "state") == Some("failed") && present::cj_text(c, "message") == Some("npm said no"), "as its station says it: " + base_codec::json_stringify(c))
+  ch_must(core.doing.count() == 1 && !pbg_doing(core, "software.update"), "said failed a moment, no longer under way")
+  core.stop()
+}
+
+test "software.update whose answer never came: held till a read begun now says, never sent again" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_core(rt, st1, pbg_failed())
+  let _ = pmx_call(core, 1, "software.update", "\"id\":\"codex\"")
+  pbg_lost(st1, "POST", "/updates")
+  let _ = rt.run_ready()
+  ch_must(core.puts_shown() && present::cj_text(pbg_item(core, "codex"), "state") == Some("updating"), "it may have been sent: still shown")
+  ch_must(st1.count("POST", "/updates") == 1 && st1.count("GET", "/overview") == 1, "never sent again; its overview read")
+  pmx_read(core, st1, pbg_ov(pbg_failed()))
+  ch_must(!core.puts_shown() && present::cj_text(pbg_item(core, "codex"), "state") == Some("failed"), "the read says it never began: shown as it says")
+  core.stop()
+}
+
+test "software.uninstall: said removing at once, as its station says it" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_core(rt, st1, ",\"installed\":true,\"state\":\"idle\"")
+  let _ = pmx_call(core, 1, "software.uninstall", "\"id\":\"codex\"")
+  let c = pbg_item(core, "codex")
+  ch_must(present::cj_text(c, "state") == Some("updating") && present::cj_text(c, "progress") == Some(i18n::tr("zh", "station.updates.uninstalling")), "removing shown: " + base_codec::json_stringify(c))
+  ch_must(present::cj_true(c, "installed"), "never shown gone before the station says so")
+  ch_must(pbg_doing(core, "software.uninstall"), "under way on doing")
+  core.stop()
+}
+
+test "software.update of one under way, or of none shown: nothing put over it, it goes as any write" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_core(rt, st1, ",\"installed\":true,\"state\":\"updating\",\"progress\":\"下载中\"")
+  let _ = pmx_call(core, 1, "software.update", "\"id\":\"codex\"")
+  let _ = pmx_call(core, 2, "software.update", "\"id\":\"gemini\"")
+  ch_must(!core.puts_shown(), "nothing shown over the station's word")
+  ch_must(present::cj_text(pbg_item(core, "codex"), "progress") == Some("下载中"), "its own progress")
+  ch_must(st1.count("POST", "/updates") == 2, "both go as written")
+  core.stop()
+}
+
+test "software.updateAll: the first it updates shown at once, each in turn as sent, let go of as the batch is refused" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_core(rt, st1, ",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"")
+  ch_must(pmx_call(core, 1, "software.updateAll", "\"x\":1").is_none(), "answered later")
+  ch_must(present::cj_text(pbg_item(core, "codex"), "state") == Some("updating"), "the first it updates shown under way from the press")
+  ch_must(pbg_doing(core, "software.updateAll"), "the batch under way on doing")
+  let fresh = "[{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"updatable\":true,\"newer\":true},{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"}]"
+  st1.answer("GET", "/overview", 200, "{\"updates\":" + fresh + "}")
+  let _ = rt.run_ready()
+  ch_must(st1.body_of("POST", "/updates") == "{\"id\":\"codex\"}" && present::cj_text(pbg_item(core, "codex"), "state") == Some("updating"), "the same one sent, still shown")
+  st1.answer("POST", "/updates", 500, "{\"error\":\"disk full\"}")
+  let _ = rt.run_ready()
+  ch_must(!core.puts_shown() && present::cj_text(pbg_item(core, "codex"), "state") == Some("idle"), "refused: let go of at once")
+  core.stop()
+}
+
+test "software.updateAll whose overview read fails: what it showed at the press let go of" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_core(rt, st1, ",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"")
+  let _ = pmx_call(core, 1, "software.updateAll", "\"x\":1")
+  ch_must(core.puts_shown(), "shown at the press")
+  st1.answer("GET", "/overview", 503, "{\"error\":\"busy\"}")
+  let _ = rt.run_ready()
+  ch_must(!core.puts_shown() && st1.count("POST", "/updates") == 0, "let go of; nothing sent")
+  core.stop()
+}
+
+test "the stations' updates page shows a station's own update under way from the press" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_core(rt, st1, "")
+  let station = "{\"id\":\"station\",\"updatable\":true,\"newer\":true,\"state\":\"idle\",\"progress\":\"old\"}"
+  ch_overview(core, "st1", pmx_ov0().replace("{\"id\":\"station\",\"name\":\"still.fail\",\"channel\":\"stable\",\"auto\":true}", "{\"id\":\"station\",\"name\":\"still.fail\",\"channel\":\"stable\",\"auto\":false,\"updatable\":true,\"newer\":true,\"state\":\"idle\"}"))
+  core.invalidate_overview_cache(ch_st("st1"))
+  let _ = pmx_call(core, 1, "software.update", "\"id\":\"station\"")
+  let said = match base_codec::json_parse(station) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
+  }
+  let shown = core.put_over(ch_st("st1"), PutAt::Item("updates", "station"), said)
+  ch_must(present::cj_text(shown, "state") == Some("updating") && present::cj_get(shown, "progress").is_none(), "shown under way: " + base_codec::json_stringify(shown))
+  core.stop()
+}
+
+/// Maple's software as its stream says it: the station and Codex with Codex's fields after its id.
+fn pbg_updates(codex : String) -> String {
+  "{\"updates\":[{\"id\":\"station\",\"name\":\"still.fail\",\"channel\":\"stable\",\"auto\":true},{\"id\":\"codex\",\"name\":\"Codex\"" + codex + "}]}"
+}
+
+test "software.update whose stream said it under way and done before its answer: the older answer never shows it under way again" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_core(rt, st1, pbg_failed())
+  let _ = pmx_call(core, 1, "software.update", "\"id\":\"codex\"")
+  b6b_event(core, "overview", pbg_updates(",\"installed\":false,\"state\":\"updating\",\"progress\":\"下载中\""))
+  b6b_event(core, "overview", pbg_updates(",\"installed\":true,\"state\":\"idle\""))
+  st1.answer("POST", "/updates", 200, "[{\"id\":\"codex\",\"name\":\"Codex\",\"state\":\"updating\",\"progress\":\"下载中\"}]")
+  let _ = rt.run_ready()
+  ch_must(!core.puts_shown(), "the stream's word stands: let go of")
+  let c = pbg_item(core, "codex")
+  ch_must(present::cj_text(c, "state") == Some("idle") && present::cj_true(c, "installed"), "done as its stream said, never turning again: " + base_codec::json_stringify(c))
+  ch_must(st1.count("GET", "/overview") == 0, "nothing read again")
+  core.stop()
+}
+
+test "two runs at once: the older answer of one never puts back what the other's stream said since" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_core(rt, st1, ",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"")
+  ch_overview(core, "st1", pbg_ov(",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"").replace("{\"id\":\"station\",\"name\":\"still.fail\",\"channel\":\"stable\",\"auto\":true}", "{\"id\":\"station\",\"name\":\"still.fail\",\"channel\":\"stable\",\"auto\":true,\"state\":\"idle\"}"))
+  core.invalidate_overview_cache(ch_st("st1"))
+  let _ = pmx_call(core, 1, "software.update", "\"id\":\"station\"")
+  let _ = pmx_call(core, 2, "software.update", "\"id\":\"codex\"")
+  ch_must(st1.count("POST", "/updates") == 2, "both asked")
+  // (the station's own answered first, its run said under way; then its stream says it done and Codex under way)
+  let answers = "[{\"id\":\"station\",\"name\":\"still.fail\",\"state\":\"updating\"},{\"id\":\"codex\",\"name\":\"Codex\",\"state\":\"updating\"}]"
+  st1.answer("POST", "/updates", 200, answers)
+  let _ = rt.run_ready()
+  b6b_event(core, "overview", "{\"updates\":[{\"id\":\"station\",\"name\":\"still.fail\",\"state\":\"idle\",\"done\":\"done\"},{\"id\":\"codex\",\"name\":\"Codex\",\"state\":\"updating\",\"progress\":\"下载中\"}]}")
+  // (Codex's answer, older than that word)
+  st1.answer("POST", "/updates", 200, answers)
+  let _ = rt.run_ready()
+  ch_must(present::cj_text(pbg_item(core, "station"), "state") == Some("idle"), "the station's run as its stream said, done: " + base_codec::json_stringify(pbg_item(core, "station")))
+  ch_must(present::cj_text(pbg_item(core, "codex"), "progress") == Some("下载中"), "Codex's own progress shown")
+  ch_must(!core.puts_shown(), "nothing held")
+  core.stop()
+}
+
+test "software.update answered while a read of the overview begun before it is out: that read never shows it as it was" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_core(rt, st1, pbg_failed())
+  core.station_overview_again(ch_st("st1"))
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/overview") == 1, "a read out before the press")
+  let _ = pmx_call(core, 1, "software.update", "\"id\":\"codex\"")
+  st1.answer("POST", "/updates", 200, "[{\"id\":\"codex\",\"name\":\"Codex\",\"state\":\"updating\"}]")
+  let _ = rt.run_ready()
+  // (the read begun before the write, saying Codex as it was)
+  pmx_read(core, st1, pbg_ov(pbg_failed()))
+  ch_must(core.puts_shown() && present::cj_text(pbg_item(core, "codex"), "state") == Some("updating"), "never back to its failure: " + base_codec::json_stringify(pbg_item(core, "codex")))
+  ch_must(st1.count("GET", "/overview") == 2, "a read begun after the answer: " + st1.count("GET", "/overview").to_string())
+  pmx_read(core, st1, pbg_ov(",\"installed\":false,\"state\":\"updating\",\"progress\":\"下载中\""))
+  ch_must(!core.puts_shown() && present::cj_text(pbg_item(core, "codex"), "progress") == Some("下载中"), "let go of by the read begun after it, its own progress shown")
+  core.stop()
+}
+
+test "software.update answered with one overview read out and another queued: that read never shows it as it was" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_core(rt, st1, pbg_failed())
+  core.station_overview_again(ch_st("st1"))
+  core.station_overview_again(ch_st("st1"))
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/overview") == 1, "a read out before the press")
+  let _ = pmx_call(core, 1, "software.update", "\"id\":\"codex\"")
+  st1.answer("POST", "/updates", 200, "[{\"id\":\"codex\",\"name\":\"Codex\",\"state\":\"updating\"}]")
+  let _ = rt.run_ready()
+  // (the read begun before the write, saying Codex as it was)
+  pmx_read(core, st1, pbg_ov(pbg_failed()))
+  ch_must(core.puts_shown() && present::cj_text(pbg_item(core, "codex"), "state") == Some("updating"), "never back to its failure: " + base_codec::json_stringify(pbg_item(core, "codex")))
+  ch_must(st1.count("GET", "/overview") == 2, "a read begun after the answer: " + st1.count("GET", "/overview").to_string())
+  pmx_read(core, st1, pbg_ov(",\"installed\":false,\"state\":\"updating\",\"progress\":\"下载中\""))
+  ch_must(!core.puts_shown() && present::cj_text(pbg_item(core, "codex"), "progress") == Some("下载中"), "let go of by the read begun after it, its own progress shown")
+  core.stop()
+}
+
+test "software.update whose answer never came and whose read then failed for good: let go of, never sent again" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_core(rt, st1, pbg_failed())
+  let _ = pmx_call(core, 1, "software.update", "\"id\":\"codex\"")
+  pbg_lost(st1, "POST", "/updates")
+  let _ = rt.run_ready()
+  ch_must(core.puts_shown() && st1.count("GET", "/overview") == 1, "held, its overview read")
+  st1.answer("GET", "/overview", 429, "{\"error\":\"slow down\"}")
+  let _ = rt.run_ready()
+  ch_must(!core.puts_shown(), "the read failed for good: let go of, never held")
+  ch_must(present::cj_text(pbg_item(core, "codex"), "state") == Some("failed"), "as its station said last, to be asked again")
+  ch_must(st1.count("POST", "/updates") == 1, "never sent again")
+  core.stop()
+}
+
+fn pbg_pair(version : String) -> String {
+  "{\"updates\":[{\"id\":\"codex\",\"name\":\"Codex\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\",\"version\":\"" + version + "\"},{\"id\":\"station\",\"name\":\"Station\",\"installed\":true,\"updatable\":true,\"newer\":true,\"state\":\"idle\"}]}"
+}
+
+fn pbg_batch(rt : effect::Runtime, st1 : ChStation) -> ClientCore {
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", pbg_pair("v1"))
+  core.invalidate_overview_cache(ch_st("st1"))
+  let _ = pmx_call(core, 1, "software.updateAll", "\"x\":1")
+  pmx_read(core, st1, pbg_pair("v1"))
+  ch_must(st1.body_of("POST", "/updates") == "{\"id\":\"codex\"}", "Codex first")
+  core
+}
+
+test "software.updateAll whose stream skipped straight to done: an unchanged confirmation starts the next item" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_batch(rt, st1)
+  b6b_event(core, "overview", pbg_pair("v2"))
+  st1.answer("POST", "/updates", 200, "[{\"id\":\"codex\",\"state\":\"updating\"}]")
+  let _ = rt.run_ready()
+  let held = core.overview_held(ch_st("st1")).unwrap_or(base_codec::Json::Null)
+  let item = present::cj_arr(held, "updates")[0]
+  ch_must(j_str(item, "version") == "v2" && j_str(item, "state") == "idle", "the answer did not overwrite the stream")
+  ch_must(st1.count("GET", "/overview") == 2 && st1.count("POST", "/updates") == 1, "waiting for confirmation")
+  pmx_read(core, st1, pbg_pair("v2"))
+  ch_must(st1.count("POST", "/updates") == 2, "the same overview confirmed completion")
+  core.stop()
+}
+
+test "software.updateAll never starts the next item on idle from a read begun before its answer" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_batch(rt, st1)
+  core.station_overview_again(ch_st("st1"))
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/overview") == 2, "an older read out")
+  st1.answer("POST", "/updates", 200, "[{\"id\":\"codex\",\"state\":\"updating\"}]")
+  let _ = rt.run_ready()
+  pmx_read(core, st1, pbg_pair("v0"))
+  ch_must(st1.count("POST", "/updates") == 1 && st1.count("GET", "/overview") == 3, "old idle cannot start the station")
+  pmx_read(core, st1, pbg_pair("v2"))
+  ch_must(st1.count("POST", "/updates") == 2, "the read after the answer starts the station")
+  core.stop()
+}
+
+test "software.updateAll without a mounted transport drops its first item and can start again" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let st = ch_st("st2")
+  ch_overview(core, "st2", pbg_pair("v1"))
+  core.invalidate_overview_cache(st)
+  let params = b6b_params(st)
+  ch_must(core.write_refused(st).is_none() && core.station_transport_of(st).is_none(), "authorized but not mounted")
+  let reply = ch_call(core, 1, "software.updateAll", params)
+  ch_must(err_code(reply) == host_failure(core.lang, "offline").code, "offline at once")
+  ch_must(!core.puts_shown() && !core.software_batches.contains(st) && !pbg_doing(core, "software.updateAll"), "no pending write or batch")
+  let item = present::cj_arr(core.choose_overview(st).unwrap_or(base_codec::Json::Null), "updates")[0]
+  ch_must(j_str(item, "id") == "codex" && j_str(item, "state") == "idle", "Codex back to idle")
+  let st2 = ChStation::new()
+  core.local_outbox.register_station_transport(st, st2.transport())
+  let _ = ch_call(core, 2, "software.updateAll", params)
+  let _ = rt.run_ready()
+  ch_must(st2.count("GET", "/overview") == 1 && core.puts_shown(), "a new press starts the batch")
+  core.stop()
+}
+
+/// The batch must check what happened to Codex because its stream skipped straight to idle.
+fn pbg_confirm(rt : effect::Runtime, st1 : ChStation) -> ClientCore {
+  let core = pbg_batch(rt, st1)
+  b6b_event(core, "overview", pbg_pair("v2"))
+  st1.answer("POST", "/updates", 200, "[{\"id\":\"codex\",\"state\":\"updating\"}]")
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/overview") == 2 && st1.count("POST", "/updates") == 1, "confirming Codex")
+  core
+}
+
+test "software.updateAll waits for a clean confirmation when an old overview arrives during the read" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_confirm(rt, st1)
+  b6b_event(core, "overview", pbg_pair("v1"))
+  let running = "{\"updates\":[{\"id\":\"codex\",\"state\":\"updating\"},{\"id\":\"station\",\"state\":\"idle\"}]}"
+  pmx_read(core, st1, running)
+  ch_must(st1.count("POST", "/updates") == 1 && st1.count("GET", "/overview") == 3, "old idle cannot advance the batch, read again")
+  pmx_read(core, st1, running)
+  ch_must(st1.count("POST", "/updates") == 1 && st1.count("GET", "/overview") == 3, "clean progress waits for completion without another read")
+  b6b_event(core, "overview", pbg_pair("v2"))
+  ch_must(st1.count("POST", "/updates") == 2 && st1.body_of("POST", "/updates") == "{\"id\":\"station\"}", "only completion starts the station")
+  core.stop()
+}
+
+test "software.updateAll ends immediately when its confirmation fails for good" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_confirm(rt, st1)
+  ch_must(pbg_doing(core, "software.updateAll"), "batch still active")
+  st1.answer("GET", "/overview", 429, "{\"error\":\"slow down\"}")
+  let _ = rt.run_ready()
+  ch_must(err_code(frame_of(ops_frames(core), 1)).length() > 0, "the batch reported the failure")
+  ch_must(!pbg_doing(core, "software.updateAll") && !core.puts_shown() && !core.software_batches.contains(ch_st("st1")), "released before the deadline")
+  ch_must(st1.count("POST", "/updates") == 1, "no resend and no next item")
+  core.stop()
+}
+
+test "software.updateAll reports a failed confirmation even after a delayed whole overview" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_confirm(rt, st1)
+  ch_must(pbg_doing(core, "software.updateAll"), "batch still active")
+  b6b_event(core, "overview", pbg_pair("v1"))
+  st1.answer("GET", "/overview", 429, "{\"error\":\"slow down\"}")
+  let _ = rt.run_ready()
+  ch_must(err_code(frame_of(ops_frames(core), 1)).length() > 0, "the batch reported the failure")
+  ch_must(!pbg_doing(core, "software.updateAll") && !core.puts_shown() && !core.software_batches.contains(ch_st("st1")), "released before the deadline")
+  ch_must(st1.count("POST", "/updates") == 1, "no resend and no next item")
+  core.stop()
+}
+
+test "software.update releases a lost write after a delayed whole overview and a failed confirmation" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_core(rt, st1, pbg_failed())
+  let _ = pmx_call(core, 1, "software.update", "\"id\":\"codex\"")
+  pbg_lost(st1, "POST", "/updates")
+  let _ = rt.run_ready()
+  ch_must(core.puts_shown() && st1.count("GET", "/overview") == 1, "waiting for confirmation")
+  b6b_event(core, "overview", pbg_pair("v1"))
+  ch_must(core.puts_shown(), "the delayed overview cannot confirm the write")
+  st1.answer("GET", "/overview", 429, "{\"error\":\"slow down\"}")
+  let _ = rt.run_ready()
+  ch_must(!core.puts_shown() && j_str(pbg_item(core, "codex"), "state") == "idle", "the station's idle state is visible again")
+  ch_must(st1.count("POST", "/updates") == 1, "no automatic resend")
+  let _ = pmx_call(core, 2, "software.update", "\"id\":\"codex\"")
+  ch_must(st1.count("POST", "/updates") == 2 && core.puts_shown(), "only another press sends a new update")
+  core.stop()
+}

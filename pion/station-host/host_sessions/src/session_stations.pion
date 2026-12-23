@@ -1,0 +1,143 @@
+// Which stations a native chat (`chat`, `stillfail`, `ember`) may be handed to by itself, as its opener chose it in the
+// new chat's control: automatic assignment (`autoStation`), or two or more stations (`stations`, a preset's). Kept in
+// `session_stations` (station_store core_ddl), carried to every station it is handed to (`stationScope` of
+// `session.handoff.chat.prepare`), so a chat keeps it however often it moves. A chat with no row (one opened on one
+// station, by an agent, by a station from before) stays where it is: only a person moves it ("manual" or "model_change"
+// under an enforced policy). Never read of a chat's workspace, which its agent writes.
+import "base_codec"
+import "sql_db"
+
+struct SessionStations {
+  auto : Bool
+  // (bare station ids, each once)
+  stations : Array[String]
+}
+
+fn session_stations_none() -> SessionStations {
+  SessionStations::{ auto: false, stations: [] }
+}
+
+/// A station id as the roster names it: an address `<ws>/<station>` taken for its last part.
+fn session_station_bare(s : String) -> String {
+  let t = s.trim()
+  let mut at = 0
+  for i in 0..<t.length() {
+    if t.code_unit_at(i) == 47 { at = i + 1 }
+  }
+  t.slice(at, t.length())
+}
+
+/// The most stations a chat is kept to, and the longest id taken (a longer one is none of the workspace's).
+let SESSION_STATIONS_MOST : Int = 64
+let SESSION_STATION_ID_MOST : Int = 128
+
+fn session_stations_list(j : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  match j {
+    Arr(items) => {
+      for item in items {
+        if out.length() >= SESSION_STATIONS_MOST { break }
+        match item {
+          Str(v) => {
+            let id = session_station_bare(v)
+            if id != "" && id.to_bytes().length() <= SESSION_STATION_ID_MOST && !seen.contains(id) {
+              seen.set(id, true)
+              out.push(id)
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// What a new chat's ask (`autoStation`, `stations`) leaves to automatic handoff. Only where it says no `autoStation`
+/// (an app from before says only its preset's) is the preset it was opened with read; `false` keeps it off whatever
+/// the preset says.
+fn session_stations_asked(asked : base_codec::Json, preset : Option[base_codec::Json]) -> SessionStations {
+  let said = prop(asked, "autoStation")
+  if said is Bool(true) { return SessionStations::{ auto: true, stations: [] } }
+  let listed = session_stations_list(prop(asked, "stations"))
+  if listed.length() >= 2 { return SessionStations::{ auto: false, stations: listed } }
+  if said is Bool(false) { return session_stations_none() }
+  match preset {
+    Some(p) => session_stations_of_preset(p)
+    None => session_stations_none()
+  }
+}
+
+fn session_stations_of_preset(p : base_codec::Json) -> SessionStations {
+  if prop(p, "autoStation") is Bool(true) { return SessionStations::{ auto: true, stations: [] } }
+  // (a preset bound to one station names it alone: `station`)
+  if field(p, "station").trim() != "" { return session_stations_none() }
+  let listed = session_stations_list(prop(p, "stations"))
+  if listed.length() >= 2 { SessionStations::{ auto: false, stations: listed } } else { session_stations_none() }
+}
+
+/// What a peer's `stationScope` says (`session.handoff.chat.prepare`); none from a station from before.
+fn session_stations_of_wire(j : base_codec::Json) -> SessionStations {
+  if prop(j, "autoStation") is Bool(true) { return SessionStations::{ auto: true, stations: [] } }
+  let listed = session_stations_list(prop(j, "stations"))
+  if listed.length() >= 2 { SessionStations::{ auto: false, stations: listed } } else { session_stations_none() }
+}
+
+fn session_stations_wire(s : SessionStations) -> base_codec::Json {
+  let ids : Array[base_codec::Json] = []
+  for id in s.stations { ids.push(base_codec::json_str(id)) }
+  base_codec::json_obj([("autoStation", base_codec::json_bool(s.auto)), ("stations", base_codec::json_arr(ids))])
+}
+
+/// Whether a chat so kept may be handed to another station by itself: left to automatic assignment, or of two or
+/// more stations (each named once, so one at least is another than this).
+fn session_stations_allow_auto(s : SessionStations) -> Bool {
+  s.auto || s.stations.length() >= 2
+}
+
+/// Whether station `id` may take a chat so kept by itself (`here` never).
+fn session_stations_admits(s : SessionStations, here : String, id : String) -> Bool {
+  if id == here { return false }
+  if s.auto { return true }
+  s.stations.length() >= 2 && s.stations.contains(id)
+}
+
+/// Writes what session `key` is kept to (in a transaction of its caller's): none for one that stays where it is.
+fn session_stations_write_in_tx(t : sql_db::Db, key : String, s : SessionStations) -> Result[Unit, sql_db::SqlError] {
+  let k = base_codec::json_str(key)
+  if !s.auto && s.stations.length() < 2 {
+    let _ = t.run("DELETE FROM session_stations WHERE session=?1", [k])?
+    return Ok(())
+  }
+  let ids : Array[base_codec::Json] = []
+  for id in s.stations { ids.push(base_codec::json_str(id)) }
+  let listed = if s.auto { base_codec::json_null() } else { base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids))) }
+  let _ = t.run(
+    "INSERT INTO session_stations(session, auto, stations) VALUES(?1, ?2, ?3) ON CONFLICT(session) DO UPDATE SET auto=excluded.auto, stations=excluded.stations",
+    [k, base_codec::json_int(if s.auto { 1 } else { 0 }), listed],
+  )?
+  Ok(())
+}
+
+/// What session `key` is kept to: none (where it is) with no row, a store from before's too, or a store that cannot be
+/// read. One indexed read: it runs on the sessions actor before turns.
+fn session_stations_read(db : sql_db::Db, key : String) -> SessionStations {
+  match db.first("SELECT auto, stations FROM session_stations WHERE session=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => {
+      if int_column(r, "auto") != 0L { return SessionStations::{ auto: true, stations: [] } }
+      let listed = match base_codec::json_parse(text_column(r, "stations")) {
+        Ok(j) => session_stations_list(j)
+        Err(_) => []
+      }
+      SessionStations::{ auto: false, stations: listed }
+    }
+    _ => session_stations_none()
+  }
+}
+
+fn session_is_native_connect(row : Map[String, base_codec::Json]) -> Bool {
+  let conn = text_column(row, "connect")
+  conn == "chat" || conn == "stillfail" || conn == "ember"
+}

@@ -1,0 +1,205 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "net"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+extern "C" fn hu_memory_watch(path : Ptr) -> Int
+extern "C" fn hu_memory_unwatch(fd : Int) -> Unit
+extern "C" fn host_dir_watch_instance() -> Int
+extern "C" fn host_fd_is_inotify(fd : Int) -> Int
+
+test "Linux: memory and Antigravity CLI state watches share the process's one inotify instance, each told its own changes" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() != "linux" { return }
+  let data = fo_temp("one-inotify")
+  let memory : Array[Int] = []
+  for name in ["alpha", "beta", "gamma"] {
+    let dir = data + "/agent/skills/" + name
+    debug_assert(station_sys::mkdir_p(dir), "mkdir " + name)
+    let fd = hu_memory_watch(dir.as_cstr())
+    debug_assert(fd >= 0, "memory watch of " + name)
+    memory.push(fd)
+  }
+  let root = data + "/run/agy-state/" + station_drivers::runner_id(station_drivers::RuntimeKind::Agy, "s1")
+  let first = match agy_state_in(Some(root + "/11111111-1111-4111-8111-111111111111"), data, "s1") { Ok(s) => s; Err(e) => panic(e) }
+  let second = match agy_state_in(Some(root + "/22222222-2222-4222-8222-222222222222"), data, "s1") { Ok(s) => s; Err(e) => panic(e) }
+  let instance = host_dir_watch_instance()
+  debug_assert(instance >= 0 && host_fd_is_inotify(instance) == 1, "the watches' one instance")
+  for fd in [memory[0], memory[1], memory[2], first.fd, second.fd] {
+    debug_assert(fd != instance && host_fd_is_inotify(fd) == 0, "a watch holds no inotify instance of its own")
+  }
+
+  // (a change in the second turn's directory told it, not the first)
+  let token = host_runtime::CancelToken::new()
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+  let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert(reactor.add(w, second.fd, 2, net::EV_READ), "poll the second")
+  debug_assert(station_sys::write_file_atomic(root + "/22222222-2222-4222-8222-222222222222/state.json", "{}".to_bytes()), "write state")
+  let ready = match reactor.wait(w, 30000) { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert(ready.length() == 1 && (match ready[0] { Source(2, _) => true; _ => false }), "the second told")
+  reactor.close(w)
+  debug_assert(host_agy_changed(second.fd) > 0 && host_agy_changed(first.fd) == 0, "only the second changed")
+
+  first.unwatch(w)
+  second.unwatch(w)
+  for fd in memory { hu_memory_unwatch(fd) }
+  // (watches made again are on it too)
+  let again = hu_memory_watch((data + "/agent/skills/alpha").as_cstr())
+  debug_assert(again >= 0 && host_fd_is_inotify(again) == 0 && host_dir_watch_instance() == instance, "the same instance again")
+  hu_memory_unwatch(again)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "local_failure keeps setup and agent failures on the same account without marking it" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("local-failure")
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"a\",\"name\":\"a\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}," +
+  "{\"id\":\"b\",\"name\":\"b\",\"runtime\":\"claude\",\"home\":\"homes/b\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}," +
+  "{\"id\":\"agy-a\",\"name\":\"agy-a\",\"runtime\":\"agy\",\"home\":\"homes/agy-a\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}," +
+  "{\"id\":\"agy-b\",\"name\":\"agy-b\",\"runtime\":\"agy\",\"home\":\"homes/agy-b\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}" +
+  "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "write cfg")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  let eng = r2_test_engine(dir, owner.events)
+  let ok_chk = "{\"state\":\"ok\",\"checkedAt\":100}"
+  let q0 = "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":0}],\"checkedAt\":100}"
+  fo_set_status(db, "a", ok_chk, q0)
+  fo_set_status(db, "b", ok_chk, q0)
+  fo_set_status(db, "agy-a", ok_chk, q0)
+  fo_set_status(db, "agy-b", ok_chk, q0)
+  let now = 1700000000000L
+  let started : Array[String] = []
+  let open_cb = fn(row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+    started.push(text_column(row, "profile"))
+    Ok(())
+  }
+
+  fo_seed_session(db, "s-local", "claude", "a", 0, "NULL", "opus")
+  let refreshed : Array[String] = []
+  owner.failover.on_refresh_models = Some(fn(id : String) -> Unit { refreshed.push(id) })
+  let acc_key = circuit_account(None, db, owner, "a", "claude")
+  debug_assert(failure_detail(TurnFailKind::Other, AGY_STATE_DIR_INVALID) == "other: invalid Agy state directory", "directory validation is a local failure")
+  for message in [
+    "invalid Agy state directory",
+    AGY_STATE_WATCH_FAILED,
+    AGY_STATE_DIR_FAILED,
+    "agent disconnected before the turn ended",
+    "agent disconnected",
+    "ACP agent disconnected",
+    "agent stopped",
+    "station stopped",
+    "runner did not start",
+    "previous runner did not exit",
+  ] {
+    for said in [message, "other: " + message] {
+      debug_assert(local_failure(said), "this machine's: " + said)
+      debug_assert(!upstream_failed(TurnFailKind::Other, said), "no account's circuit: " + said)
+      debug_assert(
+        !handle_turn_ended_failover_with(None, None, eng, db, owner, "s-local", r2_make_run("a", "t-local", ["a"]), said, now, 1000L, on_start=Some(open_cb)),
+        "ended there: " + said,
+      )
+    }
+  }
+  debug_assert(!local_failure("remote agent stopped"), "only match a whole failure detail")
+  debug_assert(upstream_failed(TurnFailKind::Overloaded, "agent stopped"), "explicit overload wins")
+  debug_assert(refreshed.length() == 0, "no model refresh")
+  debug_assert(!owner.failover.is_model_unsupported(acc_key, "opus", None, now), "no negative model cache")
+  debug_assert(started.length() == 0 && fo_session_profile(db, "s-local") == "a", "no account switched")
+  debug_assert(owner.failover.breaker.circuits.length() == 0, "no circuit opened")
+
+  // Catch-all model / unknown / stall / Empty prompt failures stay on the current account
+  // (matching Node actor_run_turn / hub.ts): never switch accounts or poison model_unsupported cache.
+  fo_seed_session(db, "s-model", "claude", "a", 0, "NULL", "opus")
+  debug_assert(!local_failure("the agent said something unknown"), "a runtime's words are not this machine's")
+  for unknown_err in [
+    "the agent said something unknown",
+    "Antigravity CLI heard nothing from its model for 15 minutes with no tool running: its process was ended",
+    "Antigravity CLI session/prompt: Empty prompt",
+  ] {
+    debug_assert(
+      !handle_turn_ended_failover_with(None, None, eng, db, owner, "s-model", r2_make_run("a", "t-model", ["a"]), unknown_err, now, 2000L, on_start=Some(open_cb)),
+      "generic/unknown failure must not switch accounts: " + unknown_err,
+    )
+  }
+  debug_assert(refreshed.length() == 0, "unknown failure must not refresh models")
+  debug_assert(!owner.failover.is_model_unsupported(acc_key, "opus", None, now), "unknown failure must not poison model_unsupported cache")
+  debug_assert(started.length() == 0 && fo_session_profile(db, "s-model") == "a", "unknown failure keeps account a")
+
+  // Agy session ending with `Empty prompt` through actor_handle_ended_with stays on agy-a without poisoning cache.
+  let agy_acc_key = circuit_account(None, db, owner, "agy-a", "agy")
+  fo_seed_session(db, "s-agy-empty", "agy", "agy-a", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-agy-empty", "t-agy-empty", "agy-a", "input", now)
+  owner.active.set("s-agy-empty", Running::{ ..r2_make_run("agy-a", "t-agy-empty", ["agy-a"]), prompt: "" })
+  let _ = actor_handle_ended_with(
+    None,
+    None,
+    eng,
+    db,
+    owner,
+    "s-agy-empty",
+    "t-agy-empty",
+    Some("Antigravity CLI session/prompt: Empty prompt"),
+    dir,
+    now,
+    2500L,
+    fail_kind=TurnFailKind::Other,
+  )
+  debug_assert(fo_session_profile(db, "s-agy-empty") == "agy-a", "agy empty prompt actor end keeps account agy-a")
+  debug_assert(refreshed.length() == 0, "agy empty prompt actor end must not refresh models")
+  debug_assert(owner.failover.model_unsupported.length() == 0, "agy empty prompt actor end leaves model_unsupported map empty")
+  debug_assert(!owner.failover.is_model_unsupported(agy_acc_key, "opus", None, now), "agy empty prompt actor end does not poison cache")
+
+  // Explicit model_unsupported (kind-only, without string prefix) moves to b.
+  debug_assert(
+    handle_turn_ended_failover_with(
+      None,
+      None,
+      eng,
+      db,
+      owner,
+      "s-model",
+      r2_make_run("a", "t-model", ["a"]),
+      "account rejected requested model",
+      now,
+      3000L,
+      on_start=Some(open_cb),
+      fail_kind=TurnFailKind::ModelUnsupported,
+    ),
+    "explicit TurnFailKind::ModelUnsupported (without prefix) moves on",
+  )
+  debug_assert(started == ["b"] && fo_session_profile(db, "s-model") == "b", "kind-only to b")
+  debug_assert(refreshed == ["a"] && owner.failover.is_model_unsupported(acc_key, "opus", None, now), "kind-only refreshes and marks a")
+
+  // Explicit model_unsupported (prefix-only, with TurnFailKind::Other) also moves to b.
+  fo_seed_session(db, "s-model-pfx", "claude", "a", 0, "NULL", "sonnet")
+  debug_assert(
+    handle_turn_ended_failover_with(
+      None,
+      None,
+      eng,
+      db,
+      owner,
+      "s-model-pfx",
+      r2_make_run("a", "t-model-pfx", ["a"]),
+      "model_unsupported: unknown model ID",
+      now,
+      3500L,
+      on_start=Some(open_cb),
+      fail_kind=TurnFailKind::Other,
+    ),
+    "explicit model_unsupported prefix (with TurnFailKind::Other) moves on",
+  )
+  debug_assert(started == ["b", "b"] && fo_session_profile(db, "s-model-pfx") == "b", "prefix-only to b")
+  debug_assert(owner.failover.is_model_unsupported(acc_key, "sonnet", None, now), "prefix-only marks a")
+
+  eng.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

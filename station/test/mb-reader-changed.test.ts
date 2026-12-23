@@ -9,12 +9,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { digest } from "../../client/core-ts/src/digest.ts";
-import { SHAPES } from "../../client/core-ts/src/shapes/schema.ts";
+import { digest } from "../../shared/digest.ts";
+import { SHAPES } from "../../shared/shapes/schema.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
@@ -39,7 +40,7 @@ test("the client shapes name a runtime where the program looks for one", () => {
   assert.deepEqual(found.sort(), ["RowAgent.runtime", "Session.runtime"]);
 });
 
-test("the reader reads what of a list changed as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads what of a list changed as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-changed-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const session = (key: string, runtime: string, at: number) =>
@@ -126,7 +127,7 @@ test("the reader reads what of a list changed as the worker does", { skip: binar
   }
 });
 
-test("chatMarks own=1 returns only the 7 viewer fields and both own/legacy filter scoped threads and whole pins by viewer workspace", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("chatMarks own=1 returns only the 8 viewer fields and both own/legacy filter scoped threads and whole pins by viewer workspace", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-marks-perm-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const session = (key: string, ws: string | null, at: number) =>
@@ -155,6 +156,8 @@ test("chatMarks own=1 returns only the 7 viewer fields and both own/legacy filte
   store.db.prepare("INSERT OR REPLACE INTO hidden_chats (viewer, thread) VALUES (?, ?)").run("p@x", tb);
   store.db.prepare("INSERT OR REPLACE INTO muted_chats (viewer, thread) VALUES (?, ?)").run("p@x", ta);
   store.db.prepare("INSERT OR REPLACE INTO muted_chats (viewer, thread) VALUES (?, ?)").run("p@x", tb);
+  store.db.prepare("INSERT OR REPLACE INTO thread_mentions (viewer, thread, n, at) VALUES (?, ?, ?, ?)").run("p@x", ta, 1, 10);
+  store.db.prepare("INSERT OR REPLACE INTO thread_mentions (viewer, thread, n, at) VALUES (?, ?, ?, ?)").run("p@x", tb, 1, 20);
   store.db.prepare("INSERT OR REPLACE INTO dismissed (viewer, thread, n, at) VALUES (?, ?, ?, ?)").run("p@x", ta, 1, 10);
   store.db.prepare("INSERT OR REPLACE INTO dismissed (viewer, thread, n, at) VALUES (?, ?, ?, ?)").run("p@x", tb, 1, 20);
 
@@ -172,9 +175,10 @@ test("chatMarks own=1 returns only the 7 viewer fields and both own/legacy filte
       assert.deepEqual(pWhole.kept, [ta]);
       assert.deepEqual(pWhole.hidden, [ta]);
       assert.deepEqual(pWhole.muted, [ta]);
+      assert.deepEqual(Object.keys(pWhole.mentioned), [String(ta)], `whole mentioned filtered by viewer ws (own=${own})`);
       assert.deepEqual(pWhole.dismissed, [`${ta}:1`]);
       if (own) {
-        assert.deepEqual(Object.keys(pWhole).sort(), ["dismissed", "hidden", "kept", "muted", "pins", "reads", "selves"]);
+        assert.deepEqual(Object.keys(pWhole).sort(), ["dismissed", "hidden", "kept", "mentioned", "muted", "pins", "reads", "selves"]);
       } else {
         assert.ok("card" in pWhole && "need" in pWhole && "openers" in pWhole);
       }
@@ -189,9 +193,10 @@ test("chatMarks own=1 returns only the 7 viewer fields and both own/legacy filte
       assert.deepEqual(pScoped.kept, []);
       assert.deepEqual(pScoped.hidden, []);
       assert.deepEqual(pScoped.muted, []);
+      assert.deepEqual(pScoped.mentioned, {});
       assert.deepEqual(pScoped.dismissed, []);
       if (own) {
-        assert.deepEqual(Object.keys(pScoped).sort(), ["dismissed", "hidden", "kept", "muted", "pins", "reads", "selves"]);
+        assert.deepEqual(Object.keys(pScoped).sort(), ["dismissed", "hidden", "kept", "mentioned", "muted", "pins", "reads", "selves"]);
       }
     }
   } finally {

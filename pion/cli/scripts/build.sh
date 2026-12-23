@@ -6,10 +6,10 @@
 #   linux-arm64   zig 0.16.0 aarch64-linux-gnu.2.28: the same
 #   win32-x64     zig 0.16.0 x86_64-windows-gnu: Windows' kernel32, ws2_32 and the UCRT's api-ms-win-* alone
 #   win32-arm64   zig 0.16.0 aarch64-windows-gnu: the same
-# and one larger than it may grow (200 KiB on win32-x64, 176 KiB elsewhere: darwin-arm64's __TEXT is whole 16 KiB pages,
-# and `update` and `replace`, a state machine with its rollback, took it to 8 of them, 174,168 bytes). The runtime is
-# built for size (-Os): this is a small command started for each job, and zig's -O2 for Windows made win32-x64 19 KB
-# larger.
+# and one larger than 200 KiB on win32-x64, 192 KiB on darwin-arm64 or 176 KiB elsewhere.
+# On darwin-arm64, __TEXT occupies whole 16 KiB pages. With Pion fa0e49da it takes 9 pages and the binary
+# measures 191,952 bytes. The runtime builds with -Os to keep the command small for each job.
+# Zig's -O2 for Windows made win32-x64 19 KB larger.
 #
 # Usage: bash pion/cli/scripts/build.sh [target] [out]
 # Environment: ZIG_BIN (zig 0.16.0), PIONC (as ensure-pionc.sh takes it), PION_REQUIRE_PINNED=1 (refuse any compiler
@@ -92,10 +92,11 @@ case "$target" in
   darwin-arm64)
     # (pionc's objects too, or ld says they were built for the build machine's macOS)
     export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+    identifier="fail.still.cli"
     qbe_target="arm64_apple"
     cc=(cc -arch arm64 "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET")
     cc_extra=(-ffunction-sections -fdata-sections)
-    libs=(-lpthread -lm -Wl,-dead_strip)
+    libs=(-lpthread -lm -Wl,-dead_strip "-Wl,-final_output,$identifier")
     ;;
   linux-x64|linux-arm64)
     if [ "$target" = "linux-x64" ]; then qbe_target="amd64_sysv"; else qbe_target="arm64"; fi
@@ -131,17 +132,21 @@ cat > "$work/cc.sh" <<EOF
 #!/bin/sh
 exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
 EOF
-chmod +x "$work/cc.sh"
-CC="$work/cc.sh" "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$work/libcli.a" "$CLI_DIR/packages/stillfail_cli"
-# pionc writes arm64_win's static library with no archive symbol map (pion/station-main/scripts/build.sh): indexed here,
-# or lld takes MinGW's own main for the program's.
-if [ "$target" = "win32-arm64" ]; then "${cc[0]}" ranlib "$work/libcli.a"; fi
+# The CC wrapper hides Zig from pionc. Use its archiver to index ARM64 COFF before pionc checks the archive.
+if [ "$target" = win32-arm64 ]; then export AR="${cc[0]}"; fi
+sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc "$work/cc.sh" \
+  "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$work/libcli.a" "$CLI_DIR/packages/stillfail_cli"
 rt_extra=()
 if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then rt_extra+=('-D__builtin_cpu_supports(x)=0'); fi
 "${cc[@]}" -std=c11 -Os "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
 mkdir -p "$(dirname "$out")"
 "${cc[@]}" -Os "${cc_extra[@]}" -o "$out" "$work/libcli.a" "$work/pion_rt.o" "${libs[@]}"
-if [ "$target" = "darwin-arm64" ]; then strip "$out"; fi
+if [ "$target" = "darwin-arm64" ]; then
+  strip "$out"
+  # Replacing the signature in place can leave bytes from the name strip used.
+  codesign --remove-signature "$out"
+  codesign --force --sign - --identifier "$identifier" "$out"
+fi
 
 # What the binary links: the system's alone.
 fail() { echo "build.sh: $out $1" >&2; rm -f "$out"; exit 1; }
@@ -184,7 +189,11 @@ case "$target" in
 esac
 
 # How large it may be: small enough to start at once and to be copied into every station's jobs/bin.
-most=180224; [ "$target" = "win32-x64" ] && most=204800
+most=180224
+case "$target" in
+  win32-x64) most=204800 ;;
+  darwin-arm64) most=196608 ;;
+esac
 size="$(wc -c < "$out" | tr -d ' ')"
 [ "$size" -le "$most" ] || fail "is $size bytes, more than $target's $most"
 echo "build.sh: $target $size bytes (at most $most)" >&2

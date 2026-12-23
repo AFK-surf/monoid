@@ -12,7 +12,7 @@ import "station_rules_bridge"
 
 // ── Trusted release signing keys (`shared/release-keys.ts`) ──
 
-pub let RELEASE_KEYS : Array[String] = [
+pub let RELEASE_KEYS : ImmArray[String] = [
   "vJeYSXYJW04ANrn49w+I7nzS/8NFsh1MKwRCiJ8PVPI=",
   "pvYJzkDfZGPRIPSLQ0jQDTXwhkwfbMsUtXxdVavugxc=",
 ]
@@ -158,13 +158,15 @@ fn is_all_digits(s : String) -> Bool {
 }
 
 fn parse_nonneg_i64(s : String) -> Option[Int64] {
-  if !is_all_digits(s) || s.length() > 16 {
+  if !is_all_digits(s) {
     return None
   }
   let mut acc = 0L
   let mut i = 0
   while i < s.length() {
-    acc = acc * 10L + ((s.code_unit_at(i) & 0xFF) - 48).to_int64()
+    let d = ((s.code_unit_at(i) & 0xFF) - 48).to_int64()
+    if acc > (UNTIL_SAFE_MOST - d) / 10L { return None }
+    acc = acc * 10L + d
     i = i + 1
   }
   Some(acc)
@@ -639,6 +641,8 @@ pub enum WaitCondition {
   Commit(String)
   Version(String)
   After(String)
+  // An observation window: met once the wall clock reaches these epoch milliseconds (update_until.pion).
+  Until(Int64)
 }
 
 pub struct AutoUpdateWhen {
@@ -795,13 +799,18 @@ pub fn parse_wait_spec(spec : String) -> Result[WaitCondition, String] {
       Some(_) => return Ok(WaitCondition::After(ver))
       None => ()
     }
+  } else if low.starts_with("until:") {
+    match parse_until_value(station_ops::ops_slice_str(s, 6, s.length())) {
+      Some(at) => return Ok(WaitCondition::Until(at))
+      None => ()
+    }
   } else {
     match version_build(Some(s)) {
       Some(_) => return Ok(WaitCondition::Version(s))
       None => ()
     }
   }
-  Err("invalid wait condition: " + spec + " (expected pr:N, #N, fix:FB-N, FB-N, commit:SHA, version:0.1.N, or after:0.1.N)")
+  Err("invalid wait condition: " + spec + " (expected pr:N, #N, fix:FB-N, FB-N, commit:SHA, version:0.1.N, after:0.1.N, or until:<epoch ms | YYYY-MM-DDTHH:MM:SSZ>)")
 }
 
 pub fn format_wait_condition(c : WaitCondition) -> String {
@@ -814,6 +823,7 @@ pub fn format_wait_condition(c : WaitCondition) -> String {
     }
     WaitCondition::Version(v) => ">= " + v
     WaitCondition::After(v) => "> " + v
+    WaitCondition::Until(at) => "until " + format_until(at)
   }
 }
 
@@ -824,6 +834,7 @@ pub fn wait_condition_to_json(c : WaitCondition) -> base_codec::Json {
     WaitCondition::Commit(sha) => base_codec::json_obj([("kind", base_codec::json_str(COMMIT_FIELD)), ("value", base_codec::json_str(sha))])
     WaitCondition::Version(v) => base_codec::json_obj([("kind", base_codec::json_str("version")), ("value", base_codec::json_str(v))])
     WaitCondition::After(v) => base_codec::json_obj([("kind", base_codec::json_str("after")), ("value", base_codec::json_str(v))])
+    WaitCondition::Until(at) => base_codec::json_obj([("kind", base_codec::json_str("until")), ("value", base_codec::json_int64(at))])
   }
 }
 
@@ -831,7 +842,7 @@ pub fn parse_wait_condition(raw : base_codec::Json) -> Option[WaitCondition] {
   let kind = cli_json_str(base_codec::json_get(raw, "kind"), "")
   if kind == "pr" || kind == "fix" {
     match cli_json_i64(base_codec::json_get(raw, "value")) {
-      Some(n) => if n > 0L {
+      Some(n) => if n > 0L && n <= UNTIL_SAFE_MOST {
         return Some(if kind == "pr" { WaitCondition::Pr(n) } else { WaitCondition::Fix(n) })
       }
       None => ()
@@ -847,6 +858,8 @@ pub fn parse_wait_condition(raw : base_codec::Json) -> Option[WaitCondition] {
       Some(_) => return Some(if kind == "version" { WaitCondition::Version(v) } else { WaitCondition::After(v) })
       None => ()
     }
+  } else if kind == "until" {
+    return until_kept(raw)
   }
   None
 }
@@ -1159,16 +1172,136 @@ fn ChunkReader::finish(self : ChunkReader) -> Result[Unit, String] {
   }
 }
 
-/// Apply `SFDELTA1` bspatch stream (`patch` in `shared/delta.ts`) with full Int64 bounds
-/// validation and lazy per-chunk decompression (never buffers the entire decompressed stream).
-pub fn apply_delta_patch(
+// What a delta's old blob and its output move through memory a piece at a time: never either one whole.
+let DELTA_IO_BYTES : Int64 = 1048576L
+
+/// The old blob a delta patches (`h.files` concatenated), read from the installed files a window at a time
+/// (`OpsFs::read_range`): bspatch reads it forward with jumps, so one window serves the most of it.
+struct OldBlob {
+  fs : station_ops::OpsFs
+  paths : Array[String]
+  starts : Array[Int64]
+  size : Int64
+  io : Int64
+  mut win : Bytes
+  mut win_at : Int64
+}
+
+fn OldBlob::open(fs : station_ops::OpsFs, app : String, files : Array[String], sep : String, io : Int64, check_deadline : () -> Result[Unit, String]) -> Result[OldBlob, String] {
+  let paths : Array[String] = []
+  let starts : Array[Int64] = []
+  let mut total = 0L
+  for f in files {
+    check_deadline()?
+    let full = nodepath::join(sep, [app, f])
+    let size = match (fs.lstat)(full) {
+      Ok(meta) => if meta.is_file { meta.size } else { return Err("the old file " + f + " is not there") }
+      Err(_) => return Err("the old file " + f + " is not there")
+    }
+    paths.push(full)
+    starts.push(total)
+    total = total + size
+  }
+  Ok(OldBlob::{ fs, paths, starts, size: total, io, win: Bytes::new(0), win_at: 0L })
+}
+
+// The file holding byte `at` (0 <= at < size).
+fn OldBlob::file_of(self : OldBlob, at : Int64) -> Int {
+  let mut lo = 0
+  let mut hi = self.starts.length() - 1
+  while lo < hi {
+    let mid = (lo + hi + 1) / 2
+    if self.starts[mid] <= at { lo = mid } else { hi = mid - 1 }
+  }
+  lo
+}
+
+// The window from `at`: as much of `at`'s file as `io` allows. A file shorter than its size said when the
+// blob was opened (changed meanwhile) is refused, never read as zeros.
+fn OldBlob::load(self : OldBlob, at : Int64) -> Result[Unit, String] {
+  let i = self.file_of(at)
+  let end = if i + 1 < self.starts.length() { self.starts[i + 1] } else { self.size }
+  let want = if end - at < self.io { end - at } else { self.io }
+  let got = match (self.fs.read_range)(self.paths[i], at - self.starts[i], want) {
+    Ok(b) => b
+    Err(_) => return Err("the old file " + self.paths[i] + " cannot be read")
+  }
+  if got.length().to_int64() != want {
+    return Err("the old file " + self.paths[i] + " changed while the delta was applied")
+  }
+  self.win = got
+  self.win_at = at
+  Ok(())
+}
+
+// Byte `at` of the old blob; 0 outside it (bspatch's `old[p]` past either end).
+fn OldBlob::byte(self : OldBlob, at : Int64) -> Result[Int, String] {
+  if at < 0L || at >= self.size { return Ok(0) }
+  if at < self.win_at || at >= self.win_at + self.win.length().to_int64() { self.load(at)? }
+  Ok(self.win[(at - self.win_at).to_int()].to_int() & 0xFF)
+}
+
+// The SHA-256 of the whole old blob, read through once.
+fn OldBlob::sha256_hex(self : OldBlob, check_deadline : () -> Result[Unit, String]) -> Result[String, String] {
+  let digest = crypto::Sha256::new()
+  let mut at = 0L
+  while at < self.size {
+    check_deadline()?
+    self.load(at)?
+    digest.update(self.win)
+    at = at + self.win.length().to_int64()
+  }
+  Ok(digest.finalize_hex())
+}
+
+/// What a delta made, as it was handed on: its size and SHA-256.
+pub struct DeltaMade {
+  pub size : Int64
+  pub sha256 : String
+}
+
+// Output buffered up to `DELTA_IO_BYTES`, then hashed and handed to `emit`.
+struct MadeSink {
+  emit : (Bytes) -> Result[Unit, String]
+  digest : crypto::Sha256
+  buf : Bytes
+  mut len : Int
+  mut total : Int64
+}
+
+fn MadeSink::new(emit : (Bytes) -> Result[Unit, String], io : Int64) -> MadeSink {
+  MadeSink::{ emit, digest: crypto::Sha256::new(), buf: Bytes::new(io.to_int()), len: 0, total: 0L }
+}
+
+fn MadeSink::flush(self : MadeSink) -> Result[Unit, String] {
+  if self.len == 0 { return Ok(()) }
+  let piece = station_common::bytes_slice(self.buf, 0, self.len)
+  self.digest.update(piece)
+  (self.emit)(piece)?
+  self.total = self.total + self.len.to_int64()
+  self.len = 0
+  Ok(())
+}
+
+fn MadeSink::put(self : MadeSink, b : Int) -> Result[Unit, String] {
+  if self.len == self.buf.length() { self.flush()? }
+  self.buf[self.len] = (b & 0xFF) as Byte
+  self.len = self.len + 1
+  Ok(())
+}
+
+/// Apply `SFDELTA1` bspatch stream (`patch` in `shared/delta.ts`) with full Int64 bounds validation and lazy
+/// per-chunk decompression, reading `old` a window at a time and handing what it makes to `emit` a piece at a time
+/// (never the whole output in memory). Answers the output's size and SHA-256.
+fn apply_delta_patch(
   h : DeltaHeader,
-  old : Bytes,
+  old : OldBlob,
   d : Bytes,
+  emit : (Bytes) -> Result[Unit, String],
   max_output : Int64 = MAX_DELTA_OUTPUT,
   deadline_ms : Option[Int64] = None,
   now_ms : () -> Int64 = fn() -> Int64 { 0L },
-) -> Result[Bytes, String] {
+) -> Result[DeltaMade, String] {
   let check_deadline = fn() -> Result[Unit, String] {
     match deadline_ms {
       Some(dl) if now_ms() >= dl => Err("delta apply timed out")
@@ -1181,13 +1314,11 @@ pub fn apply_delta_patch(
     return Err("the delta's made_size (" + h.made_size.to_string() + ") exceeds allowed limit (" + cap.to_string() + ")")
   }
   let made64 = h.made_size
-  let made = made64.to_int()
   // Tight upper bound on decompressed stream bytes (diff+extra <= made_size, plus control overhead).
   let max_stream = made64 * 2L + 1048576L
   let reader = ChunkReader::new(d, h.payload, max_stream)
-  let out = Bytes::new(made)
+  let sink = MadeSink::new(emit, old.io)
   let ctrl = Bytes::new(24)
-  let old_size = old.length().to_int64()
   let mut o = 0L
   let mut p_old = 0L
   while o < made64 {
@@ -1216,13 +1347,11 @@ pub fn apply_delta_patch(
     while left_x > 0L {
       let want = if left_x > DELTA_CHUNK.to_int64() { DELTA_CHUNK } else { left_x.to_int() }
       let k = reader.take(want)?
-      let oi = o.to_int()
       let mut i = 0
       while i < k {
-        let p_at = p_old + i.to_int64()
-        let old_b = if p_at >= 0L && p_at < old_size { old[p_at.to_int()].to_int() & 0xFF } else { 0 }
+        let old_b = old.byte(p_old + i.to_int64())?
         let diff_b = reader.buf[reader.pos + i].to_int() & 0xFF
-        out[oi + i] = ((diff_b + old_b) & 0xFF) as Byte
+        sink.put(diff_b + old_b)?
         i = i + 1
       }
       reader.pos = reader.pos + k
@@ -1234,10 +1363,9 @@ pub fn apply_delta_patch(
     while left_y > 0L {
       let want = if left_y > DELTA_CHUNK.to_int64() { DELTA_CHUNK } else { left_y.to_int() }
       let k = reader.take(want)?
-      let oi = o.to_int()
       let mut j = 0
       while j < k {
-        out[oi + j] = reader.buf[reader.pos + j]
+        sink.put(reader.buf[reader.pos + j].to_int())?
         j = j + 1
       }
       reader.pos = reader.pos + k
@@ -1246,13 +1374,14 @@ pub fn apply_delta_patch(
     }
     p_old = p_old + z
   }
-  match reader.finish() {
-    Ok(_) => Ok(out)
-    Err(e) => Err(e)
-  }
+  reader.finish()?
+  sink.flush()?
+  Ok(DeltaMade::{ size: sink.total, sha256: sink.digest.finalize_hex() })
 }
 
-/// Apply `SFDELTA1` delta file to installed directory `app`, writing output to `out_path` (cleaning up on failure).
+/// Apply `SFDELTA1` delta file to installed directory `app`, writing output to `out_path` (cleaning up on failure):
+/// the old files are read a window at a time and the output written a piece at a time as it is made, so neither is
+/// ever whole in memory. Answers what was written (its size and SHA-256), so a caller need not read it back.
 pub fn apply_delta_file(
   fs : station_ops::OpsFs,
   app : String,
@@ -1262,7 +1391,8 @@ pub fn apply_delta_file(
   expected_raw_size : Option[Int64] = None,
   deadline_ms : Option[Int64] = None,
   now_ms : () -> Int64 = fn() -> Int64 { 0L },
-) -> Result[Unit, String] {
+  io_bytes : Int64 = DELTA_IO_BYTES,
+) -> Result[DeltaMade, String] {
   let check_deadline = fn() -> Result[Unit, String] {
     match deadline_ms {
       Some(dl) if now_ms() >= dl => Err("delta apply timed out")
@@ -1270,6 +1400,7 @@ pub fn apply_delta_file(
     }
   }
   check_deadline()?
+  let io = if io_bytes < 1L { 1L } else if io_bytes > DELTA_IO_BYTES { DELTA_IO_BYTES } else { io_bytes }
   let d = match (fs.read_bytes)(delta_path) {
     Ok(b) => b
     Err(e) => return Err(station_ops::fs_err_msg(e))
@@ -1294,54 +1425,34 @@ pub fn apply_delta_file(
   if h.old_size < 0L || h.old_size > MAX_DELTA_OUTPUT {
     return Err("the delta's old_size exceeds allowed limit")
   }
-  let old_parts : Array[Bytes] = []
-  let mut total_old = 0L
-  let mut i = 0
-  while i < h.files.length() {
-    check_deadline()?
-    let f = h.files[i]
-    let full = nodepath::join(sep, [app, f])
-    match (fs.lstat)(full) {
-      Ok(meta) => if !meta.is_file { return Err("the old file " + f + " is not there") }
-      Err(_) => return Err("the old file " + f + " is not there")
-    }
-    let data = match (fs.read_bytes)(full) {
-      Ok(b) => b
-      Err(_) => return Err("the old file " + f + " is not there")
-    }
-    check_deadline()?
-    total_old = total_old + data.length().to_int64()
-    old_parts.push(data)
-    i = i + 1
+  let old = OldBlob::open(fs, app, h.files, sep, io, check_deadline)?
+  if old.size != h.old_size {
+    return Err("the old files are " + old.size.to_string() + " bytes, the delta's old blob " + h.old_size.to_string())
   }
-  if total_old != h.old_size {
-    return Err("the old files are " + total_old.to_string() + " bytes, the delta's old blob " + h.old_size.to_string())
-  }
-  let old = Bytes::new(total_old.to_int())
-  let mut pos = 0
-  let mut pi = 0
-  while pi < old_parts.length() {
-    let b = old_parts[pi]
-    let mut k = 0
-    while k < b.length() {
-      old[pos + k] = b[k]
-      k = k + 1
-    }
-    pos = pos + b.length()
-    pi = pi + 1
-  }
-  check_deadline()?
-  if crypto::sha256_hex(old) != h.old_sha256 {
+  if old.sha256_hex(check_deadline)? != h.old_sha256 {
     return Err("the old blob's sha256 is not the delta's")
   }
   check_deadline()?
-  let made = apply_delta_patch(h, old, d, max_output=max_out, deadline_ms=deadline_ms, now_ms=now_ms)?
-  check_deadline()?
-  match (fs.write_bytes)(out_path, made, 420) {
-    Ok(_) => Ok(())
+  let _ = (fs.remove)(out_path)
+  let made = apply_delta_patch(h, old, d, fn(piece : Bytes) -> Result[Unit, String] {
+    match (fs.append_bytes)(out_path, piece, 420) {
+      Ok(_) => Ok(())
+      Err(e) => Err(station_ops::fs_err_msg(e))
+    }
+  }, max_output=max_out, deadline_ms=deadline_ms, now_ms=now_ms)
+  // (an empty output is still a file, as one written whole was)
+  let written = match made {
+    Ok(m) if m.size == 0L => match (fs.write_bytes)(out_path, Bytes::new(0), 420) {
+      Ok(_) => Ok(m)
+      Err(e) => Err(station_ops::fs_err_msg(e))
+    }
+    other => other
+  }
+  match written {
+    Ok(m) => Ok(m)
     Err(e) => {
       let _ = (fs.remove)(out_path)
-      Err(station_ops::fs_err_msg(e))
+      Err(e)
     }
   }
 }

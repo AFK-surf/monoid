@@ -1,0 +1,135 @@
+// Linux integration suite. Run via run.sh on a Btrfs or reflink XFS volume.
+import "base_codec"
+import "host_shim"
+import "sessions_core"
+import "sessions_remote"
+
+extern "C" fn fixture_make() -> Unit
+extern "C" fn fixture_verify() -> Unit
+extern "C" fn fixture_replace() -> Unit
+extern "C" fn fixture_counts() -> Int
+extern "C" fn fixture_fail() -> Unit
+extern "C" fn fixture_cancel() -> Unit
+extern "C" fn fixture_zero() -> Unit
+
+fn response(id : Int64) -> base_codec::Json {
+  match host_shim::wait(60000L) {
+    Some(ShellDone(d)) if d.id == id => match base_codec::json_parse(d.json) {
+      Ok(j) => j
+      Err(e) => panic(e)
+    }
+    _ => panic("missing or misrouted dedup reply")
+  }
+}
+
+fn count(j : base_codec::Json, key : String) -> Int64 {
+  match sessions_core::field_of(j, key) { Num(n, _) => n.to_int64(); _ => panic(key) }
+}
+
+fn check(ok : Bool, j : base_codec::Json) -> Unit {
+  if !ok { panic(base_codec::json_stringify(j)) }
+}
+
+fn call(tr : sessions_core::HostTransport, json : String) -> base_codec::Json {
+  (tr.shell_call)(3L, "fs.dedup", json, None)
+  let j = response(3L)
+  match j { Obj(fields) => check(fields.length() == 17, j); _ => panic("expected report") }
+  j
+}
+
+fn phase(j : base_codec::Json) -> String { sessions_core::text_of(j, "phase") }
+
+fn check_rounds(tr : sessions_core::HostTransport, json : String, bytes : Int64, min_rounds : Int, scanned : Int64) -> Unit {
+  let mut total = 0L
+  let mut files = 0L
+  let mut seen = 0L
+  let mut matched = 0L
+  for i in 0..<32 {
+    let j = call(tr, json)
+    total = total + count(j, "extentsDedupedBytes")
+    files = files + count(j, "extentsDedupedFiles")
+    seen = seen + count(j, "scanned")
+    matched = matched + count(j, "matchedBytes")
+    if phase(j) == "done" {
+      check(total == bytes && matched == bytes && files == 1L && seen == scanned && i+1 >= min_rounds, j)
+      return
+    }
+    check(sessions_core::text_of(j, "nextCursor") != "", j)
+  }
+  panic("dedup failed to converge")
+}
+
+fn cursor(tr : sessions_core::HostTransport, key : Int, reset : Bool) -> String {
+  let req = "{\"root\":\"small\",\"maxWalkEntries\":1,\"sessionKey\":\"" + key.to_string() + "\"" + (if reset { ",\"reset\":true" } else { "" }) + "}"
+  let j = call(tr, req)
+  check(phase(j) == "walk" && count(j, "scanned") == 1L, j)
+  sessions_core::text_of(j, "nextCursor")
+}
+
+fn check_lru(tr : sessions_core::HostTransport) -> Unit {
+  let start = cursor(tr, 0, false)
+  for key in 1..<32 { if cursor(tr, key, false) != start { panic("shared cursor") } }
+  if cursor(tr, 0, false) == start { panic("oldest key was not resumed") }
+  let _ = cursor(tr, 32, false)
+  if cursor(tr, 1, false) != start { panic("least recently used key survived eviction") }
+  if cursor(tr, 0, false) == start { panic("recent key evicted") }
+  if cursor(tr, 0, true) != start { panic("reset did not discard the cursor") }
+}
+
+fn main(world : World) -> Unit {
+  fixture_make()
+  let worker = sessions_remote::DedupWorker::new()
+  let tr = worker.transport(sessions_core::HostTransport::live())
+  let req = "{\"root\":\"small\"}"
+  // Queue the round and cancel before the worker exists. Neither the probe
+  // nor the first directory read may run. Then reuse the same default key.
+  (tr.shell_call)(1L, "fs.dedup", req, None)
+  (tr.shell_call)(2L, "fs.dedup_cancel", req, None)
+  let ack = response(2L)
+  check(sessions_core::field_of(ack, "cancelled") is Bool(true), ack)
+  scope(world, fn(s : Scope) -> Unit {
+    worker.start(s)
+    let queued = response(1L)
+    check(phase(queued) == "cancelled" && fixture_counts() == 0 && sessions_core::field_of(queued, "done") is Bool(false), queued)
+    fixture_fail()
+    let failed = call(tr, req)
+    check(phase(failed) == "error" && sessions_core::text_of(failed, "reason").contains("errno=28"), failed)
+    let tmp = host_shim::args()[1]
+    let no = call(tr, "{\"root\":\"" + tmp + "\"}")
+    check(phase(no) == "unsupported" && sessions_core::text_of(no, "reason") == "fs-reflink-unsupported", no)
+    check_rounds(tr, "{\"roots\":[\"" + tmp + "\",\"small\",\"small\"],\"maxWalkEntries\":2}", 131072L, 3, 6L)
+    fixture_verify()
+    fixture_zero()
+    let zero = call(tr, req)
+    check(count(zero, "matchedBytes") == 131072L && count(zero, "extentsDedupedBytes") == 0L && count(zero, "extentsDedupedFiles") == 0L, zero)
+    let before = fixture_counts()
+    fixture_cancel()
+    let mid = call(tr, "{\"root\":\"wide\"}")
+    check(phase(mid) == "walk" && sessions_core::field_of(mid, "cancelled") is Bool(true) && fixture_counts()-before == 2, mid)
+    let first = call(tr, "{\"root\":\"wide\",\"maxWalkEntries\":1}")
+    check(count(first, "scanned") == 1L && phase(first) == "walk" && sessions_core::field_of(first, "truncated") is Bool(true), first)
+    check_rounds(tr, "{\"root\":\"wide\"}", 65536L, 2, 50050L)
+    check_rounds(tr, "{\"root\":\"resume\",\"maxBytesHashed\":3145728}", 4194304L, 3, 2L)
+    let partial = call(tr, "{\"root\":\"resume\",\"maxBytesHashed\":1}")
+    check(sessions_core::text_of(partial, "nextCursor").ends_with("@262144"), partial)
+    fixture_replace()
+    let replaced = call(tr, "{\"root\":\"resume\"}")
+    check(phase(replaced) == "done" && count(replaced, "matchedBytes") == 0L, replaced)
+    check_rounds(tr, "{\"root\":\"through/root\"}", 131072L, 1, 3L)
+    for path in ["alias", "alias/", "alias/.", "alias/./"] {
+      let alias = call(tr, "{\"root\":\"" + path + "\"}")
+      check(count(alias, "scanned") == 0L && phase(alias) == "error", alias)
+      check(sessions_core::text_of(alias, "reason").starts_with("probe root failed: errno="), alias)
+    }
+    let missing = call(tr, "{\"root\":\"missing\"}")
+    check(phase(missing) == "done" && count(missing, "scanned") == 0L && sessions_core::field_of(missing, "reason") is Null, missing)
+    check_rounds(tr, "{\"root\":\"big\",\"maxDedupBytes\":16777216}", 209715200L, 14, 2L)
+    let empty = call(tr, "{\"roots\":[],\"root\":\"small\"}")
+    check(phase(empty) == "done" && count(empty, "scanned") == 0L && sessions_core::field_of(empty, "freeBeforeBytes") is Null, empty)
+    let cap = call(tr, "{\"root\":\"small\",\"maxTotalEntries\":1}")
+    check(phase(cap) == "done" && sessions_core::field_of(cap, "truncated") is Bool(true) && count(cap, "candidateBuckets") == 0L, cap)
+    check_lru(tr)
+    worker.stop()
+  })
+  io_println(world, "dedup contracts passed (50051 entries, 200 MiB, 16 MiB ioctl budget)")
+}

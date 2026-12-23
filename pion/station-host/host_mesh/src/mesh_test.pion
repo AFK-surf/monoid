@@ -407,6 +407,7 @@ test "RosterLatch coalesces 256 unconsumed roster notifications into 1 while Rep
     let ok = rq.send(PeerReply::{
       token: i.to_int64(),
       result: Ok(PeerAnswer::of(base_codec::json_obj([("n", base_codec::json_int(i))]), None)),
+      refused: false,
       unreached: false,
       stopped: false,
       stopping: false,

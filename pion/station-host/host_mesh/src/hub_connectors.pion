@@ -13,12 +13,17 @@ pub fn PlaneInbox::has_hub_connectors(self : PlaneInbox) -> Bool {
   self.hub_connectors_available.load() == 1
 }
 
-pub fn PlaneInbox::connector_ask(self : PlaneInbox, stop : host_runtime::CancelToken, ws : String, kind : String, request : base_codec::Json) -> Result[base_codec::Json, String] {
+pub fn PlaneInbox::connector_ask_to(self : PlaneInbox, ws : String, kind : String, request : base_codec::Json, reply : Reply) -> Bool {
+  self.input.send(PlaneMessage::ConnectorAsk(ws, kind, base_codec::json_stringify(request), reply))
+}
+
+pub fn PlaneInbox::connector_ask(self : PlaneInbox, stop : host_runtime::CancelToken, ws : String, kind : String, request : base_codec::Json, timeout_ms : Int64 = HUB_REQUEST_MS + 1000L) -> Result[base_codec::Json, String] {
   if host_runtime::cancelled(stop) { return Err("station stopping") }
   let queue = ReplyQueue::new(1)
   let reply = Reply::{queue, token: 0L, wake: 0L}
-  if !self.input.send(PlaneMessage::ConnectorAsk(ws, kind, base_codec::json_stringify(request), reply)) { return Err("station mesh stopped") }
-  let answer = wait_peer_reply(stop, queue, HUB_REQUEST_MS + 1000L)?
+  if !self.connector_ask_to(ws, kind, request, reply) { return Err("station mesh stopped") }
+  let wait_ms = if timeout_ms > 0L { timeout_ms } else { HUB_REQUEST_MS + 1000L }
+  let answer = wait_peer_reply(stop, queue, wait_ms)?
   Ok(answer.json())
 }
 
@@ -64,7 +69,14 @@ fn Plane::hub_connector_answered(self : Plane, frame : base_codec::Json, kind : 
     let code = hub_text(frame,"code")
     if ask.expected == "connect.list.ok" && (code == "forbidden" || code == "unsupported") {
       ask.reply.tell(Ok(PeerAnswer::of(base_codec::json_null(), None)))
-    } else { ask.reply.tell(Err(station_common::json_str_field(frame, "error").unwrap_or(code))) }
+    } else {
+      let msg = station_common::json_str_field(frame, "error").unwrap_or(code)
+      if code == "unavailable" {
+        ask.reply.tell(Err(if msg == "" || msg == "unavailable" { "unavailable" } else { "hub unavailable: " + msg }))
+      } else {
+        ask.reply.tell(Err(if msg != "" { msg } else { code }))
+      }
+    }
   } else { ask.reply.tell(Err("Unexpected Hub connector reply")) }
   true
 }

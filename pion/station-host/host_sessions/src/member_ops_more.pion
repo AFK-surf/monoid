@@ -4,6 +4,8 @@ import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "http"
+import "readops_core"
+import "readops_usage"
 import "sql_db"
 import "station_sys"
 
@@ -48,14 +50,20 @@ fn put_archiving(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh:
   let valid_days = fn(v : Option[base_codec::Json]) -> Option[Double] {
     match v { Some(Num(d, _)) if d == d && d >= 0.0 && d <= 365.0 => Some(d); _ => None }
   }
-  let (days, slack_days, reviewed) = match (valid_days(base_codec::json_get(body, "days")), valid_days(base_codec::json_get(body, "slackDays")), base_codec::json_get(body, "reviewed")) {
-    (Some(d), Some(sd), Some(Bool(rev))) => (d, sd, rev)
+  // (a `reviewed` an app from before still sends is passed over, and what it kept is let go)
+  let (days, slack_days) = match (valid_days(base_codec::json_get(body, "days")), valid_days(base_codec::json_get(body, "slackDays"))) {
+    (Some(d), Some(sd)) => (d, sd)
     _ => return Some(said(400, words.tr("station.archiving.badSettings", [])))
   }
   saved_view(w, db, owner, ask, fn(fields : Array[(String, base_codec::Json)]) -> Unit {
     base_codec::json_obj_set(fields, "autoArchiveDays", base_codec::json_num(days))
     base_codec::json_obj_set(fields, "slackArchiveDays", base_codec::json_num(slack_days))
-    base_codec::json_obj_set(fields, "autoArchiveReviewed", base_codec::json_bool(reviewed))
+    let kept : Array[(String, base_codec::Json)] = []
+    for kv in fields { if kv.0 != "autoArchiveReviewed" { kept.push(kv) } }
+    if kept.length() != fields.length() {
+      fields.clear()
+      for kv in kept { fields.push(kv) }
+    }
   }, overview, changed, pending)
 }
 
@@ -89,6 +97,7 @@ fn parse_usage_query_fields(
     _ => ()
   }
   let history = find_param(pairs, "history") == Some("1")
+  let remote_runs = find_param(pairs, "remoteRuns") != Some("0")
   let fields : Array[(String, base_codec::Json)] = [
     ("lang", base_codec::json_str(lang)),
     ("from", int_text(from)),
@@ -97,7 +106,33 @@ fn parse_usage_query_fields(
     ("reading", base_codec::json_bool(false)),
     ("viewer", viewer),
     ("history", base_codec::json_bool(history)),
+    ("remoteRuns", base_codec::json_bool(remote_runs)),
   ]
+  let parts = find_param(pairs, "parts")
+  match find_param(pairs, "daily") {
+    Some("index") => {
+      match history_to {
+        Some(ht) if history && ht - 60L * 86400000L == from && to == I64_MAX && parts.is_none() => ()
+        _ => return Err("invalid usage window")
+      }
+      fields.push(("daily", base_codec::json_str("index")))
+      for key in ["prefix", "owners"] {
+        match find_param(pairs, key) {
+          Some(value) if value.length() == 64 => fields.push((key, base_codec::json_str(value)))
+          _ => ()
+        }
+      }
+    }
+    Some("blocks") => {
+      match parts {
+        Some(keys) if readops_usage::valid_usage_parts(keys) => fields.push(("parts", base_codec::json_str(keys)))
+        _ => return Err("invalid usage parts")
+      }
+      fields.push(("daily", base_codec::json_str("blocks")))
+    }
+    Some(_) => return Err("invalid usage request")
+    None => ()
+  }
   match remote_from { Some(rf) => fields.push(("remoteFrom", int_text(rf))); None => () }
   match (history_from, history_to) {
     (Some(hf), Some(ht)) => fields.push(("historyRange", base_codec::json_obj([("from", int_text(hf)), ("to", int_text(ht))])))
@@ -106,14 +141,122 @@ fn parse_usage_query_fields(
   Ok(fields)
 }
 
-// GET /usage (api/routes/usage.ts `usageRoutes`): reads `usage` readop with cursor & history range checks.
-fn get_usage(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, pairs : Array[(String, String)]) -> Option[host_http::Reply] {
+fn usage_etag_extra(lang : String, fields : Array[(String, base_codec::Json)]) -> String {
+  let obj = base_codec::json_obj(fields)
+  let str_of = fn(k : String) -> String {
+    match base_codec::json_get(obj, k) {
+      Some(Str(s)) => s
+      _ => ""
+    }
+  }
+  let bool_of = fn(k : String, def : Bool) -> String {
+    let b = match base_codec::json_get(obj, k) {
+      Some(Bool(v)) => v
+      _ => def
+    }
+    if b { "1" } else { "0" }
+  }
+  let (hfrom, hto) = match base_codec::json_get(obj, "historyRange") {
+    Some(hr) => {
+      let hf = match base_codec::json_get(hr, "from") { Some(Str(s)) => s; _ => "" }
+      let ht = match base_codec::json_get(hr, "to") { Some(Str(s)) => s; _ => "" }
+      (hf, ht)
+    }
+    None => ("", "")
+  }
+  let daily = str_of("daily")
+  let suffix = if daily == "" { "" } else { "\u{0}" + daily + "\u{0}" + str_of("parts") }
+  lang + "\u{0}" + str_of("from") + "\u{0}" + str_of("to") + "\u{0}" + str_of("tz") + "\u{0}" +
+  bool_of("history", false) + "\u{0}" + hfrom + "\u{0}" + hto + "\u{0}" +
+  bool_of("remoteRuns", true) + "\u{0}" + str_of("remoteFrom") + "\u{0}" + bool_of("reading", false) + suffix
+}
+
+// GET /usage (api/routes/usage.ts `usageRoutes`): reads `usage` readop with `&remoteRuns=0&remoteFrom=` and exact `s1a_etag` 304.
+// A tag kept of the same ask with the store and what else it reads unchanged (`usage_etag_kept.pion`), held by the
+// asker: 304 on the actor, no read dispatched. A stream is never answered so.
+fn get_usage(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, pairs : Array[(String, String)]) -> Option[host_http::Reply] {
   let lang = reader_lang(ask.headers)
-  let fields = match parse_usage_query_fields(pairs, lang, viewer_json(ask.viewer)) {
+  let viewer = viewer_json(ask.viewer)
+  let fields = match parse_usage_query_fields(pairs, lang, viewer) {
     Ok(fs) => fs
     Err(e) => return Some(said(400, e))
   }
-  Some(op_later(owner, ask, lang, "usage", fields, after=LaneAfter::Usage(wants_sse(ask.headers))))
+  let extra = usage_etag_extra(lang, fields)
+  let sse = wants_sse(ask.headers)
+  let mut key = ""
+  let mut db_sig = ""
+  let mut aux_sig = ""
+  if !sse {
+    let reading = match base_codec::json_get(base_codec::json_obj(fields), "reading") { Some(Bool(b)) => b; _ => false }
+    match (workload_db_sig(db), usage_etag_aux_sig(owner.data, owner.names, reading)) {
+      (Some(d), Some(a)) => {
+        key = usage_etag_key(owner.data, viewer, extra)
+        db_sig = d
+        aux_sig = a
+        let heads = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
+        match header_ci_opt(heads, "if-none-match") {
+          Some(inm) => match usage_etag_kept_get(key, db_sig, aux_sig) {
+            Some(tag) if readops_core::if_none_match_hit(Some(inm), tag) => {
+              ask.answer_headers(304, [("etag", tag)], "")
+              return Some(later_reply(owner.data))
+            }
+            _ => ()
+          }
+          None => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  Some(op_later(owner, ask, lang, "usage", fields, after=LaneAfter::Usage(sse, own_str(extra), own_str(key), own_str(db_sig), own_str(aux_sig))))
+}
+
+// GET /usage/recap (api/routes/usage.ts `usageRoutes`): personal full-year recap with exact `s1a_etag` 304.
+// Aligned with `get_usage` above (`reading: false`): the pure-Pion station-host has no startup full-scan phase.
+fn get_usage_recap(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, pairs : Array[(String, String)]) -> Option[host_http::Reply] {
+  let year_o = match cursor_integer(pairs, "year") {
+    Ok(v) => v
+    Err(e) => return Some(said(400, e))
+  }
+  let year = match year_o {
+    Some(y) if y >= 2000L && y <= 2100L => y
+    _ => return Some(said(400, "invalid recap year"))
+  }
+  let tz0 = number_param(pairs, "tz").unwrap_or(0L)
+  let tz = if tz0 < -1440L { -1440L } else if tz0 > 1440L { 1440L } else { tz0 }
+  let lang = reader_lang(ask.headers)
+  let viewer = viewer_json(ask.viewer)
+  let fields : Array[(String, base_codec::Json)] = [
+    ("lang", base_codec::json_str(lang)),
+    ("year", int_text(year)),
+    ("tz", int_text(tz)),
+    ("reading", base_codec::json_bool(false)),
+    ("viewer", viewer),
+  ]
+  let extra = "recap\u{0}" + lang + "\u{0}" + year.to_string() + "\u{0}" + tz.to_string() + "\u{0}0"
+  let mut key = ""
+  let mut db_sig = ""
+  let mut aux_sig = ""
+  match (workload_db_sig(db), usage_etag_aux_sig(owner.data, owner.names, false)) {
+    (Some(d), Some(a)) => {
+      key = usage_etag_key(owner.data, viewer, extra)
+      db_sig = d
+      aux_sig = a
+      let heads = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
+      match header_ci_opt(heads, "if-none-match") {
+        Some(inm) => match usage_etag_kept_get(key, db_sig, aux_sig) {
+          Some(tag) if readops_core::if_none_match_hit(Some(inm), tag) => {
+            ask.answer_headers(304, [("etag", tag)], "")
+            return Some(later_reply(owner.data))
+          }
+          _ => ()
+        }
+        None => ()
+      }
+    }
+    _ => ()
+  }
+  Some(op_later(owner, ask, lang, "usageRecap", fields, after=LaneAfter::Usage(false, own_str(extra), own_str(key), own_str(db_sig), own_str(aux_sig))))
 }
 
 fn default_resources_snapshot() -> base_codec::Json {
@@ -337,9 +480,9 @@ fn start_resources_sse(w : World, s : Scope, stop : host_runtime::CancelToken, d
     _ => {
       let tok = ask.token()
       let gone_ch : Channel[Bool] = Channel::new(1)
-      let m = sse_cancels.lock()
-      m.set(tok, gone_ch)
-      sse_cancels.unlock()
+      sse_cancels.with_lock(fn(m) {
+        m.set(tok, gone_ch)
+      })
       spawn(s, fn() -> Unit {
         let hdrs : Array[(String, String)] = [
           ("content-type", "text/event-stream; charset=utf-8"),
@@ -366,9 +509,9 @@ fn start_resources_sse(w : World, s : Scope, stop : host_runtime::CancelToken, d
         } else {
           ask.answer(rep.status, "application/json", rep.body)
         }
-        let m2 = sse_cancels.lock()
-        let _ = m2.remove(tok)
-        sse_cancels.unlock()
+        sse_cancels.with_lock(fn(m2) {
+          let _ = m2.remove(tok)
+        })
       })
     }
   }

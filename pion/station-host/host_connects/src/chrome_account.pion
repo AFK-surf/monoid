@@ -1,0 +1,606 @@
+import "base_codec"
+import "host_runtime"
+import "station_common"
+import "station_sys"
+
+// Each local account's own Chrome for its sign-ins (station/src/browser/account-browsers.ts): a subscription profile
+// with a home of its own signs in, in the station's browser or the pool's console, in a Chrome of its own on a profile
+// kept in that home (`<home>/.stillfail-browser-profile`, 0700, never a link), in that Chrome's default context, so
+// what the sites kept of it is there the next time the same account signs in, and never another account's. One a home
+// at a time, started as a sign-in asks for its page, ended as that sign-in ends: its end asked (`Browser.close`) on the
+// browser actor, waited for on a thread of its own, and told by the sign-in's `LoginPageLife::gone` to whoever moves or
+// removes the home (never the browser actor waiting on what it handed out). Another sign-in of the home asking meanwhile
+// is answered `ACCOUNT_CLOSING`, and waits for that end off the actor (`ConnectsHandle::open_login_page`).
+// Its tabs are screens as `browser:acct-<n>-<target>`; none it opened with, none of a pool's. The state the isolated
+// contexts kept before (`.stillfail-login-state.json`) is moved in once, by version (`stillfail-migrated.json`), never
+// read again; its passkeys are kept in the profile (`stillfail-passkeys.json`), never written over when unreadable.
+
+let ACCOUNT_PROFILE_DIR : String = ".stillfail-browser-profile"
+let ACCOUNT_PASSKEYS_FILE : String = "stillfail-passkeys.json"
+let ACCOUNT_MIGRATED_FILE : String = "stillfail-migrated.json"
+let ACCOUNT_MIGRATION_VERSION : Int = 1
+let ACCOUNT_BROWSERS_MOST : Int = 4
+let ACCOUNT_SCREEN_PREFIX : String = "acct-"
+/// What an account's sign-in is answered while another sign-in's Chrome of its home is still ending.
+let ACCOUNT_CLOSING : String = "the previous sign-in's browser of this account is still closing"
+/// How long a Chrome asked to close is given before its group is ended, and after that.
+let ACCOUNT_END_MS : Int64 = 5000L
+let ACCOUNT_KILL_MS : Int64 = 2000L
+/// How long whoever waits for an account's Chrome's end waits at most (its own time and more).
+let ACCOUNT_WAIT_MS : Int64 = 15000L
+/// Chrome's arguments beside the station's (station/src/browser/chrome.ts ACCOUNT_CHROME_ARGS): its disk cache held to
+/// 64 MiB, names looked up by the system's resolver (getaddrinfo, which follows /etc/gai.conf).
+let ACCOUNT_CHROME_ARGS : Array[String] = ["--disk-cache-size=67108864","--disable-features=AsyncDns"]
+
+struct AccountChrome {
+  seq : Int
+  home : String
+  key : String
+  generation : Int64
+  workspace : String
+  pool : Bool
+  x11 : Bool
+  process : ChromeProcess
+  mut context : String
+  mut target : String
+  startup : Map[String,Bool]
+  life : LoginPageLife
+  /// Which Chrome of its sign-in this is (`LoginPageLife::next_epoch`): its end is told as this one's.
+  epoch : Int
+  stop : host_runtime::CancelToken
+  /// Its passkeys, one map for its tabs and its pool's worker alike; written to its profile by its end alone, and only
+  /// once its file was read (or found not there): a Chrome that failed before that never writes over what it kept.
+  passkeys : Mutex[Map[String,String]]
+  mut keys_loaded : Bool
+  /// What its end made of its passkeys: 0 not yet, 1 kept (or nothing to keep), 2 not kept. Only an end refused for its
+  /// process alone (1 here) is let go of once that process is gone; one not kept stays refused.
+  kept : AtomicInt
+  /// Its pool's worker, told done once it stopped (its end waits for that before the passkeys are written).
+  mut worker : Option[Channel[Bool]]
+  /// To be ended though its sign-in goes on (its sign-in tab closed by a person, its start failed, another sign-in's).
+  mut ended : Bool
+  mut closing : Bool
+}
+
+fn account_screen_prefix(seq : Int) -> String { ACCOUNT_SCREEN_PREFIX+seq.to_string()+"-" }
+
+/// `acct-<n>-<target>` (a screen id's segment) as its account's seq and Chrome target.
+pub fn account_screen_parts(key : String) -> Option[(Int,String)] {
+  if !key.starts_with(ACCOUNT_SCREEN_PREFIX) { return None }
+  let rest = key.slice(ACCOUNT_SCREEN_PREFIX.length(),key.length())
+  let mut n = 0
+  let mut i = 0
+  while i < rest.length() && i < 9 && station_common::is_ascii_digit(rest.code_unit_at(i)) {
+    n = n*10+rest.code_unit_at(i)-48
+    i += 1
+  }
+  if i == 0 || i >= rest.length() || rest.code_unit_at(i) != 45 { return None }
+  let target = rest.slice(i+1,rest.length())
+  if valid_chrome_target(target) { Some((n,target)) } else { None }
+}
+
+/// `home`'s Chrome profile made (0700) and checked: the home's own directory, never a link to another's (two accounts
+/// never share one). The home's real path and the profile's.
+fn account_profile(home : String) -> Result[(String,String),String] {
+  let real = match station_sys::realpath(home) { Some(r) => r; None => return Err("the account's home is not there") }
+  if station_sys::ensure_dir_mode_under_nofollow(real,ACCOUNT_PROFILE_DIR).is_err() {
+    return Err("the account's browser profile is not a directory of its own: "+real+"/"+ACCOUNT_PROFILE_DIR)
+  }
+  let profile = real+"/"+ACCOUNT_PROFILE_DIR
+  if station_sys::realpath(profile) != Some(profile) { return Err("the account's browser profile is not a directory of its own: "+profile) }
+  Ok((real,profile))
+}
+
+/// The passkeys an account keeps, by credential id (none: none kept); None where its file is there but unreadable.
+fn account_passkeys(home : String) -> Option[Map[String,String]] {
+  let keys : Map[String,String] = Map::new()
+  let raw = match station_sys::read_file_under_nofollow_capped(home,ACCOUNT_PROFILE_DIR+"/"+ACCOUNT_PASSKEYS_FILE,16777216L) {
+    Ok(b) => b.to_string()
+    Err(-2) => return Some(keys)
+    Err(_) => return None
+  }
+  let doc = match base_codec::json_parse(raw) { Ok(d) => d; Err(_) => return None }
+  match base_codec::json_get(doc,"passkeys") {
+    Some(Arr(rows)) => {
+      // (one row not understood makes it unreadable: written over, it would be lost)
+      for row in rows {
+        match chrome_login_passkey(row) { Some(key) => keys.set(tab_string(key,"credentialId"),base_codec::json_stringify(key)); None => return None }
+      }
+      Some(keys)
+    }
+    _ => None
+  }
+}
+
+fn account_keep_passkeys(home : String, keys : Mutex[Map[String,String]]) -> Result[Unit,String] {
+  let rows : Array[base_codec::Json] = []
+  keys.with_lock(fn(held) {
+    for id in held.keys() { if let Ok(key) = base_codec::json_parse(held[id]) { rows.push(key) } }
+  })
+  let doc = base_codec::json_obj([("version",base_codec::json_int(1)),("passkeys",base_codec::json_arr(rows))])
+  match station_sys::write_atomic_under_nofollow(home,ACCOUNT_PROFILE_DIR+"/"+ACCOUNT_PASSKEYS_FILE,(base_codec::json_stringify(doc)+"\n").to_bytes()) {
+    Ok(_) => Ok(())
+    Err(rc) => Err("the account's passkeys could not be written ("+rc.to_string()+")")
+  }
+}
+
+fn account_migrated(home : String) -> Bool {
+  match station_sys::read_file_under_nofollow_capped(home,ACCOUNT_PROFILE_DIR+"/"+ACCOUNT_MIGRATED_FILE,4096L) {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(doc) => station_common::json_int_field(doc,"version").unwrap_or(0) >= ACCOUNT_MIGRATION_VERSION
+      Err(_) => false
+    }
+    Err(_) => false
+  }
+}
+
+/// The state the isolated contexts kept before moved into the account's Chrome (its cookies into the default context,
+/// its passkeys among the account's), once: marked only once moved, so one cut short is moved again; the old file then
+/// removed, never read again (a sign-out since is not undone by it).
+fn account_migrate(set_cookies : (Array[base_codec::Json]) -> Result[Unit,String], home : String, keys : Mutex[Map[String,String]], keys_unread : Bool) -> Result[Unit,String] {
+  if account_migrated(home) { return Ok(()) }
+  let legacy = match station_sys::read_file_under_nofollow_capped(home,LOGIN_BROWSER_STATE,16777216L) {
+    Ok(b) => Some(b.to_string())
+    Err(-2) => None
+    Err(_) => return Err("the sign-in state kept before could not be read")
+  }
+  if let Some(raw) = legacy {
+    // (read strictly: one not wholly understood is kept for a later try, never taken for less and removed)
+    let kept = match chrome_login_state_strict(raw) { Ok(k) => k; Err(e) => return Err("the sign-in state kept before "+e+"; kept for a later try") }
+    if kept.passkeys.length() > 0 && keys_unread { return Err("the account's passkeys could not be read; the sign-in state kept before is kept for a later try") }
+    if kept.cookies.length() > 0 {
+      set_cookies(kept.cookies)?
+    }
+    if kept.passkeys.length() > 0 {
+      keys.with_lock(fn(held) {
+        for key in kept.passkeys {
+          let id = tab_string(key,"credentialId")
+          if !held.contains(id) { held.set(id,base_codec::json_stringify(key)) }
+        }
+      })
+      account_keep_passkeys(home,keys)?
+    }
+  }
+  let mark = base_codec::json_stringify(base_codec::json_obj([("version",base_codec::json_int(ACCOUNT_MIGRATION_VERSION))]))+"\n"
+  if station_sys::write_atomic_under_nofollow(home,ACCOUNT_PROFILE_DIR+"/"+ACCOUNT_MIGRATED_FILE,mark.to_bytes()).is_err() {
+    return Err("could not mark the sign-in state kept before as moved")
+  }
+  if legacy.is_some() { let _ = station_sys::unlink_under_nofollow(home,LOGIN_BROWSER_STATE) }
+  Ok(())
+}
+
+/// The sign-in whose Chrome of `home` is ending and which Chrome of it that is (its end is waited for on it), if one is.
+fn ChromeHost::account_closing(self : ChromeHost, home : String) -> Option[(LoginPageLife,Int)] {
+  let real = station_sys::realpath(home).unwrap_or(home)
+  match self.accounts.get(real) { Some(acct) if acct.closing => Some((acct.life,acct.epoch)); _ => None }
+}
+
+/// An account's sign-in's page: in its own Chrome (started if none of this sign-in runs), its screen. The asker claimed
+/// the page first (`LoginPageLife::claim_own`); a Chrome started here is registered at once, so every way out of here
+/// past its start (refused, failed, opened) ends it as any other's, its end confirmed.
+fn ChromeHost::account_login_page(self : ChromeHost, w : World, s : Scope, ask : LoginPageAsk) -> Result[String,String] {
+  self.sweep_accounts(w,s)
+  if host_runtime::cancelled(ask.life.stop) || ask.life.closed_home().is_some() { return Err("the sign-in has ended") }
+  if valid_http_url(ask.url).is_none() { return Err("the sign-in did not give a browser URL") }
+  let (home,profile) = account_profile(ask.home)?
+  if let Some(acct) = self.accounts.get(home) {
+    if acct.closing {
+      // (one whose end was not confirmed: ended again, its group, and waited for again)
+      if acct.life.browser_gone_of(acct.epoch) is Some(Err(_)) { self.end_account(w,s,acct) }
+      return Err(ACCOUNT_CLOSING)
+    }
+    if acct.generation != ask.generation || acct.key != ask.id || acct.pool != ask.pool || acct.ended {
+      // (another sign-in's: ended first, its end waited for by the asker)
+      acct.ended = true
+      self.sweep_accounts(w,s)
+      return Err(ACCOUNT_CLOSING)
+    }
+    if acct.workspace != ask.workspace { return Err("this login page is already open in another workspace") }
+    if acct.pool {
+      if let Some(browser) = ask.life.pool_browser() {
+        let data = match base_codec::json_parse(browser.summary()) { Ok(data) => data; Err(e) => return Err(e) }
+        return Ok("browser:"+tab_string(data,"active"))
+      }
+      return Err("the sign-in browser is closing")
+    }
+    for row in chrome_tabs(w,acct.process,acct.context)? {
+      if tab_string(row,"targetId") == acct.target { return Ok("browser:"+account_screen_prefix(acct.seq)+acct.target) }
+    }
+    return self.account_tab(w,s,acct,ask.url)
+  }
+  if self.accounts.length() >= ACCOUNT_BROWSERS_MOST { return Err("too many accounts are signing in on this station at once: finish or cancel one, then try again") }
+  let config = chrome_browser_setting(self.data)
+  let binary = match chrome_binary(w,config) { Some(b) => b; None => return Err("No Chrome browser is available on this station") }
+  if ask.pool && should_use_x11_pool_browser(w,home,binary) {
+    if let Some(refused) = pool_browser_egress_refusal(true, ask.egress_source_ip, egress_proxy_url=ask.egress_proxy_url, egress_strict=ask.egress_strict) {
+      return Err(refused)
+    }
+    return self.account_pool_x11(w,s,home,profile,binary,ask)
+  }
+  if let Some(refused) = pool_browser_egress_refusal(false, ask.egress_source_ip, egress_proxy_url=ask.egress_proxy_url, egress_strict=ask.egress_strict) {
+    return Err(refused)
+  }
+  let headless = chrome_headless(w,config)
+  let args = chrome_arguments(profile,headless)
+  for arg in ACCOUNT_CHROME_ARGS { args.push(arg) }
+  let left = AtomicInt::new(0)
+  let process = match chrome_launch(w,self.data,home,ACCOUNT_PROFILE_DIR,profile,binary,args,headless,self.stopping,fn(_p : ChromeProcess, _port : Int) -> Result[Unit,String] { Ok(()) },left=Some(left)) {
+    Ok(p) => p
+    Err(e) => {
+      // (one it started and could not end: its end not confirmed, its home kept)
+      if left.load() != 0 { ask.life.settle_gone_of(ask.life.next_epoch(),Err("the sign-in browser (pid "+left.load().to_string()+") did not end")) }
+      return Err(e)
+    }
+  }
+  self.account_seq += 1
+  let acct = AccountChrome::{seq:self.account_seq,home,key:ask.id,generation:ask.generation,workspace:ask.workspace,pool:ask.pool,x11:false,process,
+    context:"",target:"",startup:Map::new(),life:ask.life,epoch:ask.life.next_epoch(),stop:host_runtime::CancelToken::new(),passkeys:Mutex::new(Map::new()),
+    keys_loaded:false,kept:AtomicInt::new(0),worker:None,ended:false,closing:false}
+  ask.life.prefix.set(account_screen_prefix(acct.seq))
+  self.accounts.set(home,acct)
+  let opened = self.account_ready(w,s,acct,ask)
+  match opened {
+    Ok(screen) => {
+      for id in acct.startup.keys() {
+        if id != acct.target { let _ = chrome_cdp_call(w,process,"Target.closeTarget",base_codec::json_obj([input_word("targetId",id)])) }
+      }
+      Ok(screen)
+    }
+    Err(e) => {
+      // (one started for this page and left with none: ended, its end told as any other's)
+      acct.ended = true
+      self.sweep_accounts(w,s)
+      Err(e)
+    }
+  }
+}
+
+/// A Chrome just started made ready for its sign-in: its default context, the tabs it opened with, its passkeys, the
+/// state kept before moved in; then its sign-in's tab (or its pool's worker).
+fn ChromeHost::account_ready(self : ChromeHost, w : World, s : Scope, acct : AccountChrome, ask : LoginPageAsk) -> Result[String,String] {
+  let contexts = chrome_cdp_call(w,acct.process,"Target.getBrowserContexts",base_codec::json_obj([]))?
+  acct.context = tab_string(contexts,"defaultBrowserContextId")
+  if acct.context == "" { return Err("Chrome said no default browser context") }
+  for row in chrome_tabs(w,acct.process,acct.context)? { acct.startup.set(tab_string(row,"targetId"),true) }
+  match account_passkeys(acct.home) {
+    Some(read) => {
+      acct.passkeys.with_lock(fn(held) {
+        for id in read.keys() { held.set(id,read[id]) }
+      })
+      acct.keys_loaded = true
+    }
+    None => ()
+  }
+  let process = acct.process
+  account_migrate(fn(cookies : Array[base_codec::Json]) -> Result[Unit,String] {
+    let _ = chrome_cdp_call(w,process,"Storage.setCookies",base_codec::json_obj([("cookies",base_codec::json_arr(cookies))]))?
+    Ok(())
+  },acct.home,acct.passkeys,!acct.keys_loaded)?
+  if ask.pool { self.account_pool(w,s,acct,ask) } else { self.account_tab(w,s,acct,ask.url) }
+}
+
+/// A sign-in tab in `acct`'s default context, its passkeys and its callback watched as the station's sign-in tabs' are.
+fn ChromeHost::account_tab(self : ChromeHost, w : World, s : Scope, acct : AccountChrome, url : String) -> Result[String,String] {
+  let page = chrome_cdp_call(w,acct.process,"Target.createTarget",base_codec::json_obj([
+    input_word("url","about:blank"),input_word("browserContextId",acct.context),("newWindow",base_codec::json_bool(true)),("background",base_codec::json_bool(true)),
+  ]))?
+  let target = tab_string(page,"targetId")
+  if !valid_chrome_target(target) { return Err("Chrome did not open the sign-in page") }
+  acct.target = target
+  let ready : Channel[Result[Unit,String]] = Channel::new(1)
+  let ws = acct.process.ws
+  let stop = acct.stop
+  let held = acct.passkeys
+  let life = acct.life
+  spawn(s,fn() -> Unit { run_login_passkeys(w,ws,stop,target,url,held,ready,life) })
+  let _ = ready.recv().unwrap_or(Err("the sign-in's browser stopped"))?
+  if host_runtime::cancelled(life.stop) { return Err("the sign-in has ended") }
+  Ok("browser:"+account_screen_prefix(acct.seq)+target)
+}
+
+/// A pool's sign-in in `acct`'s default context: never a member screen (pool_browser.pion, `own`). Its worker keeps
+/// passkeys in the account's one map and says when it stopped; the account's end alone writes them.
+fn ChromeHost::account_pool(self : ChromeHost, w : World, s : Scope, acct : AccountChrome, ask : LoginPageAsk) -> Result[String,String] {
+  let browser = PoolBrowserHandle::new()?
+  if let Some(old) = self.pool_browsers.get(ask.id) { old.end("replaced") }
+  self.pool_browsers.set(ask.id,browser)
+  ask.life.pool.set(Some(browser))
+  let ready : Channel[Result[String,String]] = Channel::new(1)
+  let done : Channel[Bool] = Channel::new(1)
+  acct.worker = Some(done)
+  let ws = acct.process.ws
+  let own = LoginPageAsk::{..ask,home:acct.home}
+  let keys = acct.passkeys
+  spawn(s,fn() -> Unit { run_pool_chrome(w,ws,own,browser,ready,account=Some((keys,done))) })
+  match ready.recv_timeout(30000L) {
+    Ok(Some(Ok(screen))) => {
+      acct.target = screen.slice(8,screen.length())
+      Ok(screen)
+    }
+    Ok(Some(Err(e))) => {
+      browser.end("error")
+      let _ = self.pool_browsers.remove(ask.id)
+      Err(e)
+    }
+    _ => {
+      browser.end("error")
+      let _ = self.pool_browsers.remove(ask.id)
+      Err("the sign-in browser did not answer")
+    }
+  }
+}
+
+/// Zero-CDP X11 + netns pool sign-in in `home`'s own profile (never launches CDP Chrome).
+fn ChromeHost::account_pool_x11(self : ChromeHost, w : World, s : Scope, home : String, profile : String, binary : String, ask : LoginPageAsk) -> Result[String,String] {
+  let browser = PoolBrowserHandle::new()?
+  if let Some(old) = self.pool_browsers.get(ask.id) { old.end("replaced") }
+  self.pool_browsers.set(ask.id,browser)
+  ask.life.pool.set(Some(browser))
+  self.account_seq += 1
+  let stop = host_runtime::CancelToken::new()
+  let dummy = ChromeProcess::{ws:"",http:"",binary,headless:false,stop,pid:0,started:0L,profile,child:None}
+  let done : Channel[Bool] = Channel::new(1)
+  let acct = AccountChrome::{seq:self.account_seq,home,key:ask.id,generation:ask.generation,workspace:ask.workspace,pool:true,x11:true,process:dummy,
+    context:"",target:"",startup:Map::new(),life:ask.life,epoch:ask.life.next_epoch(),stop,passkeys:Mutex::new(Map::new()),
+    keys_loaded:true,kept:AtomicInt::new(1),worker:Some(done),ended:false,closing:false}
+  ask.life.prefix.set(account_screen_prefix(acct.seq))
+  self.accounts.set(home,acct)
+  let ready : Channel[Result[String,String]] = Channel::new(1)
+  let run_dir = self.data + "/browser/pool-x11-" + self.account_seq.to_string() + "-" + station_sys::random_hex(4).unwrap_or("0")
+  let own = LoginPageAsk::{..ask,home}
+  spawn(s,fn() -> Unit { run_pool_x11(w,s,own,home,profile,binary,run_dir,browser,ready,done) })
+  match ready.recv_timeout(30000L) {
+    Ok(Some(Ok(screen))) => {
+      acct.target = screen.slice(8,screen.length())
+      Ok(screen)
+    }
+    Ok(Some(Err(e))) => {
+      browser.end("error")
+      let _ = self.pool_browsers.remove(ask.id)
+      acct.ended = true
+      self.sweep_accounts(w,s)
+      Err(e)
+    }
+    _ => {
+      browser.end("error")
+      let _ = self.pool_browsers.remove(ask.id)
+      acct.ended = true
+      self.sweep_accounts(w,s)
+      Err("the sign-in browser did not answer")
+    }
+  }
+}
+
+/// Every account's Chrome whose sign-in ended (or was to be ended) is ended (`end_account`); one whose end was told is
+/// let go of (its home now free); one whose end was not confirmed but whose process is gone since, too.
+fn ChromeHost::sweep_accounts(self : ChromeHost, w : World, s : Scope) -> Unit {
+  for id in self.pool_browsers.keys() {
+    if self.pool_browsers[id].is_closed() { let _ = self.pool_browsers.remove(id) }
+  }
+  for home in self.accounts.keys() {
+    let acct = self.accounts[home]
+    if acct.closing {
+      match acct.life.browser_gone_of(acct.epoch) {
+        Some(Ok(_)) => { let _ = self.accounts.remove(home) }
+        Some(Err(_)) if host_proc_is_live(acct.process.pid) != 1 => {
+          // (refused for its process alone, gone since: ended after all; one whose passkeys were not kept stays refused)
+          if acct.kept.load() == 1 { acct.life.settle_gone_of(acct.epoch,Ok(())) }
+          let _ = self.accounts.remove(home)
+        }
+        _ => ()
+      }
+      continue
+    }
+    if acct.x11 {
+      let alive = match acct.life.pool_browser() { Some(b) => b.is_open(); None => false }
+      if !acct.ended && acct.life.closed_home().is_none() && !host_runtime::cancelled(acct.life.stop) && alive { continue }
+    } else if !acct.ended && acct.life.closed_home().is_none() && !host_runtime::cancelled(acct.life.stop) && acct.process.same_process() { continue }
+    self.end_account(w,s,acct)
+  }
+}
+
+/// Ends an account's Chrome on a thread of its own: its tabs' and pool's workers stopped, its passkeys written then
+/// (their one writer), the browser asked to close, its end waited for and told as this Chrome's. Three things told
+/// apart: its worker stopped, its passkeys kept, its process gone; an end is confirmed only with all three, its
+/// process ended all the same where the others failed.
+fn ChromeHost::end_account(self : ChromeHost, w : World, s : Scope, acct : AccountChrome) -> Unit {
+  acct.closing = true
+  clear_login_target(acct.life.shown,acct.target)
+  acct.life.end_pool_browser("cancelled")
+  if acct.pool { let _ = self.pool_browsers.remove(acct.key) }
+  host_runtime::cancel(acct.stop)
+  let life = acct.life
+  let epoch = acct.epoch
+  let process = acct.process
+  let worker = acct.worker
+  let home = acct.home
+  let keys = acct.passkeys
+  let loaded = acct.keys_loaded
+  let kept_at = acct.kept
+  let is_x11 = acct.x11
+  // (ended again after a refused end: told anew, the refusal no longer read meanwhile)
+  kept_at.store(0)
+  life.unsettle_gone_of(epoch)
+  spawn(s,fn() -> Unit {
+    if is_x11 {
+      let stopped = account_worker_stopped(worker,10000L)
+      kept_at.store(1)
+      life.settle_gone_of(epoch,if stopped { Ok(()) } else { Err("the X11 pool browser did not stop in time") })
+      return
+    }
+    let stopped = account_worker_stopped(worker,ACCOUNT_END_MS)
+    let kept = account_keep_end(home,keys,loaded,stopped)
+    kept_at.store(if kept.is_ok() { 1 } else { 2 })
+    let _ = chrome_cdp_call(w,process,"Browser.close",base_codec::json_obj([]))
+    let end = wait_account_end(w,process)
+    life.settle_gone_of(epoch,match kept { Err(e) => Err(e); Ok(_) => end })
+  })
+}
+
+/// Whether its pool's worker (if any) said it stopped within `ms`: a latch, read again by a later end.
+fn account_worker_stopped(worker : Option[Channel[Bool]], ms : Int64) -> Bool {
+  match worker {
+    None => true
+    Some(done) => match done.recv_timeout(if ms < 0L { 0L } else { ms }) {
+      Ok(Some(_)) => { let _ = done.send(true); true }
+      _ => false
+    }
+  }
+}
+
+/// Its passkeys written at its end: never where its file was not read (written over, it would lose what it kept), and
+/// refused where that left new ones unkept or its pool's worker had not stopped (what it held is written all the same).
+fn account_keep_end(home : String, keys : Mutex[Map[String,String]], loaded : Bool, stopped : Bool) -> Result[Unit,String] {
+  // (whether it may be written, and whether what it holds is all there is, told apart: every way needs both)
+  let kept = if loaded {
+    account_keep_passkeys(home,keys)
+  } else {
+    let n = keys.with_lock(fn(held) {
+      let n = held.length()
+      n
+    })
+    if n == 0 { Ok(()) } else { Err("the account's passkeys could not be read, so the "+n.to_string()+" it holds were not kept") }
+  }
+  if !stopped { return Err("the pool's sign-in did not stop in time; its passkeys may not all be kept") }
+  kept
+}
+
+/// Waits for an account's Chrome asked to close to end: its time, then its own process group ended (known by its
+/// start), and that end waited for; refused where it is still there.
+fn wait_account_end(w : World, process : ChromeProcess) -> Result[Unit,String] {
+  let pid = process.pid
+  let until = clock_monotonic_us()+ACCOUNT_END_MS*1000L
+  // timer: an external process's end, looked at until its deadline (it tells no one else).
+  while host_proc_is_live(pid) == 1 && clock_monotonic_us() < until { let _ = sleep_ms(w,25) }
+  if host_proc_is_live(pid) == 1 {
+    end_account_process(process)
+    let killed = clock_monotonic_us()+ACCOUNT_KILL_MS*1000L
+    // timer: the kernel reaping what was ended, until its deadline.
+    while host_proc_is_live(pid) == 1 && clock_monotonic_us() < killed { let _ = sleep_ms(w,25) }
+  }
+  if host_proc_is_live(pid) == 1 { return Err("the sign-in browser (pid "+pid.to_string()+") did not end") }
+  if let Some(child) = process.child { let _ = child.close() }
+  Ok(())
+}
+
+/// Ends an account's Chrome outright: its own process group, through its handle (no pid reused meanwhile).
+fn end_account_process(process : ChromeProcess) -> Unit {
+  host_runtime::cancel(process.stop)
+  match process.child {
+    Some(child) => { let _ = child.kill(9,true) }
+    None => if process.same_process() { let _ = station_sys::proc_kill(process.pid,9,true) }
+  }
+}
+
+/// This station process ends: every account's Chrome ended (a sign-in does not outlive it): its workers stopped first,
+/// its passkeys kept then (told where they were not), its group ended, its end waited for a while (`ACCOUNT_KILL_MS`)
+/// and told.
+fn ChromeHost::end_accounts(self : ChromeHost, w : World) -> Unit {
+  let ending : Array[AccountChrome] = []
+  for home in self.accounts.keys() {
+    let acct = self.accounts[home]
+    if acct.closing { continue }
+    acct.closing = true
+    clear_login_target(acct.life.shown,acct.target)
+    acct.life.end_pool_browser("cancelled")
+    if acct.pool { let _ = self.pool_browsers.remove(acct.key) }
+    host_runtime::cancel(acct.stop)
+    ending.push(acct)
+  }
+  let until = clock_monotonic_us()+ACCOUNT_KILL_MS*1000L
+  for acct in ending {
+    if acct.x11 {
+      let _ = account_worker_stopped(acct.worker,(until-clock_monotonic_us())/1000L)
+      acct.kept.store(1)
+      continue
+    }
+    let stopped = account_worker_stopped(acct.worker,(until-clock_monotonic_us())/1000L)
+    acct.kept.store(if account_keep_end(acct.home,acct.passkeys,acct.keys_loaded,stopped).is_ok() { 1 } else { 2 })
+    end_account_process(acct.process)
+  }
+  let killed = clock_monotonic_us()+ACCOUNT_KILL_MS*1000L
+  let live = fn() -> Bool {
+    for home in self.accounts.keys() { if host_proc_is_live(self.accounts[home].process.pid) == 1 { return true } }
+    false
+  }
+  // timer: the kernel reaping what was ended, until its deadline.
+  while live() && clock_monotonic_us() < killed { let _ = sleep_ms(w,25) }
+  self.end_accounts_now()
+}
+
+/// What is left of the accounts' Chromes told and let go of, at once (the actor's last step, after `end_accounts`):
+/// one whose end its own thread told already is left as told; otherwise refused unless its process is gone and its
+/// passkeys were kept.
+fn ChromeHost::end_accounts_now(self : ChromeHost) -> Unit {
+  for home in self.accounts.keys() {
+    let acct = self.accounts[home]
+    if !acct.closing && !acct.x11 { end_account_process(acct.process) }
+    if acct.life.browser_gone_of(acct.epoch).is_some() { continue }
+    let end = if acct.x11 {
+      Ok(())
+    } else if host_proc_is_live(acct.process.pid) == 1 {
+      Err("the station stopped while the sign-in browser ended")
+    } else if acct.kept.load() != 1 {
+      Err("the station stopped before the sign-in's passkeys were kept")
+    } else {
+      Ok(())
+    }
+    acct.life.settle_gone_of(acct.epoch,end)
+  }
+  self.accounts.clear()
+}
+
+fn ChromeHost::account_of(self : ChromeHost, key : String) -> Option[(AccountChrome,String)] {
+  let (seq,target) = account_screen_parts(key)?
+  for home in self.accounts.keys() {
+    let acct = self.accounts[home]
+    if acct.seq == seq && !acct.closing && !acct.pool && !host_runtime::cancelled(acct.life.stop) && !acct.startup.contains(target) { return Some((acct,target)) }
+  }
+  None
+}
+
+/// The account sign-in tab (or a sibling of it) `key` names, if it is there, in `workspace`'s sign-in.
+fn ChromeHost::account_tab_of(self : ChromeHost, w : World, key : String, workspace : String) -> Option[(AccountChrome,String,base_codec::Json)] {
+  let (acct,target) = self.account_of(key)?
+  if acct.workspace != workspace { return None }
+  match chrome_tabs(w,acct.process,acct.context) {
+    Ok(rows) => { for row in rows { if tab_string(row,"targetId") == target { return Some((acct,target,row)) } } }
+    Err(_) => ()
+  }
+  None
+}
+
+fn ChromeHost::account_view(self : ChromeHost, w : World, key : String) -> Option[BrowserViewOpen] {
+  let (acct,target) = self.account_of(key)?
+  let (_,_,row) = self.account_tab_of(w,key,acct.workspace)?
+  Some(BrowserViewOpen::{ws:acct.process.ws,stop:acct.stop,target,title:tab_string(row,"title"),url:tab_string(row,"url"),owner:"",login_workspace:Some(acct.workspace),passkeys:Some(acct.passkeys),target_meta:None,frame_port:0})
+}
+
+fn ChromeHost::account_screens(self : ChromeHost, w : World, workspace : String, rows : Array[BrowserScreenInfo]) -> Unit {
+  for home in self.accounts.keys() {
+    let acct = self.accounts[home]
+    if acct.workspace != workspace || acct.closing || acct.pool || host_runtime::cancelled(acct.life.stop) { continue }
+    if let Ok(tabs) = chrome_tabs(w,acct.process,acct.context) {
+      for row in tabs {
+        let tid = tab_string(row,"targetId")
+        if valid_chrome_target(tid) && !acct.startup.contains(tid) {
+          rows.push(BrowserScreenInfo::{id:"browser:"+account_screen_prefix(acct.seq)+tid,owner:"",title:tab_string(row,"title"),url:tab_string(row,"url"),farview:false,closable:true})
+        }
+      }
+    }
+  }
+}
+
+/// A sibling of an account's sign-in tab, in the same Chrome and context (never the station's browser).
+fn ChromeHost::account_sibling(self : ChromeHost, w : World, key : String, workspace : String, url : String) -> Result[String,(Int,String)] {
+  let (acct,_,_) = match self.account_tab_of(w,key,workspace) { Some(found) => found; None => return Err((404,"This screen is no longer on this station")) }
+  let doc = match chrome_cdp_call(w,acct.process,"Target.createTarget",base_codec::json_obj([
+    input_word("url",url),input_word("browserContextId",acct.context),("newWindow",base_codec::json_bool(true)),("background",base_codec::json_bool(true)),
+  ])) {
+    Ok(doc) => doc
+    Err(e) => return Err((502,"The screen operation failed: "+e))
+  }
+  let target = tab_string(doc,"targetId")
+  if !valid_chrome_target(target) { return Err((502,"Chrome did not create the browser tab")) }
+  Ok("browser:"+account_screen_prefix(acct.seq)+target)
+}

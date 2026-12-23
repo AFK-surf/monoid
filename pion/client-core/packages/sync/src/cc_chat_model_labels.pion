@@ -1,0 +1,73 @@
+// Resolve account-specific labels after reading the visible window. Keep
+// them out of the cached chat row so a later profile check can change them.
+import "base_codec"
+import "present"
+import "store"
+import "views"
+
+fn ClientCore::chat_profile_reader(self : ClientCore, station : String, part : base_codec::Json = base_codec::json_obj([])) -> (String) -> base_codec::Json {
+  let profiles : Map[String, base_codec::Json] = Map::new()
+  fn(id : String) -> base_codec::Json {
+    if !present::cj_is_obj(part) || self.profile_removed(station, id) { return base_codec::Json::Null }
+    match profiles.get(id) {
+      Some(profile) => profile
+      None => {
+        let profile = self.profile_shown(station, self.chat_profile_parsed(station, id))
+        profiles.set(id, profile)
+        profile
+      }
+    }
+  }
+}
+
+fn ClientCore::chat_list_models(self : ClientCore, rows : Array[base_codec::Json], lang : String) -> Array[base_codec::Json] {
+  let keys : Array[(String, String)] = []
+  let positions : Array[Int] = []
+  for i in 0..<rows.length() {
+    let row = rows[i]
+    if !views::row_needs_model_profile(row) { continue }
+    let station = present::hw_s(row, "station")
+    if !self.can_read_station_key(station, "chats:" + station) { continue }
+    keys.push((station, present::hw_s(row, "id")))
+    positions.push(i)
+  }
+  if keys.is_empty() { return rows }
+  self.apply_chat_models(rows, positions, store::chat_model_profiles(self.db, keys), lang)
+}
+
+fn ClientCore::chat_row_models(self : ClientCore, row : base_codec::Json, raw : base_codec::Json) -> base_codec::Json {
+  if !views::row_needs_model_profile(row) { return row }
+  let station = present::hw_s(row, "station")
+  if !self.can_read_station_key(station, "chats:" + station) { return row }
+  let items = store::chat_row_model_profiles(self.db, station, present::cj_arr(raw, "agents"))
+  self.apply_chat_models([row], [0], items, self.lang)[0]
+}
+
+fn ClientCore::apply_chat_models(self : ClientCore, rows : Array[base_codec::Json], positions : Array[Int], items : Array[(Int, Int, base_codec::Json)], lang : String) -> Array[base_codec::Json] {
+  let profiles : Map[String, (String) -> base_codec::Json] = Map::new()
+  for item in items {
+    let (k, index, raw) = item
+    let i = positions[k]
+    let station = present::hw_s(rows[i], "station")
+    let agents = present::cj_arr(rows[i], "agents")
+    if index < 0 || index >= agents.length() { continue }
+    let agent = agents[index]
+    if cj_string(agent, "runtime") != cj_string(raw, "runtime") || cj_string(agent, "agentText") != Some(views::format_agent_label(cj_string(raw, "model"), cj_string(raw, "effort"), lang=lang)) { continue }
+    let profile = match profiles.get(station) {
+      Some(f) => f
+      None => {
+        let f = self.chat_profile_reader(station)
+        profiles.set(station, f)
+        f
+      }
+    }
+    if present::agent_model_display(raw, profile, lang) is Some(d) {
+      let shown = agents.copy()
+      let mut a = present::cj_with(agent, "agentText", base_codec::json_str(d.label))
+      if d.maker is Some((id, _)) { a = present::cj_with(a, "maker", base_codec::json_obj([("id", base_codec::json_str(id))])) }
+      shown[index] = a
+      rows[i] = present::cj_with(rows[i], "agents", base_codec::json_arr(shown))
+    }
+  }
+  rows
+}

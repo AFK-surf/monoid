@@ -1,0 +1,380 @@
+// The grouped windows read of their covering indexes alone (`chat_groups_json.pion`), on real SQLite, held row for
+// row (station, archived, id, pinned_at, last_active, ord to the bit, group) to the statements they replaced, kept
+// below as they were: on a workspace of awkward values (fractions of 17 digits, ords past what a 17-digit text reads
+// back, timestamps past 2^53, quotes, controls and U+2028 in stations and ids, chats of no thread, groups of none,
+// none and "" both unclassified, ties); and their plans, which read no record of `chat` (a tagged folder's aside).
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn old_chat_window_groups() -> String {
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key\n" +
+  "      FROM json_each(?1) AS g JOIN chat AS c ON c.rowid IN (\n" +
+  "        SELECT k.rowid FROM chat AS k INDEXED BY chat_project\n" +
+  "        WHERE k.archived = 0 AND k.project IS g.value AND coalesce(k.led, 0) = 0 AND (?3 = 0 OR k.mine = 1) AND (?4 = 2 OR coalesce(k.hidden, 0) = ?4) AND (?5 = 0 OR k.watched = 1)\n" +
+  "          AND instr(?2, char(1) || k.station || char(1)) > 0\n" +
+  "          AND (?6 = '' OR k.thread IS NULL OR instr(?6, char(1) || k.station || char(2) || k.thread || char(1)) = 0)\n" +
+  "          AND (?7 = '' OR k.session IS NULL OR instr(?7, char(1) || k.station || char(2) || k.session || char(1)) = 0)\n" +
+  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?2, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?8)"
+}
+
+fn old_chat_window_groups_unread() -> String {
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key\n" +
+  "      FROM json_each(?1) AS g JOIN chat AS c ON c.rowid IN (\n" +
+  "        SELECT k.rowid FROM chat AS k INDEXED BY chat_unread\n" +
+  "        WHERE k.archived = 0 AND k.unread = 1 AND k.project IS g.value AND coalesce(k.led, 0) = 0 AND (?3 = 0 OR k.mine = 1) AND (?4 = 2 OR coalesce(k.hidden, 0) = ?4) AND (?5 = 0 OR k.watched = 1)\n" +
+  "          AND instr(?2, char(1) || k.station || char(1)) > 0\n" +
+  "          AND (?6 = '' OR k.thread IS NULL OR instr(?6, char(1) || k.station || char(2) || k.thread || char(1)) = 0)\n" +
+  "          AND (?7 = '' OR k.session IS NULL OR instr(?7, char(1) || k.station || char(2) || k.session || char(1)) = 0)\n" +
+  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?2, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?8)"
+}
+
+fn old_chat_window_groups_tag() -> String {
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key\n" +
+  "      FROM json_each(?2) AS g JOIN chat AS c ON c.rowid IN (\n" +
+  "        SELECT r.rowid FROM chat_tag AS k INDEXED BY chat_tag_window CROSS JOIN chat AS r ON r.station = k.station AND r.archived = 0 AND r.id = k.id\n" +
+  "        WHERE k.archived = 0 AND k.tag = ?1 AND k.led = 0 AND k.project IS g.value AND (?4 = 0 OR k.mine = 1) AND (?5 = 2 OR k.hidden = ?5) AND (?6 = 0 OR k.watched = 1)\n" +
+  "          AND instr(?3, char(1) || k.station || char(1)) > 0\n" +
+  "          AND (?7 = '' OR k.thread IS NULL OR instr(?7, char(1) || k.station || char(2) || k.thread || char(1)) = 0)\n" +
+  "          AND (?8 = '' OR k.session IS NULL OR instr(?8, char(1) || k.station || char(2) || k.session || char(1)) = 0)\n" +
+  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?3, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?9)"
+}
+
+fn old_chat_window_groups_tag_unread() -> String {
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key\n" +
+  "      FROM json_each(?2) AS g JOIN chat AS c ON c.rowid IN (\n" +
+  "        SELECT r.rowid FROM chat_tag AS k INDEXED BY chat_tag_unread CROSS JOIN chat AS r ON r.station = k.station AND r.archived = 0 AND r.id = k.id\n" +
+  "        WHERE k.archived = 0 AND k.unread = 1 AND k.tag = ?1 AND k.led = 0 AND k.project IS g.value AND (?4 = 0 OR k.mine = 1) AND (?5 = 2 OR k.hidden = ?5) AND (?6 = 0 OR k.watched = 1)\n" +
+  "          AND instr(?3, char(1) || k.station || char(1)) > 0\n" +
+  "          AND (?7 = '' OR k.thread IS NULL OR instr(?7, char(1) || k.station || char(2) || k.thread || char(1)) = 0)\n" +
+  "          AND (?8 = '' OR k.session IS NULL OR instr(?8, char(1) || k.station || char(2) || k.session || char(1)) = 0)\n" +
+  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?3, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?9)"
+}
+
+fn old_chat_window_groups_active() -> String {
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key\n" +
+  "      FROM json_each(?1) AS g JOIN chat AS c ON c.rowid IN (\n" +
+  "        SELECT k.rowid FROM chat AS k INDEXED BY chat_project_active\n" +
+  "        WHERE k.archived = 0 AND coalesce(k.led, 0) = 0\n" +
+  "          AND (k.pinned_at IS NOT NULL OR k.state IS NOT NULL OR coalesce(k.asks, 0) = 1 OR (k.mine = 1 AND k.unread = 1))\n" +
+  "          AND coalesce(k.project, '') = coalesce(g.value, '') AND (?3 = 0 OR k.mine = 1) AND (?4 = 2 OR coalesce(k.hidden, 0) = ?4) AND (?5 = 0 OR k.watched = 1)\n" +
+  "          AND (?8 = 0 OR k.unread = 1)\n" +
+  "          AND instr(?2, char(1) || k.station || char(1)) > 0\n" +
+  "          AND (?6 = '' OR k.thread IS NULL OR instr(?6, char(1) || k.station || char(2) || k.thread || char(1)) = 0)\n" +
+  "          AND (?7 = '' OR k.session IS NULL OR instr(?7, char(1) || k.station || char(2) || k.session || char(1)) = 0)\n" +
+  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?2, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?9)\n" +
+  "      UNION ALL\n" +
+  "      SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, -1\n" +
+  "      FROM (SELECT 1 WHERE ?11 > 0) JOIN chat AS c ON c.rowid IN (\n" +
+  "        SELECT k.rowid FROM chat AS k INDEXED BY chat_project_active\n" +
+  "        WHERE k.archived = 0 AND coalesce(k.led, 0) = 0\n" +
+  "          AND (k.pinned_at IS NOT NULL OR k.state IS NOT NULL OR coalesce(k.asks, 0) = 1 OR (k.mine = 1 AND k.unread = 1))\n" +
+  "          AND coalesce(k.project, '') = coalesce(?10, '') AND (?3 = 0 OR k.mine = 1) AND (?4 = 2 OR coalesce(k.hidden, 0) = ?4) AND (?5 = 0 OR k.watched = 1)\n" +
+  "          AND (?8 = 0 OR k.unread = 1)\n" +
+  "          AND instr(?2, char(1) || k.station || char(1)) > 0\n" +
+  "          AND (?6 = '' OR k.thread IS NULL OR instr(?6, char(1) || k.station || char(2) || k.thread || char(1)) = 0)\n" +
+  "          AND (?7 = '' OR k.session IS NULL OR instr(?7, char(1) || k.station || char(2) || k.session || char(1)) = 0)\n" +
+  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?2, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?11)"
+}
+
+fn old_chat_window_groups_tag_active() -> String {
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key\n" +
+  "      FROM json_each(?2) AS g JOIN chat AS c ON c.rowid IN (\n" +
+  "        SELECT r.rowid FROM chat_tag AS k INDEXED BY chat_tag_active CROSS JOIN chat AS r ON r.station = k.station AND r.archived = 0 AND r.id = k.id\n" +
+  "        WHERE k.archived = 0 AND coalesce(k.led, 0) = 0\n" +
+  "          AND (k.pinned_at IS NOT NULL OR k.state IS NOT NULL OR coalesce(k.asks, 0) = 1 OR (k.mine = 1 AND k.unread = 1))\n" +
+  "          AND k.tag = ?1 AND coalesce(k.project, '') = coalesce(g.value, '') AND (?4 = 0 OR k.mine = 1) AND (?5 = 2 OR k.hidden = ?5) AND (?6 = 0 OR k.watched = 1)\n" +
+  "          AND (?9 = 0 OR k.unread = 1)\n" +
+  "          AND instr(?3, char(1) || k.station || char(1)) > 0\n" +
+  "          AND (?7 = '' OR k.thread IS NULL OR instr(?7, char(1) || k.station || char(2) || k.thread || char(1)) = 0)\n" +
+  "          AND (?8 = '' OR k.session IS NULL OR instr(?8, char(1) || k.station || char(2) || k.session || char(1)) = 0)\n" +
+  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?3, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?10)\n" +
+  "      UNION ALL\n" +
+  "      SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, -1\n" +
+  "      FROM (SELECT 1 WHERE ?12 > 0) JOIN chat AS c ON c.rowid IN (\n" +
+  "        SELECT r.rowid FROM chat_tag AS k INDEXED BY chat_tag_active CROSS JOIN chat AS r ON r.station = k.station AND r.archived = 0 AND r.id = k.id\n" +
+  "        WHERE k.archived = 0 AND coalesce(k.led, 0) = 0\n" +
+  "          AND (k.pinned_at IS NOT NULL OR k.state IS NOT NULL OR coalesce(k.asks, 0) = 1 OR (k.mine = 1 AND k.unread = 1))\n" +
+  "          AND k.tag = ?1 AND coalesce(k.project, '') = coalesce(?11, '') AND (?4 = 0 OR k.mine = 1) AND (?5 = 2 OR k.hidden = ?5) AND (?6 = 0 OR k.watched = 1)\n" +
+  "          AND (?9 = 0 OR k.unread = 1)\n" +
+  "          AND instr(?3, char(1) || k.station || char(1)) > 0\n" +
+  "          AND (?7 = '' OR k.thread IS NULL OR instr(?7, char(1) || k.station || char(2) || k.thread || char(1)) = 0)\n" +
+  "          AND (?8 = '' OR k.session IS NULL OR instr(?8, char(1) || k.station || char(2) || k.session || char(1)) = 0)\n" +
+  "        ORDER BY k.pinned_at DESC, k.last_active DESC, instr(?3, char(1) || k.station || char(1)), k.ord, k.id LIMIT ?12)"
+}
+
+fn old_folder_groups_sql(tag : Bool, unread : Bool) -> String {
+  let source = if tag {
+    "FROM chat_tag AS k INDEXED BY " + (if unread { "chat_tag_unread" } else { "chat_tag_window" }) +
+    " CROSS JOIN chat AS r ON r.station = k.station AND r.archived = 0 AND r.id = k.id"
+  } else { "FROM chat AS k INDEXED BY chat_project_folder" }
+  let filters = if tag {
+    " AND k.tag = ?1 AND k.led = 0 AND k.project IS g.value AND (?4 = 0 OR k.mine = 1) AND (?5 = 2 OR k.hidden = ?5) AND (?6 = 0 OR k.watched = 1)" +
+    " AND instr(?3, char(1) || k.station || char(1)) > 0" +
+    " AND (?7 = '' OR k.thread IS NULL OR instr(?7, char(1) || k.station || char(2) || k.thread || char(1)) = 0)" +
+    " AND (?8 = '' OR k.session IS NULL OR instr(?8, char(1) || k.station || char(2) || k.session || char(1)) = 0)" +
+    " ORDER BY coalesce(r.created_at, 0) DESC, coalesce(r.thread, -1) DESC, r.id DESC, r.station ASC LIMIT ?9"
+  } else {
+    " AND k.project = g.value AND k.project IS NOT NULL AND k.project <> '' AND coalesce(k.led, 0) = 0 AND (?3 = 0 OR k.mine = 1) AND (?4 = 2 OR coalesce(k.hidden, 0) = ?4) AND (?5 = 0 OR k.watched = 1)" +
+    " AND instr(?2, char(1) || k.station || char(1)) > 0" +
+    " AND (?6 = '' OR k.thread IS NULL OR instr(?6, char(1) || k.station || char(2) || k.thread || char(1)) = 0)" +
+    " AND (?7 = '' OR k.session IS NULL OR instr(?7, char(1) || k.station || char(2) || k.session || char(1)) = 0)" +
+    " ORDER BY coalesce(k.created_at, 0) DESC, coalesce(k.thread, -1) DESC, k.id DESC, k.station ASC LIMIT ?8"
+  }
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key FROM json_each(" +
+  (if tag { "?2" } else { "?1" }) + ") AS g JOIN chat AS c ON c.rowid IN (SELECT " +
+  (if tag { "r" } else { "k" }) + ".rowid " + source + " WHERE k.archived = 0" +
+  (if unread { " AND k.unread = 1" } else { "" }) + filters + ") ORDER BY g.key, coalesce(c.created_at, 0) DESC, coalesce(c.thread, -1) DESC, c.id DESC, c.station ASC"
+}
+
+fn wg_ok[T](result : sql::SqlResult[T]) -> T {
+  match result {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("window groups: " + e.message)
+  }
+}
+
+fn wg_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("window groups: " + what) }
+}
+
+let WG_ODD_STATION : String = "ws/桦\"q'\\\u{07}" // non-ui: test data
+
+/// 720 chats of four stations (one outside every list), seven projects (one each of none and ""), every column the
+/// windows read awkward somewhere, derived as a station's rows are.
+fn wg_seed(db : sql::Sql) -> Unit {
+  wg_ok(db.exec(
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM seq WHERE i < 720), " +
+    "v AS (SELECT i, CASE i % 4 WHEN 0 THEN 'ws/a' WHEN 1 THEN 'ws/b' WHEN 2 THEN 'other/x' ELSE '" + WG_ODD_STATION.replace("'", "''") + "' END AS st, " +
+    "CASE WHEN i % 13 = 0 THEN 'id-\"''é🚀' || char(7) || char(8232) || i ELSE printf('c%04d', i) END AS cid, " +
+    "CASE i % 7 WHEN 0 THEN NULL WHEN 1 THEN '' ELSE 'p' || (i % 7 - 1) END AS proj, " +
+    "CASE i % 9 WHEN 0 THEN (i + 0.5) / 3.0 WHEN 1 THEN i * 1.0 WHEN 2 THEN -123.5 WHEN 3 THEN 2.2790121708605243e274 WHEN 4 THEN 1.3383932992236106e160 * i " +
+    "WHEN 5 THEN 9007199254740993.0 WHEN 6 THEN 0.1 + 0.2 WHEN 7 THEN 0.0 ELSE 0 - (1797507298000 + (i * 37) % 23) END AS o, " +
+    "CASE WHEN i % 5 = 0 THEN 9007199254740993 + i % 3 END AS pin, 1797507298000 + (i * 37) % 23 AS la, " +
+    "CASE WHEN i % 11 = 0 THEN NULL ELSE 1000 + i END AS th FROM seq) " +
+    "INSERT INTO chat (station, id, archived, ord, thread, session, pinned_at, last_active, mine, unread, project, json) " +
+    "SELECT st, cid, 0, o, th, 's' || i, pin, la, i % 3 = 0, i % 2, proj, json_object('id', cid, 'session', 's' || i, 'thread', th, " +
+    "'project', proj, 'createdAt', la - (i * 7919) % 86400000, 'lastActiveAt', la, 'mine', json(CASE WHEN i % 3 = 0 THEN 'true' ELSE 'false' END), " +
+    "'tags', json(CASE WHEN i % 4 = 0 OR i % 6 = 0 THEN '[\"bug\"]' ELSE '[]' END), 'agents', json_array()) FROM v",
+  ))
+  let mut n = 0
+  while store::maint_chat_derive_needed(db) && n < 100 {
+    wg_must(store::maint_chat_derive(db, None, 256) is store::MaintStepped::More(_), "derive")
+    n += 1
+  }
+  while store::maint_remake_marked(db) {
+    wg_must(store::maint_remake(db, None, 256) is store::MaintStepped::More(_), "remake")
+  }
+}
+
+fn wg_groups(xs : Array[Option[String]]) -> sql::SqlParam {
+  let out : Array[base_codec::Json] = []
+  for x in xs {
+    match x { Some(s) => out.push(base_codec::json_str(s)); None => out.push(base_codec::json_null()) }
+  }
+  sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(out)))
+}
+
+fn wg_b(b : Bool) -> sql::SqlParam { sql::SqlParam::Int(if b { 1 } else { 0 }) }
+
+/// What a statement from before reads, in its order: each row with the index of its group.
+fn wg_before(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> Array[(store::ChatWindowRow, Int)] {
+  let out : Array[(store::ChatWindowRow, Int)] = []
+  let _ = wg_ok(db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    out.push((store::ChatWindowRow::{
+      station: r.col_text(0), archived: r.col_int(1), id: r.col_text(2), pinned_at: r.col_opt_int64(3),
+      last_active: r.col_int64(4), ord: r.col_double(5),
+    }, r.col_int(6)))
+    true
+  }))
+  out
+}
+
+/// The list's own order (`query_groups` sorts the rows of every group but a folder's after reading them).
+fn wg_sorted(rows : Array[(store::ChatWindowRow, Int)], stations : Array[String]) -> Array[(store::ChatWindowRow, Int)] {
+  let place : Map[String, Int] = Map::new()
+  for i in 0..<stations.length() {
+    if place.get(stations[i]).is_none() { place.set(stations[i], i) }
+  }
+  let found = rows.copy()
+  for i in 1..<found.length() {
+    let cur = found[i]
+    let mut j = i - 1
+    while j >= 0 && store::window_before(cur.0, found[j].0, place) {
+      found[j + 1] = found[j]
+      j -= 1
+    }
+    found[j + 1] = cur
+  }
+  found
+}
+
+fn wg_same(got : Array[(store::ChatWindowRow, Int)], want : Array[(store::ChatWindowRow, Int)], label : String) -> Unit {
+  wg_must(got.length() == want.length(), label + ": " + got.length().to_string() + " rows, before " + want.length().to_string())
+  for i in 0..<got.length() {
+    let (a, ka) = got[i]
+    let (b, kb) = want[i]
+    wg_must(
+      ka == kb && a.station == b.station && a.archived == b.archived && a.id == b.id && a.pinned_at == b.pinned_at &&
+      a.last_active == b.last_active && a.ord == b.ord && a.ord.to_string() == b.ord.to_string(),
+      label + ": row " + i.to_string() + " " + a.id + " " + a.ord.to_string() + ", before " + b.id + " " + b.ord.to_string(),
+    )
+  }
+}
+
+fn wg_ords_apart(db : sql::Sql, s : SqliteShell, from : Int) -> Int {
+  let _ = db
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i] == store::sql_chat_window_group_ord() { n += 1 }
+  }
+  n
+}
+
+test "grouped windows read of their indexes alone say every row the statements before them said, to the bit" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("groups")
+  let db = wg_ok(store::open_account_db(s.sh, "groups")).db
+  wg_seed(db)
+  let folders : Array[Option[String]] = [Some("p1"), Some("p2"), Some("p3"), Some("p4"), Some("p5"), Some("p9")]
+  let all : Array[Option[String]] = [Some("p1"), Some("p2"), Some("p3"), Some("p4"), Some("p5"), Some("p9"), None, Some("")]
+  let mut apart_read = 0
+  for limit in [1, 7, 60] {
+    for mine in [false, true] {
+      for apart in [false, true] {
+        let stations = ["ws/b", WG_ODD_STATION, "ws/a"]
+        let q = store::ChatWindowQuery::{
+          stations, mine, hidden: 0, watching: false, limit,
+          apart_threads: if apart { ["ws/a\u{01}1004", "ws/b\u{01}1009"] } else { [] },
+          apart_sessions: if apart { [WG_ODD_STATION + "\u{01}s3"] } else { [] },
+        }
+        let label = "limit " + limit.to_string() + (if mine { " mine" } else { "" }) + (if apart { " apart" } else { "" })
+        let st = sql::SqlParam::Text(store::in_order(stations))
+        let kt = sql::SqlParam::Text(store::keyed_apart(q.apart_threads))
+        let ks = sql::SqlParam::Text(store::keyed_apart(q.apart_sessions))
+        let common = [st, wg_b(mine), sql::SqlParam::Int(0), wg_b(false), kt, ks]
+        for unread in [false, true] {
+          for tag in [None, Some("bug")] {
+            let f = store::ChatListFilter::{ ..store::chat_list_filter_none(), unread, tag }
+            let lab = label + (if unread { " unread" } else { "" }) + (if tag.is_some() { " tag" } else { "" })
+            let head : Array[sql::SqlParam] = match tag { Some(t) => [sql::SqlParam::Text(t)]; None => [] }
+            let ps = fn(groups : Array[Option[String]], rest : Array[sql::SqlParam]) -> Array[sql::SqlParam] {
+              let out = head.copy()
+              out.push(wg_groups(groups))
+              for p in common { out.push(p) }
+              for p in rest { out.push(p) }
+              out
+            }
+            let from = s.ran.length()
+            // (the folders, a tagged folder's statement the one before itself)
+            let folder_before = old_folder_groups_sql(tag.is_some(), unread)
+            wg_same(wg_ok(store::query_chat_window_groups_folder(db, q, f, folders)), wg_before(db, folder_before, ps(folders, [sql::SqlParam::Int(limit)])), lab + " folder")
+            let plain = match (tag, unread) {
+              (None, false) => old_chat_window_groups()
+              (None, true) => old_chat_window_groups_unread()
+              (Some(_), false) => old_chat_window_groups_tag()
+              (Some(_), true) => old_chat_window_groups_tag_unread()
+            }
+            wg_same(wg_ok(store::query_chat_window_groups(db, q, f, all)), wg_sorted(wg_before(db, plain, ps(all, [sql::SqlParam::Int(limit)])), stations), lab + " groups")
+            let active = if tag.is_some() { old_chat_window_groups_tag_active() } else { old_chat_window_groups_active() }
+            for tail in [(None, 0), (Some("p3"), 4), (None, 3), (Some(""), 2)] {
+              let tg = match tail.0 { Some(t) => sql::SqlParam::Text(t); None => sql::SqlParam::Null }
+              let got = wg_ok(store::query_chat_window_groups_active(db, q, f, all, tail?=if tail.1 > 0 { Some(tail) } else { None }))
+              wg_same(got, wg_sorted(wg_before(db, active, ps(all, [wg_b(unread), sql::SqlParam::Int(limit), tg, sql::SqlParam::Int(tail.1)])), stations), lab + " active " + tail.1.to_string())
+            }
+            apart_read += wg_ords_apart(db, s, from)
+          }
+        }
+      }
+    }
+  }
+  // (an ord no 17 digits read back as exactly itself is read of its record: where this SQLite writes one so)
+  let lossy = sql::col_int(wg_ok(db.all("SELECT count(*) FROM chat WHERE ord <> CAST(printf('%!.17g', ord) AS REAL)"))[0], 0)
+  wg_must((lossy > 0) == (apart_read > 0), "ords read apart " + apart_read.to_string() + ", lossy " + lossy.to_string())
+  db.close()
+  s.dispose()
+}
+
+/// Whether SQLite reads an index's expressions (`coalesce(thread, -1)`, `coalesce(project, '')`) as the columns a
+/// statement names (3.50, the apps' own, and 3.54, the web's, do; 3.46 does not): before it, the folder's and the
+/// active groups' rows are still found by their index, their records looked at.
+fn wg_indexed_expressions(db : sql::Sql) -> Bool {
+  let v = sql::col_text(wg_ok(db.all("SELECT sqlite_version()"))[0], 0)
+  let parts = v.split(".")
+  let major = parts[0].to_int().unwrap_or(0)
+  let minor = if parts.length() > 1 { parts[1].to_int().unwrap_or(0) } else { 0 }
+  major > 3 || (major == 3 && minor >= 50)
+}
+
+test "grouped windows read no record of chat, but a tagged folder's for its creation time" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("plans")
+  let db = wg_ok(store::open_account_db(s.sh, "plans")).db
+  wg_seed(db)
+  let g = base_codec::json_str("[\"p1\",null,\"\"]")
+  let st = base_codec::json_str(store::in_order(["ws/a", "ws/b"]))
+  let n = base_codec::json_int(5)
+  let z = base_codec::json_int(0)
+  let e = base_codec::json_str("\u{01}ws/a\u{02}1004\u{01}")
+  let base = [g, st, z, z, z, e, e]
+  let tagged = [base_codec::json_str("bug"), g, st, z, z, z, e, e]
+  let with = fn(xs : Array[base_codec::Json], more : Array[base_codec::Json]) -> Array[base_codec::Json] {
+    let out = xs.copy()
+    for x in more { out.push(x) }
+    out
+  }
+  let cases : Array[(String, String, Array[base_codec::Json])] = [
+    ("folder", store::sql_chat_window_groups_folder(), with(base, [n])),
+    ("folder unread", store::sql_chat_window_groups_folder_unread(), with(base, [n])),
+    ("groups", store::sql_chat_window_groups(), with(base, [n])),
+    ("unread", store::sql_chat_window_groups_unread(), with(base, [n])),
+    ("active", store::sql_chat_window_groups_active(), with(base, [z, n, base_codec::json_str("p2"), n])),
+    ("tag", store::sql_chat_window_groups_tag(), with(tagged, [n])),
+    ("tag unread", store::sql_chat_window_groups_tag_unread(), with(tagged, [n])),
+    ("tag active", store::sql_chat_window_groups_tag_active(), with(tagged, [z, n, base_codec::json_str("p2"), n])),
+  ]
+  let exprs = wg_indexed_expressions(db)
+  for c in cases {
+    let plan : Array[String] = []
+    for r in wg_ok(db.all("EXPLAIN QUERY PLAN " + c.1, params=c.2)) { plan.push(sql::col_text(r, 3)) }
+    let said = c.0 + ": " + plan.join(" | ")
+    let mut searched = 0
+    for d in plan {
+      wg_must(!d.starts_with("SEARCH c ") && !d.starts_with("SCAN c") && !d.starts_with("SEARCH r ") && !d.contains(" chat ") && !d.starts_with("SCAN k"), said)
+      if d.starts_with("SEARCH k ") {
+        searched += 1
+        wg_must(d.contains("COVERING INDEX") || (!exprs && (c.0.starts_with("folder") || c.0.ends_with("active"))), said)
+      }
+    }
+    wg_must(searched == (if c.0.contains("active") { 2 } else { 1 }), said)
+  }
+  // (a tagged folder reads each chat's record for its creation time, as before)
+  let plan : Array[String] = []
+  for r in wg_ok(db.all("EXPLAIN QUERY PLAN " + store::sql_chat_window_groups_folder_tag(), params=with(tagged, [n]))) { plan.push(sql::col_text(r, 3)) }
+  wg_must(plan.contains("SEARCH r USING INDEX sqlite_autoindex_chat_1 (station=? AND archived=? AND id=?)"), "tagged folder")
+  db.close()
+  s.dispose()
+}
+
+test "a grouped window's row whose ord its array could not say is read of its record, and one gone or misshapen fails" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("apart")
+  let db = wg_ok(store::open_account_db(s.sh, "apart")).db
+  wg_seed(db)
+  let ord = sql::col_double(wg_ok(db.all("SELECT ord FROM chat WHERE station = 'ws/a' AND archived = 0 AND id = 'c0004'"))[0], 0)
+  let out : Array[(store::ChatWindowRow, Int)] = []
+  let from = s.ran.length()
+  wg_ok(store::read_window_groups_json(db,
+    "SELECT 3, json_array(json_array('ws/a', 'c0004', 1797507298000, NULL, 9007199254740993), json_array('ws/b', 'c0005', 5, '0.30000000000000004'), json_array('ws/b', 'c0006', 6, -1797507298000), json_array('ws/b', 'c0007', 7), json_array('ws/b', 'c0008', 8, json_array(), 9))",
+    [], out))
+  wg_must(out.length() == 5 && out[2].0.ord == -1797507298000.0 && out[3].0.ord == -7.0 && out[3].0.pinned_at.is_none() && out[4].0.ord == -8.0 && out[4].0.pinned_at == Some(9L) && out[0].1 == 3 && out[0].0.ord == ord && out[0].0.pinned_at == Some(9007199254740993L), "read apart")
+  wg_must(out[1].0.ord == 0.1 + 0.2 && out[1].0.pinned_at.is_none() && out[1].0.last_active == 5L, "said")
+  wg_must(wg_ords_apart(db, s, from) == 1, "one row read apart")
+  let gone : Array[(store::ChatWindowRow, Int)] = []
+  wg_must(store::read_window_groups_json(db, "SELECT 0, json_array(json_array('ws/a', 'none', 1, NULL))", [], gone) is sql::SqlResult::Err(_), "gone")
+  let bent : Array[(store::ChatWindowRow, Int)] = []
+  wg_must(store::read_window_groups_json(db, "SELECT 0, json_array(json_array('ws/a', 'c0004'))", [], bent) is sql::SqlResult::Err(_) && store::read_window_groups_json(db, "SELECT 0, json_array(json_array('ws/a', 'c0004', 1, 2, NULL))", [], bent) is sql::SqlResult::Err(_), "misshapen")
+  db.close()
+  s.dispose()
+}

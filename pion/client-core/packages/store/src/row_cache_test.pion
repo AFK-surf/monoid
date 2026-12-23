@@ -242,7 +242,7 @@ fn RowCacheMockDb::answer(self : RowCacheMockDb, op : String, args : base_codec:
     } else if stmt == "UPDATE workspace_pref SET json = ? WHERE workspace = ? AND key = ?" {
       self.prefs.set(row_cache_pref_key(rc_pstr(ps, 1), rc_pstr(ps, 2)), rc_pstr(ps, 0))
     }
-    return shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(1))]))
+    return shell::AskResult::Ok(base_codec::json_int(1))
   }
   shell::AskResult::Ok(base_codec::json_obj([]))
 }
@@ -271,14 +271,14 @@ test "row_cache: positive and negative hits on all three tables issue 0 SQL" {
   let _ = upsert_workspace(db, "ws-1", "{\"id\":\"ws-1\"}", confirmed=Some(20L))
   let _ = put_workspace_pref(db, "ws-1", "theme", "\"dark\"")
 
-  // Cold reads issue 1 SQL each.
+  // Cold reads issue 1 SQL each, but for the rows just written: a write that alone moved its table keeps what it wrote.
   let (n1, r1) = rc_count_reads(db, fn() { get_account_doc(db, "me") })
   let (n2, r2) = rc_count_reads(db, fn() { get_account_doc(db, "absent") })
   let (n3, r3) = rc_count_reads(db, fn() { get_workspace(db, "ws-1") })
   let (n4, r4) = rc_count_reads(db, fn() { get_workspace(db, "ws-none") })
   let (n5, r5) = rc_count_reads(db, fn() { get_workspace_pref(db, "ws-1", "theme") })
   let (n6, r6) = rc_count_reads(db, fn() { get_workspace_pref(db, "ws-1", "missing") })
-  rc_must(n1 == 1 && n2 == 1 && n3 == 1 && n4 == 1 && n5 == 1 && n6 == 1, "cold reads hit SQLite once")
+  rc_must(n1 == 0 && n2 == 1 && n3 == 1 && n4 == 1 && n5 == 0 && n6 == 1, "cold reads hit SQLite once")
   rc_must(match r1 { sql::SqlResult::Ok(Some(v)) => v == "{\"sub\":\"u1\"}"; _ => false }, "me ok")
   rc_must(match r2 { sql::SqlResult::Ok(None) => true; _ => false }, "absent ok")
   rc_must(match r3 { sql::SqlResult::Ok(Some(w)) => w.id == "ws-1" && w.confirmed == Some(20L); _ => false }, "ws-1 ok")
@@ -586,4 +586,50 @@ test "row_cache: NULL primary-key rows preserve list_workspaces count/order and 
     }
     _ => panic("4-row list_workspaces failed")
   }
+}
+
+test "chatRow empty station changes respect the row cache bound" {
+  let db = rc_open(RowCacheMockDb::new())
+  for i in 0..<(ROW_CACHE_MAX + 1) {
+    let _ = changing_for_chat_row(db, "st-" + i.to_string())
+  }
+  match db.row_caches.get(CACHE_CHANGING_EMPTY) {
+    Some((_, entries)) => rc_must(entries.length() == 1 && entries.contains("st-" + ROW_CACHE_MAX.to_string()), "bounded empty stations")
+    None => panic("no station entries")
+  }
+  db.close()
+}
+
+test "row_cache: a preference or account document written again as kept sends no statement" {
+  let m = RowCacheMockDb::new()
+  let db = rc_open(m)
+  let writes : Array[String] = []
+  db.observe_writes(fn(s : String) -> Unit { writes.push(s) })
+  // (written, then the same: one statement; read, then the same: none)
+  let _ = put_workspace_pref(db, "ws1", "stationMarks", "{\"m\":1}")
+  let _ = put_workspace_pref(db, "ws1", "stationMarks", "{\"m\":1}")
+  let _ = put_account_doc(db, "accounts", "[1]", confirmed=Some(3L))
+  let _ = put_account_doc(db, "accounts", "[1]", confirmed=Some(3L))
+  rc_must(writes.length() == 2, "the same written twice sends one statement each: " + writes.length().to_string())
+  m.prefs.set(row_cache_pref_key("ws1", "theme"), "\"dark\"")
+  let _ = get_workspace_pref(db, "ws1", "theme")
+  let _ = put_workspace_pref(db, "ws1", "theme", "\"dark\"")
+  rc_must(writes.length() == 2, "read then the same sends none")
+  // (another confirmed, another value, a raw write: sent)
+  let _ = put_account_doc(db, "accounts", "[1]", confirmed=Some(4L))
+  let _ = put_account_doc(db, "accounts", "[1]")
+  let _ = put_workspace_pref(db, "ws1", "theme", "\"light\"")
+  rc_must(writes.length() == 5, "what differs is sent")
+  let _ = db.run("UPDATE workspace_pref SET json = ? WHERE workspace = ? AND key = ?", params=[base_codec::json_str("\"x\""), base_codec::json_str("ws1"), base_codec::json_str("theme")])
+  let _ = put_workspace_pref(db, "ws1", "theme", "\"light\"")
+  rc_must(writes.length() == 7 && m.prefs.get(row_cache_pref_key("ws1", "theme")) == Some("\"light\""), "after a raw write it is sent")
+  // (a handle not verified keeps nothing: every write sent)
+  let other = rc_open(m, trusted=false)
+  let sent : Array[String] = []
+  other.observe_writes(fn(s : String) -> Unit { sent.push(s) })
+  let _ = put_workspace_pref(other, "ws1", "links", "[]")
+  let _ = put_workspace_pref(other, "ws1", "links", "[]")
+  let _ = put_account_doc(other, "notify", "{}")
+  let _ = put_account_doc(other, "notify", "{}")
+  rc_must(sent.length() == 4, "an unverified handle sends each")
 }

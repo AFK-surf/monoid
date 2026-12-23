@@ -1,6 +1,7 @@
 // Bounded lookup helpers and v13 compatibility column checks for `station_store`.
 
 import "base_codec"
+import "job_runs"
 import "sql_db"
 
 pub let LAST_READ_N_SQL : String =
@@ -108,6 +109,72 @@ pub fn ensure_job_ran_at_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlErro
   Ok(())
 }
 
+/// Jobs' runs (`job_runs`, its indexes and `bound_at`; `jobs.kind`, `summary`, `run_count`) and schedules (`jobs`'
+/// `schedule_json`, `prompt`, `paused`, `next_run_at`, `last_slot`, `jobs_schedule_due`) on existing v13 databases
+/// opened via the v13 fast path: looked at first, written only where one is missing (a store already made takes no
+/// write lock as it is handed over). Skip job_runs_unbound on histories too large to index at open.
+pub fn ensure_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "jobs")? {
+    return Ok(())
+  }
+  let made = db.has_schema("table", "job_runs")? &&
+  db.has_schema("index", "job_runs_by_job")? &&
+  db.has_schema("index", "job_runs_by_turn")? &&
+  job_runs::unbound_ready(db)? &&
+  job_runs::schedule_by_session_ready(db)? &&
+  db.has_schema("index", "jobs_schedule_due")? &&
+  db.has_schema("index", "jobs_schedule_paused")? &&
+  db.has_schema("table", "move_job_stops")? &&
+  db.first("SELECT COUNT(*) AS n FROM pragma_table_info('jobs') WHERE name IN ('kind', 'summary', 'run_count', 'schedule_json', 'prompt', 'paused', 'next_run_at', 'last_slot', 'move_lease')", [])? is Some(r) && (match r.get("n") { Some(base_codec::Json::Num(n, _)) => n == 9.0; _ => false }) &&
+  db.first("SELECT 1 AS x FROM pragma_table_info('job_runs') WHERE name = 'bound_at' LIMIT 1", [])?.is_some()
+  if made {
+    return Ok(())
+  }
+  job_runs::install_job_runs(db)
+}
+
+/// O(1) column migration for `threads.project_rev` (schema.ts `addProjectColumns`) on existing v13 databases opened
+/// via the v13 fast path.
+pub fn ensure_thread_project_rev_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  match db.has_schema("table", "threads") {
+    Ok(true) => ()
+    Ok(false) => return Ok(())
+    Err(e) => return Err(e)
+  }
+  match db.first("SELECT 1 AS x FROM pragma_table_info('threads') WHERE name = 'project_rev' LIMIT 1", []) {
+    Ok(Some(_)) => Ok(())
+    Ok(None) => match db.exec("ALTER TABLE threads ADD COLUMN project_rev INTEGER NOT NULL DEFAULT 0") {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+    Err(e) => Err(e)
+  }
+}
+
+/// Existing v13 chats retain automatic project selection when opened on the fast path.
+pub fn ensure_thread_auto_project_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "threads")? { return Ok(()) }
+  let _ = add_column_if_missing(db, "threads", "auto_project", "INTEGER NOT NULL DEFAULT 1")?
+  Ok(())
+}
+
+/// Existing v13 stores opened on the fast path gain the `usage_files` counter columns matching `core_ddl.pion`.
+pub fn ensure_usage_files_counter_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "usage_files")? { return Ok(()) }
+  let cols = db.has_columns([("usage_files", "counter_cutoff"), ("usage_files", "counter_anchor"), ("usage_files", "speed")])?
+  let specs : Array[(String, String)] = [("counter_cutoff", "INTEGER"), ("counter_anchor", "TEXT"), ("speed", "TEXT")]
+  for i in 0..<specs.length() {
+    if !cols[i] {
+      match add_column_if_missing(db, "usage_files", specs[i].0, specs[i].1) {
+        Ok(_) => ()
+        Err(e) if e.message.contains("duplicate column name") => ()
+        Err(e) => return Err(e)
+      }
+    }
+  }
+  Ok(())
+}
+
 /// O(1) column migration for `turns.state_seq` and `turns.progress_seq` on existing v13
 /// databases created by Node or earlier Pion releases (mirrors `ensure_job_ran_at_column`).
 pub fn ensure_turn_seq_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -182,16 +249,13 @@ fn ws_sessions_page_sql(
   extra_where : String,
   include_home_null : Bool,
   include_handed : Bool,
-  include_archived : Bool = false,
 ) -> String {
-  let arch_cond = if include_archived { "" } else { " AND archived_at IS NULL" }
   let branch = fn(ws_expr : String) -> String {
     "SELECT * FROM (SELECT " +
     cols +
     " FROM sessions WHERE COALESCE(ws, '') = " +
     ws_expr +
     " AND key > ?1" +
-    arch_cond +
     extra_where +
     " ORDER BY key LIMIT ?2)"
   }
@@ -235,9 +299,10 @@ pub fn sessions_of_connect(
   Ok(out)
 }
 
-/// Bounded page of live (`archived_at IS NULL`, not in `handed_over`) sessions in workspace `ws`
-/// via `sessions_of_ws` (`COALESCE(ws, ''), key`). Includes `ws IS NULL`/`''` when `ws == home && ws != ""`.
-pub fn live_sessions_page_of_ws(
+/// Bounded page of owned (live and archived, excluding `handed_over` and `handed:`/`coming:`/`retired:`)
+/// sessions in workspace `ws` via `sessions_of_ws` (`COALESCE(ws, ''), key`).
+/// Includes `ws IS NULL`/`''` when `ws == home && ws != ""`.
+pub fn owned_sessions_page_of_ws(
   db : sql_db::Db,
   home : String,
   ws : String,
@@ -245,13 +310,16 @@ pub fn live_sessions_page_of_ws(
   limit : Int,
   include_workspace : Bool = false,
 ) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  if ws == "" || ws.starts_with("handed:") || ws.starts_with("coming:") || ws.starts_with("retired:") {
+    return Ok([])
+  }
   let cols = if include_workspace { "key, workspace" } else { "key" }
   let extra = " AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = sessions.key)"
   let home_too = ws == home && ws.length() > 0
   let sql = if home_too {
     "SELECT " + cols + " FROM (" + ws_sessions_page_sql(cols, extra, true, false) + ") u ORDER BY u.key LIMIT ?2"
   } else {
-    "SELECT " + cols + " FROM sessions WHERE COALESCE(ws, '') = ?3 AND key > ?1 AND archived_at IS NULL" + extra + " ORDER BY key LIMIT ?2"
+    "SELECT " + cols + " FROM sessions WHERE COALESCE(ws, '') = ?3 AND key > ?1" + extra + " ORDER BY key LIMIT ?2"
   }
   db.all(sql, [base_codec::json_str(after), base_codec::json_int(limit), base_codec::json_str(ws)])
 }
@@ -268,9 +336,9 @@ pub fn chat_sessions_page_of_ws(
 ) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
   let home_too = ws == home && ws.length() > 0
   let handed_ws = "handed:" + ws
-  let inner = ws_sessions_page_sql("key, title, ws, connect, profile, profiles, workspace, last_active_at, archived_at, conv", "", home_too, true, include_archived=true)
+  let inner = ws_sessions_page_sql("key, title, ws, connect, profile, profiles, runtime, workspace, last_active_at, archived_at, conv", "", home_too, true)
   let ran = "(SELECT json_group_array(profile) FROM (SELECT profile, MIN(id) AS first FROM runtime_sessions WHERE session_key = u.key AND profile IS NOT NULL GROUP BY profile ORDER BY first))"
-  let sql = "SELECT u.key, u.title, u.ws, u.connect, u.profile, u.profiles, u.workspace, u.last_active_at, u.archived_at, u.conv, h.station, " + ran + " AS h_ran FROM (" + inner + ") u LEFT JOIN handed_over h ON h.session = u.key ORDER BY u.key LIMIT ?2"
+  let sql = "SELECT u.key, u.title, u.ws, u.connect, u.profile, u.profiles, u.runtime, u.workspace, u.last_active_at, u.archived_at, u.conv, h.station, " + ran + " AS h_ran FROM (" + inner + ") u LEFT JOIN handed_over h ON h.session = u.key ORDER BY u.key LIMIT ?2"
   db.all(
     sql,
     [base_codec::json_str(after), base_codec::json_int(limit), base_codec::json_str(ws), base_codec::json_str(handed_ws)],
@@ -292,7 +360,7 @@ pub fn jobs_mark_of(
     arr.push(base_codec::json_str(k))
   }
   let rows = db.all(
-    "SELECT session_key AS k, rowid AS r, ended_at AS e, state FROM jobs WHERE rowid IN (SELECT MAX(rowid) FROM jobs INDEXED BY jobs_by_session WHERE session_key IN (SELECT value FROM json_each(?1)) GROUP BY session_key)",
+    "SELECT session_key AS k, rowid AS r, ended_at AS e, state FROM jobs WHERE rowid IN (SELECT (SELECT rowid FROM jobs INDEXED BY jobs_by_session WHERE session_key = je.value ORDER BY rowid DESC LIMIT 1) FROM json_each(?1) je)",
     [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr)))],
   )?
   for row in rows {
@@ -308,4 +376,20 @@ pub fn jobs_mark_of(
     out.set(k, r.to_string() + "/" + tail)
   }
   Ok(out)
+}
+
+let USER_FOLDERS_DDL : String = "CREATE TABLE IF NOT EXISTS folder_migrations (ws TEXT NOT NULL, sub TEXT NOT NULL, discovered TEXT NOT NULL, PRIMARY KEY (ws, sub));CREATE TABLE IF NOT EXISTS user_folders (ws TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub));"
+
+/// A v13 database opened without replaying the fresh schema keeps existing pins at the top.
+pub fn ensure_pin_folders(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let _ = db.exec(USER_FOLDERS_DDL)?
+  if db.has_schema("table","session_creators")? && db.first("SELECT 1 AS x FROM pragma_table_info('session_creators') WHERE name='initial_folder'",[] )?.is_none() {
+    let _ = db.exec("ALTER TABLE session_creators ADD COLUMN initial_folder TEXT")?
+  }
+  if !db.has_schema("table", "pins")? { return Ok(()) }
+  match db.first("SELECT 1 AS x FROM pragma_table_info('pins') WHERE name = 'folder' LIMIT 1", [])? {
+    None => { let _ = db.exec("ALTER TABLE pins ADD COLUMN folder TEXT")? }
+    Some(_) => ()
+  }
+  Ok(())
 }

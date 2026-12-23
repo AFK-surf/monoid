@@ -1,0 +1,95 @@
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+fn rth_value(last : String, more : Bool, phase : String, live : Int) -> base_codec::Json {
+  let s = base_codec::json_str
+  let item = fn(key : String, text : String) {
+    base_codec::json_obj([
+      ("key", s(key)), ("entries", base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(2)])),
+      ("body", base_codec::json_obj([("kind", s("text")), ("content", base_codec::json_obj([("text", s(text))]))])),
+    ])
+  }
+  let lives : Array[base_codec::Json] = []
+  for i in 0..<live { lives.push(base_codec::json_obj([("text", s("t" + i.to_string()))])) }
+  base_codec::json_obj([
+    ("loaded", base_codec::json_bool(true)), ("more", base_codec::json_bool(more)),
+    ("items", base_codec::json_arr([item("k1", "one"), item("k2", "two"), item("k3", last)])),
+    ("live", base_codec::json_arr(lives)), ("phase", base_codec::json_obj([("state", s(phase))])),
+  ])
+}
+
+fn rth_frames(whole : base_codec::Json, views : Array[core_bus::TypedHistoryView]) -> String {
+  let out = StringBuilder::new()
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) != 49L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::History(v)) => {
+        if !core_bus::typed_history_same(v, core_bus::typed_history_from_base(whole, None)) { panic("wrong history") }
+        views.push(v)
+        out.write_string("typed")
+      }
+      core_bus::CoreFrameKind::Value(_, v) => {
+        if !core_bus::bus_json_equal(v, core_bus::from_base(whole)) { panic("partial value") }
+        out.write_string("whole")
+      }
+      _ => panic("unexpected history frame")
+    }
+  }
+  out.to_string()
+}
+
+test "runtime: an agent's history goes typed, unchanged items kept, and resets on subscription changes" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let now = [rth_value("three", true, "p", 1)]
+  let views : Array[core_bus::TypedHistoryView] = []
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name == "history" { Some(protocol::CoreEvent::Value(id, now[0], None)) } else { None }
+  })
+  let ask = fn() {
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":49,\"subscribe\":{\"topic\":\"history\",\"station\":\"" + IT_WS1 + "/st\",\"key\":\"k\"},\"keyed\":true}")
+    let _ = drain_and_emit(sess)
+  }
+  let refresh = fn(v : base_codec::Json) {
+    now[0] = v
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "history")
+    let _ = h.rt.run_ready()
+    h.rt.advance(50)
+    let _ = h.rt.run_ready()
+    let _ = drain_and_emit(sess)
+    rth_frames(v, views)
+  }
+  let n = fn() { sess.router_typed.views.length() }
+  let last = fn() { views[views.length() - 1] }
+  let _ = core_bus::enable(typed=true)
+  ask()
+  if rth_frames(now[0], views) != "typed" || n() != 1 { panic("first value: " + emitted_text()) }
+  let first = last()
+  if !core_bus::bus_json_equal(first.head, core_bus::from_base(base_codec::json_obj([("loaded", base_codec::json_bool(true)), ("more", base_codec::json_bool(true)), ("live", base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str("t0"))])])), ("phase", base_codec::json_obj([("state", base_codec::json_str("p"))]))]))) { panic("head") }
+  if refresh(rth_value("three", true, "p", 1)) != "" { panic("unchanged") }
+  if refresh(rth_value("THREE", true, "p", 1)) != "typed" { panic("an item's body") }
+  let b = last()
+  if !physical_equal(b.items[0], first.items[0]) || !physical_equal(b.items[1], first.items[1]) || physical_equal(b.items[2], first.items[2]) { panic("unchanged items kept") }
+  if refresh(rth_value("THREE", false, "p", 1)) != "typed" { panic("more") }
+  if refresh(rth_value("THREE", false, "q", 1)) != "typed" { panic("phase") }
+  if refresh(rth_value("THREE", false, "q", 2)) != "typed" { panic("live") }
+  for i in 0..<3 { if !physical_equal(last().items[i], b.items[i]) { panic("head changes keep items") } }
+  let _ = core_bus::enable(typed=false)
+  if refresh(rth_value("four", false, "q", 2)) != "whole" || n() != 0 { panic("typed off") }
+  let _ = core_bus::enable(typed=true)
+  if refresh(rth_value("five", false, "q", 2)) != "typed" || n() != 1 { panic("typed on") }
+  send(h, sess, "{\"id\":49,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  if n() != 0 { panic("unsubscribe") }
+  ask()
+  if rth_frames(now[0], views) != "typed" || n() != 1 { panic("resubscribe") }
+  sess.core.router.switch_db(sess.core.db)
+  if n() != 0 { panic("switch db") }
+  if refresh(rth_value("six", false, "q", 2)) != "typed" || n() != 1 { panic("refill") }
+  core_bus::disable()
+  let _ = refresh(rth_value("seven", false, "q", 2))
+  if emitted("\"items\":[") != 1 || emitted("\"seven\"") < 1 || n() != 0 { panic("bus off: " + emitted_text()) }
+}

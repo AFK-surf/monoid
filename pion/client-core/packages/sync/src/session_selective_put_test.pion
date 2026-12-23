@@ -1,0 +1,304 @@
+// A `session` row's put sets only the columns that moved (`sql_session_put`, `put_summary_in_burst`, `store`'s
+// `sessions_put_in_burst`), on real SQLite (`sqlite_shell`): each step's statement names those columns alone, so an
+// index of the others is not written, and the rows it leaves read as the whole upsert leaves them (beside a core whose
+// rows are never `exact`, so it writes every column), their indexes whole (`PRAGMA integrity_check`). A column held as
+// a type its put would not bind (a row by hand, an older core's) is written whole and comes out as the put binds it.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn ssp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("session selective put: " + msg)
+  }
+}
+
+let SSP_ALL : String = "INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET listed = excluded.listed, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary"
+
+let SSP_PUT : String = "INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) "
+
+fn ssp_summary(key : String, at : Int, turns : Int, process : String = "idle", more : String = "") -> String {
+  "{\"key\":\"" + key + "\",\"lastActiveAt\":" + (1797200000000L + at.to_int64() * 1000L).to_string() + ",\"process\":\"" + process + "\",\"turns\":" + turns.to_string() + more + "}"
+}
+
+fn ssp_session(data : String) -> wire::Event {
+  wire::Event::{ name: "session", id: None, data }
+}
+
+/// Every column of every `session` row with its storage class, and whether SQLite finds the database whole.
+fn ssp_dump(db : sql::Sql) -> String {
+  let out : Array[String] = []
+  for r in mt_rows(db, "SELECT key, quote(listed), typeof(listed), quote(ord), typeof(ord), quote(last_active), typeof(last_active), quote(process), typeof(process), quote(connect), typeof(connect), quote(archived_at), typeof(archived_at), quote(turns), typeof(turns), quote(summary), typeof(summary) FROM session ORDER BY station, key") {
+    out.push(base_codec::json_stringify(base_codec::json_arr(r)))
+  }
+  out.join("\n")
+}
+
+fn ssp_whole(db : sql::Sql, step : String) -> Unit {
+  let rows = mt_rows(db, "PRAGMA integrity_check")
+  ssp_must(rows.length() == 1 && sql::col_text(rows[0], 0) == "ok", step + ": integrity " + (if rows.length() > 0 { sql::col_text(rows[0], 0) } else { "none" }))
+}
+
+/// The puts of `session` the shell ran since `from`.
+fn ssp_puts(sh : sqlite_shell::SqliteShell, from : Int) -> Array[String] {
+  let out : Array[String] = []
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].starts_with(SSP_PUT) { out.push(sh.ran[i]) }
+  }
+  out
+}
+
+fn ssp_set_of(stmt : String) -> String {
+  let at = stmt.index_of(" DO UPDATE SET ")
+  if at < 0 { "-" } else { stmt.slice(at + 15, stmt.length()) }
+}
+
+test "session selective put: the statement names the columns it sets, all of them as the whole upsert" {
+  ssp_must(sql_session_upsert() == SSP_ALL, "whole upsert as it was")
+  ssp_must(sql_session_put(SESSION_SET) == SSP_ALL, "every column is the whole upsert")
+  ssp_must(ssp_set_of(sql_session_put(["turns"])) == "turns = excluded.turns", "one column")
+  ssp_must(ssp_set_of(sql_session_put(["last_active", "turns", "summary"])) == "last_active = excluded.last_active, turns = excluded.turns, summary = excluded.summary", "three columns")
+  ssp_must(sql_is_session_put(SSP_ALL) && sql_is_session_put(sql_session_put(["summary"])), "both are puts")
+  ssp_must(!sql_is_session_put("INSERT INTO session (station, key, listed, ord, detail) VALUES (?, ?, 0, 0, ?)"), "a detail is not")
+}
+
+/// Two cores told the same: `sel` as it runs, `ref` with every row's summary a blob before each step (never `exact`,
+/// so it writes every column) and text again after.
+struct SspPair {
+  sel : ClientCore
+  ref : ClientCore
+  sh : sqlite_shell::SqliteShell
+}
+
+fn SspPair::step(self : SspPair, name : String, evs : Array[wire::Event], set : String) -> Unit {
+  mt_run(self.ref.db, "UPDATE session SET summary = CAST(summary AS BLOB) WHERE summary IS NOT NULL")
+  match self.ref.events.apply_sse_batch(evs) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("session selective put: " + name + ": ref: " + e.message)
+  }
+  mt_run(self.ref.db, "UPDATE session SET summary = CAST(summary AS TEXT) WHERE typeof(summary) = 'blob'")
+  let from = self.sh.ran.length()
+  match self.sel.events.apply_sse_batch(evs) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("session selective put: " + name + ": " + e.message)
+  }
+  let puts = ssp_puts(self.sh, from)
+  let said = if puts.length() == 1 { ssp_set_of(puts[0]) } else { puts.length().to_string() + " puts" }
+  ssp_must(set == "*" || said == set, name + ": set " + said + ", not " + set)
+  let a = ssp_dump(self.sel.db)
+  let b = ssp_dump(self.ref.db)
+  ssp_must(a == b, name + ": kept\n" + a + "\nbut written whole\n" + b)
+  ssp_whole(self.sel.db, name)
+}
+
+fn SspPair::raw(self : SspPair, q : String) -> Unit {
+  mt_run(self.sel.db, q)
+  mt_run(self.ref.db, q)
+}
+
+test "session selective put: a summary sets only the columns that moved, and the row reads as written whole" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let p = SspPair::{ sel: csh_core(rt, sh, "ssp-sel", []), ref: csh_core(rt, sh, "ssp-ref", []), sh }
+  p.raw("INSERT OR IGNORE INTO list(station, list) VALUES ('" + TS_ST + "', 'sessions')")
+  let all = "listed = excluded.listed, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary"
+  p.step("new", [ssp_session(ssp_summary("s1", 1, 1))], all)
+  p.step("connect new", [ssp_session(ssp_summary("c1", 1, 1, more=",\"connect\":\"slack\""))], all)
+  p.step("same", [ssp_session(ssp_summary("s1", 1, 1))], "0 puts")
+  p.step("turns", [ssp_session(ssp_summary("s1", 1, 2))], "turns = excluded.turns, summary = excluded.summary")
+  p.step("pending", [ssp_session(ssp_summary("s1", 1, 2, more=",\"pending\":1"))], "summary = excluded.summary")
+  p.step("active", [ssp_session(ssp_summary("s1", 2, 3))], "last_active = excluded.last_active, turns = excluded.turns, summary = excluded.summary")
+  p.step("process", [ssp_session(ssp_summary("s1", 2, 3, process="running"))], "process = excluded.process, summary = excluded.summary")
+  p.step("connect turns", [ssp_session(ssp_summary("c1", 1, 2, more=",\"connect\":\"slack\""))], "turns = excluded.turns, summary = excluded.summary")
+  p.step("connect moved", [ssp_session(ssp_summary("c1", 1, 2, more=",\"connect\":\"feishu\""))], "connect = excluded.connect, summary = excluded.summary")
+  p.step("connect gone", [ssp_session(ssp_summary("c1", 1, 2))], "connect = excluded.connect, summary = excluded.summary")
+  p.step("archived", [ssp_session(ssp_summary("s1", 3, 3, process="running", more=",\"archivedAt\":1797200003000"))], "listed = excluded.listed, last_active = excluded.last_active, archived_at = excluded.archived_at, summary = excluded.summary")
+  p.step("archived turns", [ssp_session(ssp_summary("s1", 3, 4, process="running", more=",\"archivedAt\":1797200003000"))], "turns = excluded.turns, summary = excluded.summary")
+  // (shown again: placed below the least)
+  p.step("shown", [ssp_session(ssp_summary("s1", 4, 4, process="running"))], "listed = excluded.listed, ord = excluded.ord, last_active = excluded.last_active, archived_at = excluded.archived_at, summary = excluded.summary")
+  // (a column held as another type than the put binds: written whole, its type put right)
+  p.raw("UPDATE session SET last_active = 'soon' WHERE key = 's1'")
+  p.step("odd active", [ssp_session(ssp_summary("s1", 4, 5))], all)
+  p.raw("UPDATE session SET process = x'69646c65' WHERE key = 'c1'")
+  p.step("odd process", [ssp_session(ssp_summary("c1", 1, 3))], all)
+  p.raw("UPDATE session SET ord = 'first' WHERE key = 's1'")
+  p.step("odd ord", [ssp_session(ssp_summary("s1", 4, 6))], all)
+  p.step("after odd", [ssp_session(ssp_summary("s1", 4, 7))], "turns = excluded.turns, summary = excluded.summary")
+  p.raw("UPDATE session SET turns = 2.5 WHERE key = 'c1'")
+  p.step("odd turns", [ssp_session(ssp_summary("c1", 1, 3, more=",\"pending\":1"))], all)
+  p.raw("UPDATE session SET connect = x'736c61636b' WHERE key = 'c1'")
+  p.step("odd connect", [ssp_session(ssp_summary("c1", 1, 3, more=",\"pending\":2"))], all)
+  // (a whole REAL put in an INTEGER column is kept an integer: as the put would bind it, so it stays unwritten)
+  p.raw("UPDATE session SET turns = 3.0 WHERE key = 'c1'")
+  p.step("whole turns", [ssp_session(ssp_summary("c1", 1, 3, more=",\"pending\":3"))], "summary = excluded.summary")
+  let kinds = mt_rows(p.sel.db, "SELECT typeof(last_active), typeof(ord), typeof(turns) FROM session WHERE key = 's1'")
+  ssp_must(sql::col_text(kinds[0], 0) == "integer" && sql::col_text(kinds[0], 1) == "real" && sql::col_text(kinds[0], 2) == "integer", "types put right")
+  let kinds_c = mt_rows(p.sel.db, "SELECT typeof(process) FROM session WHERE key = 'c1'")
+  ssp_must(sql::col_text(kinds_c[0], 0) == "text", "process put right")
+  // (two in one burst, read in one statement: each with only what it moved)
+  p.step("two", [ssp_session(ssp_summary("s1", 5, 7)), ssp_session(ssp_summary("c1", 1, 4))], "2 puts")
+}
+
+/// The statements `sessions_put` ran of `session`'s puts since `from`, by what they set.
+fn ssp_list_sets(sh : sqlite_shell::SqliteShell, from : Int) -> Array[String] {
+  let out : Array[String] = []
+  for s in ssp_puts(sh, from) { out.push(ssp_set_of(s)) }
+  out
+}
+
+fn ssp_list(items : Array[String]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for s in items { out.push(cue_json(s)) }
+  out
+}
+
+test "session selective put: a list puts every row listed already with only the columns some row of it moved" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let sel = csh_core(rt, sh, "ssp-list", [])
+  let whole = "listed = 1, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary"
+  let put = fn(name : String, items : Array[String], sets : Array[String]) -> Unit {
+    let from = sh.ran.length()
+    store::sessions_put(sel.db, TS_ST, ssp_list(items))
+    let said = ssp_list_sets(sh, from).join(" | ")
+    ssp_must(said == sets.join(" | "), name + ": set " + said + ", not " + sets.join(" | "))
+    ssp_whole(sel.db, name)
+  }
+  let c = ",\"connect\":\"slack\""
+  put("first", [ssp_summary("s0", 0, 0), ssp_summary("s1", 1, 1, more=c), ssp_summary("s2", 2, 2)], [whole])
+  put("same", [ssp_summary("s0", 0, 0), ssp_summary("s1", 1, 1, more=c), ssp_summary("s2", 2, 2)], [])
+  put("turns", [ssp_summary("s0", 0, 0), ssp_summary("s1", 1, 9, more=c), ssp_summary("s2", 2, 2)], ["turns = excluded.turns, summary = excluded.summary"])
+  put("two moved", [ssp_summary("s0", 7, 0), ssp_summary("s1", 1, 9, more=c), ssp_summary("s2", 2, 3, process="running")], [
+    "last_active = excluded.last_active, process = excluded.process, turns = excluded.turns, summary = excluded.summary",
+  ])
+  // (a row not listed yet among them: every column, as it was)
+  put("one new", [ssp_summary("s0", 7, 1), ssp_summary("s1", 1, 9, more=c), ssp_summary("s2", 2, 3, process="running"), ssp_summary("s3", 3, 3)], [whole])
+  // (a column held as another type: set, and put right)
+  mt_run(sel.db, "UPDATE session SET last_active = 'soon' WHERE key = 's2'")
+  let last = [ssp_summary("s0", 7, 1), ssp_summary("s1", 1, 9, more=c), ssp_summary("s2", 2, 3, process="running"), ssp_summary("s3", 3, 3)]
+  put("odd", last, ["last_active = excluded.last_active"])
+  // (what is kept reads as the last list put whole once)
+  let ref = csh_core(rt, sh, "ssp-list-ref", [])
+  store::sessions_put(ref.db, TS_ST, ssp_list(last))
+  let a = ssp_dump(sel.db)
+  let b = ssp_dump(ref.db)
+  ssp_must(a == b, "kept\n" + a + "\nbut put whole once\n" + b)
+}
+
+fn ssp_bare(key : String, turns : Int, more : String = "") -> String {
+  "{\"key\":\"" + key + "\",\"process\":\"idle\",\"turns\":" + turns.to_string() + more + "}"
+}
+
+fn ssp_kinds(db : sql::Sql, q : String) -> String {
+  let out : Array[String] = []
+  for r in mt_rows(db, q) { out.push(base_codec::json_stringify(base_codec::json_arr(r))) }
+  out.join(" ")
+}
+
+test "session selective put: a column some driver reads as another class, or not whole, is written whole by a summary" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let p = SspPair::{ sel: csh_core(rt, sh, "ssp-odd-sel", []), ref: csh_core(rt, sh, "ssp-odd-ref", []), sh }
+  p.raw("INSERT OR IGNORE INTO list(station, list) VALUES ('" + TS_ST + "', 'sessions')")
+  let all = "listed = excluded.listed, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary"
+  p.step("a1", [ssp_session(ssp_bare("a1", 1))], all)
+  p.step("a2", [ssp_session(ssp_bare("a2", 1))], all)
+  // (a REAL past any number reads as none in JSON: a put that binds NULL writes it)
+  p.raw("UPDATE session SET last_active = 1e999 WHERE key = 'a1'")
+  p.raw("UPDATE session SET last_active = 42 WHERE key = 'a2'")
+  p.step("inf active", [ssp_session(ssp_bare("a1", 2))], all)
+  ssp_must(ssp_kinds(p.sel.db, "SELECT typeof(last_active) FROM session WHERE key = 'a1'") == "[\"null\"]", "infinity let go of")
+  let order = "SELECT key FROM session WHERE key IN ('a1', 'a2') ORDER BY last_active DESC, key"
+  ssp_must(ssp_kinds(p.sel.db, order) == ssp_kinds(p.ref.db, order) && ssp_kinds(p.sel.db, order) == "[\"a2\"] [\"a1\"]", "ordered as written whole")
+  p.raw("UPDATE session SET archived_at = -1e999, turns = 1e999 WHERE key = 'a1'")
+  p.step("inf archived turns", [ssp_session(ssp_bare("a1", 3))], all)
+  p.raw("UPDATE session SET last_active = -9223372036854775808.0 WHERE key = 'a1'")
+  p.step("least real", [ssp_session(ssp_bare("a1", 4))], all)
+  p.raw("UPDATE session SET listed = 4294967296 WHERE key = 'a2'")
+  p.step("listed wide", [ssp_session(ssp_bare("a2", 2))], all)
+  p.raw("UPDATE session SET process = CAST(x'FF' AS TEXT) WHERE key = 'a1'")
+  // (what it reads as depends on the driver's decoding: written whole where U+FFFD, else as moved; either way as whole)
+  p.step("process not utf-8", [ssp_session(ssp_bare("a1", 5))], "*")
+  // (past 2^53 a JSON driver reads it near, not whole: written whole each time)
+  p.step("active wide", [ssp_session(ssp_bare("a2", 3, more=",\"lastActiveAt\":9007199254740993"))], "last_active = excluded.last_active, turns = excluded.turns, summary = excluded.summary")
+  p.step("active wide again", [ssp_session(ssp_bare("a2", 4, more=",\"lastActiveAt\":9007199254740993"))], all)
+  p.step("after", [ssp_session(ssp_bare("a1", 6))], "turns = excluded.turns, summary = excluded.summary")
+  sh.dispose()
+}
+
+test "session selective put: a column some driver reads as another class, or not whole, is written again by a list" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let sel = csh_core(rt, sh, "ssp-odd-list", [])
+  let put = fn(name : String, db : sql::Sql, items : Array[String], sets : String) -> Unit {
+    let from = sh.ran.length()
+    store::sessions_put(db, TS_ST, ssp_list(items))
+    let said = ssp_list_sets(sh, from).join(" | ")
+    ssp_must(said == sets, name + ": set " + said + ", not " + sets)
+    ssp_whole(db, name)
+  }
+  let same = fn(name : String, items : Array[String]) -> Unit {
+    let ref = csh_core(rt, sh, "ssp-odd-list-ref-" + name, [])
+    store::sessions_put(ref.db, TS_ST, ssp_list(items))
+    let a = ssp_dump(sel.db)
+    let b = ssp_dump(ref.db)
+    ssp_must(a == b, name + ": kept\n" + a + "\nbut put whole once\n" + b)
+  }
+  let first = [ssp_bare("b1", 1), ssp_bare("b2", 1, more=",\"lastActiveAt\":42")]
+  put("first", sel.db, first, "listed = 1, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary")
+  // (the summary as it was: the row is written again all the same)
+  mt_run(sel.db, "UPDATE session SET last_active = 1e999 WHERE key = 'b1'")
+  put("inf same", sel.db, first, "last_active = excluded.last_active")
+  ssp_must(ssp_kinds(sel.db, "SELECT typeof(last_active) FROM session WHERE key = 'b1'") == "[\"null\"]", "infinity let go of")
+  ssp_must(ssp_kinds(sel.db, "SELECT key FROM session ORDER BY last_active DESC, key") == "[\"b2\"] [\"b1\"]", "ordered as written whole")
+  same("inf-same", first)
+  mt_run(sel.db, "UPDATE session SET last_active = 1e999, archived_at = -1e999 WHERE key = 'b1'")
+  mt_run(sel.db, "UPDATE session SET turns = 1e999 WHERE key = 'b2'")
+  let moved = [ssp_bare("b1", 2), ssp_bare("b2", 1, more=",\"lastActiveAt\":42")]
+  put("inf moved", sel.db, moved, "last_active = excluded.last_active, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary")
+  same("inf-moved", moved)
+  mt_run(sel.db, "UPDATE session SET last_active = -9223372036854775808.0, process = CAST(x'FF' AS TEXT) WHERE key = 'b2'")
+  put("least real", sel.db, moved, "last_active = excluded.last_active, process = excluded.process")
+  same("least-real", moved)
+  let wide = [ssp_bare("b1", 2), ssp_bare("b2", 1, more=",\"lastActiveAt\":9007199254740993")]
+  put("wide", sel.db, wide, "last_active = excluded.last_active, summary = excluded.summary")
+  // (read whole by its text: as kept, nothing written)
+  put("wide again", sel.db, wide, "")
+  same("wide", wide)
+  sh.dispose()
+}
+
+/// A row as a driver answering in JSON text hands it: a REAL past any number (`1e999`) comes as `null`.
+fn ssp_json_row(last_active : base_codec::Json, kind : String, more : Array[base_codec::Json] = []) -> HotSessionRow {
+  let cols = [
+    base_codec::json_num(-1.0), base_codec::json_str("{}"), base_codec::json_int(1), last_active, base_codec::json_str("idle"),
+    base_codec::Json::Null, base_codec::Json::Null, base_codec::json_int(1), base_codec::json_str(kind), base_codec::json_str("null"),
+    base_codec::json_str("integer"),
+  ]
+  for m in more { cols.push(m) }
+  HotSessionRow::of(sql::SqlRow::of_json(cols), 0)
+}
+
+test "session selective put: a row read in JSON is exact only where every class it says is the one a put binds" {
+  ssp_must(ssp_json_row(base_codec::json_int(42), "integer").exact, "an integer")
+  ssp_must(ssp_json_row(base_codec::Json::Null, "null").exact, "none")
+  ssp_must(!ssp_json_row(base_codec::Json::Null, "real").exact, "a REAL past any number, read as null")
+  ssp_must(!ssp_json_row(base_codec::json_num(1.5), "real").exact, "a REAL")
+  ssp_must(!ssp_json_row(base_codec::json_int64(9007199254740993L), "integer").exact, "an integer past 2^53")
+  ssp_must(!ssp_json_row(base_codec::json_str("soon"), "text").exact, "text")
+  let wide = HotSessionRow::of(sql::SqlRow::of_json([
+    base_codec::json_num(-1.0), base_codec::json_str("{}"), base_codec::json_int64(4294967296L), base_codec::Json::Null, base_codec::Json::Null,
+    base_codec::Json::Null, base_codec::Json::Null, base_codec::Json::Null, base_codec::json_str("null"), base_codec::json_str("null"), base_codec::json_str("null"),
+  ]), 0)
+  ssp_must(!wide.exact, "listed past an Int")
+  let lossy = HotSessionRow::of(sql::SqlRow::of_json([
+    base_codec::json_num(-1.0), base_codec::json_str("{}"), base_codec::json_int(1), base_codec::Json::Null, base_codec::json_str("\u{FFFD}"),
+    base_codec::Json::Null, base_codec::Json::Null, base_codec::Json::Null, base_codec::json_str("null"), base_codec::json_str("null"), base_codec::json_str("null"),
+  ]), 0)
+  ssp_must(!lossy.exact, "text not read whole")
+  ssp_must(!HotSessionRow::of(sql::SqlRow::of_json([base_codec::json_num(-1.0), base_codec::json_str("{}"), base_codec::json_int(1)]), 0).exact, "three columns")
+}

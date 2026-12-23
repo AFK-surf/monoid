@@ -24,21 +24,22 @@ let HANDOFFS : Mutex[Array[(String, String)]] = Mutex::new([])
 fn handoff_err(status : Int, why : String) -> host_http::Reply { said(status, why) }
 
 fn kept_handoff(k : String) -> Option[String] {
-  let m = HANDOFFS.lock()
-  let mut out : Option[String] = None
-  for kv in m { if kv.0 == k { out = Some(kv.1) } }
-  HANDOFFS.unlock()
+  let out = HANDOFFS.with_lock(fn(m) {
+    let mut out : Option[String] = None
+    for kv in m { if kv.0 == k { out = Some(kv.1) } }
+    out
+  })
   out
 }
 
 fn keep_handoff(k : String, v : String) -> Unit {
-  let m = HANDOFFS.lock()
-  let next : Array[(String, String)] = []
-  for kv in m { if kv.0 != k { next.push(kv) } }
-  next.push((k, v))
-  m.clear()
-  for i in 0..<next.length() { if i >= next.length() - HANDOFFS_KEPT { m.push(next[i]) } }
-  HANDOFFS.unlock()
+  HANDOFFS.with_lock(fn(m) {
+    let next : Array[(String, String)] = []
+    for kv in m { if kv.0 != k { next.push(kv) } }
+    next.push((k, v))
+    m.clear()
+    for i in 0..<next.length() { if i >= next.length() - HANDOFFS_KEPT { m.push(next[i]) } }
+  })
 }
 
 // What a body names, trimmed and cut to 200 (copies.ts `named`), None where nothing.
@@ -305,17 +306,18 @@ fn runtime_for(cands : Array[(String, Option[String])], runtime : Option[String]
 // What a handoff may open its chat on (handoff.ts `openHandoffChat`'s runs): each runtime of each login workspace `ws`
 // may run on, with each model it runs as the pool reads it (`hub.profilesIn`: `live_catalog`, its last check's), or
 // none where it names none; each once, in config.json's order.
-fn handoff_candidates(w : Option[World], db : sql_db::Db, cfg : base_codec::Json, data : String, ws : Option[String], home : Option[String]) -> Array[(String, Option[String])] {
+fn handoff_candidates(w : Option[World], db : sql_db::Db, cfg : base_codec::Json, data : String, ws : Option[String], home : Option[String], console_only~ : Bool = false) -> Array[(String, Option[String])] {
   let cands : Array[(String, Option[String])] = []
   let push = fn(c : (String, Option[String])) -> Unit { let mut seen = false; for x in cands { if x.0 == c.0 && x.1 == c.1 { seen = true } }; if !seen { cands.push(c) } }
+  let snap = ProfileStatusSnapshot::load(db)
   for entry in values(prop(cfg, "profiles")) {
     let id = field(entry, "id")
     let rts = string_items(prop(entry, "runtimes"))
     if rts.length() == 0 && field(entry, "runtime") != "" { rts.push(field(entry, "runtime")) }
     for rt in rts {
       let prof = match failover_profile_config(w, cfg, data, id, rt) { Ok(p) => p; Err(_) => continue }
-      if !profile_allowed_in(entry, prof, ws, home) || !failover_borrowed_serves(w, cfg, data, id, ws, home) { continue }
-      let prof = live_catalog(db, prof)
+      if !profile_allowed_in(entry, prof, ws, home, console_only~) || !failover_borrowed_serves(w, cfg, data, id, ws, home) { continue }
+      let prof = snap.live_catalog(prof)
       if prof.models.length() > 0 { for m in prof.models { push((rt, Some(m))) } } else { push((rt, None)) }
     }
   }
@@ -333,30 +335,43 @@ fn handoff_open(w : World, db : sql_db::Db, owner : TurnOwner, events : MemberEv
   let ws = opt_str(o, "ws")
   let home = home_workspace(w, owner.data)
   let cfg = match disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(e) => return fail(0, e) }
-  let cands = handoff_candidates(Some(w), db, cfg, owner.data, ws, home)
+  let cands = handoff_candidates(Some(w), db, cfg, owner.data, ws, home, console_only=is_console_only_mode(owner.borrow.share))
   let was : Array[(String, Option[String])] = []
   for x in arr_j(o, "was") { match opt_str(x, "runtime") { Some(r) => was.push((r, opt_str(x, "model"))); None => () } }
   let pick = match runtime_for(cands, opt_str(o, "runtime"), opt_str(o, "model"), was) { Some(p) => p; None => return fail(409, lang.tr("station.copies.handoff.noProfile", [])) }
   let by = field(o, "by")
+  let client_key = match opt_str(o, "key") { Some(k) => Some("handoff:" + k); None => None }
   // (the client's key: the same chat for the same ask, lifecycle.ts `newSession`'s key)
-  let id = match opt_str(o, "key") {
-    Some(k) => Some("c-" + crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr([match ws { Some(x) => base_codec::json_str(x); None => base_codec::json_null() }, base_codec::json_str(by), base_codec::json_str("handoff:" + k)])).to_bytes()).slice(0, 32))
+  let id = match client_key {
+    Some(ck) => Some("c-" + crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr([match ws { Some(x) => base_codec::json_str(x); None => base_codec::json_null() }, base_codec::json_str(by), base_codec::json_str(ck)])).to_bytes()).slice(0, 32)) // cap: fixed 32-hex-char SHA-256 chat id prefix
     None => None
   }
   let existing = match id { Some(i) => match db.first("SELECT t.id FROM sessions s JOIN threads t ON t.home=s.key WHERE s.key=?1", [base_codec::json_str("chat:" + i)]) { Ok(Some(r)) => Some(("chat:" + i, num_of_row(r, "id"))); _ => None }; None => None }
   let (key, thread) = match existing {
-    Some(p) => p
+    Some(p) => {
+      if client_key is Some(ck) { record_client_key(owner.data, p.0, ck, owner.wall_ms(w)) }
+      p
+    }
     None => {
-      let profile = match select_profile(w, db, owner, pick.0, pick.1, ws, [], [], false) {
+      let profile = match select_profile(w, db, owner, pick.0, pick.1, ws, [], [], false, new_chat=true) {
         Ok(p) => Ok((p, pick.1))
-        Err(e) => if pick.1.is_some() { match select_profile(w, db, owner, pick.0, None, ws, [], [], false) { Ok(p) => Ok((p, None)); Err(e2) => Err(e2) } } else { Err(e) }
+        Err(e) => if pick.1.is_some() { match select_profile(w, db, owner, pick.0, None, ws, [], [], false, new_chat=true) { Ok(p) => Ok((p, None)); Err(e2) => Err(e2) } } else { Err(e) }
       }
       let (prof, model) = match profile { Ok(p) => p; Err(e) => return fail(0, e) }
       let model_j = match model { Some(m) => base_codec::json_str(m); None => match prof.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() } }
       let made = db.tx(fn(t : sql_db::Db) -> Result[(String, Int64), sql_db::SqlError] {
         new_chat(w, t, owner.data, field(o, "title"), base_codec::json_str(by), base_codec::json_str(pick.0), base_codec::json_str(prof.id), model_j, base_codec::json_null(), match ws { Some(x) => base_codec::json_str(x); None => base_codec::json_null() }, clock_now_ms(w), fixed_id=id)
       })
-      match made { Ok(p) => { told_session(owner, p.0); chat_made(owner, p.0, owner.wall_ms(w)); p }; Err(e) => return fail(0, e.message) }
+      match made {
+        Ok(p) => {
+          let made_now = owner.wall_ms(w)
+          if client_key is Some(ck) { record_client_key(owner.data, p.0, ck, made_now) }
+          told_session(owner, p.0)
+          chat_made(owner, p.0, made_now)
+          p
+        }
+        Err(e) => return fail(0, e.message)
+      }
     }
   }
   // (said by the member only into a chat with nothing said yet: a retry says it once)

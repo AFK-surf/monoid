@@ -20,7 +20,7 @@ function start(id: string, step: Step, tool?: string, input?: string): LiveEvent
 
 const TOOL_ITEMS = ["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch"];
 
-export type CodexLiveState = { open: string[]; phase: Phase | null };
+export type CodexLiveState = { open: string[]; phase: Phase | null; model?: string[] };
 
 /// Rust's serde_json::to_string_pretty: two-space indent, "key": value.
 const pretty = (v: unknown) => JSON.stringify(v ?? {}, null, 2) ?? "{}";
@@ -29,17 +29,29 @@ const pretty = (v: unknown) => JSON.stringify(v ?? {}, null, 2) ?? "{}";
 /// command's output as it runs) and completes.
 export class LiveFromCodex {
   private open = new Set<string>();
+  private model = new Set<string>();
   private phase: Phase | null = null;
 
   constructor(state?: CodexLiveState) {
     if (state) {
       this.open = new Set(state.open);
+      for (const id of state.model ?? []) if (this.open.has(id)) this.model.add(id);
       this.phase = state.phase;
     }
   }
 
   state(): CodexLiveState {
-    return { open: [...this.open], phase: this.phase };
+    return { open: [...this.open], phase: this.phase, ...(this.model.size ? { model: [...this.model] } : {}) };
+  }
+
+  // A steer or a new item can replace a model item without item/completed.
+  private closeModel(out: LiveEvent[], except?: string): void {
+    for (const id of this.model) {
+      if (id === except) continue;
+      this.model.delete(id);
+      this.open.delete(id);
+      out.push({ kind: "end", id });
+    }
   }
 
   feed(method: string, params: Json): LiveEvent[] {
@@ -51,10 +63,11 @@ export class LiveFromCodex {
       }
     };
     const itemType = str(params?.item?.type) ?? "";
-    if (method === "turn/started") to("requesting");
-    else if (method === "turn/completed") this.phase = null;
+    if (method === "turn/started") {
+      this.closeModel(out);
+      to("requesting");
+    } else if (method === "turn/completed") this.phase = null;
     else if (method === "item/agentMessage/delta" || method.startsWith("item/reasoning/")) to("responding");
-    else if (method === "item/started" && TOOL_ITEMS.includes(itemType)) to("working");
     else if (method === "item/completed" && TOOL_ITEMS.includes(itemType)) to("requesting");
 
     const text = (v: unknown) => str(v) ?? "";
@@ -70,7 +83,11 @@ export class LiveFromCodex {
       else if (itemType === "mcpToolCall") begun = ["tool", `${text(item.server)}.${text(item.tool)}`, pretty(item.arguments)];
       else if (itemType === "dynamicToolCall") begun = ["tool", text(item.tool), pretty(item.arguments)];
       else if (itemType === "webSearch") begun = ["tool", "web_search", text(item.query)];
+      if (itemType === "userMessage" || itemType === "contextCompaction") this.closeModel(out);
+      else if (begun) this.closeModel(out, id);
+      if (begun?.[0] === "tool") to("working");
       if (id !== "" && begun) {
+        if (begun[0] !== "tool") this.model.add(id);
         this.open.add(id);
         out.push(start(id, begun[0], begun[1], begun[2]));
       }
@@ -88,6 +105,7 @@ export class LiveFromCodex {
       }
     } else if (method === "item/completed") {
       const id = text(params?.item?.id);
+      this.model.delete(id);
       if (this.open.delete(id)) out.push({ kind: "end", id });
     }
     return out;
@@ -191,6 +209,15 @@ export function codexEvents(live: LiveFromCodex, method: string, params: Json): 
   const lost = codexToolsLost(method, params);
   if (lost !== null) out.push({ type: "toolsLost", why: lost });
   if (codexCompacted(method, params)) out.push({ type: "compacted" });
+  if (method === "item/completed" && params?.item?.type === "userMessage") {
+    const turnId = typeof params?.turnId === "string" && params.turnId !== "" ? params.turnId : null;
+    const content = params?.item?.content;
+    const text =
+      Array.isArray(content) && content.length === 1 && typeof content[0]?.text === "string" && content[0].text !== ""
+        ? content[0].text
+        : null;
+    if (turnId !== null && text !== null) out.push({ type: "userMessage", turnId, text });
+  }
   if (method === "turn/started") out.push(typeof params?.turn?.id === "string" ? { type: "turnStarted", turnId: params.turn.id } : { type: "turnStarted" });
   else if (method === "turn/completed") out.push({ type: "turnEnded", outcome: codexOutcome(params) });
   return out;

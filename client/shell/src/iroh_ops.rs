@@ -55,6 +55,8 @@ pub(crate) struct Kept {
     pub(crate) held: Mutex<(u32, Vec<iroh::endpoint::Incoming>)>,
     /// Relay URLs permitted in DHT/mDNS address lookup responses for `lookup: true` client endpoints.
     pub(crate) lookup_relays: Option<Arc<RwLock<BTreeSet<RelayUrl>>>>,
+    /// Whether relays configured on this endpoint enable QUIC address discovery (`true` for stations, `false` for `lookup: true` clients).
+    pub(crate) qad: bool,
     /// Closed (`iroh.close`, set as its close starts): no accepting, keeper, connection or other operation is started
     /// on it any more.
     pub(crate) closed: AtomicBool,
@@ -283,13 +285,20 @@ fn chosen_way(ways: &[(bool, bool, u64)]) -> Option<usize> {
     (ways.len() == 1 || (!ways.is_empty() && ways.iter().all(|w| !w.1))).then_some(0)
 }
 
+/// How often each primary (`Available`) path is kept alive and how long it may stay silent before being given up
+/// (matching `station/native/mesh/src/lib.rs` `PATH_KEEP_ALIVE` / `PATH_IDLE`). 2 s / 6 s cuts primary idle PING+ACK
+/// traffic 2x vs 1 s / 6 s while preserving the ~6 s blackhole failover latency and tolerating two consecutive lost
+/// keep-alives; Backup paths slow further via `backup_path_timing` (15 s / 45 s).
+const PATH_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(2);
+const PATH_IDLE: std::time::Duration = std::time::Duration::from_secs(6);
+
 /// The connections' transport (the station's addon's `transport`): the congestion controller named, Cubic or BBR (opt
 /// in; noq-proto includes fixes for n0-computer/noq#852 idle max_bw collapse and n0-computer/noq#802 initial startup
 /// pacing rate, and BBR uses `loss_thresh(0.30)` + `gate_lower_bounds_on_loss_thresh(true)` so cross-border 10–25%
 /// random loss does not collapse long-lived connections to `min_pipe_cwnd` while keeping steady-state zero
 /// retransmissions under shallow-buffer congestion), each with a 256 KiB initial window; a 4 MiB per-stream receive
-/// window matching 4 MiB transfer chunks; each path kept alive each second and given up after 3 s of silence, so one
-/// connection goes on through another relay as one goes; a link kept 10 minutes in silence (an app frozen in the
+/// window matching 4 MiB transfer chunks; primary paths kept alive per `PATH_KEEP_ALIVE` / `PATH_IDLE` (2 s / 6 s)
+/// with optional slower `backup_path_timing` on Backup paths; a link kept 10 minutes in silence (an app frozen in the
 /// background past iroh's 30 s came back to every link timed out).
 fn transport(congestion: &str) -> Result<QuicTransportConfig, String> {
     let controller: Arc<dyn noq_proto::congestion::ControllerFactory + Send + Sync> = match congestion {
@@ -313,8 +322,8 @@ fn transport(congestion: &str) -> Result<QuicTransportConfig, String> {
         .stream_receive_window(iroh::endpoint::VarInt::from_u32(4 * 1024 * 1024))
         .datagram_send_buffer_size(4 * 1024 * 1024)
         .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
-        .default_path_keep_alive_interval(std::time::Duration::from_secs(1))
-        .default_path_max_idle_timeout(std::time::Duration::from_secs(6))
+        .default_path_keep_alive_interval(PATH_KEEP_ALIVE)
+        .default_path_max_idle_timeout(PATH_IDLE)
         .max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(10 * 60_000).into()))
         .build())
 }
@@ -458,12 +467,28 @@ fn mark_with_dscp(dscp: Option<&Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// A relay's config as still.fail inserts it: its forwarding entrances and, when there is one, the endpoint's relay token.
-pub(crate) fn relay_config(url: &RelayUrl, entries: impl IntoIterator<Item = RelayUrl>, token: Option<&str>) -> iroh::RelayConfig {
-    let config = iroh::RelayConfig::from(url.clone()).with_entries(entries);
+/// A relay's config as still.fail inserts it: its forwarding entrances, QAD setting, and, when there is one, the endpoint's relay token.
+pub(crate) fn relay_config(url: &RelayUrl, entries: impl IntoIterator<Item = RelayUrl>, token: Option<&str>, qad: bool) -> iroh::RelayConfig {
+    let base = if qad {
+        iroh::RelayConfig::from(url.clone())
+    } else {
+        iroh::RelayConfig::new(url.clone(), None)
+    };
+    let config = base.with_entries(entries);
     match token {
         Some(token) => config.with_auth_token(token),
         None => config,
+    }
+}
+
+/// A default public relay's config, stripping QAD on `lookup: true` client endpoints (`qad == false`).
+pub(crate) fn public_relay_config(config: Arc<iroh::RelayConfig>, qad: bool) -> Arc<iroh::RelayConfig> {
+    if qad {
+        config
+    } else {
+        let mut stripped = (*config).clone();
+        stripped.quic = None;
+        Arc::new(stripped)
     }
 }
 
@@ -663,17 +688,7 @@ impl Inner {
             _ => return,
         };
         handles.insert(id, gone);
-        Self::release_streams(&mut handles, id);
-    }
-
-    /// Lets go of the streams of connection `id`, each reset for whoever still reads or writes it.
-    fn release_streams(handles: &mut HashMap<u64, Handle>, id: u64) {
-        let streams: Vec<u64> = handles.iter().filter_map(|(k, h)| matches!(h, Handle::IStream(halves) if halves.conn == id).then_some(*k)).collect();
-        for k in streams {
-            if let Some(Handle::IStream(halves)) = handles.remove(&k) {
-                halves.reset.send_replace(Some(0));
-            }
-        }
+        handles.release_streams(id);
     }
 
     async fn bind(self: &Arc<Self>, a: &Value, key: Vec<u8>) -> Done {
@@ -688,6 +703,7 @@ impl Inner {
             .transpose()?;
         let allow_public = a.get("allowPublicRelays").and_then(Value::as_bool).unwrap_or(false);
         let lookup = a.get("lookup").and_then(Value::as_bool).unwrap_or(false);
+        let qad = !lookup;
         let lookup_active = lookup && !relays.is_empty();
         let allowlist = build_relay_allowlist(explicit_allowlist, lookup, allow_public, &relays, &entries);
         let lookup_relays = if lookup_active {
@@ -697,12 +713,12 @@ impl Inner {
         };
         let relay_token = token_of(a, "relayToken");
         let relay_map = iroh::RelayMap::from_iter(relays.iter().map(|relay| {
-            relay_config(relay, entries.iter().filter(|(_, target)| target == relay).map(|(entry, _)| entry.clone()), relay_token.as_deref())
+            relay_config(relay, entries.iter().filter(|(_, target)| target == relay).map(|(entry, _)| entry.clone()), relay_token.as_deref(), qad)
         }));
         let alpns: Vec<Vec<u8>> = a.get("alpns").and_then(Value::as_array).into_iter().flatten().map(|x| hex::decode(x.as_str().unwrap_or_default()).map_err(err)).collect::<Result<_, _>>()?;
         mark_with_dscp(a.get("dscp"))?;
         let bind_addr = a.get("bindAddr").and_then(Value::as_str).map(|addr| addr.parse::<std::net::SocketAddr>().map_err(err)).transpose()?;
-        let kept = Arc::new(Kept { homes: Mutex::new(relays.clone()), bound: relays.clone(), entries: tokio::sync::Mutex::new(entries.clone()), relay_token: Mutex::new(relay_token.clone()), lookup_relays: lookup_relays.clone(), ..Kept::default() });
+        let kept = Arc::new(Kept { homes: Mutex::new(relays.clone()), bound: relays.clone(), entries: tokio::sync::Mutex::new(entries.clone()), relay_token: Mutex::new(relay_token.clone()), lookup_relays: lookup_relays.clone(), qad, ..Kept::default() });
         // (its mesh scopes' endpoints carry it too, handed on to their own keys)
         kept.mesh.set_relay_token(&key, relay_token.clone()).await;
         let congestion = a.get("congestion").and_then(Value::as_str).unwrap_or("bbr");
@@ -719,7 +735,8 @@ impl Inner {
                 .secret_key(key)
                 .alpns(alpns.clone())
                 .relay_mode(if relays.is_empty() { RelayMode::Disabled } else { RelayMode::Custom(relay_map.clone()) })
-                // Home on every relay at once, each path kept alive each second and given up after 3 s of silence: one
+                // Home on every relay at once, primary paths kept alive per `PATH_KEEP_ALIVE` / `PATH_IDLE` (2 s / 6 s)
+                // with optional slower `backup_path_timing` on Backup paths: one
                 // connection to a station goes through every relay it is on, and on through another as one goes (the
                 // station's mesh addon: PATH_KEEP_ALIVE, PATH_IDLE). Every relay has its own home transport, so
                 // net_report's HTTPS `/ping` and captive-portal probes are redundant (matching `client/iroh-wasm`).
@@ -996,6 +1013,7 @@ impl Inner {
                     ack_dgram: Mutex::default(),
                     ack_in: Default::default(),
                     ack_ready: tokio::sync::watch::channel(false).0,
+                    send_order: Arc::default(),
                 };
                 // (kept only while its connection is: one closed meanwhile let its streams go, `release_conn`)
                 match self.keep_stream_of(on, Arc::new(halves)) {
@@ -1019,12 +1037,12 @@ impl Inner {
                         None => return Err(format!("no handle {id}")),
                         Some(Handle::Conn(_)) => {
                             let Some(Handle::Conn(conn)) = handles.remove(&id) else { unreachable!() };
-                            Self::release_streams(&mut handles, id);
+                            handles.release_streams(id);
                             conn
                         }
                         Some(Handle::Gone { .. }) => {
                             handles.remove(&id);
-                            Self::release_streams(&mut handles, id);
+                            handles.release_streams(id);
                             return Ok(Answer::json(json!({})));
                         }
                         Some(_) => return Err("not a connection".into()),
@@ -1106,7 +1124,7 @@ impl Inner {
                                 }
                                 kept_token.clone()
                             };
-                            let config = relay_config(&url, matching, token.as_deref());
+                            let config = relay_config(&url, matching, token.as_deref(), kept.qad);
                             endpoint.insert_relay(url.clone(), Arc::new(config)).await;
                             token
                         };
@@ -1134,7 +1152,7 @@ impl Inner {
                         let on = a.get("on").and_then(Value::as_bool).unwrap_or(false);
                         for config in iroh::defaults::prod::default_relay_map().relays::<Vec<_>>() {
                             if on {
-                                endpoint.insert_relay(config.url.clone(), config.clone()).await;
+                                endpoint.insert_relay(config.url.clone(), public_relay_config(config, kept.qad)).await;
                             } else {
                                 endpoint.remove_relay(&config.url).await;
                             }

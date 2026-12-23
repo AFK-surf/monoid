@@ -1,18 +1,20 @@
 #!/usr/bin/env node
-// Cold start, end to end: the real client core (client/core-ts on Node, an empty data directory, a cloud that answers
-// nothing) as the page's `__mbcore`, and the real pure-Pion web app (`sh pion/app/scripts/build-stillfail.sh web`'s
+// Cold start, end to end: the real client core (`pion/client-core`'s `core.wasm`, the one the web bundle carries, run by
+// the web's own worker host `web/src/core/pion-worker.ts` `startPionWeb` on Node: its IndexedDB in memory
+// (memory-idb.mjs), SQLite's WASM build in memory as in a browser with no OPFS pool, a cloud that answers nothing) as
+// the page's `__mbcore`, and the real pure-Pion web app (`sh pion/app/scripts/build-stillfail.sh web`'s
 // `stillfail_web.wasm`, through Invar's `pion_wasm_rt_web.mjs` + `pion_host_bridge.mjs` and this app's
 // `pion_mbcore_bridge.mjs`, over an in-memory `__mbhost` that draws nothing and keeps the words it lays out). The app
 // starts the core and subscribes; the core says `{ id: 0, auth }` and `accounts: []` as a fresh install does; the app
 // draws the sign-in page (its button's words laid out) and asks the core to begin signing in (`auth.begin`). Fails on the core's `fatal`, the app
 // stopping, or any of that not come within its deadline (the MoonBit app's cold-start-smoke.mjs, for this app).
 //
-// Usage: node pion/app/scripts/cold-start-web.mjs [bundle_dir]   (default pion/app/out/web; run from anywhere, with
-//        client/core-ts's packages installed)
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+// Usage: node pion/app/scripts/cold-start-web.mjs [bundle_dir]   (default pion/app/out/web, built with its core.wasm
+//        and pion_wasm_rt.mjs; run from anywhere, with the root's packages installed)
+import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { memoryIndexedDB } from "./memory-idb.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../../..");
@@ -110,38 +112,59 @@ globalThis.__mbhost = new Proxy(H, {
 });
 globalThis.location = { origin: "https://app.example", pathname: "/", search: "", href: "https://app.example/" };
 
-// ---- the page's core: the real one, its every message posted to the app on "core" as web/src/mbui/core.ts does ----
-const { start } = await import(pathToFileURL(join(repo, "client/core-ts/src/hosts/node.ts")).href);
-const dataDir = mkdtempSync(join(tmpdir(), "stillfail-cold-start-web-"));
+// ---- the page's core: the real one, as the web's worker runs it, its every message posted to the app on "core" as
+// web/src/app/core.ts does ----
+globalThis.indexedDB = memoryIndexedDB();
+// (the worker fetches its core's Wasm by URL: the bundle's, from its directory)
+const coreWasm = pathToFileURL(join(bundle, "core.wasm")).href;
+const fetchNet = globalThis.fetch;
+globalThis.fetch = (url, init) =>
+  String(url) === coreWasm ? Promise.resolve(new Response(readFileSync(new URL(coreWasm)), { headers: { "content-type": "application/wasm" } })) : fetchNet(url, init);
+const { startPionWeb } = await import(pathToFileURL(join(repo, "web/src/core/pion-worker.ts")).href);
 const seen = [];
 const sent = [];
 let core = null;
+let starting = null;
 let client = 0;
 let handshake = null;
 let accountsId = null;
 let accounts = null;
 let fatal = null;
 const signIns = [];
+const said = (m) => {
+  if (m.fatal) fatal = String(m.fatal);
+  else if (m.id === 0 && m.auth) handshake = m.auth;
+  else if (accountsId !== null && m.id === accountsId && "value" in m) accounts = m.value;
+  seen.push(m.fatal ? `fatal` : m.id === 0 ? "auth" : m.id === accountsId ? `accounts(${JSON.stringify(m.value)})` : `id=${m.id}`);
+  globalThis.__mbhost.post("core", JSON.stringify(m));
+};
+// (what the app says before the core is up waits for it, as the page's worker holds it)
+const early = [];
 globalThis.__mbcore = {
   start(dir, cloud, beta) {
     seen.push(`start(${JSON.stringify(dir)}, ${cloud}, ${beta})`);
     // (a cloud that answers nothing: a fresh install, before anything is fetched)
-    core = start(dataDir, "http://127.0.0.1:1", (_client, json, bytes) => {
-      const m = JSON.parse(json);
-      if (m.fatal) fatal = String(m.fatal);
-      else if (m.id === 0 && m.auth) handshake = m.auth;
-      else if (accountsId !== null && m.id === accountsId && "value" in m) accounts = m.value;
-      seen.push(m.fatal ? `fatal` : m.id === 0 ? "auth" : m.id === accountsId ? `accounts(${JSON.stringify(m.value)})` : `id=${m.id}`);
-      globalThis.__mbhost.post("core", json, bytes);
-    }, undefined, { hostWire: true });
-    client = core.connect();
+    starting = startPionWeb({
+      emit: (_client, message) => said(message),
+      testChannel: false,
+      onFatal: (reason) => said({ fatal: reason }),
+      onReport: (error) => seen.push(`report: ${error.message}`),
+      origin: "http://127.0.0.1:1",
+      dir: "/stillfail-core",
+      urls: { wasmUrl: coreWasm, rtUrl: pathToFileURL(join(bundle, "pion_wasm_rt.mjs")).href },
+    }).then((started) => {
+      core = started;
+      client = core.connect();
+      for (const [m, bytes] of early.splice(0)) core.receive(client, m, bytes);
+    }, (error) => said({ fatal: `core failed to start: ${error?.stack ?? error}` }));
     return true;
   },
   send(json, bytes) {
     const m = JSON.parse(json);
     sent.push(m);
     if (m.subscribe?.topic === "accounts" || m.subscribe === "accounts") accountsId = m.id;
-    core.receive(client, json, bytes ?? undefined);
+    if (core) core.receive(client, m, bytes ?? undefined);
+    else early.push([m, bytes ?? undefined]);
   },
   stop() {
     seen.push("stop");
@@ -159,7 +182,7 @@ try {
   const { bootStillfail } = await import(pathToFileURL(join(bundle, "stillfail_web.mjs")).href);
   await bootStillfail({ wasmBytes, print: () => {}, eprint: (s) => seen.push(`eprint: ${s}`) });
   if (typeof host.frame !== "function") throw new Error("the app did not start its run");
-  if (!core) throw new Error("the app did not start the page's core");
+  if (!starting) throw new Error("the app did not start the page's core");
   const words = JSON.parse(readFileSync(join(repo, "client/i18n/catalog/zh/android-misc.json"), "utf8"));
   const wordsEn = JSON.parse(readFileSync(join(repo, "client/i18n/catalog/en/android-misc.json"), "utf8"));
   // (the sign-in page's button, in the app's language: what it lays out only there)
@@ -183,6 +206,8 @@ if (failed) {
 } else {
   console.log(`cold-start-web: PASS in ${ms} ms, the sign-in page drawn; ${summary}; core -> app: ${seen.join(", ")}`);
 }
-await core?.close().catch(() => {});
-rmSync(dataDir, { recursive: true, force: true });
+// (a start or stop that never ends holds the run no longer than a second each: the deadline above is the run's)
+const settle = (p) => (p ? Promise.race([p.catch(() => {}), new Promise((r) => setTimeout(r, 1000))]) : Promise.resolve());
+await settle(starting);
+await settle(core?.stop());
 process.exit(failed ? 1 : 0);

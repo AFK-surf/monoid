@@ -1,0 +1,39 @@
+// A board card's title while its chat is being made: the words it was started with only where the core says no one
+// named it (`untitled`), never by comparing its title with the new chat's words.
+
+import "codec"
+import "collections"
+
+fn btu_item(title : String, untitled : Bool, last : String) -> ChatItem {
+  chat_item(codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("k-1")),
+    ("session", codec::Json::String("k-1")),
+    ("clientKey", codec::Json::String("k-1")),
+    ("station", codec::Json::String("ws1/st1")),
+    ("title", codec::Json::String(title)),
+    ("pending", codec::Json::True),
+    ("untitled", if untitled { codec::Json::True } else { codec::Json::False }),
+    ("last", codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::String(last))]))),
+  ])))
+}
+
+test "board_title_of: a pending card no one named shows the words it was started with; one named 新对话 by hand keeps its name" {
+  board_reset()
+  let unnamed = btu_item("新对话", true, "draft words")
+  if !unnamed.untitled || board_title_of(unnamed) != "draft words" {
+    panic("an untitled pending card shows its draft's words, got: " + board_title_of(unnamed))
+  }
+  let named = btu_item("新对话", false, "draft words")
+  if named.untitled || board_title_of(named) != "新对话" {
+    panic("a pending card named 新对话 by hand keeps its name, got: " + board_title_of(named))
+  }
+  let english = btu_item("New chat", true, "draft words")
+  if board_title_of(english) != "draft words" {
+    panic("untitled in any language, got: " + board_title_of(english))
+  }
+  // (no words kept for it: its new chat's words as the core said them)
+  let bare = btu_item("新对话", true, "")
+  if board_title_of(bare) != "新对话" {
+    panic("an untitled card with nothing to show keeps the core's title, got: " + board_title_of(bare))
+  }
+}

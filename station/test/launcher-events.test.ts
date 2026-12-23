@@ -23,6 +23,16 @@ function heard() {
 
 const HUNG = { at: 1795091426000, kind: "node_hung_killed", level: "error", pid: 4242, version: "0.1.1000", uptimeMs: 3600000, heartbeatTimeoutMs: 90000, healthAgeMs: 92000, rssBytes: 734003200, openFds: 812, heldMaxMs: 1200, front: "ok", presenceOnline: true, relayConflict: false };
 
+test("launcher events keep the engine and retry delay and filter unknown fields", () => {
+  const fields = { kind: "engine_self_heal_retry_failed", engine: "pion", delayMs: 1800000 };
+  assert.deepEqual(launcherEventOf(JSON.stringify({ ...fields, unknown: true }))?.fields, fields);
+});
+
+test("pre-ready crashes keep the startup duration and reason", () => {
+  const fields = { kind: "node_crashed", startMs: 60003, reason: "ready_timeout" };
+  assert.deepEqual(launcherEventOf(JSON.stringify(fields)), { kind: fields.kind, level: "error", fields });
+});
+
 test("each event is said once at its level, and the file is gone", async () => {
   const data = dataWith([JSON.stringify(HUNG), JSON.stringify({ at: 1, kind: "front_gone", level: "warn", retries: 2 })]);
   const { said, emit } = heard();
@@ -56,6 +66,24 @@ test("lines that are not events are passed over", async () => {
 test("only the launcher's own fields are said", () => {
   const event = launcherEventOf(JSON.stringify({ at: 5, kind: "node_crashed", level: "error", pid: 7, how: "was ended by signal 9", taken: true, failures: 0, home: "/Users/someone", token: "secret", nested: { a: 1 } }));
   assert.deepEqual(event, { level: "error", kind: "node_crashed", fields: { at: 5, kind: "node_crashed", pid: 7, how: "was ended by signal 9", taken: true, failures: 0 } });
+});
+
+test("the engine circuit breaker's own fields are said, nothing else of it", () => {
+  const crashes = [{ atMs: 1795091400000, how: "exited with 70", pid: 41 }];
+  // Falling back to the last known good Pion: its version is said beside the one that tripped.
+  const toPrev = { at: 1795091426000, kind: "engine_circuit_breaker_tripped", level: "warn", trippedAtMs: 1795091426000, reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)", crashes, fallbackEngine: "pion-prev", pionVersion: "0.1.1", pionStamp: "stamp-2", fallbackPionVersion: "0.1.0", fallbackPionStamp: "stamp-1", home: "/Users/someone", token: "secret" };
+  assert.deepEqual(launcherEventOf(JSON.stringify(toPrev)), {
+    level: "warn",
+    kind: "engine_circuit_breaker_tripped",
+    fields: { kind: "engine_circuit_breaker_tripped", at: 1795091426000, reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)", pionVersion: "0.1.1", fallbackEngine: "pion-prev", fallbackPionVersion: "0.1.0" },
+  });
+  // Straight to Node with no level written: a warning, and no fallback Pion version made up.
+  const toNode = { at: 1795091426000, kind: "engine_circuit_breaker_tripped", trippedAtMs: 1795091426000, reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)", crashes, fallbackEngine: "node", pionVersion: "0.1.1", pionStamp: "stamp-2" };
+  assert.deepEqual(launcherEventOf(JSON.stringify(toNode)), {
+    level: "warn",
+    kind: "engine_circuit_breaker_tripped",
+    fields: { kind: "engine_circuit_breaker_tripped", at: 1795091426000, reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)", pionVersion: "0.1.1", fallbackEngine: "node" },
+  });
 });
 
 test("hung diagnostics fields pass through while unknown fields stay filtered", () => {

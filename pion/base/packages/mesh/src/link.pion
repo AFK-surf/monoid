@@ -321,6 +321,7 @@ pub struct Link {
   pub uid : Int
   pub peer : String
   pub link_scope : String
+  device_id : String
   sh : shell::Shell
   conn : base_codec::Json
   control : Control
@@ -1492,6 +1493,10 @@ fn Link::brought(self : Link) -> Bool {
   more
 }
 
+pub fn Link::is_released_idle(self : Link) -> Bool {
+  self.released_idle
+}
+
 pub fn Link::pings(self : Link) -> Pings {
   Pings::{
     samples: self.samples,
@@ -1512,4 +1517,16 @@ fn Link::note(self : Link, ms : Int) -> Unit {
     self.srtt = 0.875 * self.srtt + 0.125 * d
   }
   self.samples += 1
+}
+
+/// RTT-adaptive ping timeout based solely on real replies (`answered_ms`), so missed pings
+/// (`link.note(timeout_ms)` updating `srtt`) never self-amplify the timeout on a fast dead link.
+fn Link::effective_ping_timeout_ms(self : Link) -> Int {
+  match self.answered_ms {
+    None => ping_timeout_ms
+    Some(ms) => {
+      let bound = ms * 3
+      if bound < ping_timeout_ms { ping_timeout_ms } else if bound > 12000 { 12000 } else { bound }
+    }
+  }
 }

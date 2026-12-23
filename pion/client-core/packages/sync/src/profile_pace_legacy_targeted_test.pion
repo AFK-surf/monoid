@@ -1,0 +1,267 @@
+// The stations' legacy pace (`station`'s `memory\nprofilePace`, before `profile_pace`) on real SQLite (`sqlite_shell`):
+// a page made of every station's (`profilesOverview`) opened cold reads the legacy rows of the stations it lacks alone,
+// by key (`get_legacy_profile_paces_for`), never the workspace's range of them, which holds the rows an older core left
+// beside `profile_pace` and those of stations gone (a real device read 32 MiB of cold pages so); writes nothing while
+// it answers; and in later turns writes what it found to `profile_pace` (its row deleted) and deletes the rows of
+// stations already there (`delete_migrated_legacy_profile_paces`), so the next cold open reads none of them.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn plt_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("legacy pace targeted: " + what)
+  }
+}
+
+/// A station's legacy pace of about 50 KB (`ppc_pace` and a pad), as an older core kept it.
+fn plt_big_legacy(i : Int) -> String {
+  let parts : Array[String] = []
+  for _ in 0..<(50 * 1024 / 64) {
+    parts.push("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+  }
+  let pad = parts.join("")
+  base_codec::json_stringify(present_with_pad(ppc_pace(i, 2), pad))
+}
+
+fn present_with_pad(pace : base_codec::Json, pad : String) -> base_codec::Json {
+  match pace {
+    base_codec::Json::Obj(fields) => {
+      let out = fields.copy()
+      out.push(("pad", base_codec::json_str(pad)))
+      base_codec::json_obj(out)
+    }
+    other => other
+  }
+}
+
+fn plt_put_legacy(core : ClientCore, address : String, json : String) -> Unit {
+  match core.db.run("INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'memory\nprofilePace', ?, 1)", params=[base_codec::json_str(address), base_codec::json_str(json)]) {
+    sql::SqlResult::Err(e) => panic("legacy pace targeted: legacy: " + e.message)
+    _ => ()
+  }
+}
+
+fn plt_count(core : ClientCore, stmt : String) -> Int {
+  match core.db.all(stmt, params=[]) {
+    sql::SqlResult::Ok(rows) if rows.length() == 1 => sql::col_int(rows[0], 0)
+    _ => panic("legacy pace targeted: count " + stmt)
+  }
+}
+
+fn plt_has_legacy_row(core : ClientCore, address : String) -> Bool {
+  match store::get_station_confirmed(core.db, address, "memory\nprofilePace") {
+    sql::SqlResult::Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+fn plt_sweep_due(core : ClientCore) -> Bool {
+  for ws in core.pace_legacy_swept.keys() {
+    if core.pace_legacy_swept.get(ws) == Some(false) {
+      return true
+    }
+  }
+  false
+}
+
+fn plt_gone(k : Int) -> String {
+  OPS_WS + "/gone" + k.to_string()
+}
+
+fn plt_is_write(stmt : String) -> Bool {
+  let head = stmt.replace("\n", " ").replace(" ", "")
+  head.starts_with("INSERT") || head.starts_with("UPDATE") || head.starts_with("DELETE") || head.starts_with("REPLACE") || head.starts_with("insert") || head.starts_with("update") || head.starts_with("delete")
+}
+
+/// The core's due turns run: its timers, then the due pace writes a turn at a time, till none is due.
+fn plt_settle(rt : effect::Runtime, core : ClientCore) -> Unit {
+  for _ in 0..<64 {
+    rt.advance(1)
+    let _ = rt.run_ready()
+    core.drain_profile_pace_writes()
+    let mut due = core.pace_write_due.length() > 0 || plt_sweep_due(core)
+    for st in core.profile_pace.keys() {
+      match core.profile_pace.get(st) {
+        Some(h) if h.write_due => due = true
+        _ => ()
+      }
+    }
+    if !due {
+      return
+    }
+  }
+  panic("legacy pace targeted: due writes never settled")
+}
+
+test "a cold place reads the legacy pace of the stations it lacks alone, by key, and later turns migrate and sweep it" {
+  let n = 12
+  let per = 2
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = pow_open_on(rt, s, n, per)
+  // (stations 1–10 in `profile_pace` with a dead 50 KB legacy row beside; three stations gone with only theirs; 11
+  // kept only as the legacy row; 12 never read)
+  for i in 1..<11 {
+    ppc_keep(core, i, per)
+    plt_put_legacy(core, pow_address(i), plt_big_legacy(i))
+  }
+  for k in 1..<4 {
+    plt_put_legacy(core, plt_gone(k), plt_big_legacy(100 + k))
+  }
+  plt_put_legacy(core, pow_address(11), base_codec::json_stringify(ppc_pace(11, per)))
+  // (the key read: `json_each` of the addresses, then `station` searched by its key)
+  match core.db.all("EXPLAIN QUERY PLAN " + store::LEGACY_PACE_FOR, params=[base_codec::json_str("[\"a\",\"b\"]")]) {
+    sql::SqlResult::Ok(rows) => {
+      let plan : Array[String] = []
+      for r in rows { plan.push(sql::col_text(r, 3)) }
+      let text = plan.join(" | ")
+      plt_must(text.contains("SCAN k") && text.contains("SEARCH s USING INDEX sqlite_autoindex_station_1 (address=? AND kind=?)") && !text.contains("SCAN s"), "legacy pace read by key: " + text)
+    }
+    sql::SqlResult::Err(e) => panic("legacy pace targeted: plan: " + e.message)
+  }
+  // (what the workspace's range read of them cost)
+  let old_at = s.ran.length()
+  let mut old_bytes = 0
+  match core.db.query_each("SELECT address, json FROM station WHERE kind = 'memory\nprofilePace' AND address >= ? AND address < ?", [sql::SqlParam::Text(OPS_WS + "/"), sql::SqlParam::Text(OPS_WS + "0")], fn(r : sql::SqlRow) -> Bool {
+    old_bytes += r.col_text(1).length()
+    true
+  }) {
+    sql::SqlResult::Err(e) => panic("legacy pace targeted: range: " + e.message)
+    _ => ()
+  }
+  let old_steps = s.ran_steps[old_at]
+  ppc_forget(core)
+  let _ = ppc_value(core, ppc_topic("profiles"))
+  let from = s.ran.length()
+  let gen0 = core.db.table_generation("station")
+  let first = ppc_value(core, ppc_topic("profilesOverview"))
+  let mut pace_reads = 0
+  let mut legacy_steps = 0L
+  for k in from..<s.ran.length() {
+    let stmt = s.ran[k]
+    if stmt.contains("profile_pace") || stmt.contains("profilePace") {
+      pace_reads += 1
+      plt_must(!plt_is_write(stmt), "written while it answered: " + stmt)
+      plt_must(!stmt.contains("address >= ?") || stmt.contains("FROM profile_pace"), "the legacy rows read by range: " + stmt)
+      if stmt.contains("json_each") { legacy_steps = s.ran_steps[k] }
+    }
+  }
+  plt_must(pace_reads == 2, "the pace kept read in " + pace_reads.to_string() + " statements")
+  plt_must(core.db.table_generation("station") == gen0, "station written while it answered")
+  // (what the key read asks: the rows of stations 11 and 12 alone)
+  let mut new_bytes = 0
+  match store::get_legacy_profile_paces_for(core.db, [pow_address(11), pow_address(12)]) {
+    sql::SqlResult::Ok(m) => {
+      plt_must(m.length() == 1 && m.contains(pow_address(11)), "the key read found " + m.length().to_string() + " rows")
+      for k in m.keys() { new_bytes += m.get(k).unwrap_or("").length() }
+    }
+    sql::SqlResult::Err(e) => panic("legacy pace targeted: key read: " + e.message)
+  }
+  plt_must(legacy_steps > 0L && legacy_steps < old_steps && new_bytes * 20 < old_bytes, "the key read took " + legacy_steps.to_string() + " steps and " + new_bytes.to_string() + " bytes, the range " + old_steps.to_string() + " and " + old_bytes.to_string())
+  let h11 = match core.profile_pace.get(pow_address(11)) { Some(h) => h; None => panic("legacy pace targeted: station 11 not held") }
+  plt_must(h11.has_legacy && h11.write_due && h11.dirty, "station 11 held of its legacy row, its write due")
+  match core.profile_pace.get(pow_address(1)) {
+    Some(h) => plt_must(h.lazy && !h.has_legacy && !h.write_due, "station 1 held of profile_pace")
+    None => plt_must(false, "station 1 held")
+  }
+  plt_must(core.pace_write_due.length() == 0, "a write due before the answer's turn ended")
+  // (the turns after: station 11 written to `profile_pace` and its row deleted; the dead rows beside `profile_pace`
+  // deleted; the gone stations' rows and every other kind kept)
+  let overviews = plt_count(core, "SELECT count(*) FROM station WHERE kind = 'overview'")
+  plt_settle(rt, core)
+  plt_must(!h11.has_legacy && !h11.dirty, "station 11 migrated")
+  plt_must(store::get_profile_pace(core.db, pow_address(11)) is sql::SqlResult::Ok(Some(_)), "station 11 in profile_pace")
+  for i in 1..<12 {
+    plt_must(!plt_has_legacy_row(core, pow_address(i)), "station " + i.to_string() + "'s legacy row left")
+  }
+  for k in 1..<4 {
+    plt_must(plt_has_legacy_row(core, plt_gone(k)), "gone station " + k.to_string() + "'s row deleted")
+  }
+  plt_must(plt_count(core, "SELECT count(*) FROM station WHERE kind = 'overview'") == overviews && overviews == n, "overviews deleted")
+  // (cold again: station 11 read of `profile_pace`, the legacy rows of station 12 alone asked, none found)
+  ppc_forget(core)
+  let from2 = s.ran.length()
+  let again = ppc_value(core, ppc_topic("profilesOverview"))
+  let mut pace_reads2 = 0
+  for k in from2..<s.ran.length() {
+    if s.ran[k].contains("profile_pace") || s.ran[k].contains("profilePace") {
+      pace_reads2 += 1
+      plt_must(!plt_is_write(s.ran[k]), "written while it answered again: " + s.ran[k])
+    }
+  }
+  plt_must(pace_reads2 == 2, "the pace kept read again in " + pace_reads2.to_string() + " statements")
+  plt_must(again == first, "said again as before its migration")
+  match core.profile_pace.get(pow_address(11)) {
+    Some(h) => plt_must(h.lazy && !h.has_legacy && !h.write_due, "station 11 held of profile_pace")
+    None => plt_must(false, "station 11 held")
+  }
+  plt_must(core.pace_write_due.length() == 0 && !plt_sweep_due(core), "a sweep or write due again")
+  // (nothing left to sweep: no statement but the key check, nothing written)
+  let gen1 = core.db.table_generation("station")
+  let from3 = s.ran.length()
+  match store::delete_migrated_legacy_profile_paces(core.db, OPS_WS) {
+    sql::SqlResult::Ok(deleted) => plt_must(deleted == 0, "deleted " + deleted.to_string())
+    sql::SqlResult::Err(e) => panic("legacy pace targeted: sweep: " + e.message)
+  }
+  plt_must(core.db.table_generation("station") == gen1, "station's generation moved by a sweep of nothing")
+  for k in from3..<s.ran.length() {
+    plt_must(!plt_is_write(s.ran[k]), "a sweep of nothing wrote: " + s.ran[k])
+  }
+  core.stop()
+}
+
+test "the legacy pace read by key reads nothing for no stations and only those asked" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = pow_open_on(rt, s, 3, 1)
+  plt_put_legacy(core, pow_address(1), "{\"a\":1}")
+  plt_put_legacy(core, pow_address(2), "{\"b\":2}")
+  let at = s.ran.length()
+  match store::get_legacy_profile_paces_for(core.db, []) {
+    sql::SqlResult::Ok(m) => plt_must(m.length() == 0 && s.ran.length() == at, "none asked: a statement or a row")
+    sql::SqlResult::Err(e) => panic("legacy pace targeted: " + e.message)
+  }
+  match store::get_legacy_profile_paces_for(core.db, [pow_address(2), pow_address(3)]) {
+    sql::SqlResult::Ok(m) => plt_must(m.length() == 1 && m.get(pow_address(2)) == Some("{\"b\":2}"), "only those asked")
+    sql::SqlResult::Err(e) => panic("legacy pace targeted: " + e.message)
+  }
+  core.stop()
+}
+
+test "compact preload probes only missing station keys and sees raw writes and rollback" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = pow_open_on(rt, s, 3, 2)
+  for i in 1..<4 { ppc_keep(core, i, 2) }
+  let a = pow_address(1)
+  let b = pow_address(2)
+  let other = "other/st1"
+  match core.db.all("EXPLAIN QUERY PLAN " + store::PROFILE_PACES_FOR, params=[base_codec::json_str("[\"a\",\"b\"]")]) {
+    sql::SqlResult::Ok(rows) => {
+      let plan : Array[String] = []
+      for r in rows { plan.push(sql::col_text(r, 3)) }
+      let text = plan.join(" | ")
+      plt_must(text.contains("SEARCH p USING INDEX sqlite_autoindex_profile_pace_1 (address=?)") && !text.contains("SCAN p") && !text.contains("TEMP B-TREE"), text)
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  for addr in [other, plt_gone(1)] {
+    plt_must(core.db.run("INSERT INTO profile_pace SELECT ?,etag,rev,from_hour,max_hour,max_quarter,body,updated_at FROM profile_pace WHERE address=?", params=[base_codec::json_str(addr), base_codec::json_str(a)]) is sql::SqlResult::Ok(_), "raw row")
+  }
+  for stmt in ["UPDATE profile_pace SET rev='raw'", "BEGIN; UPDATE profile_pace SET rev='temporary'", "ROLLBACK"] {
+    plt_must(core.db.exec(stmt) is sql::SqlResult::Ok(_), stmt)
+    ppc_forget(core)
+    let warm = core.pace_held(a)
+    core.pace_preload(OPS_WS, [a, b, b, other])
+    plt_must(physical_equal(warm, core.pace_held(a)) && core.profile_pace.length() == 2, "exact set")
+    let alone = core.read_kept_profile_pace(b)
+    let held = core.pace_held(b)
+    plt_must(held.rev == alone.rev && held.rev == (if stmt.starts_with("BEGIN") { "temporary" } else { "raw" }), "transaction")
+    plt_must(pcm_text(pace_for_read(held)) == pcm_text(pace_for_read(pace_held_kept(alone, 0))), "same body")
+  }
+  core.stop()
+}

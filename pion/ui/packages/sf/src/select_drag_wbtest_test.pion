@@ -24,3 +24,42 @@ test "form picker commits a release through the presenter" {
   t.draw()
   if !(value.get() == "English") { panic("assert_eq failed at select_drag_wbtest.mbt:21") }
 }
+
+///|
+/// How large and heavy `words` is drawn.
+fn sd_look(words : String) -> (Double, Int) {
+  match collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == words }) {
+    Some(d) => (d.words_look.size, d.words_look.weight)
+    Option::None => panic("no " + words + " drawn")
+  }
+}
+
+///|
+test "a select at a row's end speaks at its row's size and stands as high as a segmented control; one filled in stays a field's" {
+  for comma in [true, false] {
+    let t = ui::Tester::new(fn(_) { }, platform=0, w=1000.0, h=600.0)
+    ui::set_view_app(fn(root) {
+      set_comma_look(comma)
+      look_lent(root, .Wide)
+      root.lines_up(.Is(Some(view::Along::Start))) |> ignore
+      card_setting_node(root, fn() { "Mode" }, fn(c) {
+        seg_node(c, fn() { ["One", "Two"] }, fn() { 0 }, fn(_) { }, said="Mode") |> ignore
+      })
+      card_select_node(root, fn() { "Scope" }, fn() { "a" }, fn() { [("a", "Settings value"), ("b", "Other")] }, fn(_) { })
+      select_node(root, fn() { "a" }, fn() { [("a", "Field value"), ("b", "Other")] }, fn(_) { }, label=fn() { "Station" })
+      presented_nodes(root)
+    }, theme=ui_theme_now)
+    t.draw()
+    let ty = theme().t
+    let at = if comma { "Comma" } else { "glass" }
+    let (value, title) = (sd_look("Settings value"), sd_look("Scope"))
+    if value != (ty.ui, 400) || title.0 != ty.ui { panic("\{at}: a setting's value at \{value.0.to_string()}, weight \{value.1}, its title at \{title.0.to_string()}") }
+    if sd_look("Field value").0 != ty.body { panic(at + ": a field's value is not what is typed in one's size") }
+    let seg = t.get(.RadioGroup, label="Mode").rect
+    let set = t.get(.Button, label="Scope: Settings value").rect
+    let field = t.get(.Button, label="Station: Field value").rect
+    if (seg.3 - set.3).abs() > 0.01 { panic(at + ": the select \{set.3.to_string()} high, the segmented control \{seg.3.to_string()}") }
+    if field.3 != theme().control_h { panic(at + ": a field's select is not as high as a field") }
+  }
+  set_comma_look(false)
+}

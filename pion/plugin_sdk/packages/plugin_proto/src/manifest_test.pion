@@ -235,6 +235,12 @@ test "manifest: contributions are validated" {
   )
   refused(two_tools, "contributes.tools[1].name#duplicate")
   refused(sched_manifest(",\"capabilities\":{\"identityClaim\":true}"), "capabilities.identityClaim#unused")
+  // main_page slot requires id and validates optional icon against VIEW_ICONS
+  let ok_page = mixed_manifest(",\"views\":[{\"slot\":\"main_page\",\"id\":\"daily\",\"title\":\"Daily\",\"icon\":\"chart\"}]")
+  let mp = mf_parsed(ok_page)
+  ck(mp.contributes.views.length() == 1 && mp.contributes.views[0].slot == "main_page" && mp.contributes.views[0].icon == "chart", "main_page parsed")
+  refused(mixed_manifest(",\"views\":[{\"slot\":\"main_page\",\"title\":\"NoId\"}]"), "contributes.views[0].id#missing")
+  refused(mixed_manifest(",\"views\":[{\"slot\":\"main_page\",\"id\":\"daily\",\"title\":\"Daily\",\"icon\":\"not-an-icon\"}]"), "contributes.views[0].icon#invalid")
 }
 
 test "manifest: every problem is reported in one pass, malformed JSON is one issue" {
@@ -330,4 +336,11 @@ test "manifest: what is not spelled as a point is still refused, and the points 
   // (named twice is kept once)
   let twice = mf_parsed(mixed_manifest(",\"views\":[{\"slot\":\"future_slot\"},{\"slot\":\"future_slot\"}]"))
   ck(twice.unknown_points == ["views.future_slot"], "once")
+}
+
+test "manifest: duplicate view id across different slots is refused" {
+  refused(
+    mixed_manifest(",\"views\":[{\"slot\":\"sidebar_applet\",\"id\":\"dup\",\"title\":\"A\"},{\"slot\":\"main_page\",\"id\":\"dup\",\"title\":\"B\"}]"),
+    "contributes.views[1].id#duplicate",
+  )
 }

@@ -27,7 +27,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resumePausedBefore } from "../src/jobs/memory.ts";
 import { platform } from "../src/platform/index.ts";
-import { type Bound, pageSizeReader, procScanner, sharedBounded } from "../src/platform/unix.ts";
+import { type Bound, macMemoryOf, pageSizeReader, procScanner, sharedBounded } from "../src/platform/unix.ts";
 import {
   fieldOrNull,
   parseAuxvPageSize,
@@ -109,9 +109,13 @@ test("Linux /proc/pressure/memory (PSI) catches reclaim thrashing that MemAvaila
   assert.equal(pressureOfMemoryPsi(psi(12), 2 * GiB, 24 * GiB), "high");
   assert.equal(pressureOfMemoryPsi(psi(22.3), 2 * GiB, 24 * GiB), "critical");
   assert.equal(worsePressure(pressureOfAvailable(2 * GiB, 24 * GiB), pressureOfMemoryPsi(psi(22.3), 2 * GiB, 24 * GiB)), "critical");
-  // Plenty of available RAM (>= 25%): moderate PSI does not false-trigger, while severe (>= 50% full) is critical.
+  // Plenty of available RAM (>= 25%): moderate PSI does not false-trigger, and severe (>= 50% full) only holds new
+  // tasks back (high): a stall on file cache with most memory available is not eased by stopping a job.
   assert.equal(pressureOfMemoryPsi(psi(22.3), 8 * GiB, 24 * GiB), "normal");
-  assert.equal(pressureOfMemoryPsi(psi(50), 8 * GiB, 24 * GiB), "critical");
+  assert.equal(pressureOfMemoryPsi(psi(50), 8 * GiB, 24 * GiB), "high");
+  assert.equal(pressureOfMemoryPsi(psi(65), 24 * GiB, 28 * GiB), "high");
+  // Tight, severe full stays critical.
+  assert.equal(pressureOfMemoryPsi(psi(50), 2 * GiB, 24 * GiB), "critical");
   // Unknown available/total still honors PSI thresholds; missing PSI falls back cleanly to MemAvailable.
   assert.equal(pressureOfMemoryPsi(psi(20), null, null), "critical");
   assert.equal(worsePressure(pressureOfAvailable(2 * GiB, 24 * GiB), pressureOfMemoryPsi(null, 2 * GiB, 24 * GiB)), "high");
@@ -128,9 +132,9 @@ test("PSI `some` catches the station's own thread stuck in reclaim while `full` 
   assert.equal(pressureOfMemoryPsi(psi(22, 31), 2 * GiB, 24 * GiB), "critical");
   assert.equal(pressureOfMemoryPsi(psi(12, 61), 2 * GiB, 24 * GiB), "critical");
   assert.equal(pressureOfMemoryPsi(psi(12, 10), 2 * GiB, 24 * GiB), "high");
-  // Plenty available: some says nothing; only severe full does.
+  // Plenty available: some says nothing; only severe full does, and then only high.
   assert.equal(pressureOfMemoryPsi(psi(1, 60), 8 * GiB, 24 * GiB), "normal");
-  assert.equal(pressureOfMemoryPsi(psi(50, 1), 8 * GiB, 24 * GiB), "critical");
+  assert.equal(pressureOfMemoryPsi(psi(50, 1), 8 * GiB, 24 * GiB), "high");
   // Only one line there: that line decides; neither: unknown.
   assert.equal(pressureOfMemoryPsi("some avg10=65.00 avg60=1.00 avg300=1.00 total=1\n", null, null), "critical");
   assert.equal(pressureOfMemoryPsi("full avg10=12.00 avg60=1.00 avg300=1.00 total=1\n", null, null), "high");
@@ -356,6 +360,36 @@ test("what the machines say reads", () => {
   assert.equal(pressureOfAvailable(fieldOrNull("MemTotal: 100 kB\n", "MemAvailable"), 100), null);
   assert.equal(pressureOfAvailable(0, null), null);
   assert.equal(pressureOfAvailable(101, 100), null);
+  // Large-memory machines (e.g. 256 GiB) cap available-memory thresholds at 4 GiB (high) and 2 GiB (critical).
+  assert.equal(pressureOfAvailable(20 * GiB, 256 * GiB), "normal");
+  assert.equal(pressureOfAvailable(8 * GiB, 256 * GiB), "normal");
+  // Apple Silicon Metal/MLX wired shared buffers are counted in both Anonymous pages and Pages wired down:
+  // macMemoryOf sums disjoint reclaimable pools (Pages free + File-backed pages + Pages purgeable) so 204 GiB wired
+  // on a 256 GiB machine reports ~51 GiB available instead of 0.
+  const page = 16384;
+  const pagesPerGiB = GiB / page;
+  const vmStatMetal = [
+    `Mach Virtual Memory Statistics: (page size of ${page} bytes)`,
+    `Pages free:                                  ${40 * pagesPerGiB}.`,
+    `Pages active:                                ${10 * pagesPerGiB}.`,
+    `Pages inactive:                              ${1 * pagesPerGiB}.`,
+    `Pages speculative:                           ${pagesPerGiB / 2}.`,
+    `Pages wired down:                            ${204 * pagesPerGiB}.`,
+    `Pages purgeable:                             ${1 * pagesPerGiB}.`,
+    `File-backed pages:                           ${10 * pagesPerGiB}.`,
+    `Anonymous pages:                             ${204 * pagesPerGiB}.`,
+    `Pages occupied by compressor:                0.`,
+  ].join("\n");
+  const metalMem = macMemoryOf(String(256 * GiB), vmStatMetal, () => "total = 0.00M  used = 0.00M  free = 0.00M");
+  assert.equal(metalMem.totalBytes, 256 * GiB);
+  assert.equal(metalMem.totalBytes - metalMem.usedBytes, 51 * GiB);
+  assert.equal(pressureOfLevel("1", metalMem.totalBytes - metalMem.usedBytes, metalMem.totalBytes), "normal");
+  assert.equal(pressureOfAvailable(3 * GiB, 256 * GiB), "high");
+  assert.equal(pressureOfAvailable(1 * GiB, 256 * GiB), "critical");
+  assert.equal(pressureOfLevel("1", 8 * GiB, 256 * GiB), "normal");
+  assert.equal(pressureOfLevel("2", 8 * GiB, 256 * GiB), "normal");
+  assert.equal(pressureOfAvailable(1.5 * GiB, 16 * GiB), "high");
+  assert.equal(pressureOfAvailable(0.5 * GiB, 16 * GiB), "critical");
   assert.deepEqual(parsePs("  1     0     1  1024 /sbin/launchd\n99705 99451 99705 27 node a b\n"), [
     { pid: 1, ppid: 0, pgid: 1, bytes: 1024 * 1024, command: "/sbin/launchd" },
     { pid: 99705, ppid: 99451, pgid: 99705, bytes: 27 * 1024, command: "node a b" },
@@ -1213,5 +1247,75 @@ test("MemoryWatch still reports effective pressure via onPressure when a non-pre
     assert.deepEqual(seen, ["normal"]);
   } finally {
     await watch.close();
+  }
+});
+
+test("stopping a unit on critical, high orphan, or all-paused high skips its duplicate pressure warning while warning other heavy units", async () => {
+  // 1. normal -> critical: s2 (largest, stopped, below the 1/8 machine-size notice) gets only the critical stop notice; job_1 and s9 still get pressure warnings.
+  const crit = rig();
+  crit.state.table = tables.some(6);
+  crit.state.pressure = "critical";
+  const first = crit.watch.look();
+  await new Promise((resolve) => setImmediate(resolve));
+  await stopping(crit, first);
+  const s2Notices = crit.told.filter(([who]) => who === "s2");
+  assert.equal(s2Notices.length, 1, `expected only stop notice for s2, got: ${JSON.stringify(s2Notices)}`);
+  assert.ok(!s2Notices.some(([, text]) => /memory is under pressure/.test(text)));
+  assert.match(s2Notices[0]![1], /about to run out of memory, so it stopped your command zig/);
+  assert.ok(crit.told.some(([who, text]) => who === "job_1" && /memory is under pressure/.test(text)));
+  assert.ok(crit.told.some(([who, text]) => who === "s9" && /memory is under pressure/.test(text)));
+
+  // 2. normal -> high with detached orphan: stopped orphan owner s2 gets only the orphan stop notice; job_1 still gets pressure warning.
+  const hi = rig();
+  hi.state.pressure = "normal";
+  hi.state.table = [p(21, 20, 20, 0.5, "claude"), p(32, 21, 32, 2, "lean"), p(30, 1, 30, 3, "sh")];
+  await hi.watch.look();
+  hi.state.table = [p(21, 20, 20, 0.5, "claude"), p(32, 1, 32, 2, "lean"), p(30, 1, 30, 3, "sh")];
+  hi.state.pressure = "high";
+  const orphanLook = hi.watch.look();
+  await new Promise((resolve) => setImmediate(resolve));
+  await stopping(hi, orphanLook);
+  const orphanNotices = hi.told.filter(([who]) => who === "s2");
+  assert.equal(orphanNotices.length, 1, `expected only orphan stop notice for s2, got: ${JSON.stringify(orphanNotices)}`);
+  assert.match(orphanNotices[0]![1], /stopped your command lean/);
+  assert.ok(hi.told.some(([who, text]) => who === "job_1" && /memory is under pressure/.test(text)));
+
+  // 3. high with all big commands paused past SETTLE_MS after a single normal look cleared toldPressed: stopped largest gets only the stop notice.
+  const paused = rig();
+  paused.state.table = [p(21, 20, 20, 0.5, "claude"), p(40, 21, 40, 5, "py1"), p(41, 21, 41, 2, "py2")];
+  paused.state.pressure = "high";
+  const allPaused = new MemoryWatch({
+    clock: paused.clock,
+    pressure: async () => paused.state.pressure,
+    table: async () => paused.state.table,
+    totalBytes: () => 64 * GiB,
+    cwds: async () => new Map(),
+    jobs: () => [],
+    agents: async () => [{ pid: 21, session: "s2" }],
+    sessionAt: () => null,
+    tell: (u: Unit, text) => void paused.told.push([u.session, text]),
+    stopJob: async () => {},
+    signal: (pid, sig) => void paused.signals.push([pid, sig]),
+    pause: async () => {},
+    self: 10,
+  });
+  try {
+    await allPaused.look();
+    // Simulate both big units paused (earliest pid 40 exits or only pid 41 remains paused -> allPausedSince starts).
+    paused.state.table = [p(21, 20, 20, 0.5, "claude"), p(41, 21, 41, 2, "py2")];
+    await allPaused.look();
+    // Single normal look clears toldPressed while keeping allPausedSince (< EASED_LOOKS).
+    paused.state.pressure = "normal";
+    await allPaused.look();
+    paused.told.length = 0;
+    paused.state.pressure = "high";
+    await Effect.runPromise(paused.clock.adjust(`${SETTLE_MS} millis`));
+    const stopLook = allPaused.look();
+    await new Promise((resolve) => setImmediate(resolve));
+    await stopping(paused, stopLook);
+    assert.equal(paused.told.filter(([, text]) => /memory is under pressure/.test(text)).length, 0);
+    assert.ok(paused.told.some(([, text]) => /every large command .* paused, so it stopped your command py2/.test(text)));
+  } finally {
+    await allPaused.close();
   }
 });

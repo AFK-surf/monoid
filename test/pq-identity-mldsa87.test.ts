@@ -21,10 +21,7 @@ import { entryHash, fold, sigValid, signedBytes as lockSignedBytes, validKeyId }
 import { STILLFAIL } from "../station/src/cloud/provider.ts";
 import { verifyMember } from "../station/src/mesh/credential.ts";
 import { sigOver, sigShapeOk, signedBytes as vaultSignedBytes, signedOk } from "../station/src/secret-run/seal.ts";
-import { checkLock } from "../client/core-ts/src/vault/lock-check.ts";
-import { TAG, signedOk as coreSignedOk } from "../client/core-ts/src/vault/crypto.ts";
-// @ts-expect-error -- untyped generated MoonBit rules bundle
-import * as mbRules from "../rules/js/rules.js";
+import { TAG } from "../station/src/vault/crypto.ts";
 // @ts-expect-error -- untyped Pion Wasm rules wrapper
 import * as pionRules from "../pion/rules/js/rules-wasm.mjs";
 
@@ -102,7 +99,7 @@ describe("PQ Identity: ML-DSA-87 Credentials, Lock Chains, and Vault Records", (
     assert.throws(() => verifyMember(`${parts[0]}.${parts[1]}.${tamperedSig}`, jwks, "ws_pq", "a".repeat(64), []));
   });
 
-  it("folds ML-DSA-87 workspace lock genesis & verifies vault records across Node, Core-TS, MoonBit, and Pion Wasm", () => {
+  it("folds ML-DSA-87 workspace lock genesis & verifies vault records across Node, Core-TS, and Pion Wasm", () => {
     const devId = "b".repeat(64);
     const body = {
       owner: "u_lin",
@@ -120,17 +117,13 @@ describe("PQ Identity: ML-DSA-87 Credentials, Lock Chains, and Vault Records", (
     const lockSig = formatMlDsa87Sig(signMlDsa87(lockSignedBytes(hash)));
     const entry = { ...unsigned, sig: { key: NODE_KEY_ID, alg: MLDSA87_ALG, sig: lockSig } };
 
-    // 1. Node shared/lock.ts sigValid & fold (MoonBit + Pion rules)
+    // 1. Node shared/lock.ts sigValid & fold (Pion rules)
     assert.equal(sigValid(entry.sig, hash, body.origins, body.rp_id, false), true);
     assert.equal(sigValid(entry.sig, hash, body.origins, body.rp_id, true), false); // never passkey
     const st = fold([entry], 1000);
     assert.equal(st.devices.get(devId)?.sign_key, NODE_KEY_ID);
 
-    // 2. Client core-ts checkLock (@noble/post-quantum verifying Node OpenSSL 3.5 signature!)
-    const checked = checkLock([entry as any], 1000);
-    assert.equal(checked.devices.get(devId)?.sign_key, NODE_KEY_ID);
-
-    // 3. Vault BoxCert signed with ML-DSA-87 verified by Node, Core-TS, MoonBit rules, and Pion Wasm rules
+    // 2. Vault BoxCert signed with ML-DSA-87 verified by Node and Pion Wasm rules
     const certBody = {
       v: 1 as const,
       ws: "ws_pq",
@@ -143,7 +136,6 @@ describe("PQ Identity: ML-DSA-87 Credentials, Lock Chains, and Vault Records", (
 
     assert.equal(sigShapeOk(cert.sig), true);
     assert.equal(signedOk(cert, TAG.box), true);
-    assert.equal(coreSignedOk(cert, TAG.box), true);
 
     const lockView = {
       ws: st.ws,
@@ -155,7 +147,6 @@ describe("PQ Identity: ML-DSA-87 Credentials, Lock Chains, and Vault Records", (
       recordSigValid: (sig: any, tag: string, text: string) =>
         sigOver(sig, Buffer.concat([Buffer.from(`${tag}\0`), createHash("sha256").update(text).digest()])),
     };
-    assert.equal(mbRules.cert_ok_js(lockView, cert, false, rulesCrypto), null);
     assert.equal(pionRules.cert_ok_js(lockView, cert, false, rulesCrypto), null);
   });
 });

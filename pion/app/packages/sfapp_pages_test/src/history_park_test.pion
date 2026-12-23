@@ -1,0 +1,655 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfapp"
+import "sfbase"
+import "sfdesk"
+import "sffixture"
+import "signals"
+import "ui"
+
+// Desktop side-panel passive-tab parking regression: closing an agent's execution history parks the panel
+// and its passive tab subtree (0 active history subscriptions, 0 extra timeline timers) instead of
+// destroying ~1,100 nodes on slide-out and rebuilding them synchronously on reopen.
+// Default `view::faults_stop.v == true` stays intact in every test so any UI fault (including
+// `parked-source-raw-read: *`) panics immediately instead of being filtered or deduplicated.
+
+///|
+fn park_test_history_with_tail(base : codec::Json, tail_text : String) -> codec::Json {
+  guard base is codec::Json::Object(hm) else { return base }
+  let ho = hm.copy()
+  let items = settings::items(Some(base), "items").copy()
+  let extra = codec::Json::Object(collections::ordered_map_from_array([
+    ("key", codec::Json::String("park-tail")),
+    ("entries", codec::Json::Array([
+      codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None),
+    ])),
+    ("body", codec::Json::Object(collections::ordered_map_from_array([
+      ("kind", codec::Json::String("text")),
+      ("content", codec::Json::Object(collections::ordered_map_from_array([
+        ("text", codec::Json::String(tail_text)),
+        ("line", codec::Json::String(tail_text)),
+        ("subagent", codec::Json::False),
+      ]))),
+    ]))),
+  ]))
+  items.push(extra)
+  ho.set("items", codec::Json::Array(items))
+  codec::Json::Object(ho)
+}
+
+///|
+fn park_test_history_with_more(base : codec::Json) -> codec::Json {
+  guard base is codec::Json::Object(hm) else { return base }
+  let ho = hm.copy()
+  ho.set("more", codec::Json::True)
+  codec::Json::Object(ho)
+}
+
+///|
+test "desk 2560x1392: closing and reopening execution history parks passive subtree, drops parked reads/timers, and reflects updates on wake" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat")
+  let hist_base = fling_history(20)
+  let hist_sig : signals::Signal[(codec::Json, Int)] = signals::signal((hist_base, 1))
+  let tabs_sig : signals::Signal[(Array[String], String, Int)] = signals::signal(([], "", 1))
+  let hist_reads = signals::ref_new(0)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "history" {
+      hist_reads.v = hist_reads.v + 1
+      let (h, ver) = hist_sig.get()
+      sfbase::Topic::{ value: Some(h), error: Option::None, version: ver }
+    } else if name == "chat" {
+      let got = base.topic(name, params).get().snapshot()
+      guard got.value is Some(codec::Json::Object(cm)) else { return got }
+      let co = cm.copy()
+      let (tabs, front, ver) = tabs_sig.get()
+      let kept = collections::ordered_map_from_array([
+        ("open", codec::Json::Array(collections::arr_map(tabs, fn(s) { codec::Json::String(s) }))),
+        ("shown", codec::Json::String(front)),
+      ])
+      co.set("tabs", codec::Json::Object(kept))
+      sfbase::Topic::{ ..got, value: Some(codec::Json::Object(co)), version: got.version + ver }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  }, call: fn(name, params, reply) {
+    if name == "chat.tabs.open" {
+      let tab = settings::text(Some(params), "tab")
+      if tab != "" {
+        let (_, _, v) = tabs_sig.untracked()
+        tabs_sig.set(([tab], tab, v + 1))
+      }
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.close" || name == "chat.tabs.clear" {
+      let (_, _, v) = tabs_sig.untracked()
+      tabs_sig.set(([], "", v + 1))
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else {
+      (base.call)(name, params, reply)
+    }
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let base_due = tree.due_count()
+  let step = 1000.0 / 144.0
+
+  // 1. open1: first open builds the history subtree and shows its content.
+  let w_open1_0 = tree.work()
+  sfdesk::side_change(src, r, "open", Some("s-c1"))
+  t.run_for(step)
+  let w_open1_1 = tree.work()
+  let open1_f1_made = w_open1_1.made - w_open1_0.made
+  if !(open1_f1_made > 200) {
+    panic("expected open1 first frame to mount history subtree, got made=\{open1_f1_made}")
+  }
+  t.run_for(ui::move_most_ms)
+  if !(t.find("改动已经提交") is Some(_)) {
+    panic("expected history content visible after open1")
+  }
+
+  // 2. close1: panel slides out and parks the passive history subtree without destroying it.
+  let w_close_0 = tree.work()
+  sfdesk::side_change(src, r, "close", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  let w_close_1 = tree.work()
+  let close_let_go = w_close_1.let_go - w_close_0.let_go
+  if !(close_let_go <= 60) {
+    panic("closing passive history panel must park rather than destroy subtree (let_go=\{close_let_go})")
+  }
+  if !(t.find("改动已经提交") is Option::None) {
+    panic("parked history content must not remain visible after close1")
+  }
+  if !(tree.due_count() == base_due) {
+    panic("parked history panel must leave 0 extra timeline timers (due=\{tree.due_count()}, base=\{base_due})")
+  }
+
+  // 3. While parked: mutating the history topic triggers 0 reads while closed.
+  let reads_before_park_mut = hist_reads.v
+  let updated_marker = "停靠期间新到的执行步骤"
+  hist_sig.set((park_test_history_with_tail(hist_base, updated_marker), 2))
+  t.run_for(ui::move_most_ms)
+  if !(hist_reads.v == reads_before_park_mut) {
+    panic("parked history tab must hold 0 active history subscriptions (reads=\{hist_reads.v - reads_before_park_mut})")
+  }
+  if !(t.find(updated_marker) is Option::None) {
+    panic("updated history content must stay hidden while panel is closed")
+  }
+
+  // 4. open2 (with updated topic): wakes parked subtree, reflects new content immediately.
+  sfdesk::side_change(src, r, "open", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  if !(t.find(updated_marker) is Some(_)) {
+    panic("reopened history panel must reflect topic updates that arrived while parked")
+  }
+
+  // 5. close2 -> open3 (unchanged topic): verify open3 first frame reuses parked subtree with 0 text measurements.
+  sfdesk::side_change(src, r, "close", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  let w_open3_0 = tree.work()
+  sfdesk::side_change(src, r, "open", Some("s-c1"))
+  t.run_for(step)
+  let w_open3_1 = tree.work()
+  let open3_made = w_open3_1.made - w_open3_0.made
+  let open3_laid = w_open3_1.laid - w_open3_0.laid
+  let open3_meas = w_open3_1.measured - w_open3_0.measured
+  if !(open3_made <= 60 && open3_laid <= 250 && open3_meas == 0) {
+    panic("open3 first frame must reuse parked history subtree (made=\{open3_made}, laid=\{open3_laid}, meas=\{open3_meas})")
+  }
+  t.run_for(ui::move_most_ms)
+
+  // 6. Post-reopen interaction & audit checks: wheel scrolling and UI craft faults stay clean.
+  if !(t.find(updated_marker) is Some(_)) {
+    panic("expected updated marker visible after open3")
+  }
+  for _ in 0..<20 {
+    t.wheel(2300.0, 700.0, -40.0)
+  }
+  t.run_for(ui::move_most_ms)
+  if !(t.find(updated_marker) is Option::None) {
+    panic("wheel scrolling must work normally after waking parked history panel")
+  }
+  if !(t.corner_faults() == []) {
+    panic("unexpected corner faults after close/reopen")
+  }
+  if !(t.lit_all_faults() == []) {
+    panic("unexpected lit_all faults after close/reopen")
+  }
+}
+
+///|
+test "desk 2560x1392: closing side panel while + menu is open produces 0 parked-source-raw-read faults on dismiss" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat")
+  let hist_base = fling_history(20)
+  let tabs_sig : signals::Signal[(Array[String], String, Int)] = signals::signal(([], "", 1))
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "history" {
+      sfbase::Topic::{ value: Some(hist_base), error: Option::None, version: 1 }
+    } else if name == "chat" {
+      let got = base.topic(name, params).get().snapshot()
+      guard got.value is Some(codec::Json::Object(cm)) else { return got }
+      let co = cm.copy()
+      let (tabs, front, ver) = tabs_sig.get()
+      let kept = collections::ordered_map_from_array([
+        ("open", codec::Json::Array(collections::arr_map(tabs, fn(s) { codec::Json::String(s) }))),
+        ("shown", codec::Json::String(front)),
+        // Ensure side_mode_menu_open evaluates key_hint("panel.tab.reopen") -> prefs raw read on dismiss.
+        ("canReopen", codec::Json::True),
+      ])
+      co.set("tabs", codec::Json::Object(kept))
+      sfbase::Topic::{ ..got, value: Some(codec::Json::Object(co)), version: got.version + ver }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  }, call: fn(name, params, reply) {
+    if name == "chat.tabs.open" {
+      let tab = settings::text(Some(params), "tab")
+      if tab != "" {
+        let (_, _, v) = tabs_sig.untracked()
+        tabs_sig.set(([tab], tab, v + 1))
+      }
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.close" || name == "chat.tabs.clear" {
+      let (_, _, v) = tabs_sig.untracked()
+      tabs_sig.set(([], "", v + 1))
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else {
+      (base.call)(name, params, reply)
+    }
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+
+  // Open history panel, then open its + tab picker menu (mounted at window root).
+  sfdesk::side_change(src, r, "open", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.chat.openPanelTab"))
+  t.run_for(ui::move_most_ms)
+  if !(t.find(sf::t("web-main.switcher.group.chat")) is Some(_)) {
+    panic("expected + menu open before closing panel")
+  }
+
+  // Close the panel while the + menu stays open so `p` and `p_src` park rather than destroy.
+  let w_close_0 = tree.work()
+  sfdesk::side_change(src, r, "close", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  let w_close_1 = tree.work()
+  let close_let_go = w_close_1.let_go - w_close_0.let_go
+  if !(close_let_go <= 60) {
+    panic("closing panel while + menu is open must park rather than destroy subtree (let_go=\{close_let_go})")
+  }
+
+  // Dismiss the menu via Escape while `p_src` is parked, forcing `hold()` -> `signals::untracked(req.entries)`.
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if !(t.find(sf::t("web-main.switcher.group.chat")) is Option::None) {
+    panic("expected + menu dismissed after Escape")
+  }
+}
+
+///|
+test "desk 2560x1392: history.older reply arriving while parked produces 0 parked-source-raw-read faults and 0 retry timers" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat")
+  let hist_more = park_test_history_with_more(fling_history(20))
+  let tabs_sig : signals::Signal[(Array[String], String, Int)] = signals::signal(([], "", 1))
+  let older_calls = signals::ref_new(0)
+  let older_reply : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "history" {
+      sfbase::Topic::{ value: Some(hist_more), error: Option::None, version: 1 }
+    } else if name == "chat" {
+      let got = base.topic(name, params).get().snapshot()
+      guard got.value is Some(codec::Json::Object(cm)) else { return got }
+      let co = cm.copy()
+      let (tabs, front, ver) = tabs_sig.get()
+      let kept = collections::ordered_map_from_array([
+        ("open", codec::Json::Array(collections::arr_map(tabs, fn(s) { codec::Json::String(s) }))),
+        ("shown", codec::Json::String(front)),
+      ])
+      co.set("tabs", codec::Json::Object(kept))
+      sfbase::Topic::{ ..got, value: Some(codec::Json::Object(co)), version: got.version + ver }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  }, call: fn(name, params, reply) {
+    if name == "history.older" {
+      older_calls.v = older_calls.v + 1
+      older_reply.v = Some(reply)
+    } else if name == "chat.tabs.open" {
+      let tab = settings::text(Some(params), "tab")
+      if tab != "" {
+        let (_, _, v) = tabs_sig.untracked()
+        tabs_sig.set(([tab], tab, v + 1))
+      }
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.close" || name == "chat.tabs.clear" {
+      let (_, _, v) = tabs_sig.untracked()
+      tabs_sig.set(([], "", v + 1))
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else {
+      (base.call)(name, params, reply)
+    }
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let base_due = tree.due_count()
+  let step = 1000.0 / 144.0
+
+  // Open history with `more: true` and scroll near top until `history.older` is issued.
+  sfdesk::side_change(src, r, "open", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  if !(t.find("改动已经提交") is Some(_)) {
+    panic("expected history content visible before scrolling")
+  }
+  for _ in 0..<80 {
+    if older_calls.v > 0 {
+      break
+    }
+    t.wheel(2300.0, 700.0, -80.0)
+    t.run_for(step)
+  }
+  if !(older_calls.v > 0) {
+    panic("expected scrolling near top to issue history.older")
+  }
+  guard older_reply.v is Some(reply) else {
+    panic("expected saved history.older reply callback")
+  }
+
+  // Close the side panel so history subtree and `q_src` park with `history.older` still in flight.
+  let w_close_0 = tree.work()
+  sfdesk::side_change(src, r, "close", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  let w_close_1 = tree.work()
+  let close_let_go = w_close_1.let_go - w_close_0.let_go
+  if !(close_let_go <= 60) {
+    panic("closing panel with in-flight history.older must park rather than destroy subtree (let_go=\{close_let_go})")
+  }
+  if !(tree.due_count() == base_due) {
+    panic("parked panel must leave 0 extra timers before history.older reply (due=\{tree.due_count()}, base=\{base_due})")
+  }
+
+  // Deliver `Ok({"more": true})` while parked; unpatched code raw-reads parked `q_src` and arms retry timers.
+  let answer = codec::Json::Object(collections::ordered_map_from_array([
+    ("more", codec::Json::True),
+  ]))
+  reply(Ok(answer))
+  t.run_for(ui::move_most_ms)
+  if !(tree.due_count() == base_due) {
+    panic("history.older reply while parked must arm 0 retry timers (due=\{tree.due_count()}, base=\{base_due})")
+  }
+
+  // Reopen the panel and verify the parked history subtree wakes cleanly.
+  sfdesk::side_change(src, r, "open", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  if !(t.find("看看 CI 为什么慢") is Some(_)) {
+    panic("expected history content visible after reopening panel")
+  }
+  // `history` stays at constant `version: 1`; reopening must still consume the pending reply and arm retry (500ms).
+  t.run_for(600.0)
+  for _ in 0..<80 {
+    if older_calls.v >= 2 {
+      break
+    }
+    t.wheel(2300.0, 700.0, -80.0)
+    t.run_for(step)
+  }
+  if !(older_calls.v >= 2) {
+    panic("reopening panel after parked history.older reply must retry with constant topic version (older_calls=\{older_calls.v})")
+  }
+  guard older_reply.v is Some(reply2) else {
+    panic("expected saved second history.older reply callback")
+  }
+
+  // Park again and deliver the second reply while parked so the next wake arms the 1000ms backoff timer
+  // (longer than 100ms + `ui::move_most_ms` == 600ms, so re-parking completes strictly inside the backoff window).
+  sfdesk::side_change(src, r, "close", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  if !(tree.due_count() == base_due) {
+    panic("parked panel must leave 0 extra timers before second history.older reply (due=\{tree.due_count()}, base=\{base_due})")
+  }
+  reply2(Ok(answer))
+  t.run_for(ui::move_most_ms)
+  if !(tree.due_count() == base_due) {
+    panic("second history.older reply while parked must arm 0 retry timers (due=\{tree.due_count()}, base=\{base_due})")
+  }
+
+  // Reopen so `wake` arms the 1000ms retry timer, then re-park 100ms later; unpatched `at_moment` leaks it while parked.
+  sfdesk::side_change(src, r, "open", Some("s-c1"))
+  t.run_for(100.0)
+  sfdesk::side_change(src, r, "close", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  if !(tree.due_count() == base_due) {
+    panic("re-parking within 1000ms retry backoff must leave 0 extra timers (due=\{tree.due_count()}, base=\{base_due})")
+  }
+
+  // Reopen again and verify `at_moment_active` automatically resumes the paused retry timer after waking.
+  sfdesk::side_change(src, r, "open", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  if !(t.find("看看 CI 为什么慢") is Some(_)) {
+    panic("expected history content visible after second reopen")
+  }
+  t.run_for(600.0)
+  for _ in 0..<80 {
+    if older_calls.v >= 3 {
+      break
+    }
+    t.wheel(2300.0, 700.0, -80.0)
+    t.run_for(step)
+  }
+  if !(older_calls.v >= 3) {
+    panic("reopening panel after re-park inside retry backoff must resume retry (older_calls=\{older_calls.v})")
+  }
+  if !(t.corner_faults() == []) {
+    panic("unexpected corner faults after parked history.older reply")
+  }
+}
+
+///|
+test "desk 2560x1392: opening non-preview file from parked files tab menu produces 0 parked-source-raw-read faults" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat")
+  let tabs_sig : signals::Signal[(Array[String], String, Int)] = signals::signal(([], "", 1))
+  let download_calls = signals::ref_new(0)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "drive" {
+      let got = base.topic(name, params).get().snapshot()
+      let p = Some(codec::Json::Object(params))
+      if settings::text(p, "root") == sffixture::fix_docs && settings::text(p, "path") == "" {
+        guard got.value is Some(codec::Json::Object(fm)) else { return got }
+        let fo = fm.copy()
+        let entries = settings::items(got.value, "entries").copy()
+        entries.push(sffixture::fix_entry("archive.zip", false, 2048, "10/19"))
+        fo.set("entries", codec::Json::Array(entries))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(fo)) }
+      } else {
+        got
+      }
+    } else if name == "driveBrowse" {
+      let got = base.topic(name, params).get().snapshot()
+      let p = Some(codec::Json::Object(params))
+      if settings::text(p, "root") == sffixture::fix_docs && settings::text(p, "path") == "" {
+        guard got.value is Some(codec::Json::Object(bm)) else { return got }
+        let bo = bm.copy()
+        guard settings::field(got.value, "folders") is Some(codec::Json::Object(folders_m)) else { return got }
+        let folders_o = folders_m.copy()
+        let names = settings::items(Some(codec::Json::Object(folders_m)), "").copy()
+        names.push(codec::Json::String("archive.zip"))
+        folders_o.set("", codec::Json::Array(names))
+        bo.set("folders", codec::Json::Object(folders_o))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(bo)) }
+      } else {
+        got
+      }
+    } else if name == "chat" {
+      let got = base.topic(name, params).get().snapshot()
+      guard got.value is Some(codec::Json::Object(cm)) else { return got }
+      let co = cm.copy()
+      let (tabs, front, ver) = tabs_sig.get()
+      let kept = collections::ordered_map_from_array([
+        ("open", codec::Json::Array(collections::arr_map(tabs, fn(s) { codec::Json::String(s) }))),
+        ("shown", codec::Json::String(front)),
+      ])
+      co.set("tabs", codec::Json::Object(kept))
+      sfbase::Topic::{ ..got, value: Some(codec::Json::Object(co)), version: got.version + ver }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  }, call: fn(name, params, reply) {
+    if name == "download.start" {
+      download_calls.v = download_calls.v + 1
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.open" {
+      let tab = settings::text(Some(params), "tab")
+      if tab != "" {
+        let (_, _, v) = tabs_sig.untracked()
+        tabs_sig.set(([tab], tab, v + 1))
+      }
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.close" || name == "chat.tabs.clear" {
+      let (_, _, v) = tabs_sig.untracked()
+      tabs_sig.set(([], "", v + 1))
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else {
+      (base.call)(name, params, reply)
+    }
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+
+  // Open the side panel files tab at docs and open the overlay menu on the non-preview `.zip` row.
+  sfdesk::tab_place_set("ws1", Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
+  sfdesk::side_change(src, r, "open", Some("files"))
+  t.run_for(ui::move_most_ms)
+  guard t.find("archive.zip") is Some((fx, fy)) else {
+    panic("expected archive.zip visible in side panel files tab")
+  }
+  t.right_click(fx, fy)
+  t.run_for(ui::move_most_ms)
+  let open_label = sf::t("web-pages.drive.open")
+  if !(t.query(.MenuItem, label=open_label) is Some(_)) {
+    panic("expected open menu item visible before closing files panel")
+  }
+
+  // Close the files panel while the row menu stays open so `q_src` parks rather than destroys.
+  let w_close_0 = tree.work()
+  sfdesk::side_change(src, r, "close", Some("files"))
+  t.run_for(ui::move_most_ms)
+  let w_close_1 = tree.work()
+  let close_let_go = w_close_1.let_go - w_close_0.let_go
+  if !(close_let_go <= 60) {
+    panic("closing files panel while row menu is open must park rather than destroy subtree (let_go=\{close_let_go})")
+  }
+  if !(t.query(.MenuItem, label=open_label) is Some(_)) {
+    panic("expected open menu item still visible after parking files panel")
+  }
+
+  // Clicking Open on `.zip` routes through save_entry -> dl_start; unpatched code raw-reads parked `downloads`.
+  t.click(.MenuItem, label=open_label)
+  t.run_for(ui::move_most_ms)
+  if !(download_calls.v >= 1) {
+    panic("expected opening archive.zip from parked menu to trigger download.start (calls=\{download_calls.v})")
+  }
+  if !(t.corner_faults() == []) {
+    panic("unexpected corner faults after opening non-preview file from parked menu")
+  }
+}
+
+///|
+test "desk 2560x1392: sending file to chat from parked files tab menu produces 0 parked-source-raw-read faults" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat")
+  let tabs_sig : signals::Signal[(Array[String], String, Int)] = signals::signal(([], "", 1))
+  let added_calls : Array[codec::Json] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "drive" {
+      let got = base.topic(name, params).get().snapshot()
+      let p = Some(codec::Json::Object(params))
+      if settings::text(p, "root") == sffixture::fix_docs && settings::text(p, "path") == "" {
+        guard got.value is Some(codec::Json::Object(fm)) else { return got }
+        let fo = fm.copy()
+        let entries = settings::items(got.value, "entries").copy()
+        entries.push(sffixture::fix_entry("archive.zip", false, 2048, "10/19"))
+        fo.set("entries", codec::Json::Array(entries))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(fo)) }
+      } else {
+        got
+      }
+    } else if name == "driveBrowse" {
+      let got = base.topic(name, params).get().snapshot()
+      let p = Some(codec::Json::Object(params))
+      if settings::text(p, "root") == sffixture::fix_docs && settings::text(p, "path") == "" {
+        guard got.value is Some(codec::Json::Object(bm)) else { return got }
+        let bo = bm.copy()
+        guard settings::field(got.value, "folders") is Some(codec::Json::Object(folders_m)) else { return got }
+        let folders_o = folders_m.copy()
+        let names = settings::items(Some(codec::Json::Object(folders_m)), "").copy()
+        names.push(codec::Json::String("archive.zip"))
+        folders_o.set("", codec::Json::Array(names))
+        bo.set("folders", codec::Json::Object(folders_o))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(bo)) }
+      } else {
+        got
+      }
+    } else if name == "chat" {
+      let got = base.topic(name, params).get().snapshot()
+      guard got.value is Some(codec::Json::Object(cm)) else { return got }
+      let co = cm.copy()
+      let (tabs, front, ver) = tabs_sig.get()
+      let kept = collections::ordered_map_from_array([
+        ("open", codec::Json::Array(collections::arr_map(tabs, fn(s) { codec::Json::String(s) }))),
+        ("shown", codec::Json::String(front)),
+      ])
+      co.set("tabs", codec::Json::Object(kept))
+      sfbase::Topic::{ ..got, value: Some(codec::Json::Object(co)), version: got.version + ver }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  }, call: fn(name, params, reply) {
+    if name == "composer.add" {
+      added_calls.push(params)
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.open" {
+      let tab = settings::text(Some(params), "tab")
+      if tab != "" {
+        let (_, _, v) = tabs_sig.untracked()
+        tabs_sig.set(([tab], tab, v + 1))
+      }
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.close" || name == "chat.tabs.clear" {
+      let (_, _, v) = tabs_sig.untracked()
+      tabs_sig.set(([], "", v + 1))
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else {
+      (base.call)(name, params, reply)
+    }
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+
+  // Open the side panel files tab at docs and open the overlay menu on `archive.zip`.
+  sfdesk::tab_place_set("ws1", Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
+  sfdesk::side_change(src, r, "open", Some("files"))
+  t.run_for(ui::move_most_ms)
+  guard t.find("archive.zip") is Some((fx, fy)) else {
+    panic("expected archive.zip visible in side panel files tab")
+  }
+  t.right_click(fx, fy)
+  t.run_for(ui::move_most_ms)
+  let send_label = sf::t("web-pages.drive.sendToChat")
+  if !(t.query(.MenuItem, label=send_label) is Some(_)) {
+    panic("expected sendToChat menu item visible before closing files panel")
+  }
+
+  // Close the files panel while the row menu stays open so `q_src` parks rather than destroys.
+  let w_close_0 = tree.work()
+  sfdesk::side_change(src, r, "close", Some("files"))
+  t.run_for(ui::move_most_ms)
+  let w_close_1 = tree.work()
+  let close_let_go = w_close_1.let_go - w_close_0.let_go
+  if !(close_let_go <= 60) {
+    panic("closing files panel while row menu is open must park rather than destroy subtree (let_go=\{close_let_go})")
+  }
+  if !(t.query(.MenuItem, label=send_label) is Some(_)) {
+    panic("expected sendToChat menu item still visible after parking files panel")
+  }
+
+  // Clicking sendToChat routes through sfbase::files_into; unpatched code calls dragged_of -> st().name -> parked `stations`.
+  t.click(.MenuItem, label=send_label)
+  t.run_for(ui::move_most_ms)
+  if !(added_calls.length() == 1) {
+    panic("expected sendToChat from parked menu to call composer.add once (calls=\{added_calls.length()})")
+  }
+  let files = settings::items(Some(added_calls[0]), "files")
+  if !(files.length() == 1) {
+    panic("expected 1 file in composer.add payload (files=\{files.length()})")
+  }
+  let first = Some(files[0])
+  if !(settings::text(first, "name") == "archive.zip") {
+    panic("expected archive.zip in composer.add payload")
+  }
+  let station_name = settings::text(settings::field(first, "ref"), "stationName")
+  if !(station_name != "") {
+    panic("expected non-empty stationName in composer.add ref payload")
+  }
+  if !(t.corner_faults() == []) {
+    panic("unexpected corner faults after sending file to chat from parked menu")
+  }
+}

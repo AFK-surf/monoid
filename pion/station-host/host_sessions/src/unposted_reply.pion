@@ -1,0 +1,151 @@
+// Guards against an agent writing its reply in ordinary assistant output (visible only in
+// internal execution history) and ending the turn with `chat_state(kind="all_done")` without
+// posting to the chat (mirrors Node `conversations.ts` `UNPOSTED_ALL_DONE` + `sessions_actors`).
+import "base_codec"
+import "sql_db"
+
+let UNPOSTED_ALL_DONE : String = "Your ordinary output is not visible in the chat, and done alone is not a message to the person. Post your reply with chat_post kind=all_done, or give about pointing to a message if no new reply is needed."
+
+let SAID_TEXT_CAP : Int = 16384
+
+struct SaidTurn {
+  mut turn : String
+  mut saying_id : String
+  mut buf : String
+  mut text : String
+  mut posted : Bool
+}
+
+fn said_turn_for(owner : TurnOwner, key : String, turn_id : String) -> SaidTurn {
+  match owner.said_turns.get(key) {
+    Some(st) if st.turn == turn_id => st
+    _ => {
+      let fresh = SaidTurn::{ turn: turn_id, saying_id: "", buf: "", text: "", posted: false }
+      owner.said_turns.set(key, fresh)
+      fresh
+    }
+  }
+}
+
+// Records top-level (non-subagent) ordinary assistant text streamed in `LiveEvent`
+// (matches `sessions_actors` `actor_run_events.pion` `hear_words`).
+fn note_live_said(owner : TurnOwner, key : String, payload : String) -> Unit {
+  if !payload.contains("\"text\"") { return }
+  let run = match owner.active.get(key) { Some(r) => r; None => return }
+  if run.compact { return }
+  let parsed = match base_codec::json_parse(payload) { Ok(j) => j; Err(_) => return }
+  let ev = prop(parsed, "event")
+  let kind = field(ev, "kind")
+  if kind == "start" && field(ev, "step") == "text" && !(prop(ev, "subagent") is Bool(true)) && prop(ev, "parent") is Null {
+    let st = said_turn_for(owner, key, run.turn)
+    st.saying_id = field(ev, "id")
+    st.buf = ""
+  } else if kind == "delta" && field(ev, "field") == "text" {
+    let st = match owner.said_turns.get(key) {
+      Some(s) if s.turn == run.turn => s
+      _ => return
+    }
+    if st.saying_id != "" && field(ev, "id") == st.saying_id {
+      let chunk = field(ev, "text")
+      if chunk != "" && st.buf.length() < SAID_TEXT_CAP {
+        let next = st.buf + chunk
+        st.buf = if next.length() > SAID_TEXT_CAP { next.slice(0, SAID_TEXT_CAP) } else { next }
+        let trimmed = st.buf.trim()
+        if trimmed != "" {
+          st.text = trimmed
+        }
+      }
+    }
+  }
+}
+
+fn note_turn_posted(owner : TurnOwner, key : String, turn_id : String) -> Unit {
+  if turn_id == "" { return }
+  let st = said_turn_for(owner, key, turn_id)
+  st.posted = true
+  st.saying_id = ""
+  st.buf = ""
+  st.text = ""
+}
+
+fn clear_said_turn(owner : TurnOwner, key : String) -> Unit {
+  let _ = owner.said_turns.remove(key)
+}
+
+fn has_unposted_said(owner : TurnOwner, key : String, turn_id : String) -> Bool {
+  if turn_id == "" { return false }
+  match owner.said_turns.get(key) {
+    Some(st) if st.turn == turn_id => !st.posted && st.text != ""
+    _ => false
+  }
+}
+
+fn unposted_said_text(owner : TurnOwner, key : String, turn_id : String) -> String {
+  if turn_id == "" { return "" }
+  match owner.said_turns.get(key) {
+    Some(st) if st.turn == turn_id && !st.posted => st.text
+    _ => ""
+  }
+}
+
+// Whether `key` has already posted a visible message in `thread` since `started_at`
+// (or since the start of the active undeclared follow-up chain for `nudge`/`resume` turns).
+// Rolling back stops at any preceding turn that already declared a state (such as `waiting`,
+// `all_done`, or `need_help`) so post-`waiting` wakeups do not treat pre-wait posts as replies.
+fn replied_since_for_turn_in_tx(
+  t : sql_db::Db,
+  key : String,
+  turn_id : String,
+  turn_kind : String,
+  thread : base_codec::Json,
+  started_at : base_codec::Json,
+) -> Result[Bool, sql_db::SqlError] {
+  let mut since = started_at
+  if turn_kind != "input" && turn_kind != "message" {
+    let prevs = t.all(
+      "SELECT id, kind, declared, started_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 32",
+      [base_codec::json_str(key)],
+    )?
+    let mut seen_current = false
+    for p in prevs {
+      if !seen_current {
+        if text_column(p, "id") == turn_id {
+          seen_current = true
+        }
+        continue
+      }
+      if text_column(p, "declared") != "" {
+        break
+      }
+      since = sql_db::row_val(p, "started_at")
+      let pk = text_column(p, "kind")
+      if pk == "input" || pk == "message" {
+        break
+      }
+    }
+  }
+  if matches_null(since) { return Ok(false) }
+  replied_since_in_tx(t, key, thread, since)
+}
+
+// Whether `turn_row` (an active turn of `key`) is a non-automated, non-title turn in a thread
+// where `key` has not yet posted a visible reply.
+fn is_unreplied_person_turn_in_tx(
+  t : sql_db::Db,
+  key : String,
+  turn_row : Map[String, base_codec::Json],
+) -> Result[Bool, sql_db::SqlError] {
+  let turn_kind = text_column(turn_row, "kind")
+  if turn_kind == "title" || turn_kind == "job" || turn_kind == "compact" {
+    return Ok(false)
+  }
+  if text_column(turn_row, "person") == "system:auto" {
+    return Ok(false)
+  }
+  let thread = sql_db::row_val(turn_row, "thread")
+  if matches_null(thread) {
+    return Ok(false)
+  }
+  let replied = replied_since_for_turn_in_tx(t, key, text_column(turn_row, "id"), turn_kind, thread, sql_db::row_val(turn_row, "started_at"))?
+  Ok(!replied)
+}

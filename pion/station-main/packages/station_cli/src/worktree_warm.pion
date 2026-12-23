@@ -1,5 +1,4 @@
-// Direction 3B thin Pion CLI wrapper: parses `worktree warm [--from <donor>] | --clear`
-// and delegates CoW snapshot creation / derivation to Rust `client/shell` via `CliPorts.warm_os`.
+// CLI parsing and post-reset hooks for CoW warm snapshots.
 
 pub struct WarmOsOps {
   pub run_warm : (String, String, Bool) -> (Int, String, String)

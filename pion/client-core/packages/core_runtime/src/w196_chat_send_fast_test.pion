@@ -1,0 +1,1387 @@
+// Wave 196 verification suite:
+//   - Byte-for-byte parity between incremental optimistic `chat.send` patch
+//     (0 SQL, 0 full `messages` scan, O(B + T_tail)) and independent control sessions
+//     with Wave 196 switches disabled (`w196_fast_send_enabled=false`, `w196_narrow_outbox_fanout=false`)
+//   - Cold-open confirmed `clientKey` collision guard (P1-1), 0 extra SQL on open/refresh
+//     and growth check M=50 vs M=200 (P1-3), typed bus `raw_md_bus=true`, and fallback matrix
+//   - Frame 0 deferral & narrowed `OutboxQueued` fan-out plus mixed-frame synchronous fallback (P2-1)
+//   - R16 stress/invariant tests: 10k overlapping flood bound with no manual test rescue + >64 sub churn +
+//     >32 concurrent subs cap (P2-2, P2-3), SQLite savepoint rollback, cross-frame/missing-field paths
+//   - 5-round AB/BA `--release` real disk 4 KiB WAL SQLite benchmark behind `W196_BENCH=1`
+//     running the exact same `pf_send` + `w196_wakes` production entry on both arms (P1-2)
+
+import "base_codec"
+import "core_bus"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "sync"
+
+extern "C" fn w196_getenv(key : Ptr) -> Ptr = "getenv"
+extern "C" fn w196_fopen(path : Ptr, mode : Ptr) -> Ptr = "fopen"
+extern "C" fn w196_fseek(fp : Ptr, off : Int64, whence : Int) -> Int = "fseek"
+extern "C" fn w196_ftell(fp : Ptr) -> Int64 = "ftell"
+extern "C" fn w196_fclose(fp : Ptr) -> Int = "fclose"
+
+let W196_BASE_NOW : Int64 = 1796000040000L
+let W196_ST : String = IT_WS1 + "/" + IT_ST1
+
+fn w196_wal_file_bytes(path : String) -> Int64 {
+  let wal = path + "-wal"
+  let fp = w196_fopen(wal.as_cstr(), "rb".as_cstr())
+  let _ = wal.length()
+  if ptr_is_null(fp) {
+    return 0L
+  }
+  let _ = w196_fseek(fp, 0L, 2)
+  let sz = w196_ftell(fp)
+  let _ = w196_fclose(fp)
+  if sz < 0L { 0L } else { sz }
+}
+
+fn w196_fnv_feed(h0 : UInt64, s : String) -> (UInt64, Int) {
+  let bytes = s.to_bytes()
+  let mut h = h0
+  for i in 0..<bytes.length() {
+    h = (h ^ bytes[i].to_int().to_int64().reinterpret_as_uint64()) * 0x100000001b3UL
+  }
+  (h, bytes.length())
+}
+
+fn w196_hex64(h : UInt64) -> String {
+  let digits : Array[String] = []
+  let mut x = h
+  for _ in 0..<16 {
+    let d = match x % 16UL {
+      0UL => "0"
+      1UL => "1"
+      2UL => "2"
+      3UL => "3"
+      4UL => "4"
+      5UL => "5"
+      6UL => "6"
+      7UL => "7"
+      8UL => "8"
+      9UL => "9"
+      10UL => "a"
+      11UL => "b"
+      12UL => "c"
+      13UL => "d"
+      14UL => "e"
+      _ => "f"
+    }
+    digits.push(d)
+    x = x / 16UL
+  }
+  let mut out = ""
+  let mut j = 15
+  while j >= 0 {
+    out += digits[j]
+    j -= 1
+  }
+  out
+}
+
+fn w196_count_sql(ran : Array[String], needle : String) -> Int {
+  let mut n = 0
+  for i in 0..<ran.length() {
+    if ran[i].contains(needle) {
+      n += 1
+    }
+  }
+  n
+}
+
+fn w196_sum_steps(steps : Array[Int64], from : Int) -> Int64 {
+  let mut total = 0L
+  for i in from..<steps.length() {
+    total += steps[i]
+  }
+  total
+}
+
+fn w196_median(xs : Array[Int64]) -> Int64 {
+  let c = xs.copy()
+  c.sort()
+  c[c.length() / 2]
+}
+
+fn w196_iqr(xs : Array[Int64]) -> (Int64, Int64) {
+  let c = xs.copy()
+  c.sort()
+  (c[c.length() / 4], c[(c.length() * 3) / 4])
+}
+
+fn w196_has_chat_opened_sql(ran : Array[String]) -> Int {
+  let mut n = 0
+  for i in 0..<ran.length() {
+    let q = ran[i]
+    // Distinguish full `answer_chat_topic` execution (`chat_opened` / `chat` column of `station_part` /
+    // `outbox ... LIMIT 65` / entry window) from `chat.send`'s own `thread_after` max(n) and `any_moving` `part` check.
+    if q.contains("chat_opened") || q.contains("SELECT chat IS NOT NULL, chat FROM station_part") || q.contains("FROM outbox WHERE station = ? LIMIT 65") || (q.contains("FROM entry") && !q.contains("ORDER BY n DESC LIMIT 1")) {
+      n += 1
+    }
+  }
+  n
+}
+
+fn w196_wakes(sess : RuntimeSession) -> Int {
+  let mut n = 0
+  for _ in 0..<256 {
+    n += 1
+    let _ = pion_core_runtime_on_wake()
+    if sess.refreshes.left() == 0 {
+      return n
+    }
+  }
+  n
+}
+
+fn w196_chat_val_str(sess : RuntimeSession, id : Int64) -> String {
+  match sess.runtime_subs.get(id) {
+    Some(sub) => match sub.last_val {
+      Some(v) => base_codec::json_stringify(v)
+      None => "null"
+    }
+    None => match sess.core.router.active_sub_value(id) {
+      Some(v) => base_codec::json_stringify(v)
+      None => "missing"
+    }
+  }
+}
+
+fn w196_assert_chat_matches_full(sess : RuntimeSession, id : Int64, label : String) -> Unit {
+  let before = w196_chat_val_str(sess, id)
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "chat")
+  let after = w196_chat_val_str(sess, id)
+  must_hold(emitted_text() == "", label + ": unexpected delta vs full refresh: " + emitted_text())
+  must_hold(before == after, label + ": JSON mismatch\nbefore=" + before + "\nafter=" + after)
+}
+
+fn w196_assert_eq_str(a : String, b : String, label : String) -> Unit {
+  if a == b {
+    return
+  }
+  let mut di = 0
+  while di < a.length() && di < b.length() && a.code_unit_at(di) == b.code_unit_at(di) {
+    di += 1
+  }
+  let lo = if di > 40 { di - 40 } else { 0 }
+  let ha = if di + 80 < a.length() { di + 80 } else { a.length() }
+  let hb = if di + 80 < b.length() { di + 80 } else { b.length() }
+  panic(label + ": mismatch at=" + di.to_string() + " len=" + a.length().to_string() + "/" + b.length().to_string() + "\nA=" + a.slice(lo, ha) + "\nB=" + b.slice(lo, hb))
+}
+
+fn w196_scene(
+  online : Bool = true,
+  row_extra : String = "",
+  with_entries : Bool = true,
+  entry_extra : String = "",
+  entry_mine : Bool = false,
+  entry_at : Int64 = W196_BASE_NOW - 10000L,
+  msg_count : Int = 2,
+  chat_count : Int = 1,
+  with_thread_created_at : Bool = true,
+  fast_send : Bool = true,
+  narrow_outbox : Bool = true,
+  wal_path : Option[String] = None,
+  requests : Array[(String, String, String)] = [],
+) -> (RuntimeSession, sqlite_shell::SqliteShell, RlhStation) {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  if wal_path is Some(path) {
+    sqlite_shell::seed_empty_account_file(path)
+    sqlite.keep_wal_file("account-u-a", path)
+  } else {
+    sqlite.seed_empty_account("account-u-a")
+  }
+  let h = Harness::{ ..base, sh: sqlite.sh, ran: sqlite.ran }
+  let db = match open_checked_account_db(h.sh, "account-u-a") {
+    Ok((db, false)) => db
+    _ => panic("writable account")
+  }
+  if wal_path.is_some() {
+    if db.exec("PRAGMA synchronous = NORMAL") is sql::SqlResult::Err(e) { panic(e.message) }
+  }
+  pion_rt_test_set_now_ms(W196_BASE_NOW)
+  let sess = signed_in_db(h, db, false)
+  sess.refreshes.w196_fast_send_enabled = fast_send
+  sess.refreshes.w196_narrow_outbox_fanout = narrow_outbox
+  set_current_session(Some(sess))
+  sess.live_sync_enabled = true
+  let core = sess.core
+  let me = match sync::parse_cloud_me_strict(rh_json(me_json("u-a", [IT_WS1]))) { Ok(v) => v; Err(e) => panic(e) }
+  let ws = match sync::parse_cloud_workspace_strict(rh_json(workspace_json(IT_WS1, [IT_ST1])), IT_WS1) { Ok(v) => v; Err(e) => panic(e) }
+  rctt_must(core.commit_cloud_me(me, req_seq=core.membership.next_cloud_seq()) is Ok(true), "account")
+  rctt_must(core.commit_cloud_workspace(ws, req_seq=core.membership.next_cloud_seq()) is Ok(true), "workspace")
+  let station = rlh_station()
+  core.local_outbox.set_online(online)
+  core.attach_station_transport(W196_ST, frame_transport(station, requests), workspace=IT_WS1)
+  if online {
+    core.note_station_link(W196_ST, sync::ConnectionState::Connected)
+  }
+  sess.station_online.set(W196_ST, online)
+  core.set_choose_host(fn(_) { online }, fn() { W196_BASE_NOW + h.rt.now() })
+  let ev = match core.station_events(W196_ST) { Some(e) => e; None => panic("station") }
+
+  let rows : Array[base_codec::Json] = []
+  rows.push(rh_json("{\"id\":\"c-43\",\"session\":\"chat:c-43\",\"thread\":43,\"title\":\"Main\",\"lastActiveAt\":" + entry_at.to_string() + ",\"agents\":[{\"key\":\"chat:c-43\",\"status\":\"idle\",\"lastTurn\":{\"startedAt\":" + (entry_at - 1000L).to_string() + ",\"endedAt\":" + entry_at.to_string() + ",\"outcome\":\"completed\",\"ending\":\"all_done\",\"done\":\"finished\"}}]" + row_extra + "}"))
+  for i in 1..<chat_count {
+    let tid = 100 + i
+    rows.push(rh_json("{\"id\":\"c-" + tid.to_string() + "\",\"session\":\"chat:c-" + tid.to_string() + "\",\"thread\":" + tid.to_string() + ",\"title\":\"Chat " + i.to_string() + "\",\"lastActiveAt\":" + (entry_at - i.to_int64() * 1000L).to_string() + ",\"agents\":[{\"key\":\"chat:c-" + tid.to_string() + "\",\"status\":\"idle\"}]}"))
+  }
+  must_hold(ev.apply_snapshot(base_codec::json_arr(rows)) is sql::SqlResult::Ok(_), "snapshot")
+  let t_created = if with_thread_created_at { "\"createdAt\":" + (entry_at - 60000L).to_string() + "," } else { "" }
+  must_hold(ev.put_thread_one(rh_json("{\"id\":43,\"surface\":\"ember\",\"title\":\"Main\",\"home\":\"chat:c-43\",\"last\":" + msg_count.to_string() + ",\"read\":" + msg_count.to_string() + "," + t_created + "\"lastActiveAt\":" + entry_at.to_string() + ",\"sessions\":[{\"session\":\"chat:c-43\"}]}")), "thread 43")
+  if with_entries {
+    let entries : Array[base_codec::Json] = []
+    for n in 1..<(msg_count + 1) {
+      let is_last = n == msg_count
+      let is_tail_mine = entry_mine && (is_last || n == msg_count - 1)
+      let author = if is_tail_mine { "alice@example.com" } else { "agent" }
+      let akind = if is_tail_mine { "person" } else { "agent" }
+      let at = if is_last { entry_at } else { entry_at - (msg_count - n).to_int64() * 2000L }
+      let extra = if is_last { entry_extra } else { "" }
+      entries.push(rh_json("{\"thread\":43,\"n\":" + n.to_string() + ",\"ts\":\"" + n.to_string() + "\",\"kind\":\"message\",\"author\":\"" + author + "\",\"authorKind\":\"" + akind + "\",\"text\":\"msg " + n.to_string() + "\",\"createdAt\":" + at.to_string() + extra + "}"))
+    }
+    let payload = base_codec::json_obj([("last", base_codec::json_int(msg_count)), ("entries", base_codec::json_arr(entries))])
+    must_hold(ev.apply_thread_entries(43, payload) is sql::SqlResult::Ok(_), "entries")
+  }
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  pf_send(visit_call(IT_WS1, W196_ST, "chat:c-43", 43))
+  fsl_wakes(sess)
+  (sess, sqlite, station)
+}
+
+fn w196_cleanup(sess : RuntimeSession) -> Unit {
+  pion_rt_test_set_now_ms(1796000000000L)
+  pion_rt_test_set_mono_real(0)
+  core_bus::disable()
+  stop_runtime_session(sess)
+  set_current_session(None)
+}
+
+fn w196_settle_open_chat(sess : RuntimeSession, open_wg : Int64) -> Unit {
+  fsl_wakes(sess)
+  let _ = sess.db.flush_soon()
+  // Opening a cold chat queues `md_kept` writes flushed on the first wake; refresh symmetrically
+  // on both arms when that flush advanced `write_generation` (matching a warm open chat).
+  if open_wg != sess.db.write_generation() {
+    emit_topic_refresh(sess, "chat")
+    fsl_wakes(sess)
+    let _ = sess.db.flush_soon()
+  }
+}
+
+fn w196_open_standard_subs(sess : RuntimeSession) -> Unit {
+  let _ = sess.db.flush_soon()
+  pf_send("{\"id\":65,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  pf_send("{\"id\":63,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  fsl_wakes(sess)
+  let _ = sess.db.flush_soon()
+  refresh_open(62, "chat", W196_ST, "\"thread\":43")
+  let open_wg = sess.db.write_generation()
+  w196_settle_open_chat(sess, open_wg)
+  must_hold(sess.runtime_subs.get(62L).is_some() && sess.runtime_subs.get(65L).is_some(), "subs opened")
+  if sess.refreshes.w196_fast_send_enabled {
+    must_hold(sess.refreshes.chat_stamps.get(62L).is_some(), "initial chat stamp recorded")
+  }
+}
+
+fn w196_send_call(id : Int, ck : String, text : String, extra : String = "") -> String {
+  "{\"id\":" + id.to_string() + ",\"call\":\"chat.send\",\"params\":{\"station\":\"" + W196_ST + "\",\"thread\":43,\"text\":\"" + text + "\",\"clientKey\":\"" + ck + "\"" + extra + "}}"
+}
+
+test "w196 parity: standard send, stateLead done, and consecutive 1->2->3 sends without rebuild" {
+  // 1. Standard send (`stateLead="done"` cleared) vs independent control session
+  let (sess, sqlite, _) = w196_scene(entry_mine=false)
+  w196_open_standard_subs(sess)
+  let init_val = w196_chat_val_str(sess, 62L)
+  must_hold(init_val.contains("\"stateLead\":\"done\""), "initial stateLead=done: " + init_val)
+  pion_rt_test_emitted_clear()
+  sqlite.ran.clear()
+  pf_send(w196_send_call(201, "ck-1", "hello fast"))
+  must_hold(fus_lines(201L).length() == 1 && fus_lines(201L)[0].contains("\"ok\":"), "ok reply")
+  must_hold(w196_has_chat_opened_sql(sqlite.ran) == 0, "Frame 0 must run 0 full chat SQL")
+  let w_std_1 = w196_chat_val_str(sess, 62L)
+  must_hold(w_std_1.contains("hello fast") && !w_std_1.contains("\"stateLead\":\"done\""), "bubble appended & done cleared")
+  w196_cleanup(sess)
+
+  let (ctrl_std, _, _) = w196_scene(entry_mine=false, fast_send=false, narrow_outbox=false)
+  w196_open_standard_subs(ctrl_std)
+  pf_send(w196_send_call(201, "ck-1", "hello fast"))
+  w196_assert_eq_str(w_std_1, w196_chat_val_str(ctrl_std, 62L), "standard send vs control")
+  w196_cleanup(ctrl_std)
+
+  // 2. Consecutive 1->2->3 sends advancing both wall clock (`now_ms`, same minute) and `rt.advance`,
+  //    with NO `emit_topic_refresh("chat")` rebuild in between, compared step-by-step against control.
+  let (sw, sqw, _) = w196_scene(entry_mine=false, with_thread_created_at=false)
+  w196_open_standard_subs(sw)
+  sqw.ran.clear()
+  pf_send(w196_send_call(211, "ck-c1", "msg one"))
+  must_hold(w196_has_chat_opened_sql(sqw.ran) == 0, "consec send 1 fast")
+  let w1 = w196_chat_val_str(sw, 62L)
+  fsl_wakes(sw)
+
+  pion_rt_test_set_now_ms(W196_BASE_NOW + 10000L)
+  let _ = sw.sh.rt.advance(10000)
+  sqw.ran.clear()
+  pf_send(w196_send_call(212, "ck-c2", "msg two"))
+  must_hold(w196_has_chat_opened_sql(sqw.ran) == 0, "consec send 2 reuses stamp")
+  let w2 = w196_chat_val_str(sw, 62L)
+  must_hold(w2.contains("\"followed\":true") && w2.contains("\"joined\":true") && w2.contains("\"joinsUntil\":"), "consec 2-send flags")
+  fsl_wakes(sw)
+
+  pion_rt_test_set_now_ms(W196_BASE_NOW + 30000L)
+  let _ = sw.sh.rt.advance(20000)
+  sqw.ran.clear()
+  pf_send(w196_send_call(213, "ck-c3", "msg three"))
+  must_hold(w196_has_chat_opened_sql(sqw.ran) == 0, "consec send 3 reuses stamp")
+  let w3 = w196_chat_val_str(sw, 62L)
+  let ob_vals = match sw.runtime_subs.get(62L) {
+    Some(sub) => match sub.last_val {
+      Some(v) => match base_codec::json_get(v, "outbox") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+      None => []
+    }
+    None => []
+  }
+  must_hold(ob_vals.length() == 3, "three outbox bubbles")
+  let ca1 = match base_codec::json_get(ob_vals[0], "createdAt") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => -1L }
+  let ca2 = match base_codec::json_get(ob_vals[1], "createdAt") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => -1L }
+  let ca3 = match base_codec::json_get(ob_vals[2], "createdAt") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => -1L }
+  must_hold(ca2 - ca1 == 10000L && ca3 - ca2 == 20000L, "real createdAt deltas 10s/20s: " + (ca2 - ca1).to_string() + "/" + (ca3 - ca2).to_string())
+  w196_cleanup(sw)
+
+  let (sc, _, _) = w196_scene(entry_mine=false, with_thread_created_at=false, fast_send=false, narrow_outbox=false)
+  w196_open_standard_subs(sc)
+  pf_send(w196_send_call(211, "ck-c1", "msg one"))
+  let c1 = w196_chat_val_str(sc, 62L)
+  fsl_wakes(sc)
+  pion_rt_test_set_now_ms(W196_BASE_NOW + 10000L)
+  let _ = sc.sh.rt.advance(10000)
+  pf_send(w196_send_call(212, "ck-c2", "msg two"))
+  let c2 = w196_chat_val_str(sc, 62L)
+  fsl_wakes(sc)
+  pion_rt_test_set_now_ms(W196_BASE_NOW + 30000L)
+  let _ = sc.sh.rt.advance(20000)
+  pf_send(w196_send_call(213, "ck-c3", "msg three"))
+  let c3 = w196_chat_val_str(sc, 62L)
+  w196_cleanup(sc)
+  w196_assert_eq_str(w1, c1, "consec send 1 vs control")
+  w196_assert_eq_str(w2, c2, "consec send 2 vs control")
+  w196_assert_eq_str(w3, c3, "consec send 3 vs control")
+
+  // 3. Sliding FOLLOWED_MS (+200s, +200s, +350s) with NO rebuild between sends vs control.
+  let (sw2, sqw2, _) = w196_scene(entry_mine=true, entry_at=W196_BASE_NOW - 20000L)
+  w196_open_standard_subs(sw2)
+  let _ = sw2.sh.rt.advance(200000)
+  sqw2.ran.clear()
+  pf_send(w196_send_call(214, "ck-s1", "s1"))
+  must_hold(w196_has_chat_opened_sql(sqw2.ran) == 0, "sliding send 1 fast")
+  let ws1 = w196_chat_val_str(sw2, 62L)
+  fsl_wakes(sw2)
+  let _ = sw2.sh.rt.advance(200000)
+  sqw2.ran.clear()
+  pf_send(w196_send_call(215, "ck-s2", "s2"))
+  must_hold(w196_has_chat_opened_sql(sqw2.ran) == 0, "sliding send 2 reuses stamp")
+  let ws2 = w196_chat_val_str(sw2, 62L)
+  fsl_wakes(sw2)
+  let _ = sw2.sh.rt.advance(350000)
+  sqw2.ran.clear()
+  pf_send(w196_send_call(216, "ck-s3", "s3"))
+  must_hold(w196_has_chat_opened_sql(sqw2.ran) == 0, "sliding send 3 past FOLLOWED_MS reuses stamp")
+  let ws3 = w196_chat_val_str(sw2, 62L)
+  w196_cleanup(sw2)
+
+  let (sc2, _, _) = w196_scene(entry_mine=true, entry_at=W196_BASE_NOW - 20000L, fast_send=false, narrow_outbox=false)
+  w196_open_standard_subs(sc2)
+  let _ = sc2.sh.rt.advance(200000)
+  pf_send(w196_send_call(214, "ck-s1", "s1"))
+  let cs1 = w196_chat_val_str(sc2, 62L)
+  fsl_wakes(sc2)
+  let _ = sc2.sh.rt.advance(200000)
+  pf_send(w196_send_call(215, "ck-s2", "s2"))
+  let cs2 = w196_chat_val_str(sc2, 62L)
+  fsl_wakes(sc2)
+  let _ = sc2.sh.rt.advance(350000)
+  pf_send(w196_send_call(216, "ck-s3", "s3"))
+  let cs3 = w196_chat_val_str(sc2, 62L)
+  w196_cleanup(sc2)
+  w196_assert_eq_str(ws1, cs1, "sliding send 1 vs control")
+  w196_assert_eq_str(ws2, cs2, "sliding send 2 vs control")
+  w196_assert_eq_str(ws3, cs3, "sliding send 3 vs control")
+}
+
+test "w196 parity: same-minute +10s/+50s (with/without thread.time) and typed bus" {
+  // (a) Thread WITH `createdAt`/`thread.time`: `put_chat_shaped` preserves pre-shape `createdAt`
+  //     and `lastMessage.createdAt` (0 extra SQL), so wall-clock advance hits the fast path AND refreshes `thread.time`.
+  let (st, sqt, _) = w196_scene(entry_mine=false, entry_at=W196_BASE_NOW - 10000L, with_thread_created_at=true)
+  w196_open_standard_subs(st)
+  pf_send(w196_send_call(221, "ck-tt1", "first"))
+  fsl_wakes(st)
+  pion_rt_test_set_now_ms(W196_BASE_NOW + 10000L)
+  let _ = st.sh.rt.advance(10000)
+  sqt.ran.clear()
+  pf_send(w196_send_call(222, "ck-tt2", "second"))
+  must_hold(w196_has_chat_opened_sql(sqt.ran) == 0, "with thread.time +10s must hit fast path")
+  let wt_10 = w196_chat_val_str(st, 62L)
+  fsl_wakes(st)
+  pion_rt_test_set_now_ms(W196_BASE_NOW + 50000L)
+  let _ = st.sh.rt.advance(40000)
+  sqt.ran.clear()
+  pf_send(w196_send_call(223, "ck-tt3", "third"))
+  must_hold(w196_has_chat_opened_sql(sqt.ran) == 0, "with thread.time +50s must hit fast path")
+  let wt_50 = w196_chat_val_str(st, 62L)
+  w196_cleanup(st)
+
+  let (ct, _, _) = w196_scene(entry_mine=false, entry_at=W196_BASE_NOW - 10000L, with_thread_created_at=true, fast_send=false, narrow_outbox=false)
+  w196_open_standard_subs(ct)
+  pf_send(w196_send_call(221, "ck-tt1", "first"))
+  fsl_wakes(ct)
+  pion_rt_test_set_now_ms(W196_BASE_NOW + 10000L)
+  let _ = ct.sh.rt.advance(10000)
+  pf_send(w196_send_call(222, "ck-tt2", "second"))
+  let ct_10 = w196_chat_val_str(ct, 62L)
+  fsl_wakes(ct)
+  pion_rt_test_set_now_ms(W196_BASE_NOW + 50000L)
+  let _ = ct.sh.rt.advance(40000)
+  pf_send(w196_send_call(223, "ck-tt3", "third"))
+  let ct_50 = w196_chat_val_str(ct, 62L)
+  w196_cleanup(ct)
+  w196_assert_eq_str(wt_10, ct_10, "with thread.time +10s vs control")
+  w196_assert_eq_str(wt_50, ct_50, "with thread.time +50s vs control")
+
+  // (b) Thread WITHOUT `createdAt` (no `thread.time`): hits incremental fast path at +10s and +50s,
+  //     refreshing `outbox[].ago`, byte-identical to control.
+  let (sn, sqn, _) = w196_scene(entry_mine=false, entry_at=W196_BASE_NOW - 10000L, with_thread_created_at=false)
+  w196_open_standard_subs(sn)
+  pf_send(w196_send_call(224, "ck-nt1", "first"))
+  fsl_wakes(sn)
+  pion_rt_test_set_now_ms(W196_BASE_NOW + 10000L)
+  let _ = sn.sh.rt.advance(10000)
+  sqn.ran.clear()
+  pf_send(w196_send_call(225, "ck-nt2", "second"))
+  must_hold(w196_has_chat_opened_sql(sqn.ran) == 0, "no thread.time +10s must hit fast path")
+  let wn_10 = w196_chat_val_str(sn, 62L)
+  fsl_wakes(sn)
+  pion_rt_test_set_now_ms(W196_BASE_NOW + 50000L)
+  let _ = sn.sh.rt.advance(40000)
+  sqn.ran.clear()
+  pf_send(w196_send_call(226, "ck-nt3", "third"))
+  must_hold(w196_has_chat_opened_sql(sqn.ran) == 0, "no thread.time +50s must hit fast path")
+  let wn_50 = w196_chat_val_str(sn, 62L)
+  w196_cleanup(sn)
+
+  let (cn, _, _) = w196_scene(entry_mine=false, entry_at=W196_BASE_NOW - 10000L, with_thread_created_at=false, fast_send=false, narrow_outbox=false)
+  w196_open_standard_subs(cn)
+  pf_send(w196_send_call(224, "ck-nt1", "first"))
+  fsl_wakes(cn)
+  pion_rt_test_set_now_ms(W196_BASE_NOW + 10000L)
+  let _ = cn.sh.rt.advance(10000)
+  pf_send(w196_send_call(225, "ck-nt2", "second"))
+  let cn_10 = w196_chat_val_str(cn, 62L)
+  fsl_wakes(cn)
+  pion_rt_test_set_now_ms(W196_BASE_NOW + 50000L)
+  let _ = cn.sh.rt.advance(40000)
+  pf_send(w196_send_call(226, "ck-nt3", "third"))
+  let cn_50 = w196_chat_val_str(cn, 62L)
+  w196_cleanup(cn)
+  w196_assert_eq_str(wn_10, cn_10, "no thread.time +10s vs control")
+  w196_assert_eq_str(wn_50, cn_50, "no thread.time +50s vs control")
+
+  // (c) Typed bus (`raw_md_bus=true`)
+  let bus = core_bus::enable(typed=true)
+  let (sess_t, sqlite_t, _) = w196_scene(entry_mine=false)
+  w196_open_standard_subs(sess_t)
+  let stamp = match sess_t.refreshes.chat_stamps.get(62L) { Some(e) => e.stamp; None => panic("typed stamp") }
+  must_hold(stamp.raw_md_bus, "stamp records raw_md_bus=true")
+  pion_rt_test_emitted_clear()
+  sqlite_t.ran.clear()
+  pf_send(w196_send_call(227, "ck-typed-1", "typed msg"))
+  must_hold(w196_has_chat_opened_sql(sqlite_t.ran) == 0, "typed bus send must hit fast path")
+  let frames : Array[core_bus::CoreBusFrame] = []
+  for line in emitted_text().split("\n") {
+    match core_bus::parse_marker(line) {
+      Some((g, s, _, _)) if g == bus => match core_bus::take(g, s) { Some(f) => frames.push(f); None => () }
+      _ => ()
+    }
+  }
+  let (tviews, other) = rtch_typed(frames, 62L)
+  must_hold(tviews.length() == 1 && other == "", "typed chat frame emitted cleanly: " + other)
+  let typed_before = w196_chat_val_str(sess_t, 62L)
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess_t, "chat")
+  must_hold(emitted_text() == "", "typed bus patched matches full refresh with 0 delta")
+  must_hold(typed_before == w196_chat_val_str(sess_t, 62L), "typed bus JSON identical")
+  w196_cleanup(sess_t)
+}
+
+test "w196 P1-3: 0 extra SQL on open/refresh and fixed SQL across M=50 vs M=200" {
+  // 1. Open and full refresh SQL counts with `fast_send=true` vs `fast_send=false`
+  //    Measure `refresh_open(62)` + `fsl_wakes` identically on both arms before any stamp settling.
+  let (sa, sqa, _) = w196_scene(msg_count=50, chat_count=20)
+  let _ = sa.db.flush_soon()
+  pf_send("{\"id\":65,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  pf_send("{\"id\":63,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  fsl_wakes(sa)
+  let _ = sa.db.flush_soon()
+  sqa.ran.clear()
+  refresh_open(62, "chat", W196_ST, "\"thread\":43")
+  fsl_wakes(sa)
+  let open_sql_a = sqa.ran.length()
+  let open_thread_a = w196_count_sql(sqa.ran, "FROM thread")
+  sqa.ran.clear()
+  emit_topic_refresh(sa, "chat")
+  let refresh_sql_a = sqa.ran.length()
+  let refresh_thread_a = w196_count_sql(sqa.ran, "FROM thread")
+  w196_cleanup(sa)
+
+  let (sb, sqb, _) = w196_scene(msg_count=50, chat_count=20, fast_send=false, narrow_outbox=false)
+  let _ = sb.db.flush_soon()
+  pf_send("{\"id\":65,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  pf_send("{\"id\":63,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  fsl_wakes(sb)
+  let _ = sb.db.flush_soon()
+  sqb.ran.clear()
+  refresh_open(62, "chat", W196_ST, "\"thread\":43")
+  fsl_wakes(sb)
+  let open_sql_b = sqb.ran.length()
+  let open_thread_b = w196_count_sql(sqb.ran, "FROM thread")
+  sqb.ran.clear()
+  emit_topic_refresh(sb, "chat")
+  let refresh_sql_b = sqb.ran.length()
+  let refresh_thread_b = w196_count_sql(sqb.ran, "FROM thread")
+  w196_cleanup(sb)
+
+  must_hold(open_sql_a == open_sql_b, "open SQL must match: w196=" + open_sql_a.to_string() + " ctrl=" + open_sql_b.to_string())
+  must_hold(open_thread_a == open_thread_b, "open FROM thread must match: w196=" + open_thread_a.to_string() + " ctrl=" + open_thread_b.to_string())
+  must_hold(refresh_sql_a == refresh_sql_b, "refresh SQL must match: w196=" + refresh_sql_a.to_string() + " ctrl=" + refresh_sql_b.to_string())
+  must_hold(refresh_thread_a == refresh_thread_b, "refresh FROM thread must match: w196=" + refresh_thread_a.to_string() + " ctrl=" + refresh_thread_b.to_string())
+
+  // 2. Growth window: M=50 vs M=200 history messages with fixed tail mine segment (2 msgs)
+  let (s50, sq50, _) = w196_scene(msg_count=50, entry_mine=true)
+  w196_open_standard_subs(s50)
+  sq50.ran.clear()
+  pf_send(w196_send_call(241, "ck-g50", "grow 50"))
+  let f0_sql_50 = sq50.ran.length()
+  must_hold(w196_has_chat_opened_sql(sq50.ran) == 0, "M=50 hits fast path")
+  let g50_w = w196_chat_val_str(s50, 62L)
+  let st50 = match s50.refreshes.chat_stamps.get(62L) { Some(e) => e.stamp; None => panic("stamp 50") }
+  let sub50 = match s50.runtime_subs.get(62L) { Some(s) => s; None => panic("sub 50") }
+  let v50 = match sub50.last_val { Some(v) => v; None => panic("val 50") }
+  let h50 = runtime_topic_host(s50)
+  let pw50 = s50.db.write_generation()
+  must_hold(s50.core.local_outbox.send_message(s50.core.rt, 43, "ck-g50-u", "lin@example.com", "u", h50.now_ms, station=Some(W196_ST)) is sql::SqlResult::Ok(_), "unit 50")
+  sq50.ran.clear()
+  must_hold(s50.core.try_patch_chat_send(sub50.topic, v50, st50, W196_ST, 43, "ck-g50-u", pw50, h50, false, check_moving=false).is_some(), "unit patch 50")
+  must_hold(sq50.ran.length() == 0, "try_patch_chat_send M=50 runs 0 SQL, got " + sq50.ran.length().to_string() + ": " + sq50.ran.join(" | "))
+  w196_cleanup(s50)
+
+  let (c50, _, _) = w196_scene(msg_count=50, entry_mine=true, fast_send=false, narrow_outbox=false)
+  w196_open_standard_subs(c50)
+  pf_send(w196_send_call(241, "ck-g50", "grow 50"))
+  w196_assert_eq_str(g50_w, w196_chat_val_str(c50, 62L), "M=50 vs control")
+  w196_cleanup(c50)
+
+  let (s200, sq200, _) = w196_scene(msg_count=200, entry_mine=true)
+  w196_open_standard_subs(s200)
+  sq200.ran.clear()
+  pf_send(w196_send_call(242, "ck-g200", "grow 200"))
+  let f0_sql_200 = sq200.ran.length()
+  must_hold(w196_has_chat_opened_sql(sq200.ran) == 0, "M=200 hits fast path")
+  let g200_w = w196_chat_val_str(s200, 62L)
+  let st200 = match s200.refreshes.chat_stamps.get(62L) { Some(e) => e.stamp; None => panic("stamp 200") }
+  let sub200 = match s200.runtime_subs.get(62L) { Some(s) => s; None => panic("sub 200") }
+  let v200 = match sub200.last_val { Some(v) => v; None => panic("val 200") }
+  let h200 = runtime_topic_host(s200)
+  let pw200 = s200.db.write_generation()
+  must_hold(s200.core.local_outbox.send_message(s200.core.rt, 43, "ck-g200-u", "lin@example.com", "u", h200.now_ms, station=Some(W196_ST)) is sql::SqlResult::Ok(_), "unit 200")
+  sq200.ran.clear()
+  must_hold(s200.core.try_patch_chat_send(sub200.topic, v200, st200, W196_ST, 43, "ck-g200-u", pw200, h200, false, check_moving=false).is_some(), "unit patch 200")
+  must_hold(sq200.ran.length() == 0, "try_patch_chat_send M=200 runs 0 SQL, got " + sq200.ran.length().to_string() + ": " + sq200.ran.join(" | "))
+  w196_cleanup(s200)
+
+  let (c200, _, _) = w196_scene(msg_count=200, entry_mine=true, fast_send=false, narrow_outbox=false)
+  w196_open_standard_subs(c200)
+  pf_send(w196_send_call(242, "ck-g200", "grow 200"))
+  w196_assert_eq_str(g200_w, w196_chat_val_str(c200, 62L), "M=200 vs control")
+  w196_cleanup(c200)
+
+  must_hold(f0_sql_50 == f0_sql_200, "Frame 0 SQL invariant across M=50/200: " + f0_sql_50.to_string() + " vs " + f0_sql_200.to_string())
+}
+
+test "w196 fallback matrix: cold confirmed clientKey and all edge conditions fail open" {
+  // 0. P1-1: cold-open chat with confirmed own message `clientKey` (no local outbox / delivered memo)
+  let (s_ck, sq_ck, _) = w196_scene(entry_mine=true, entry_extra=",\"clientKey\":\"ck-confirmed\"")
+  w196_open_standard_subs(s_ck)
+  let ck_stamp = match s_ck.refreshes.chat_stamps.get(62L) { Some(e) => e.stamp; None => panic("ck stamp") }
+  must_hold(ck_stamp.known_cks.contains("ck-confirmed"), "known_cks collected cold confirmed clientKey")
+  sq_ck.ran.clear()
+  pf_send(w196_send_call(300, "ck-confirmed", "dup confirmed"))
+  must_hold(w196_has_chat_opened_sql(sq_ck.ran) > 0, "cold confirmed clientKey must fail open")
+  let ck_w = w196_chat_val_str(s_ck, 62L)
+  must_hold(!ck_w.contains("\"dup confirmed\""), "no duplicate bubble for confirmed clientKey")
+  w196_cleanup(s_ck)
+
+  let (c_ck, _, _) = w196_scene(entry_mine=true, entry_extra=",\"clientKey\":\"ck-confirmed\"", fast_send=false, narrow_outbox=false)
+  w196_open_standard_subs(c_ck)
+  pf_send(w196_send_call(300, "ck-confirmed", "dup confirmed"))
+  w196_assert_eq_str(ck_w, w196_chat_val_str(c_ck, 62L), "cold confirmed clientKey vs control")
+  w196_cleanup(c_ck)
+
+  // 1. stateLead="need" / non-empty asks
+  let need_row = ",\"card\":{\"seq\":2,\"card\":{\"type\":\"options\",\"question\":\"Go?\",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"}]},\"message\":{\"text\":\"Go?\",\"authorName\":\"agent\",\"ts\":\"2\"}}"
+  let (s_dec, sq_dec, _) = w196_scene(row_extra=need_row)
+  w196_open_standard_subs(s_dec)
+  sq_dec.ran.clear()
+  pf_send(w196_send_call(301, "ck-f-dec", "reply decision"))
+  must_hold(w196_has_chat_opened_sql(sq_dec.ran) > 0, "decision/asks must fall back")
+  w196_assert_chat_matches_full(s_dec, 62L, "fallback decision/asks")
+  w196_cleanup(s_dec)
+
+  // 2. message with card Obj
+  let (s_card, sq_card, _) = w196_scene(entry_extra=",\"card\":{\"type\":\"options\",\"question\":\"Q\",\"options\":[{\"id\":\"a\",\"label\":\"A\"}]}")
+  w196_open_standard_subs(s_card)
+  sq_card.ran.clear()
+  pf_send(w196_send_call(302, "ck-f-card", "reply card"))
+  must_hold(w196_has_chat_opened_sql(sq_card.ran) > 0, "card message must fall back")
+  w196_assert_chat_matches_full(s_card, 62L, "fallback card")
+  w196_cleanup(s_card)
+
+  // 3. archived
+  let (s_arch, sq_arch, _) = w196_scene(row_extra=",\"archived\":true")
+  w196_open_standard_subs(s_arch)
+  sq_arch.ran.clear()
+  pf_send(w196_send_call(303, "ck-f-arch", "reply arch"))
+  must_hold(w196_has_chat_opened_sql(sq_arch.ran) > 0, "archived must fall back")
+  w196_assert_chat_matches_full(s_arch, 62L, "fallback archived")
+  w196_cleanup(s_arch)
+
+  // 4. offline
+  let (s_off, sq_off, _) = w196_scene(online=false)
+  w196_open_standard_subs(s_off)
+  sq_off.ran.clear()
+  pf_send(w196_send_call(304, "ck-f-off", "reply off"))
+  must_hold(w196_has_chat_opened_sql(sq_off.ran) > 0, "offline must fall back")
+  w196_assert_chat_matches_full(s_off, 62L, "fallback offline")
+  w196_cleanup(s_off)
+
+  // 5. attachments, quotes, and cc
+  let (s_att, sq_att, _) = w196_scene()
+  w196_open_standard_subs(s_att)
+  sq_att.ran.clear()
+  pf_send(w196_send_call(305, "ck-f-att", "with att", extra=",\"attachments\":[{\"name\":\"a.txt\",\"path\":\"/a.txt\",\"size\":1}]"))
+  must_hold(w196_has_chat_opened_sql(sq_att.ran) > 0, "attachments must fall back")
+  w196_assert_chat_matches_full(s_att, 62L, "fallback attachments")
+  fsl_wakes(s_att)
+  sq_att.ran.clear()
+  pf_send(w196_send_call(306, "ck-f-qt", "with quote", extra=",\"quotes\":[{\"ts\":\"2\",\"text\":\"hi\",\"role\":\"agent\"}]"))
+  must_hold(w196_has_chat_opened_sql(sq_att.ran) > 0, "quotes must fall back")
+  w196_assert_chat_matches_full(s_att, 62L, "fallback quotes")
+  fsl_wakes(s_att)
+  pf_send("{\"id\":307,\"call\":\"chat.cc\",\"params\":{\"station\":\"" + W196_ST + "\",\"thread\":43,\"to\":42,\"on\":true}}")
+  fsl_wakes(s_att)
+  sq_att.ran.clear()
+  pf_send(w196_send_call(308, "ck-f-cc", "with cc"))
+  must_hold(w196_has_chat_opened_sql(sq_att.ran) > 0, "cc must fall back")
+  w196_assert_chat_matches_full(s_att, 62L, "fallback cc")
+  w196_cleanup(s_att)
+
+  // 6. cross-minute boundary
+  let (s_min, sq_min, _) = w196_scene()
+  w196_open_standard_subs(s_min)
+  pion_rt_test_set_now_ms(W196_BASE_NOW + 65000L)
+  sq_min.ran.clear()
+  pf_send(w196_send_call(309, "ck-f-min", "next minute"))
+  must_hold(w196_has_chat_opened_sql(sq_min.ran) > 0, "cross-minute must fall back")
+  w196_assert_chat_matches_full(s_min, 62L, "fallback cross-minute")
+  w196_cleanup(s_min)
+
+  // 7. live_members change
+  let (s_mem, sq_mem, _) = w196_scene()
+  w196_open_standard_subs(s_mem)
+  let ws_doc = "{\"id\":\"" + IT_WS1 + "\",\"name\":\"WS\",\"members\":[{\"sub\":\"u-a\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"role\":\"owner\"},{\"sub\":\"u-b\",\"email\":\"pat@example.com\",\"name\":\"Pat\",\"role\":\"member\"}],\"stations\":[{\"id\":\"" + IT_ST1 + "\",\"name\":\"St1\",\"online\":true}]}"
+  must_hold(store::upsert_workspace(s_mem.db, IT_WS1, ws_doc, confirmed=Some(1000L)) is sql::SqlResult::Ok(_), "members update")
+  sq_mem.ran.clear()
+  pf_send(w196_send_call(310, "ck-f-mem", "after member"))
+  must_hold(w196_has_chat_opened_sql(sq_mem.ran) > 0, "members change must fall back")
+  w196_assert_chat_matches_full(s_mem, 62L, "fallback members")
+  w196_cleanup(s_mem)
+
+  // 8. Reused existing clientKey
+  let (s_dup, sq_dup, _) = w196_scene()
+  w196_open_standard_subs(s_dup)
+  pf_send(w196_send_call(311, "ck-same", "first"))
+  sq_dup.ran.clear()
+  pf_send(w196_send_call(312, "ck-same", "second same ck"))
+  must_hold(w196_has_chat_opened_sql(sq_dup.ran) > 0, "reused clientKey must fall back")
+  w196_assert_chat_matches_full(s_dup, 62L, "fallback reused clientKey")
+  w196_cleanup(s_dup)
+
+  // 9. Unit guard checks for stateLead="need"/"dismissed", newer, has_agent_jobs, first_sends_for_chat
+  let (s_unit, _, _) = w196_scene()
+  w196_open_standard_subs(s_unit)
+  let base_sub = match s_unit.runtime_subs.get(62L) { Some(s) => s; None => panic("sub 62") }
+  let base_val = match base_sub.last_val { Some(v) => v; None => panic("val 62") }
+  let base_stamp = match s_unit.refreshes.chat_stamps.get(62L) { Some(e) => e.stamp; None => panic("stamp 62") }
+  let host = runtime_topic_host(s_unit)
+  let pre_w = s_unit.db.write_generation()
+  must_hold(s_unit.core.local_outbox.send_message(s_unit.core.rt, 43, "ck-unit", "lin@example.com", "hi", host.now_ms, station=Some(W196_ST)) is sql::SqlResult::Ok(_), "unit send")
+  let with_kv = fn(v : base_codec::Json, k : String, j : base_codec::Json) -> base_codec::Json {
+    match v { base_codec::Json::Obj(fs) => { let c = fs.copy(); base_codec::json_obj_set(c, k, j); base_codec::json_obj(c) }; _ => v }
+  }
+  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, with_kv(base_val, "stateLead", base_codec::json_str("need")), base_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "stateLead=need guard")
+  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, with_kv(base_val, "stateLead", base_codec::json_str("dismissed")), base_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "stateLead=dismissed guard")
+  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, with_kv(base_val, "newer", base_codec::json_bool(true)), base_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "newer guard")
+  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, with_kv(base_val, "asks", base_codec::json_arr([base_codec::json_obj([("seq", base_codec::json_int(1))])])), base_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "asks guard")
+  let jobs_stamp = sync::ChatRenderStamp::{ ..base_stamp, has_agent_jobs: true }
+  must_hold(s_unit.core.try_patch_chat_send(base_sub.topic, base_val, jobs_stamp, W196_ST, 43, "ck-unit", pre_w, host, false).is_none(), "has_agent_jobs guard")
+  w196_cleanup(s_unit)
+
+  let (s_fs, _, _) = w196_scene()
+  let fq = base_codec::json_stringify(base_codec::json_obj([("queue", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("fq1")), ("text", base_codec::json_str("queued"))])])), ("thread", base_codec::json_int(43))]))
+  must_hold(s_fs.db.run("INSERT OR REPLACE INTO first (station, session, json) VALUES (?, ?, ?)", params=[base_codec::json_str(W196_ST), base_codec::json_str("chat:c-43"), base_codec::json_str(fq)]) is sql::SqlResult::Ok(_), "seed first_sends")
+  s_fs.core.local_outbox.switch_db(s_fs.db)
+  w196_open_standard_subs(s_fs)
+  let fs_sub = match s_fs.runtime_subs.get(62L) { Some(s) => s; None => panic("fs sub 62") }
+  let fs_val = match fs_sub.last_val { Some(v) => v; None => panic("fs val 62") }
+  let fs_stamp = match s_fs.refreshes.chat_stamps.get(62L) { Some(e) => e.stamp; None => panic("fs stamp 62") }
+  let fs_host = runtime_topic_host(s_fs)
+  let fs_pre_w = s_fs.db.write_generation()
+  must_hold(s_fs.core.local_outbox.send_message(s_fs.core.rt, 43, "ck-fs", "lin@example.com", "hi", fs_host.now_ms, station=Some(W196_ST)) is sql::SqlResult::Ok(_), "fs send")
+  must_hold(s_fs.core.try_patch_chat_send(fs_sub.topic, fs_val, fs_stamp, W196_ST, 43, "ck-fs", fs_pre_w, fs_host, false).is_none(), "first_sends guard")
+  w196_cleanup(s_fs)
+}
+
+test "w196 Frame 0 deferral, narrowed OutboxQueued fan-out, and P2-1 mixed frames" {
+  let requests : Array[(String, String, String)] = []
+  let (sess, sqlite, station) = w196_scene(requests=requests)
+  pf_send("{\"id\":65,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  pf_send("{\"id\":63,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  pf_send("{\"id\":71,\"subscribe\":{\"topic\":\"projects\",\"scope\":\"" + IT_WS1 + "\"}}")
+  pf_send("{\"id\":72,\"subscribe\":{\"topic\":\"tags\",\"scope\":\"" + IT_WS1 + "\"}}")
+  pf_send("{\"id\":73,\"subscribe\":{\"topic\":\"chatSubchats\",\"station\":\"" + W196_ST + "\",\"session\":\"chat:c-43\"}}")
+  pf_send("{\"id\":74,\"subscribe\":{\"topic\":\"agentCard\",\"station\":\"" + W196_ST + "\",\"key\":\"chat:c-43\"}}")
+  fsl_wakes(sess)
+  let _ = sess.db.flush_soon()
+  refresh_open(62, "chat", W196_ST, "\"thread\":43")
+  let open_wg = sess.db.write_generation()
+  w196_settle_open_chat(sess, open_wg)
+
+  let counts : Map[Int64, Int] = Map::new()
+  frd_install_counter(sess, counts, [])
+  let req_start = requests.length()
+  pion_rt_test_emitted_clear()
+  sqlite.ran.clear()
+
+  pf_send(w196_send_call(401, "ck-defer-1", "defer check"))
+  must_hold(fus_lines(401L).length() == 1 && fus_lines(401L)[0].contains("\"ok\":"), "call ok in Frame 0")
+  must_hold(fus_lines(62L).join("").contains("defer check"), "optimistic chat bubble in Frame 0")
+  must_hold(w196_has_chat_opened_sql(sqlite.ran) == 0, "Frame 0 has 0 chat_opened SQL")
+  must_hold(fus_lines(65L).length() == 0, "Frame 0 has 0 chats emit")
+  must_hold(w196_count_sql(sqlite.ran, "FROM chat_row") == 0, "Frame 0 has 0 chats list SQL")
+  must_hold(frd_count(counts, 63L) == 0, "Frame 0 has 0 workspaceMarks evals")
+  for id in [71L, 72L, 73L, 74L] {
+    must_hold(frd_count(counts, id) == 0, "Frame 0 has 0 eval for unrelated topic " + id.to_string())
+  }
+  must_hold(station.count("/threads/43/messages") == 0 && requests.length() == req_start, "Frame 0 sends 0 HTTP POST")
+  let q = sess.refreshes
+  let mut q_chats = 0
+  let mut q_marks = 0
+  let mut q_unrelated = 0
+  for i in q.head..<q.waiting.length() {
+    let name = q.waiting[i].name
+    if name == "chats" { q_chats += 1 }
+    else if name == "workspaceMarks" { q_marks += 1 }
+    else if name == "chatSubchats" || name == "shareIn" || name == "projects" || name == "project" || name == "tags" || name == "chatSearch" || name == "search" || name == "agentCard" || name == "profileDetail" {
+      q_unrelated += 1
+    }
+  }
+  must_hold(q_chats == 1 && q_marks == 1 && q_unrelated == 0, "Frame 0 queued chats=" + q_chats.to_string() + " marks=" + q_marks.to_string() + " unrelated=" + q_unrelated.to_string())
+
+  fsl_wakes(sess)
+  must_hold(sess.refreshes.left() == 0, "Wake 1 drained all deferred refreshes")
+  must_hold(frd_count(counts, 63L) == 1, "Wake 1 evaluates workspaceMarks strictly 1 time, got " + frd_count(counts, 63L).to_string())
+  for id in [71L, 72L, 73L, 74L] {
+    must_hold(frd_count(counts, id) == 0, "Wake 1 still has 0 eval for unrelated topic " + id.to_string())
+  }
+  must_hold(station.count("/threads/43/messages") == 1, "Wake 1 sends HTTP POST once")
+  pion_rt_test_emitted_clear()
+  for topic in ["chat", "chats"] { emit_topic_refresh(sess, topic) }
+  must_hold(emitted_text() == "", "0 delta after full refresh: " + emitted_text())
+  w196_cleanup(sess)
+
+  // Real uncountered `workspaceMarks` 0-delta check
+  let (sess2, _, _) = w196_scene()
+  w196_open_standard_subs(sess2)
+  pf_send(w196_send_call(402, "ck-defer-2", "defer check 2"))
+  fsl_wakes(sess2)
+  pion_rt_test_emitted_clear()
+  for topic in ["chat", "chats", "workspaceMarks"] { emit_topic_refresh(sess2, topic) }
+  must_hold(emitted_text() == "", "0 delta after full refresh (uncountered): " + emitted_text())
+  w196_cleanup(sess2)
+
+  // P2-1 Mixed frame A: `chat.send` with same-frame `ChatsChanged` matches control after Frame 0 and Wake
+  let (sm1, sqm1, _) = w196_scene()
+  w196_open_standard_subs(sm1)
+  let ev1 = match sm1.core.station_events(W196_ST) { Some(e) => e; None => panic("st1") }
+  must_hold(ev1.apply_snapshot(base_codec::json_arr([rh_json("{\"id\":\"c-43\",\"session\":\"chat:c-43\",\"thread\":43,\"title\":\"Renamed\",\"agents\":[{\"key\":\"chat:c-43\"}]}")])) is sql::SqlResult::Ok(_), "snap1")
+  sqm1.ran.clear()
+  pf_send(w196_send_call(411, "ck-mix-chats", "mix chats"))
+  must_hold(w196_has_chat_opened_sql(sqm1.ran) > 0, "mixed ChatsChanged falls back synchronously")
+  let m1_f0_chat = w196_chat_val_str(sm1, 62L)
+  let m1_f0_chats = w196_chat_val_str(sm1, 65L)
+  let m1_f0_marks = w196_chat_val_str(sm1, 63L)
+  fsl_wakes(sm1)
+  let m1_w_chat = w196_chat_val_str(sm1, 62L)
+  let m1_w_chats = w196_chat_val_str(sm1, 65L)
+  let m1_w_marks = w196_chat_val_str(sm1, 63L)
+  w196_cleanup(sm1)
+
+  let (cm1, _, _) = w196_scene(fast_send=false, narrow_outbox=false)
+  w196_open_standard_subs(cm1)
+  let cev1 = match cm1.core.station_events(W196_ST) { Some(e) => e; None => panic("cst1") }
+  must_hold(cev1.apply_snapshot(base_codec::json_arr([rh_json("{\"id\":\"c-43\",\"session\":\"chat:c-43\",\"thread\":43,\"title\":\"Renamed\",\"agents\":[{\"key\":\"chat:c-43\"}]}")])) is sql::SqlResult::Ok(_), "csnap1")
+  pf_send(w196_send_call(411, "ck-mix-chats", "mix chats"))
+  let c1_f0_chat = w196_chat_val_str(cm1, 62L)
+  let c1_f0_chats = w196_chat_val_str(cm1, 65L)
+  let c1_f0_marks = w196_chat_val_str(cm1, 63L)
+  fsl_wakes(cm1)
+  let c1_w_chat = w196_chat_val_str(cm1, 62L)
+  let c1_w_chats = w196_chat_val_str(cm1, 65L)
+  let c1_w_marks = w196_chat_val_str(cm1, 63L)
+  w196_cleanup(cm1)
+  w196_assert_eq_str(m1_f0_chat, c1_f0_chat, "mix ChatsChanged f0 chat")
+  w196_assert_eq_str(m1_f0_chats, c1_f0_chats, "mix ChatsChanged f0 chats")
+  w196_assert_eq_str(m1_f0_marks, c1_f0_marks, "mix ChatsChanged f0 marks")
+  w196_assert_eq_str(m1_w_chat, c1_w_chat, "mix ChatsChanged wake chat")
+  w196_assert_eq_str(m1_w_chats, c1_w_chats, "mix ChatsChanged wake chats")
+  w196_assert_eq_str(m1_w_marks, c1_w_marks, "mix ChatsChanged wake marks")
+
+  // P2-1 Mixed frame B: `chat.send` with same-frame `passwords` touched falls back synchronously
+  let (sm2, sqm2, _) = w196_scene()
+  w196_open_standard_subs(sm2)
+  pf_send("{\"id\":75,\"subscribe\":{\"topic\":\"passwords\"}}")
+  fsl_wakes(sm2)
+  pion_rt_test_emitted_clear()
+  sm2.core.passwords_let_go(publish=true)
+  sqm2.ran.clear()
+  pf_send(w196_send_call(412, "ck-mix-pw", "mix pw"))
+  must_hold(w196_has_chat_opened_sql(sqm2.ran) > 0, "mixed passwords falls back synchronously")
+  let m2_f0_chat = w196_chat_val_str(sm2, 62L)
+  let m2_f0_chats = w196_chat_val_str(sm2, 65L)
+  let m2_f0_marks = w196_chat_val_str(sm2, 63L)
+  let m2_f0_pw = w196_chat_val_str(sm2, 75L)
+  fsl_wakes(sm2)
+  let m2_w_chat = w196_chat_val_str(sm2, 62L)
+  let m2_w_chats = w196_chat_val_str(sm2, 65L)
+  let m2_w_marks = w196_chat_val_str(sm2, 63L)
+  let m2_w_pw = w196_chat_val_str(sm2, 75L)
+  w196_cleanup(sm2)
+
+  let (cm2, _, _) = w196_scene(fast_send=false, narrow_outbox=false)
+  w196_open_standard_subs(cm2)
+  pf_send("{\"id\":75,\"subscribe\":{\"topic\":\"passwords\"}}")
+  fsl_wakes(cm2)
+  cm2.core.passwords_let_go(publish=true)
+  pf_send(w196_send_call(412, "ck-mix-pw", "mix pw"))
+  let c2_f0_chat = w196_chat_val_str(cm2, 62L)
+  let c2_f0_chats = w196_chat_val_str(cm2, 65L)
+  let c2_f0_marks = w196_chat_val_str(cm2, 63L)
+  let c2_f0_pw = w196_chat_val_str(cm2, 75L)
+  fsl_wakes(cm2)
+  let c2_w_chat = w196_chat_val_str(cm2, 62L)
+  let c2_w_chats = w196_chat_val_str(cm2, 65L)
+  let c2_w_marks = w196_chat_val_str(cm2, 63L)
+  let c2_w_pw = w196_chat_val_str(cm2, 75L)
+  w196_cleanup(cm2)
+  w196_assert_eq_str(m2_f0_chat, c2_f0_chat, "mix passwords f0 chat")
+  w196_assert_eq_str(m2_f0_chats, c2_f0_chats, "mix passwords f0 chats")
+  w196_assert_eq_str(m2_f0_marks, c2_f0_marks, "mix passwords f0 marks")
+  w196_assert_eq_str(m2_f0_pw, c2_f0_pw, "mix passwords f0 passwords")
+  w196_assert_eq_str(m2_w_chat, c2_w_chat, "mix passwords wake chat")
+  w196_assert_eq_str(m2_w_chats, c2_w_chats, "mix passwords wake chats")
+  w196_assert_eq_str(m2_w_marks, c2_w_marks, "mix passwords wake marks")
+  w196_assert_eq_str(m2_w_pw, c2_w_pw, "mix passwords wake passwords")
+}
+
+test "w196 R16 (a): 10000 overlapping flood bound, sub churn, and <=32 chat_stamps cap" {
+  let (sess, _, station) = w196_scene(chat_count=41)
+  w196_open_standard_subs(sess)
+  // Seed threads 101..140 for concurrent chat subscription cap test.
+  let ev = match sess.core.station_events(W196_ST) { Some(e) => e; None => panic("station") }
+  for i in 1..<41 {
+    let tid = 100 + i
+    must_hold(ev.put_thread_one(rh_json("{\"id\":" + tid.to_string() + ",\"surface\":\"ember\",\"title\":\"T" + tid.to_string() + "\",\"home\":\"chat:c-" + tid.to_string() + "\",\"last\":0,\"read\":0,\"lastActiveAt\":" + (W196_BASE_NOW - 10000L).to_string() + ",\"sessions\":[{\"session\":\"chat:c-" + tid.to_string() + "\"}]}")), "seed tid")
+  }
+  fsl_wakes(sess)
+
+  // 1. 10,000 overlapping refreshes & sends — NO manual test rescue; production `drain_slot_frame`
+  //    and `dispatch.pion` enforce `<= FRAME_REFRESHES_MOST (64)` on every frame boundary.
+  //    Only inject external `refresh_later` while below the cap so the test itself does not bypass
+  //    `run_own_refreshes`'s preservation of pre-existing items above 64.
+  let mut max_left = 0
+  let mut max_stamps = 0
+  let mut next_send = 0
+  for i in 0..<10000 {
+    if sess.refreshes.left() < FRAME_REFRESHES_MOST {
+      refresh_later(sess, "workspaceMarks")
+    }
+    if i % 3 == 0 && sess.refreshes.left() < FRAME_REFRESHES_MOST {
+      refresh_later(sess, "chats")
+    }
+    if i % 7 == 0 {
+      pf_send(w196_send_call(10000 + i, "ck-flood-" + i.to_string(), "m" + i.to_string()))
+    }
+    let left = sess.refreshes.left()
+    if left > max_left { max_left = left }
+    let sc = sess.refreshes.chat_stamps.length()
+    if sc > max_stamps { max_stamps = sc }
+    must_hold(left <= FRAME_REFRESHES_MOST, "production queue overflowed: " + left.to_string())
+    must_hold(sc <= 32, "chat_stamps exceeded 32 cap: " + sc.to_string())
+    if i % 250 == 0 {
+      fsl_wakes(sess)
+      // Acknowledge each POST in order, then echo the batch after the two seeded entries.
+      // Keep the refresh flood running without accumulating an offline backlog.
+      let entries : Array[base_codec::Json] = []
+      while next_send <= i {
+        let n = 3 + next_send / 7
+        let key = "ck-flood-" + next_send.to_string()
+        let _ = sess.sh.rt.run_ready()
+        station.answer("/threads/43/messages", 200, "{\"n\":" + n.to_string() + ",\"clientKey\":\"" + key + "\"}")
+        entries.push(rh_json("{\"thread\":43,\"n\":" + n.to_string() + ",\"ts\":\"" + n.to_string() + "\",\"kind\":\"message\",\"author\":\"alice@example.com\",\"authorKind\":\"person\",\"text\":\"m" + next_send.to_string() + "\",\"createdAt\":" + W196_BASE_NOW.to_string() + ",\"clientKey\":\"" + key + "\"}"))
+        next_send += 7
+      }
+      must_hold(sess.core.local_outbox.pending_message_count() == 0, "batch acknowledged")
+      let payload = base_codec::json_obj([("last", base_codec::json_int(2 + next_send / 7)), ("entries", base_codec::json_arr(entries))])
+      must_hold(ev.apply_thread_entries(43, payload) is sql::SqlResult::Ok(_), "batch echoed")
+      // An open page retains sends beyond its next visible entry until the subscription refreshes.
+      fsl_wakes(sess)
+      must_hold(sess.core.local_outbox.total_outbox_count() == 0, "batch settled on refresh at " + i.to_string())
+      // Reopen the latest page so the next burst still overlaps a live chat of ordinary size.
+      pf_send("{\"id\":62,\"unsubscribe\":true}")
+      fsl_wakes(sess)
+      refresh_open(62, "chat", W196_ST, "\"thread\":43")
+      fsl_wakes(sess)
+      must_hold(sess.runtime_subs.get(62L).is_some(), "chat reopened")
+    }
+  }
+  fsl_wakes(sess)
+  must_hold(sess.refreshes.left() == 0, "queue drained cleanly")
+  must_hold(max_left <= FRAME_REFRESHES_MOST, "max_left bounded by production code")
+
+  // 2. Real subscribe/unsubscribe churn (> 64 cycles): stamps drop immediately on unsubscribe.
+  for i in 0..<70 {
+    let sid = 700 + i
+    let tid = 101 + (i % 40)
+    refresh_open(sid, "chat", W196_ST, "\"thread\":" + tid.to_string())
+    fsl_wakes(sess)
+    must_hold(sess.refreshes.chat_stamps.length() <= 32, "churn cap exceeded")
+    pf_send("{\"id\":" + sid.to_string() + ",\"unsubscribe\":true}")
+    fsl_wakes(sess)
+    must_hold(sess.refreshes.chat_stamps.get(sid.to_int64()).is_none(), "stamp cleared on unsubscribe " + sid.to_string())
+  }
+  must_hold(sess.refreshes.chat_stamps.length() <= 1, "only sub 62 remains after churn")
+
+  // 3. 40 concurrent open `chat` subscriptions: capped at <= 32, cleared to 0 after all unsubscribe.
+  for i in 1..<41 {
+    let sid = 800 + i
+    let tid = 100 + i
+    refresh_open(sid, "chat", W196_ST, "\"thread\":" + tid.to_string())
+  }
+  fsl_wakes(sess)
+  must_hold(sess.refreshes.chat_stamps.length() == 32, "expected cap 32 with 41 open subs, got " + sess.refreshes.chat_stamps.length().to_string())
+  for i in 1..<41 {
+    let sid = 800 + i
+    pf_send("{\"id\":" + sid.to_string() + ",\"unsubscribe\":true}")
+  }
+  pf_send("{\"id\":62,\"unsubscribe\":true}")
+  fsl_wakes(sess)
+  must_hold(sess.refreshes.chat_stamps.length() == 0, "chat_stamps must be 0 after unsubscribing all, got " + sess.refreshes.chat_stamps.length().to_string())
+  must_hold(sess.refreshes.chat_stamp_order.length() == 0, "chat_stamp_order must be 0 after unsubscribing all")
+  w196_cleanup(sess)
+}
+
+test "w196 R16 (b): outer SQLite savepoint rollback / external write invalidates chat_stamp" {
+  let (sess, sqlite, _) = w196_scene()
+  w196_open_standard_subs(sess)
+  let w0 = sess.db.write_generation()
+  // 1. Committed external write inside SAVEPOINT bumps write_generation
+  must_hold(sess.db.exec("SAVEPOINT sp_w196; INSERT OR REPLACE INTO meta (key, value) VALUES ('w196_probe', '1'); RELEASE sp_w196;") is sql::SqlResult::Ok(_), "exec commit savepoint")
+  must_hold(sess.db.write_generation() > w0, "external write bumped write_gen")
+  sqlite.ran.clear()
+  pf_send(w196_send_call(501, "ck-rb-1", "after external write"))
+  must_hold(w196_has_chat_opened_sql(sqlite.ran) > 0, "stale stamp missed after external write")
+  w196_assert_chat_matches_full(sess, 62L, "after external write")
+  fsl_wakes(sess)
+
+  // 2. Rolled-back meta write inside SAVEPOINT stays consistent
+  must_hold(sess.db.exec("SAVEPOINT sp_rb; INSERT OR REPLACE INTO meta (key, value) VALUES ('w196_rb', '1'); ROLLBACK TO sp_rb; RELEASE sp_rb;") is sql::SqlResult::Ok(_), "exec rollback meta savepoint")
+  pf_send(w196_send_call(502, "ck-rb-2", "after savepoint rollback"))
+  w196_assert_chat_matches_full(sess, 62L, "after savepoint rollback")
+  fsl_wakes(sess)
+
+  // 3a. Outer SAVEPOINT active when `chat.send` runs: `send_message` uses `BEGIN IMMEDIATE`, so SQLite
+  //     refuses the call cleanly with `sql_error`, and rolling back leaves 0 `ck-rb-send` rows in `outbox`.
+  pion_rt_test_emitted_clear()
+  must_hold(sess.db.exec("SAVEPOINT sp_send;") is sql::SqlResult::Ok(_), "begin sp_send")
+  pf_send(w196_send_call(503, "ck-rb-send", "rolled back msg"))
+  must_hold(fus_lines(503L).length() == 1 && fus_lines(503L)[0].contains("sql_error"), "503 cleanly rejected inside outer savepoint: " + fus_lines(503L).join(" | "))
+  must_hold(sess.db.exec("ROLLBACK TO sp_send; RELEASE sp_send;") is sql::SqlResult::Ok(_), "rollback sp_send")
+  let rb_rows_a = match sess.db.all("SELECT json FROM outbox WHERE station = ? AND thread = 43", params=[base_codec::json_str(W196_ST)]) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("outbox query a: " + e.message)
+  }
+  let mut rb_found_a = 0
+  for r in rb_rows_a {
+    if r.length() > 0 {
+      match r[0] {
+        base_codec::Json::Str(js) if js.contains("ck-rb-send") => rb_found_a += 1
+        _ => ()
+      }
+    }
+  }
+  must_hold(rb_found_a == 0, "503 outbox row must be absent after ROLLBACK TO, found=" + rb_found_a.to_string())
+
+  // 3b. Real fast-path send 503b -> outer SAVEPOINT mutating `outbox` -> ROLLBACK TO + RELEASE ->
+  //     confirm row gone -> send 504 WITHOUT any manual refresh -> verify 504 never reuses 503b's stamp
+  //     and matches an independent control session running the exact same sequence byte-for-byte.
+  sqlite.ran.clear()
+  pf_send(w196_send_call(505, "ck-rb-fast", "fast before sp"))
+  must_hold(fus_lines(505L).length() == 1 && fus_lines(505L)[0].contains("\"ok\":"), "505 ok")
+  let stamp_505_wg = match sess.refreshes.chat_stamps.get(62L) { Some(e) => e.stamp.write_gen; None => -1L }
+  must_hold(sess.db.exec("SAVEPOINT sp_ob; INSERT OR REPLACE INTO outbox (station, thread, json) VALUES ('" + W196_ST + "', 43, '[{\"id\":\"ck-rb-sql\",\"text\":\"rolled back sql\"}]'); ROLLBACK TO sp_ob; RELEASE sp_ob;") is sql::SqlResult::Ok(_), "rollback sp_ob")
+  let post_rb_wg = sess.db.write_generation()
+  let rb_rows = match sess.db.all("SELECT json FROM outbox WHERE station = ? AND thread = 43", params=[base_codec::json_str(W196_ST)]) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("outbox query b: " + e.message)
+  }
+  let mut rb_found = 0
+  for r in rb_rows {
+    if r.length() > 0 {
+      match r[0] {
+        base_codec::Json::Str(js) if js.contains("ck-rb-sql") => rb_found += 1
+        _ => ()
+      }
+    }
+  }
+  must_hold(rb_found == 0, "ck-rb-sql outbox row must be gone after ROLLBACK TO, found=" + rb_found.to_string())
+  must_hold(post_rb_wg != stamp_505_wg, "ROLLBACK TO must bump write_gen past 505 stamp: " + stamp_505_wg.to_string() + " vs " + post_rb_wg.to_string())
+  sqlite.ran.clear()
+  pf_send(w196_send_call(504, "ck-rb-after", "post rollback send"))
+  must_hold(fus_lines(504L).length() == 1 && fus_lines(504L)[0].contains("\"ok\":"), "504 ok after rollback")
+  must_hold(w196_has_chat_opened_sql(sqlite.ran) > 0, "504 must not reuse 505 stamp after outbox savepoint rollback")
+  let after_504_w = w196_chat_val_str(sess, 62L)
+  must_hold(after_504_w.contains("post rollback send"), "504 bubble present")
+  w196_cleanup(sess)
+
+  let (ctrl_rb, _, _) = w196_scene(fast_send=false, narrow_outbox=false)
+  w196_open_standard_subs(ctrl_rb)
+  must_hold(ctrl_rb.db.exec("SAVEPOINT sp_w196; INSERT OR REPLACE INTO meta (key, value) VALUES ('w196_probe', '1'); RELEASE sp_w196;") is sql::SqlResult::Ok(_), "ctrl exec commit")
+  pf_send(w196_send_call(501, "ck-rb-1", "after external write"))
+  fsl_wakes(ctrl_rb)
+  must_hold(ctrl_rb.db.exec("SAVEPOINT sp_rb; INSERT OR REPLACE INTO meta (key, value) VALUES ('w196_rb', '1'); ROLLBACK TO sp_rb; RELEASE sp_rb;") is sql::SqlResult::Ok(_), "ctrl exec rb meta")
+  pf_send(w196_send_call(502, "ck-rb-2", "after savepoint rollback"))
+  fsl_wakes(ctrl_rb)
+  must_hold(ctrl_rb.db.exec("SAVEPOINT sp_send;") is sql::SqlResult::Ok(_), "ctrl begin sp_send")
+  pf_send(w196_send_call(503, "ck-rb-send", "rolled back msg"))
+  must_hold(ctrl_rb.db.exec("ROLLBACK TO sp_send; RELEASE sp_send;") is sql::SqlResult::Ok(_), "ctrl rollback sp_send")
+  pf_send(w196_send_call(505, "ck-rb-fast", "fast before sp"))
+  must_hold(ctrl_rb.db.exec("SAVEPOINT sp_ob; INSERT OR REPLACE INTO outbox (station, thread, json) VALUES ('" + W196_ST + "', 43, '[{\"id\":\"ck-rb-sql\",\"text\":\"rolled back sql\"}]'); ROLLBACK TO sp_ob; RELEASE sp_ob;") is sql::SqlResult::Ok(_), "ctrl rollback sp_ob")
+  pf_send(w196_send_call(504, "ck-rb-after", "post rollback send"))
+  let after_504_c = w196_chat_val_str(ctrl_rb, 62L)
+  w196_cleanup(ctrl_rb)
+  w196_assert_eq_str(after_504_w, after_504_c, "R16(b) 504 after sp_ob rollback vs control")
+}
+
+test "w196 R16 (c): new: session, same-frame ChatsChanged, focus->send, missing/empty text" {
+  let (sess, sqlite, station) = w196_scene()
+  w196_open_standard_subs(sess)
+
+  refresh_open(69, "chat", W196_ST, "\"session\":\"new:p1\"")
+  fsl_wakes(sess)
+  sqlite.ran.clear()
+  pf_send(w196_send_call(601, "ck-new-sub", "with pending sub"))
+  must_hold(w196_has_chat_opened_sql(sqlite.ran) > 0, "new: sub must fail open")
+  w196_assert_chat_matches_full(sess, 62L, "with new: sub")
+  pf_send("{\"id\":69,\"unsubscribe\":true}")
+  fsl_wakes(sess)
+
+  let ev = match sess.core.station_events(W196_ST) { Some(e) => e; None => panic("station") }
+  must_hold(ev.apply_snapshot(base_codec::json_arr([rh_json("{\"id\":\"c-43\",\"session\":\"chat:c-43\",\"thread\":43,\"title\":\"Renamed\",\"agents\":[{\"key\":\"chat:c-43\"}]}")])) is sql::SqlResult::Ok(_), "same-frame snap")
+  sqlite.ran.clear()
+  pf_send(w196_send_call(602, "ck-same-frame", "with ChatsChanged"))
+  must_hold(w196_has_chat_opened_sql(sqlite.ran) > 0, "same-frame ChatsChanged must fall back")
+  w196_assert_chat_matches_full(sess, 62L, "same-frame ChatsChanged")
+  fsl_wakes(sess)
+
+  pf_send(visit_call(IT_WS1, W196_ST, "chat:c-43", 43))
+  pion_rt_test_emitted_clear()
+  pf_send(w196_send_call(603, "ck-after-focus", "after focus"))
+  must_hold(fus_lines(603L).length() == 1 && fus_lines(603L)[0].contains("\"ok\":"), "after focus ok")
+  w196_assert_chat_matches_full(sess, 62L, "after focus")
+  fsl_wakes(sess)
+
+  let post_before = station.count("/threads/43/messages")
+  let prefix = "{\"id\":604,\"call\":\"chat.send\",\"params\":{\"station\":\"" + W196_ST + "\",\"thread\":43"
+  pion_rt_test_emitted_clear()
+  pf_send(prefix + "}}")
+  must_hold(emitted_text().contains("bad_params"), "missing text rejected")
+  pion_rt_test_emitted_clear()
+  pf_send(prefix + ",\"text\":\"\"}}")
+  fsl_wakes(sess)
+  must_hold(emitted_text().contains("invalid_params"), "empty text rejected")
+  must_hold(station.count("/threads/43/messages") == post_before, "rejected sends never POST")
+  w196_cleanup(sess)
+}
+
+struct W196Sample {
+  f0_us : Int64
+  f0_sql : Int
+  f0_steps : Int64
+  f0_wal_bytes : Int64
+  f0_wal_dirty : Int64
+  tot_us : Int64
+  tot_sql : Int
+  tot_steps : Int64
+  tot_wal_bytes : Int64
+  tot_wal_dirty : Int64
+  wakes : Int
+  out_bytes : Int
+  out_fnv : String
+  chat_s : String
+  chats_s : String
+  marks_s : String
+  projects_s : String
+  tags_s : String
+}
+
+fn w196_bench_eval_counts(scenario : String, arm : String, dt_ms : Int64) -> Unit {
+  let is_w196 = arm == "w196"
+  let (sess, sqlite, _) = w196_scene(
+    msg_count=50,
+    chat_count=200,
+    entry_at=W196_BASE_NOW - 40000L,
+    with_thread_created_at=true,
+    fast_send=is_w196,
+    narrow_outbox=is_w196,
+  )
+  pf_send("{\"id\":65,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  pf_send("{\"id\":63,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  pf_send("{\"id\":71,\"subscribe\":{\"topic\":\"projects\",\"scope\":\"" + IT_WS1 + "\"}}")
+  pf_send("{\"id\":72,\"subscribe\":{\"topic\":\"tags\",\"scope\":\"" + IT_WS1 + "\"}}")
+  fsl_wakes(sess)
+  let _ = sess.db.flush_soon()
+  refresh_open(62, "chat", W196_ST, "\"thread\":43")
+  let open_wg = sess.db.write_generation()
+  w196_settle_open_chat(sess, open_wg)
+
+  if dt_ms > 0L {
+    pion_rt_test_set_now_ms(W196_BASE_NOW + dt_ms)
+    let _ = sess.sh.rt.advance(dt_ms.to_int())
+  }
+  let counts : Map[Int64, Int] = Map::new()
+  frd_install_counter(sess, counts, [])
+  sqlite.ran.clear()
+  pion_rt_test_emitted_clear()
+  pf_send(w196_send_call(901, "ck-eval-" + scenario + "-" + arm, "eval count probe"))
+  let f0_chat_sql = w196_has_chat_opened_sql(sqlite.ran)
+  let f0_chats_sql = w196_count_sql(sqlite.ran, "FROM chat_row")
+  let f0_marks = frd_count(counts, 63L)
+  let f0_projects = frd_count(counts, 71L)
+  let f0_tags = frd_count(counts, 72L)
+  let wakes = w196_wakes(sess)
+  let tot_marks = frd_count(counts, 63L)
+  let tot_projects = frd_count(counts, 71L)
+  let tot_tags = frd_count(counts, 72L)
+  srp_say(
+    "W196_EVALS scenario=" + scenario + " arm=" + arm +
+    " f0_chat_sql=" + f0_chat_sql.to_string() +
+    " f0_chats_sql=" + f0_chats_sql.to_string() +
+    " f0_marks=" + f0_marks.to_string() +
+    " f0_projects=" + f0_projects.to_string() +
+    " f0_tags=" + f0_tags.to_string() +
+    " wakes=" + wakes.to_string() +
+    " tot_marks=" + tot_marks.to_string() +
+    " tot_projects=" + tot_projects.to_string() +
+    " tot_tags=" + tot_tags.to_string()
+  )
+  must_hold(tot_marks == 1, scenario + " " + arm + ": workspaceMarks must evaluate strictly 1 time, got " + tot_marks.to_string())
+  if is_w196 {
+    must_hold(f0_chat_sql == 0 && f0_chats_sql == 0 && f0_marks == 0 && f0_projects == 0 && f0_tags == 0, scenario + " w196 Frame 0 eval counts must be 0")
+    must_hold(tot_projects == 0 && tot_tags == 0, scenario + " w196 unrelated topics must stay 0")
+  }
+  w196_cleanup(sess)
+}
+
+fn w196_bench_one(arm : String, round : Int, dt_ms : Int64) -> W196Sample {
+  let is_w196 = arm == "w196"
+  let tmp = w196_getenv("TMPDIR".as_cstr())
+  let root = if ptr_is_null(tmp) || wc_strlen(tmp) == 0L { "/tmp" } else { bytes_from_ptr(tmp, wc_strlen(tmp).to_int()).to_string() }
+  let template = (root + "/core-w196-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(wc_mkdtemp(bytes_data_ptr(template))) { panic("cannot make WAL directory") }
+  let dir = bytes_from_ptr(bytes_data_ptr(template), template.length() - 1).to_string()
+  let path = dir + "/account.db"
+  let (sess, sqlite, _) = w196_scene(
+    msg_count=50,
+    chat_count=200,
+    entry_at=W196_BASE_NOW - 40000L,
+    with_thread_created_at=true,
+    fast_send=is_w196,
+    narrow_outbox=is_w196,
+    wal_path=Some(path),
+  )
+  pf_send("{\"id\":65,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  pf_send("{\"id\":63,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  pf_send("{\"id\":71,\"subscribe\":{\"topic\":\"projects\",\"scope\":\"" + IT_WS1 + "\"}}")
+  pf_send("{\"id\":72,\"subscribe\":{\"topic\":\"tags\",\"scope\":\"" + IT_WS1 + "\"}}")
+  fsl_wakes(sess)
+  let _ = sess.db.flush_soon()
+  refresh_open(62, "chat", W196_ST, "\"thread\":43")
+  let open_wg = sess.db.write_generation()
+  w196_settle_open_chat(sess, open_wg)
+  let pre_ckpt_wg = sess.db.write_generation()
+  must_hold(sess.db.exec("PRAGMA wal_checkpoint(TRUNCATE)") is sql::SqlResult::Ok(_), "checkpoint")
+  if pre_ckpt_wg != sess.db.write_generation() {
+    emit_topic_refresh(sess, "chat")
+  }
+  sess.db.clear_wal_dirty_writes()
+  if dt_ms > 0L {
+    pion_rt_test_set_now_ms(W196_BASE_NOW + dt_ms)
+    let _ = sess.sh.rt.advance(dt_ms.to_int())
+  }
+  let wal_0 = w196_wal_file_bytes(path)
+  let sql_0 = sqlite.ran.length()
+  let step_0 = sqlite.ran_steps.length()
+  pion_rt_test_emitted_clear()
+  pion_rt_test_set_mono_real(1)
+  let t0 = pion_core_mono_us()
+
+  // Both arms execute the EXACT same production `pf_send(req_json)` + `w196_wakes(sess)` entrypoint.
+  let req_json = w196_send_call(900, "ck-bench-" + round.to_string(), "benchmark hello world")
+  pf_send(req_json)
+  let f0_us = pion_core_mono_us() - t0
+  let f0_sql = sqlite.ran.length() - sql_0
+  let f0_steps = w196_sum_steps(sqlite.ran_steps, step_0)
+  let f0_wal_bytes = w196_wal_file_bytes(path) - wal_0
+  let f0_wal_dirty = sess.db.wal_dirty_bytes()
+  if is_w196 {
+    let f0_qs : Array[String] = []
+    for qi in sql_0..<sqlite.ran.length() { f0_qs.push(sqlite.ran[qi]) }
+    must_hold(w196_has_chat_opened_sql(f0_qs) == 0, "w196 bench Frame 0 must hit incremental fast path (dt=" + dt_ms.to_string() + ")")
+  }
+
+  let wakes = w196_wakes(sess)
+  let tot_us = pion_core_mono_us() - t0
+  pion_rt_test_set_mono_real(0)
+  let tot_sql = sqlite.ran.length() - sql_0
+  let tot_steps = w196_sum_steps(sqlite.ran_steps, step_0)
+  let tot_wal_bytes = w196_wal_file_bytes(path) - wal_0
+  let tot_wal_dirty = sess.db.wal_dirty_bytes()
+
+  let mut h = 0xcbf29ce484222325UL
+  let mut total_bytes = 0
+  let chat_s = w196_chat_val_str(sess, 62L)
+  let chats_s = w196_chat_val_str(sess, 65L)
+  let marks_s = w196_chat_val_str(sess, 63L)
+  let projects_s = w196_chat_val_str(sess, 71L)
+  let tags_s = w196_chat_val_str(sess, 72L)
+  for part in [chat_s, chats_s, marks_s, projects_s, tags_s] {
+    let (nh, nb) = w196_fnv_feed(h, part)
+    h = nh
+    total_bytes += nb
+  }
+  w196_cleanup(sess)
+  wc_remove_file(dir)
+  W196Sample::{
+    f0_us, f0_sql, f0_steps, f0_wal_bytes, f0_wal_dirty,
+    tot_us, tot_sql, tot_steps, tot_wal_bytes, tot_wal_dirty,
+    wakes, out_bytes: total_bytes, out_fnv: w196_hex64(h),
+    chat_s, chats_s, marks_s, projects_s, tags_s,
+  }
+}
+
+fn w196_run_bench_scenario(scenario : String, dt_ms : Int64) -> Unit {
+  w196_bench_eval_counts(scenario, "base", dt_ms)
+  w196_bench_eval_counts(scenario, "w196", dt_ms)
+  let base_samples : Array[W196Sample] = []
+  let w196_samples : Array[W196Sample] = []
+  for r in 0..<5 {
+    let (a, b) = if r % 2 == 0 {
+      (w196_bench_one("base", r, dt_ms), w196_bench_one("w196", r, dt_ms))
+    } else {
+      let wb = w196_bench_one("w196", r, dt_ms)
+      let ba = w196_bench_one("base", r, dt_ms)
+      (ba, wb)
+    }
+    base_samples.push(a)
+    w196_samples.push(b)
+    // Unconditional per-topic byte-for-byte parity check on all 5 subscribed topics.
+    w196_assert_eq_str(a.chat_s, b.chat_s, scenario + " r=" + r.to_string() + " chat")
+    w196_assert_eq_str(a.chats_s, b.chats_s, scenario + " r=" + r.to_string() + " chats")
+    w196_assert_eq_str(a.marks_s, b.marks_s, scenario + " r=" + r.to_string() + " marks")
+    w196_assert_eq_str(a.projects_s, b.projects_s, scenario + " r=" + r.to_string() + " projects")
+    w196_assert_eq_str(a.tags_s, b.tags_s, scenario + " r=" + r.to_string() + " tags")
+    must_hold(a.out_bytes == b.out_bytes && a.out_fnv == b.out_fnv, scenario + " FNV mismatch r=" + r.to_string())
+    let b_f0_frames = if a.f0_wal_bytes >= 32L { (a.f0_wal_bytes - 32L) / 4120L } else { 0L }
+    let b_tot_frames = if a.tot_wal_bytes >= 32L { (a.tot_wal_bytes - 32L) / 4120L } else { 0L }
+    let w_f0_frames = if b.f0_wal_bytes >= 32L { (b.f0_wal_bytes - 32L) / 4120L } else { 0L }
+    let w_tot_frames = if b.tot_wal_bytes >= 32L { (b.tot_wal_bytes - 32L) / 4120L } else { 0L }
+    srp_say(
+      "W196_ROUND scenario=" + scenario + " r=" + r.to_string() +
+      " base_f0_us=" + a.f0_us.to_string() + " base_f0_sql=" + a.f0_sql.to_string() + " base_f0_steps=" + a.f0_steps.to_string() +
+      " base_f0_walB=" + a.f0_wal_bytes.to_string() + " base_f0_walF=" + b_f0_frames.to_string() + " base_f0_dirtyB=" + a.f0_wal_dirty.to_string() +
+      " base_tot_us=" + a.tot_us.to_string() + " base_tot_sql=" + a.tot_sql.to_string() + " base_tot_steps=" + a.tot_steps.to_string() +
+      " base_tot_walB=" + a.tot_wal_bytes.to_string() + " base_tot_walF=" + b_tot_frames.to_string() + " base_tot_dirtyB=" + a.tot_wal_dirty.to_string() +
+      " base_wakes=" + a.wakes.to_string() + " base_bytes=" + a.out_bytes.to_string() + " base_fnv=" + a.out_fnv +
+      " | w196_f0_us=" + b.f0_us.to_string() + " w196_f0_sql=" + b.f0_sql.to_string() + " w196_f0_steps=" + b.f0_steps.to_string() +
+      " w196_f0_walB=" + b.f0_wal_bytes.to_string() + " w196_f0_walF=" + w_f0_frames.to_string() + " w196_f0_dirtyB=" + b.f0_wal_dirty.to_string() +
+      " w196_tot_us=" + b.tot_us.to_string() + " w196_tot_sql=" + b.tot_sql.to_string() + " w196_tot_steps=" + b.tot_steps.to_string() +
+      " w196_tot_walB=" + b.tot_wal_bytes.to_string() + " w196_tot_walF=" + w_tot_frames.to_string() + " w196_tot_dirtyB=" + b.tot_wal_dirty.to_string() +
+      " w196_wakes=" + b.wakes.to_string() + " w196_bytes=" + b.out_bytes.to_string() + " w196_fnv=" + b.out_fnv
+    )
+  }
+  let f0_b : Array[Int64] = []
+  let f0_w : Array[Int64] = []
+  let t_b : Array[Int64] = []
+  let t_w : Array[Int64] = []
+  let fs_b : Array[Int64] = []
+  let fs_w : Array[Int64] = []
+  let ts_b : Array[Int64] = []
+  let ts_w : Array[Int64] = []
+  for i in 0..<5 {
+    f0_b.push(base_samples[i].f0_us)
+    f0_w.push(w196_samples[i].f0_us)
+    t_b.push(base_samples[i].tot_us)
+    t_w.push(w196_samples[i].tot_us)
+    fs_b.push(base_samples[i].f0_steps)
+    fs_w.push(w196_samples[i].f0_steps)
+    ts_b.push(base_samples[i].tot_steps)
+    ts_w.push(w196_samples[i].tot_steps)
+  }
+  let (fb1, fb3) = w196_iqr(f0_b)
+  let (fw1, fw3) = w196_iqr(f0_w)
+  let (tb1, tb3) = w196_iqr(t_b)
+  let (tw1, tw3) = w196_iqr(t_w)
+  srp_say(
+    "W196_SUMMARY scenario=" + scenario +
+    " base_f0_med_us=" + w196_median(f0_b).to_string() + " iqr=[" + fb1.to_string() + "," + fb3.to_string() + "]" +
+    " w196_f0_med_us=" + w196_median(f0_w).to_string() + " iqr=[" + fw1.to_string() + "," + fw3.to_string() + "]" +
+    " base_tot_med_us=" + w196_median(t_b).to_string() + " iqr=[" + tb1.to_string() + "," + tb3.to_string() + "]" +
+    " w196_tot_med_us=" + w196_median(t_w).to_string() + " iqr=[" + tw1.to_string() + "," + tw3.to_string() + "]" +
+    " base_f0_med_steps=" + w196_median(fs_b).to_string() + " w196_f0_med_steps=" + w196_median(fs_w).to_string() +
+    " base_tot_med_steps=" + w196_median(ts_b).to_string() + " w196_tot_med_steps=" + w196_median(ts_w).to_string()
+  )
+}
+
+test "w196 bench: 5-round AB/BA real 4KiB WAL SQLite (W196_BENCH=1)" {
+  let flag = w196_getenv("W196_BENCH".as_cstr())
+  if ptr_is_null(flag) || cstr_to_str(flag) != "1" {
+    return
+  }
+  w196_run_bench_scenario("A_dt10s", 10000L)
+  w196_run_bench_scenario("B_dt0ms", 0L)
+}

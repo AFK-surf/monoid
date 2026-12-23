@@ -181,7 +181,7 @@ test "an option answered on screen: its options close at once, how it went in th
   // (none of them answers again, closing as they are)
   tap_now(t, "这次只改列表，截图下次再说")
   if !(named(calls, "decision.answer").length() == 1) { panic("assert_eq failed at cards_wbtest.mbt:179") }
-  // on screen as out of sight: its room closed with what came of it, one move (mbui's view/list_motion.mbt)
+  // on screen as out of sight: its room closed with what came of it, one move (Invar's view/list_motion.pion)
   t.run_for(answer_over_ms)
   if !(t.find("把首页和聊天页的截图都更新") is Option::None) { panic("assertion failed at cards_wbtest.mbt:182: expected true") }
   if !(t.find("你 选择了「一起换」") is Some(_)) { panic("assertion failed at cards_wbtest.mbt:183: expected true") }

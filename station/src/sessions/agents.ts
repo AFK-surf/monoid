@@ -21,6 +21,7 @@ import { DshDriver } from "../agents/dsh.ts";
 import { GrokDriver } from "../agents/grok.ts";
 import { CursorDriver } from "../agents/cursor.ts";
 import { HermesDriver } from "../agents/hermes.ts";
+import { MarDriver } from "../agents/mar.ts";
 import { PiDriver } from "../agents/pi.ts";
 import { AGY_TOOL_BUDGET, AgyDriver, agyRenew } from "../agents/agy.ts";
 import { type RuntimeKind, runtimeKind } from "../agents/runtime.ts";
@@ -30,17 +31,21 @@ import { CopilotDriver } from "../agents/copilot.ts";
 import { KiroDriver } from "../agents/kiro.ts";
 import { GenericAcpDriver } from "../agents/generic-acp.ts";
 import { FxDriver } from "../agents/fx.ts";
-import { Jobs, liveMachine, notifyEndpoint, screenEndpoint } from "../jobs/jobs.ts";
+import { VibeDriver } from "../agents/vibe.ts";
+import { Jobs, liveMachine, notifyEndpoint, reportEndpoint, screenEndpoint } from "../jobs/jobs.ts";
 import { candidates as modelsRun } from "./model-choice.ts";
 import { liveMemory } from "../jobs/memory.ts";
 import { WorkspaceWatch, workspaceWorking, type WorkspaceReading } from "../jobs/workspace-size.ts";
 import { MIRROR_LOW_RECENT_MS, Remote, followRoster } from "../jobs/remote.ts";
 import { ConfigFile } from "../ops/config.ts";
-import { DISK_EVERY_MS, DISK_LOW_BYTES, type DiskTier, diskEvery, diskFree, diskLow, diskSoft, diskTier } from "../ops/disk.ts";
+import { DISK_EVERY_MS, DISK_LOW_BYTES, type DiskTier, type DiskSpace, diskEvery, diskFree, diskLow, diskSoft, diskTier, isMonoidConsoleVm } from "../ops/disk.ts";
 import { Upkeep, diskOf } from "../ops/storage.ts";
+import { resolveJobsTtlMs } from "../store/job-ttl-prune.ts";
 import { ModelServers, modelRunnersDir } from "../agents/model-servers.ts";
 import { sweepRunners } from "../agents/runner.ts";
 import type { Control } from "../ops/launcher.ts";
+import { readPoolEgressFrom, setPoolEgressTcpProxyEnsurer, setPoolEgressUpstreamTcpProxyEnsurer } from "../ops/agent-env.ts";
+import { closeAllPoolEgressTcpProxies, ensurePoolEgressTcpProxy, ensurePoolEgressUpstreamTcpProxy } from "../ops/pool-egress-tcp-proxy.ts";
 import { log } from "../ops/log.ts";
 import { mcpPortFile, ownData, portsToTry, rememberedMcpPort, tellInRun } from "../ops/files.ts";
 import { AdminHost, ControlPlane, Events, Grants, HelperFolders, Key, Own, Parts, Paths, Peers, Previous, Readers, RigSide, ScreenRegistry, StationConfig, StationPacked, Store, Up, AgentsSide, MeshSide, type HubNow } from "../services.ts";
@@ -57,9 +62,7 @@ import { HelperFiles } from "../helper/files.ts";
 import { Places } from "../ops/places.ts";
 import { platform } from "../platform/index.ts";
 import { Computer, computerTools } from "../tools/computer.ts";
-import { archiveTools } from "../tools/archive.ts";
 import { chatTools } from "../tools/chat.ts";
-import { projectTools } from "../tools/projects.ts";
 import { type AgentsDoor, type PeerRoute, mcpSocket, openAgentsDoor } from "../tools/http.ts";
 import { jobTools } from "../tools/jobs.ts";
 import { forwardTools } from "../tools/forward.ts";
@@ -68,9 +71,12 @@ import { nameOf, peerNamed } from "../mesh/peer-http.ts";
 import { stationMarksOf } from "../mesh/station-marks.ts";
 import { type Listing, McpEndpoint, UNBOUND_REFUSAL } from "../tools/mcp.ts";
 import { ManagedMcp } from "../tools/managed-mcp.ts";
+import { GardenSync } from "../garden/index.ts";
 import { ManagedMcpAsks, mcpServerTools } from "../tools/managed-mcp-tool.ts";
 import { Refused } from "../mesh/bus.ts";
-import { STILLFAIL_SURFACE } from "../store/rows.ts";
+import { STILLFAIL_SURFACE, type InWorkspace } from "../store/rows.ts";
+import { screenSeen } from "../api/seen.ts";
+import type { ScreenSource } from "../screens/source.ts";
 import { type CardHub, postCard } from "./card-place.ts";
 import { remoteTools } from "../tools/remote.ts";
 import { workspaceSizeTools } from "../tools/workspace-size.ts";
@@ -116,7 +122,6 @@ import { CONFIGURE, configureForPeer } from "./chat-configure.ts";
 import { PROJECTS_NAMES, THREAD_CLASSIFY, classifyForPeer, projectNamesForPeer } from "./projects.ts";
 import { chatsTouched, forPeer, LIST, listForPeer, READ, validateWirePeerRequest } from "./others.ts";
 import { FILE, fileForPeer, PUT, putForPeer } from "./peer-files.ts";
-import { reviewUndecided, startReview } from "./review.ts";
 import { readAgentEnvFrom } from "../ops/agent-env.ts";
 import { CardOutcomeWorker } from "../store/card-outbox-worker.ts";
 import { type PageBase, pageOrigin, sessionPage } from "./page.ts";
@@ -142,13 +147,14 @@ export function listingFor(runtime: RuntimeKind, tui: boolean): Listing | undefi
 
 /// How often the old sandbox-name lookup is looked for, to take it down (hub.ts `sweepSandboxes`).
 const SWEEP_MS = 3 * 60_000;
+const CLOUD_PRESSURE_KICK_EVERY_MS = 5 * 60_000;
 /// Handover shutdown budgets fitted inside the launcher's 30 s `times.exit` window (`station/native/launcher/src/lifecycle.rs`):
 /// `hub.handOver(HANDOVER_SETTLE_MS, closeDoor)` aborts in-flight `node.open` calls and
 /// drains actors before closing the MCP door, with three explicitly bounded steps: `hub.handOver` settling
 /// (`HANDOVER_SETTLE_MS`, 10 s shared across pre- and post-freeze settles), `door.close(DOOR_CLOSE_MS)` (8 s), and
 /// `managedMcp.close()` (<= 3 s stdio / 2 s HTTP DELETE in parallel), totaling 21 s worst case. On handover failure,
 /// `hub.abandonHandover()` detaches all drivers without killing live runners (bounded 2 s detach wait). Other teardown
-/// steps (`memorySync.stop()`, `forwards`, `flushWorkload`, `jobs`, `updates`, `accounts`) log
+/// steps (`memorySync.stop()`, `forwards`, `flushWorkloadOnShutdown`, `jobs`, `updates`, `accounts`) log
 /// `handover shutdown step was slow` at >= `SLOW_SHUTDOWN_STEP_MS` so any future `retiring_killed` names its culprit.
 const DOOR_CLOSE_MS = 8_000;
 const HANDOVER_SETTLE_MS = 10_000;
@@ -223,6 +229,9 @@ export type AgentsParts = {
   /// Where the session pages are (sessions/page.ts), in still.fail cloud only: for a read off this thread to link them.
   /// Those of workspace `ws` (the home one when none is named) are on the origin its lock says (page.ts `pageOrigin`).
   pages(ws?: string | null): PageBase | null;
+  /// This station's base URL in its control plane's pages (`<origin>/w/<workspace>/s/<station>`) for a session's
+  /// workspace (or the home workspace when omitted), using that workspace's lock origin.
+  stationBase(key?: string): string | null;
   /// Where the station is in its control plane while in a workspace.
   place(): { origin: string; workspace: string; station: string; name: string } | null;
   /// Where the station stands with its control plane: the workspaces it is in.
@@ -235,7 +244,10 @@ export type AgentsParts = {
   /// people and agents name (ops/places.ts); null where there is no helper for them.
   helperFiles?: HelperFiles | null;
   /// Subscribes to periodic local disk-tier samples from `relieving()`.
-  onDiskTier(fn: (tier: DiskTier) => void): () => void;
+  onDiskSpace(fn: (tier: DiskSpace) => void): () => void;
+  /// Runs `fn` as the station stops, once the agents' door took its last request and before the sessions are handed
+  /// over (a part whose state those requests read lets it go then, not before: comma/module.ts). At once if it closed.
+  onDoorClosed(fn: () => Promise<void>): void;
 };
 
 /// What a part of the agents' side does along with them (slack/module.ts), awaited in the order the agents need: as the
@@ -298,6 +310,22 @@ export const AgentsLive = (control: Control) =>
         const s = pages(ws);
         return s ? sessionPage(s, ws, key) : undefined;
       };
+      const stationBase = (key?: string): string | null => {
+        const home = place()?.workspace;
+        const ws = key === undefined ? home : (store.sessionWs(key) ?? home);
+        if (ws === undefined || (ws !== home && (ws === "" || cloud.membership(ws) === null))) return null;
+        const s = pages(ws);
+        return s ? `${s.origin}/w/${ws}/s/${s.station}` : null;
+      };
+      const screenVisible = (session: string, source: ScreenSource): boolean => {
+        const home = cloud.home();
+        const at = store.sessionWs(session);
+        if (at === "") return !source.openedBy?.() && source.workspace?.() === undefined;
+        const viewer: InWorkspace = at === null || at === undefined || (home !== null && at === home)
+          ? { workspace: home ?? "\0", home: true }
+          : { workspace: at, home: false };
+        return screenSeen(store, viewer, source);
+      };
 
       // config.json as the hub reads it: the accounts' (each profile running the models its last check found besides
       // those config.json names, made again only as either changes), once they are made.
@@ -325,9 +353,10 @@ export const AgentsLive = (control: Control) =>
       const hermes = new HermesDriver({ data });
       // (whether another station can be asked now: the mesh's, once it is made below)
       let meshAttached = () => true;
-      const agy = new AgyDriver({ data, upstreamProxy: true, lent: { borrowed: (p) => borrowed(p), write: (p) => sharing!.lendAgy(p), reachable: () => meshAttached() } });
+      const agy = new AgyDriver({ data, lent: { borrowed: (p) => borrowed(p), write: (p) => sharing!.lendAgy(p), reachable: () => meshAttached() } });
       const kiro = new KiroDriver({ data, restoreSignIn: (home) => accounts.logins.restoreKiro(home) });
       const fx = new FxDriver({ data });
+      const vibe = new VibeDriver({ data, lent: { borrowed: (p) => borrowed(p), write: (p, rejected) => sharing!.lendVibe(p, rejected), reachable: () => meshAttached() } });
       const acp = new GenericAcpDriver(data);
       // What the station before this one left, taken up (`start`): until then the codex app-servers its runners keep are
       // the sessions' that ran on them (agents/codex.ts `takenUp`).
@@ -356,6 +385,8 @@ export const AgentsLive = (control: Control) =>
       let connectHeld: AgentsParts["heldBy"] = async () => null;
       const connectKinds = new Map<string, ConnectKind>();
       const along: Along[] = [];
+      const afterDoorClosed: (() => Promise<void>)[] = [];
+      let doorWasClosed = false;
       const cold = new ColdRooms(() => hub, { packed });
       // What the deployment adds to every session's instructions (STILLFAIL_SITE_INSTRUCTIONS), read once, as it starts.
       const siteInstructions = yield* Effect.promise(() => readSiteInstructions());
@@ -369,6 +400,7 @@ export const AgentsLive = (control: Control) =>
           const w = ws ?? cloud.home();
           return w !== null && cloud.rigIn(w) !== null;
         },
+        gardenFor: (ws) => cloud.gardenFor(ws),
         onProjectsChanged: (ws) => events.projectsChanged(ws),
         onPresetProjectsChanged: (ws, sub) => events.tell("presetProjects", { workspace: ws }, `presetProjects\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }),
         taking: () => control.taking(),
@@ -405,7 +437,15 @@ export const AgentsLive = (control: Control) =>
           new PiDriver({ data }),
           kiro,
           fx,
+          vibe,
           acp,
+          new MarDriver({
+            data,
+            subscription: async p => {
+              if (p.runtime === "codex" && sharing) return sharing.codexExecution(p);
+              throw new Error("Subscription unavailable");
+            },
+          }),
         ],
         mcpUrl: () => door?.url ?? "",
         mcpServersFor: (session) => mcp.externalServersFor(session),
@@ -460,6 +500,7 @@ export const AgentsLive = (control: Control) =>
       // with its port.
       let memoryHolding = () => false;
       const jobs = new Jobs({
+        waitForNotifyUrl: true,
         store,
         data,
         program: hub.program(),
@@ -472,9 +513,9 @@ export const AgentsLive = (control: Control) =>
             return (p === "normal" || p === null) && memoryHolding() ? "high" : p;
           },
         },
-        notify: (session, text) => {
+        notify: (session, text, run) => {
           try {
-            hub.notify(session, text);
+            hub.notify(session, text, run);
           } catch (error) {
             log.warn("jobs", "job notice not given", { session, error: (error as Error).message });
           }
@@ -497,6 +538,15 @@ export const AgentsLive = (control: Control) =>
         places: hub.places,
         bus: meshBus,
         acceptAutoChats: () => config.raw()?.acceptAutoChats === true,
+        runtimes: (ws) => {
+          const home = cloud.home();
+          const out = new Set<string>();
+          for (const p of hub.config().profiles) {
+            if (p.enabled === false || !allowedIn(p, ws ?? null, home)) continue;
+            for (const r of p.runtimes) out.add(r);
+          }
+          return [...out].sort();
+        },
         traces: () => meshSide.traces ?? null,
         rescueBinding: () => readOwnRescueBinding(data, key),
         rescuePeerCache,
@@ -690,30 +740,21 @@ export const AgentsLive = (control: Control) =>
       // The agents' own hands on the screens: a session's view of one shows among its people as its chat.
       const computer = new Computer({
         hub: screens,
-        base: () => {
-          const s = pages();
-          return s ? `${s.origin}/w/${s.workspace}/s/${s.station}` : null;
-        },
+        base: stationBase,
         name: agentName,
+        visible: screenVisible,
       });
       // The profiles' homes elsewhere and the machine's runtime logins are the station's own too (ops/own.ts): never
       // reached through the drive, the device tools or a search.
       own.add(() => [...hub.config().profiles.map((p) => p.home), claudeCredentialsFile(process.env), codexAuthFile(process.env)]);
       const tools = [
         ...chatTools(hub),
-        ...archiveTools(hub),
         ...remoteTools(remote),
         ...workspaceSizeTools(workspaceWatch, remote),
         ...jobTools(jobs, (key) => store.getSession(key)?.workspace ?? null, hub.places),
-        ...screenTools(screens, () => {
-          const s = pages();
-          return s ? `${s.origin}/w/${s.workspace}/s/${s.station}` : null;
-        }, agentName),
+        ...screenTools(screens, stationBase, agentName, screenVisible),
         // What macOS lets still.fail Helper do here, and a grant asked of a person.
-        ...permissionTools(grants, () => {
-          const s = pages();
-          return s ? `${s.origin}/w/${s.workspace}/s/${s.station}` : null;
-        }),
+        ...permissionTools(grants, stationBase),
         ...computerTools(computer),
         ...forwardTools(forwards),
         // The relays of the chat's workspace of its own (mesh/ways.ts), added by the agents themselves.
@@ -741,9 +782,7 @@ export const AgentsLive = (control: Control) =>
           },
         }),
       ];
-      // The station's and the runtimes' versions, read at start, the station's again as the cloud says a release is out
-      // and the runtimes' (other registries') every few hours; updated from the pages, or by itself while nothing runs
-      // and nothing is asked of it (auto update), watched or not.
+      // Check the station and its runtimes at startup and every six hours. A release notification reads only the feed.
       const updates = makeUpdates({
         app,
         data,
@@ -758,7 +797,7 @@ export const AgentsLive = (control: Control) =>
       updates.start();
       // Its agents' hand on its release: updated, or put back to an earlier one (tools/version.ts).
       parts.tools(versionTools(updates));
-      plane.told("release", () => void updates.check().catch((error) => log.warn("updates", "the release not read", { error: String(error) })));
+      plane.told("release", () => void updates.check(true, false).catch((error) => log.warn("updates", "the release not read", { error: String(error) })));
       // `stillfail update --beta|--stable` asks a running station by SIGHUP (run/channel-ask).
       control.on("hup", () => void updates.answerChannelAsk());
 
@@ -791,10 +830,12 @@ export const AgentsLive = (control: Control) =>
         },
         ask: (station, req) => remote.ask(station, req),
       });
+      const gardenSync = new GardenSync(data, managedMcp);
       remote.setMcp((peer, req, workspace) => managedMcp.handlePeer(peer, req as Record<string, unknown>, workspace));
       const mcpAsks = new ManagedMcpAsks({
         managedMcp,
         config,
+        data,
         wsOf: (session) => hub.wsOf(session),
         cards: {
           post: async (session, text, card) => {
@@ -810,9 +851,18 @@ export const AgentsLive = (control: Control) =>
             const ts = await postCard(hub as unknown as CardHub, session, thread, text, card, (why) => new Refused(why));
             return ts === null ? null : { thread: thread.thread.id, ts };
           },
+          isPending: (thread, ts, askId) => store.isPendingMcpCard(thread, ts, askId),
+          withdraw: (session, thread, ts) => {
+            store.withdrawCard(session, thread, ts);
+          },
         },
         notify: (session, text) => hub.notify(session, text),
       });
+      let unsubMcpAsks: (() => void) | null = null;
+      yield* Effect.addFinalizer(() => Effect.sync(() => {
+        unsubMcpAsks?.();
+        unsubMcpAsks = null;
+      }));
       parts.cardChoice("mcpServer", {
         may: (viewer, card, at) => mcpAsks.may(viewer, card, at),
         chosen: (viewer, card, option, at, optionId) => mcpAsks.chosen(viewer, card, option, at, optionId),
@@ -820,8 +870,8 @@ export const AgentsLive = (control: Control) =>
       parts.tools(mcpServerTools(mcpAsks));
       along.push({
         // Bound startup wait so one slow/unreachable remote MCP server does not stall station recovery.
-        taken: () => Promise.race([managedMcp.start(), wall.sleep(2_000)]), // timer: a timeout or deadline (bound startup wait for managed MCP servers)
-        joined: () => Promise.race([managedMcp.start(), wall.sleep(2_000)]), // timer: a timeout or deadline (bound join wait for managed MCP servers)
+        taken: () => Promise.race([managedMcp.start().then(() => gardenSync.sync(cloud.state)), wall.sleep(2_000)]), // timer: a timeout or deadline (bound startup wait for managed MCP servers)
+        joined: () => Promise.race([managedMcp.start().then(() => gardenSync.sync(cloud.state)), wall.sleep(2_000)]), // timer: a timeout or deadline (bound join wait for managed MCP servers)
         left: () => managedMcp.stop(),
       });
       // The agents' tools, and those the station's parts add as they are made (parts.ts).
@@ -829,7 +879,7 @@ export const AgentsLive = (control: Control) =>
       // that keeps tools back until its model searches for them is told which every turn needs (Claude Code).
       const mcp = new McpEndpoint(
         (token) => store.sessionKeyByToken(token) ?? undefined,
-        () => [...tools, ...projectTools(hub), ...parts.allTools(), ...managedMcp.exposed()],
+        () => [...tools, ...parts.allTools(), ...managedMcp.exposed()],
         (session) => (bound() && inItsWorkspace(session) ? undefined : UNBOUND_REFUSAL),
         (session) => {
           const row = store.getSession(session);
@@ -845,6 +895,7 @@ export const AgentsLive = (control: Control) =>
           },
           dynamicMounts: (session) => managedMcp.mountsFor(store.sessionWs(session) ?? cloud.home()),
           resolveDynamicTool: (session, name, server) => managedMcp.resolveToolFor(store.sessionWs(session) ?? cloud.home(), name, server),
+          missingServerMessage: (session, server, tool) => managedMcp.missingServerMessage(store.sessionWs(session) ?? cloud.home(), server, tool),
         },
       );
 
@@ -860,15 +911,22 @@ export const AgentsLive = (control: Control) =>
       let loginLost: ((lost: LoginLost) => void) | null = null;
       let loginBack: ((id: string) => void) | null = null;
       const accounts: Accounts = makeAccounts({
-        data, store, config, hub, modelServers, readProfileHours: (req, signal) => readers.profileHours(req, signal), reviewUndecided: () => startReview(hub), codex: () => codex as any, hermes: () => hermes, agy: () => agy, copilot: () => copilot, kiro: () => kiro, fx: () => fx, acp: () => acp, following: () => events.inUse() || hub.anyRunning(), checkOnStart: true,
+        data, store, config, hub, modelServers, readProfileHours: (req, signal) => readers.profileHours(req, signal), codex: () => codex as any, hermes: () => hermes, agy: () => agy, copilot: () => copilot, kiro: () => kiro, fx: () => fx, vibe: () => vibe, acp: () => acp, following: () => events.inUse() || hub.anyRunning(), checkOnStart: true,
         workspaces: () => hub.workspaces(),
         claudeVersion: () => updates.get().find((v) => v.id === "claude")?.version ?? null,
         loginLost: (lost) => loginLost?.(lost),
         loginBack: (id) => loginBack?.(id),
-        shared: { status: (p, recheck, restricted) => sharing!.status(p, recheck === true, restricted), lendCodex: (p, rejected) => sharing!.lendCodex(p, rejected), lendAgy: (p, rejected) => sharing!.lendAgy(p, rejected), lendClaude: (p, rejected) => sharing!.lendClaude(p, rejected), isHostUnreachable: (p) => sharing?.isHostUnreachable(p) === true, quotaReset: (p, key) => sharing!.quotaReset(p.id, key), loginUpdated: (id) => { sharing?.loginUpdated(id); }, statusUpdated: (id) => { sharing?.statusUpdated(id); }, view: (p, ws) => sharing?.profileView(p, ws) ?? null, hostName },
+        shared: { status: (p, recheck, restricted) => sharing!.status(p, recheck === true, restricted), lendCodex: (p, rejected) => sharing!.lendCodex(p, rejected), lendAgy: (p, rejected) => sharing!.lendAgy(p, rejected), lendVibe: (p, rejected) => sharing!.lendVibe(p, rejected), lendClaude: (p, rejected) => sharing!.lendClaude(p, rejected), isHostUnreachable: (p) => sharing?.isHostUnreachable(p) === true, quotaReset: (p, key) => sharing!.quotaReset(p.id, key), loginUpdated: (id) => { sharing?.loginUpdated(id); }, statusUpdated: (id) => { sharing?.statusUpdated(id); }, view: (p, ws) => sharing?.profileView(p, ws) ?? null, hostName, isConsoleOnly: () => sharing?.isConsoleOnly?.() === true },
       });
       read = () => accounts.settings();
-      accounts.start();
+      readPoolEgressFrom(() => sharing?.poolEgressConfig() ?? null, data);
+      setPoolEgressTcpProxyEnsurer((sourceIp, hosts) => ensurePoolEgressTcpProxy(sourceIp, hosts));
+      setPoolEgressUpstreamTcpProxyEnsurer((proxyUrl, hosts) => ensurePoolEgressUpstreamTcpProxy(proxyUrl, hosts));
+      yield* Effect.addFinalizer(() => Effect.promise(async () => {
+        setPoolEgressTcpProxyEnsurer(null);
+        setPoolEgressUpstreamTcpProxyEnsurer(null);
+        await closeAllPoolEgressTcpProxies();
+      }));
       const homeWorkspace = () => cloud.state?.workspace ?? null;
       const colabFor = (workspace?: string) => colabAccountsFor(accounts.profiles(), workspace ?? null, homeWorkspace());
       const sandboxesFor = (workspace?: string) => effectiveSandboxes(config.raw(), colabFor(workspace).length);
@@ -876,6 +934,7 @@ export const AgentsLive = (control: Control) =>
       remote.setColabQuota((id) => accounts.health(id).quota);
       remote.setSandboxes(sandboxesFor);
       jobs.setColabAccounts(colabFor);
+      jobs.setOnColabChange(() => accounts.colabPoolChanged());
       jobs.setSandboxes((name, workspace) => sandboxesFor(workspace).find((s) => s.name === name) ?? null);
       sharing = new Sharing({
         data, config, cloud,
@@ -889,15 +948,16 @@ export const AgentsLive = (control: Control) =>
         // In sandboxes no Codex here holds the refresh token: it is renewed here whenever it runs out.
         codexRenewRunning: async (id) => await codex.renewLogin(id),
         agyRenew: (home) => agyRenew(home),
-        status: async (id, recheck, restricted) => { const h = await accounts.lentHealth(id, recheck === true, restricted); return { check: h.check ?? null, quota: h.quota ?? null, ...(h.quotaUnanswered === true ? { quotaUnanswered: true } : {}) }; },
+        status: async (id, recheck, restricted, verifyRestricted) => { const h = await accounts.lentHealth(id, recheck === true, restricted, verifyRestricted === true); return { check: h.check ?? null, quota: h.quota ?? null, ...(h.quotaUnanswered === true ? { quotaUnanswered: true } : {}) }; },
         loginExpired: (id) => accounts.markLoginExpired(id),
         borrowUnavailable: (id, notRenewed) => accounts.markBorrowUnavailable(id, notRenewed),
         changed: () => events.overviewSoon("sharing"),
+        profileModeChanged: () => hub.profilesChanged(),
         recheck: (host) => accounts.recheckBorrowed(host),
         profileAdded: (id) => accounts.sharedAdded(id),
         profileChanged: (id, reset) => accounts.sharedChanged(id, reset),
         quotaReset: (id) => accounts.sharedQuotaReset(id),
-        profileGone: (id) => hub.profileGone(id),
+        profileGone: (id, workspaces) => hub.profileGone(id, workspaces),
         itself: (station) => meshBus.cameHere(station),
         // (what it tells the others of itself: on the workspace's whitelist, as remote.ts `describe` says it)
         autoChats: () => {
@@ -911,26 +971,37 @@ export const AgentsLive = (control: Control) =>
         onSlotFreed: () => hub.drainCapQueue(),
         poolHealth: (id) => {
           const h = accounts.health(id);
-          return { check: h.check ?? null, quota: h.quota ?? null };
+          return { check: h.check ?? null, quota: h.quota ?? null, ...(accounts.isAuthRevoked(id) ? { authRevoked: true } : {}) };
         },
         poolLogins: {
-          newLogin: (input) => accounts.newLogin(input, POOL_LOGIN_VIEWER, undefined, true),
-          startLogin: (id) => accounts.startLogin(id, POOL_LOGIN_VIEWER, undefined, true),
+          newLogin: (input, opts) => accounts.newLogin(input, POOL_LOGIN_VIEWER, undefined, true, opts),
+          startLogin: (id, opts) => accounts.startLogin(id, POOL_LOGIN_VIEWER, undefined, true, opts),
           dropLogin: (key) => accounts.dropLogin(key),
           cancel: (key) => accounts.logins.cancel(key),
           job: (key) => accounts.logins.get(key),
           pending: (key) => accounts.pendingOf(key),
           submitCode: (key, code) => accounts.logins.submitCode(key, code),
+          browserAvailable: () => accounts.logins.browserAvailable(),
+          browser: (key) => accounts.logins.poolBrowser(key),
+          openBrowser: (key, run, egress) => accounts.logins.openPoolPage(key, run, egress),
           changes: (f) => {
             const offLogins = accounts.logins.changes(f);
             const offAccounts = accounts.onChange(f);
             return () => { offLogins(); offAccounts(); };
           },
         },
+        applyPoolProfileOp: async (profileId, patch) => {
+          const wasEnabled = accounts.profiles().find((p) => p.id === profileId)?.enabled !== false;
+          await accounts.putProfile(profileId, patch, POOL_LOGIN_VIEWER);
+          if (!wasEnabled && patch.enabled === true) {
+            void accounts.check(profileId).catch(() => {});
+          }
+        },
       });
       hub.setSlotCoordinator(sharing);
       remote.setShares((peer, request, workspace) => sharing!.handle(peer, request, workspace));
       sharing.start();
+      accounts.start();
       // (the program that reads its skills' files, idle, let go when the station is short of memory)
       readers.onTrim(() => sharing!.trimIdle());
       // The agents' memory, the same on every station of a workspace (share/memory.ts).
@@ -945,8 +1016,8 @@ export const AgentsLive = (control: Control) =>
         },
       });
       remote.setMemory((peer, request, workspace) => memorySync.handle(peer, request, workspace));
-      // (busy for a serverless station's sleep while a turn, a job or a screen's view runs: mesh/hub-sleep.ts)
-      const busy = () => hub.anyRunning() || jobs.runningCount() > 0 || screens.viewed();
+      // (busy for a serverless station's sleep while a session has work, a job or a screen's view runs: mesh/hub-sleep.ts)
+      const busy = () => hub.atWork() || jobs.runningCount() > 0 || screens.viewed();
       meshSide.busy?.add(busy);
       yield* Effect.addFinalizer(() => Effect.sync(() => void meshSide.busy?.delete(busy)));
       // (through the hub where the station is connected to one: mesh/hub-sync.ts)
@@ -984,10 +1055,11 @@ export const AgentsLive = (control: Control) =>
       xshare.start();
       // (the workspace's connect directory, once its connects are made: the overview's `connectDirectory`)
       let directoryOf: (ws: string) => unknown[] = () => [];
-      const platformView = (viewer: Viewer, lang: Lang, round?: OverviewRound) => overview({ store, hub, cloud, config: () => config.raw(), accounts, updates, connectKinds, connectDirectory: (ws) => directoryOf(ws), rootView: (p) => rootViewThrough(p, helperFiles), builtAt, mcpServers: () => managedMcp.view(), ...(grants ? { permissions: (v: Viewer) => permissionsView(grants, v) } : {}) }, viewer, lang, round);
+      const platformView = (viewer: Viewer, lang: Lang, round?: OverviewRound) => overview({ store, hub, cloud, config: () => config.raw(), accounts, updates, connectKinds, connectDirectory: (ws) => directoryOf(ws), rootView: (p) => rootViewThrough(p, helperFiles), builtAt, mcpServers: () => managedMcp.view(), profileMode: () => sharing?.profileMode() ?? "standard", hasConsolePoolConfig: () => sharing?.hasConsolePoolConfig?.() === true, isConsoleVm: () => isMonoidConsoleVm(data), ...(grants ? { permissions: (v: Viewer) => permissionsView(grants, v) } : {}) }, viewer, lang, round);
       // And the fields the station's parts add (parts.ts).
       const view = async (viewer: Viewer, lang: Lang, round?: OverviewRound) => ({ ...((await platformView(viewer, lang, round)) as object), ...(await parts.overviewOf(viewer, lang, round)) });
 
+      hub.live.heldChanged = (keys) => events.heldChanged(keys);
       hub.live.heldTold = (key, message) => events.heldTold(key, message);
       hub.onInterruptedChanged(() => events.overviewSoon("interrupted"));
       // A transcript's past is read by the readers, which keep where its reading stands (read/transcripts.ts): the live
@@ -1020,11 +1092,11 @@ export const AgentsLive = (control: Control) =>
       const liveCarried = () => hub.live.carried();
       parts.carry("live.plans", async () => (await liveCarried()).plans, (what) => hub.live.takePlans(what));
       parts.carry("live.tails", async () => (await liveCarried()).tails, (what) => hub.live.takeTails(what));
+      parts.carry("pool.logins", () => sharing.carryPoolLogins(), (what) => sharing.takeUpPoolLogins(what));
       hub.threadList = async () => JSON.parse(await readers.read("threadList", {}, "zh"));
       hub.recentChatList = async (ws, home, limit, signal) => JSON.parse(await readers.read("recentChatList", { ws, home, limit }, "zh", { signal }));
       hub.searchChatList = async (ws, home, limit, query, filter) => JSON.parse(await readers.read("searchChatList", { ws, home, limit, query, ...(filter ?? {}) }, "zh"));
       hub.latestMessages = async (thread, limit) => JSON.parse(await readers.read("latestMessages", { thread, limit }, "zh"));
-      hub.policyChecks = async (since, viewer) => JSON.parse(await readers.read("policyChecks", { since, viewer: { workspace: viewer.workspace, home: viewer.home } }, "zh"));
       hub.openedChatSaid = async (thread, author, agentOnly) => JSON.parse(await readers.read("openedChatSaid", { thread, author, agentOnly }, "zh"));
       hub.historyMessages = async (thread, before, limit) => JSON.parse(await readers.read("chatHistoryMessages", { thread, before, limit }, "zh"));
       hub.historyPendingCard = async (thread) => JSON.parse(await readers.read("historyPendingCard", { thread }, "zh"));
@@ -1034,7 +1106,6 @@ export const AgentsLive = (control: Control) =>
       hub.statePendingCard = async (threads) => JSON.parse(await readers.read("statePendingCard", { threads }, "zh"));
       hub.deliveryCardState = async (thread, n, signal) => JSON.parse(await readers.read("deliveryCardState", { thread, n }, "zh", { signal }));
       hub.pendingDeliveries = async (key, signal) => JSON.parse(await readers.read("pendingDeliveries", { key }, "zh", { signal }));
-      hub.reviewPendingCard = async (thread) => JSON.parse(await readers.read("reviewPendingCard", { thread }, "zh", { background: true }));
       hub.prepareSessionUpJobs = (session) => readers.prepareSessionUpJobs([session]);
       hub.prepareWidgetSources = (threads, signal) => readers.prepareWidgetSources(threads, signal);
       hub.prepareCcSessions = (sessions, signal) => readers.prepareCcSessions(sessions, signal);
@@ -1115,6 +1186,7 @@ export const AgentsLive = (control: Control) =>
         }),
         cloud.listen(() => {
           managedMcp.peersChanged();
+          void gardenSync.sync(cloud.state);
           events.overviewSoon("cloud");
         }),
       ];
@@ -1222,7 +1294,7 @@ export const AgentsLive = (control: Control) =>
       yield* eachHeard(plane.changes, "station", "what cloud.json said was not all done; the next change of it is followed as ever", follow).pipe(Effect.forkScoped);
 
       // Its Colab sandboxes' VMs no task holds, stopped once kept warm long enough (agents/sandbox.ts).
-      yield* Effect.promise(() => reapColab(data, allColabAccounts(accounts.profiles())).catch(() => {})).pipe(
+      yield* Effect.promise(() => reapColab(data, allColabAccounts(accounts.profiles())).then(() => accounts.colabPoolChanged()).catch(() => {})).pipe(
         Effect.repeat(Schedule.spaced(COLAB_REAP_MS)), // timer: a deadline (an idle Colab VM is stopped 3 minutes after its last task; Colab tells nothing and never takes one back)
         Effect.forkScoped,
       );
@@ -1254,6 +1326,17 @@ export const AgentsLive = (control: Control) =>
           if (!(yield* SubscriptionRef.get(up))) yield* SubscriptionRef.changes(up).pipe(Stream.filter((now) => now), Stream.runHead);
         }));
         await previous;
+        await mcpAsks.load();
+        unsubMcpAsks = store.subscribe((change) => {
+          if (change.type !== "thread") return;
+          if (change.entries.length > 0 || change.answered !== undefined) {
+            mcpAsks.pruneEnded(change.id);
+          } else if (change.closed !== undefined) {
+            // Defer so synchronous `closeCardWithResult` -> `chosen` runs before pruning the card just clicked.
+            const threadId = change.id;
+            queueMicrotask(() => mcpAsks.pruneEnded(threadId));
+          }
+        });
         control.taking();
         await accounts.restoreKiroSignIns();
         mkdirSync(run, { recursive: true });
@@ -1275,16 +1358,17 @@ export const AgentsLive = (control: Control) =>
         const named = config.raw()?.http?.port;
         const notified = (authorization: string | undefined, body: Buffer) => notifyEndpoint(jobs, authorization, body);
         const screened = (authorization: string | undefined, body: Buffer) => screenEndpoint(jobs, authorization, body);
+        const reported = (authorization: string | undefined, body: Buffer) => reportEndpoint(jobs, authorization, body);
         const unixMcp = platform.hasUnixSockets ? mcpSocket(data) : undefined;
-        if (control.mcpFd !== undefined) door = await openAgentsDoor({ fd: control.mcpFd }, mcp, notified, peerRoute, partRoutes, screened, unixMcp);
+        if (control.mcpFd !== undefined) door = await openAgentsDoor({ fd: control.mcpFd }, mcp, notified, peerRoute, partRoutes, screened, unixMcp, reported);
         // Behind the launcher's entrance (launcher.ts `ports`): any port here, its port the one agents are told.
-        else if (control.ports) door = await openAgentsDoor({ port: 0, shown: control.ports.mcp }, mcp, notified, peerRoute, partRoutes, screened, unixMcp);
+        else if (control.ports) door = await openAgentsDoor({ port: 0, shown: control.ports.mcp }, mcp, notified, peerRoute, partRoutes, screened, unixMcp, reported);
         else {
           const remembered = rememberedMcpPort(data);
           const tries = portsToTry(named === undefined ? undefined : Number(named), remembered, 4750, ownData(data));
           for (const [i, port] of tries.entries()) {
             try {
-              door = await openAgentsDoor({ port }, mcp, notified, peerRoute, partRoutes, screened, unixMcp);
+              door = await openAgentsDoor({ port }, mcp, notified, peerRoute, partRoutes, screened, unixMcp, reported);
               break;
             } catch (error) {
               // The one remembered is passed over whatever keeps it; the usual one only when it is taken.
@@ -1326,6 +1410,7 @@ export const AgentsLive = (control: Control) =>
         if ((cloud.state?.rig_due?.length ?? 0) > 0) await follow();
       };
       yield* Effect.forkScoped(Effect.promise(() => start().catch((e) => {
+        jobs.releaseNotifyWait();
         connectsReady.resolve();
         log.error("hub", "the agents' side did not start", { error: (e as Error).message });
         control.failed(`the agents' side did not start: ${(e as Error).message}`);
@@ -1333,7 +1418,10 @@ export const AgentsLive = (control: Control) =>
 
 
       // What the chats' people hear about while no client of theirs runs: pushed by the control plane.
-      const notifier = new Notifier(store, readers, cloud, (notices, ws) => Effect.runPromise(plane.notify(notices, ws)), { now: () => hub.clock.currentTimeMillisUnsafe(), deadline: (login) => hub.logins?.deadline?.(login) ?? null });
+      const notifier = new Notifier(store, readers, cloud, (notices, ws, dismiss) => Effect.runPromise(plane.notify(notices, ws, dismiss)), { now: () => hub.clock.currentTimeMillisUnsafe(), deadline: (login) => hub.logins?.deadline?.(login) ?? null });
+      // A chat seen on one of a person's devices (archived, put aside in 待处理; a read the notifier hears from the store):
+      // its notifications taken off their others.
+      hub.chatSeen = (of, email) => ("thread" in of ? notifier.threadSeen(of.thread, email) : notifier.seen(of.session, email));
       const billedCooldown = new BilledCooldown();
       // A profile's login over: the managers of each workspace it serves are told whose it is, to sign it in again.
       const profileLoginCooldown = new ProfileLoginCooldown();
@@ -1393,6 +1481,7 @@ export const AgentsLive = (control: Control) =>
         // its manager's alone to end)
         runners: async (now) => [...(await sweepRunners(data, now, (info) => hub.endOrphan(info, now))), ...(await sweepRunners(data, now, undefined, modelRunnersDir(data)))],
         jobs: (now) => jobs.upkeep(now),
+        pruneJobs: (now) => store.pruneExpiredJobs(now, { ttlMs: resolveJobsTtlMs() }),
         remote: (now, disk) => remote.upkeep(now, disk),
         checkpoint: () => readers.checkpointHard(),
         orphans: store,
@@ -1401,9 +1490,9 @@ export const AgentsLive = (control: Control) =>
       });
       upkeep.start();
 
-      const diskTierListeners = new Set<(tier: DiskTier) => void>();
-      const notifyDiskTier = (tier: DiskTier) => {
-        for (const fn of diskTierListeners) {
+      const diskSpaceListeners = new Set<(tier: DiskSpace) => void>();
+      const notifyDiskSpace = (tier: DiskSpace) => {
+        for (const fn of diskSpaceListeners) {
           try {
             fn(tier);
           } catch (error) {
@@ -1415,6 +1504,7 @@ export const AgentsLive = (control: Control) =>
       // The disk of the station's data getting full: what is made again when asked for goes, then the mirrors of other
       // stations' tasks not in use; below low, runs a full pass across idle unarchived rebuildables, archived
       // workspaces, orphan UUID transcripts, and unreferenced shared clones (throttled to once per RELIEVE_FULL_EVERY_MS).
+      let lastCloudPressureKickAt: number | null = null;
       const relieving = async () => {
         const free = () => diskFree(data).catch(() => Infinity);
         let tier: DiskTier = "ok";
@@ -1422,10 +1512,17 @@ export const AgentsLive = (control: Control) =>
           const now = hub.now();
           const disk = await diskOf(data).catch(() => null);
           tier = disk === null ? "ok" : diskTier(disk.free, disk.total);
-          notifyDiskTier(tier);
-          remote.setDiskTier(tier);
+          if (disk !== null) {
+            notifyDiskSpace(disk);
+            remote.setDiskSpace(disk);
+          }
           const low = disk === null ? DISK_LOW_BYTES : diskLow(disk.total);
           if (tier !== "ok") {
+            if (hub.cloudArchive && (lastCloudPressureKickAt === null || now < lastCloudPressureKickAt ||
+              now - lastCloudPressureKickAt >= CLOUD_PRESSURE_KICK_EVERY_MS)) {
+              lastCloudPressureKickAt = now;
+              hub.cloudArchive.kick(now);
+            }
             await upkeep.renewables(now, tier);
             if (tier === "low") {
               await remote.relieve(now, low, { recentMs: MIRROR_LOW_RECENT_MS, evictRooms: true });
@@ -1443,20 +1540,10 @@ export const AgentsLive = (control: Control) =>
       // What the Rust station's archiving left (the transcripts kept twice): once, when the devices have come back.
       time.after(180_000, () => cold.finishLegacyCopies().then(() => cold.segmentHistories()));
 
-      // The archive review turned on, or given another model: the done chats no decision has answered are reviewed then,
-      // not only the ones that end all_done from now on; and once after the start (the profiles' checks read by then).
-      const reviewing = () => void reviewUndecided(hub).catch((error) => log.warn("hub", "reviewing done chats failed", { error: (error as Error).message }));
-      let rule = hub.config().automaticDecisions.completion;
       const unlistenRule = config.listen(() => {
-        const cfg = hub.config();
-        const now = cfg.automaticDecisions.completion;
-        const changed = now.enabled && (!rule.enabled || now.model !== rule.model);
-        rule = now;
-        if (changed) reviewing();
         sharing?.localActiveChanged();
         hub.drainCapQueue();
       });
-      time.after(120_000, reviewing);
 
       // A drain (SIGUSR1), asked before a restart: said at once. Nothing need wait for the running turns: stopping hands
       // them over to the next start (their runtimes run on under their runners), and holding turns meanwhile kept
@@ -1500,9 +1587,14 @@ export const AgentsLive = (control: Control) =>
             if (doorClosed) return;
             doorClosed = true;
             if (door) await step("door", () => door!.close(DOOR_CLOSE_MS));
+            doorWasClosed = true;
+            for (const fn of afterDoorClosed.splice(0)) await step("afterDoorClosed", () => fn().catch((error) => log.warn("station", "a part let go after the agents' door failed", { error: (error as Error).message })));
             await step("managedMcp", () => managedMcp.close());
+            unsubMcpAsks?.();
+            unsubMcpAsks = null;
+            await step("mcpAsks", () => mcpAsks.written());
             await step("forwards", () => forwards.close());
-            await step("workload", () => host.flushWorkload());
+            await step("workload", () => host.flushWorkloadOnShutdown());
           };
           try {
             await step("handOver", () => hub.handOver(HANDOVER_SETTLE_MS, closeDoor));
@@ -1524,7 +1616,7 @@ export const AgentsLive = (control: Control) =>
           }
         }),
       );
-      const self = Agents.of({ pageOf, pages, previousGone: previous, takenUp: takenUp.promise, cardOutcomes, hub, jobs, remote, mcp, managedMcp, config, updates, accounts, sharing: sharing!, memory: memorySync, xshare, peers, forwards, overview: view, surfaces: (chats) => void surfaceChats.push(chats), connects: (more) => void moreConnects.push(more), receive: (connect, event) => receive(connect, event), route: (f) => void (receive = f), nameBook: (kind, book) => void nameBooks.set(kind, book), nameBooks, heldBy: (ws, kind, own, hubOnly) => connectHeld(ws, kind, own, hubOnly), connectHeld: (f) => void (connectHeld = f), connectKind: (kind, view) => void connectKinds.set(kind, view), connectKinds, retireConnects: null, connectsReady: connectsReady.promise, workspaceConnects: null, connectsFence: null, feishuMoves: null, along: (a) => void along.push(a), taken: () => taken, bound, cloud, net, helperFiles, onDiskTier: (fn) => { diskTierListeners.add(fn); return () => void diskTierListeners.delete(fn); }, place: () => { const s = place(); return s ? { origin: s.origin, workspace: s.workspace, station: s.station, name: s.name } : null; } });
+      const self = Agents.of({ pageOf, pages, stationBase, previousGone: previous, takenUp: takenUp.promise, cardOutcomes, hub, jobs, remote, mcp, managedMcp, config, updates, accounts, sharing: sharing!, memory: memorySync, xshare, peers, forwards, overview: view, surfaces: (chats) => void surfaceChats.push(chats), connects: (more) => void moreConnects.push(more), receive: (connect, event) => receive(connect, event), route: (f) => void (receive = f), nameBook: (kind, book) => void nameBooks.set(kind, book), nameBooks, heldBy: (ws, kind, own, hubOnly) => connectHeld(ws, kind, own, hubOnly), connectHeld: (f) => void (connectHeld = f), connectKind: (kind, view) => void connectKinds.set(kind, view), connectKinds, retireConnects: null, connectsReady: connectsReady.promise, workspaceConnects: null, connectsFence: null, feishuMoves: null, along: (a) => void along.push(a), taken: () => taken, bound, cloud, net, helperFiles, onDiskSpace: (fn) => { diskSpaceListeners.add(fn); return () => void diskSpaceListeners.delete(fn); }, onDoorClosed: (fn) => { if (doorWasClosed) void fn().catch(() => {}); else afterDoorClosed.push(fn); }, place: () => { const s = place(); return s ? { origin: s.origin, workspace: s.workspace, station: s.station, name: s.name } : null; } });
       fenceOf = () => self.connectsFence;
       directoryOf = (ws) => self.workspaceConnects?.directoryView(ws) ?? [];
       // The admin API asks for the agents' side as a request comes (services.ts AgentsSide); its routes are a part.

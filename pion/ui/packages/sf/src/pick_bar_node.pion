@@ -7,9 +7,9 @@ import "view"
 
 // The bar over words a finger picked in a message (sfbase's pick_bar, MessagePick.kt) as a node of the window's tree,
 // made once: a single-layer liquid glass capsule 40 high (`glass_menu()`, falling back to `panel_ground()` + hairline
-// `control_edge_w` border under `MBUI_GLASS=solid`) with outside-only `glass_control_shadow()`; its buttons 32 high and
+// `control_edge_w` border under `INVAR_GLASS=solid`) with outside-only `glass_control_shadow()`; its buttons 32 high and
 // round, each its icon (where it has one) and its words; after a thin line 16 high, what it does with the message, each
-// a mark alone 32 round, read out by its words. Each a ripple where it is pressed, over mbui's headless button.
+// a mark alone 32 round, read out by its words. Each a ripple where it is pressed, over Invar's headless button.
 
 ///|
 /// One of the bar's buttons: its words (read out, and shown where it is no `mark`), its icon ("" none), whether it is a
@@ -81,7 +81,7 @@ pub fn pick_bar_node(parent : view::View, items : Array[PickBarItem], compact? :
   } else {
     (base_density, true)
   }
-  let bar = glass::liquid_pill_group_node(parent, height=pick_bar_h, pad=pick_bar_pad, gap=0.0, popover=true, solid=panel_ground, shadow=glass_control_shadow, solid_edge=fn() { (control_edge_w, theme().p.line) }, fn(bar) {
+  let body = fn(bar : view::View) {
     comma_group_round(bar, pick_bar_h, pick_bar_pad)
     for it in items {
       if !it.mark {
@@ -95,7 +95,14 @@ pub fn pick_bar_node(parent : view::View, items : Array[PickBarItem], compact? :
     for it in marks {
       pick_bar_button(bar, it, density=density, show_icon=true, loc="src/controls/pick_bar_node.pion@ui") |> ignore
     }
-  }, loc=loc)
+  }
+  // (in Comma's look its floating action bar, as the desk's is (pick_bar_desk_node): raised, a hairline round it)
+  let bar = if comma_look_set.untracked() {
+    comma_ui::floating_action_bar_node(parent, height=pick_bar_h, pad=pick_bar_pad, radius=comma_control_corner,
+      ground=fn() { theme().p.raised }, edge_color=fn() { theme().p.line }, loc=loc, body)
+  } else {
+    glass::liquid_pill_group_node(parent, height=pick_bar_h, pad=pick_bar_pad, gap=0.0, popover=true, solid=panel_ground, shadow=glass_control_shadow, solid_edge=fn() { (control_edge_w, theme().p.line) }, body, loc=loc)
+  }
   bar
   // (it floats over what was picked: a wheel turned over it scrolls what is under it, as over the words themselves)
   .wheel_passes()
@@ -173,11 +180,11 @@ pub fn pick_bar_action(label : () -> String, icon? : String, press_at : ((Double
 /// Desktop selection pill bar in `parent` with `actions` separated by hairline `pick_bar_desk_rule`
 /// dividers (none when there is only one action). Compact `30pt` capsule matching the composer-top
 /// status pill height while keeping `liquid_bar_pill_glass` (`floating=false`, `pad=3pt`, `24pt`
-/// concentric round buttons, `panel_ground` + `control_edge_w` in `MBUI_GLASS=solid`,
+/// concentric round buttons, `panel_ground` + `control_edge_w` in `INVAR_GLASS=solid`,
 /// `glass_control_shadow`), registered via `floating_host_lend`. Returns the outer capsule node.
 
 pub fn pick_bar_desk_node(parent : view::View, actions : Array[PickBarAction], loc~ : String = "") -> view::View {
-  let bar = glass::liquid_pill_group_node(parent, height=pick_bar_desk_h, pad=pick_bar_desk_pad, gap=0.0, floating=false, solid=panel_ground, shadow=glass_control_shadow, solid_edge=fn() { (control_edge_w, theme().p.line) }, fn(bar) {
+  let body = fn(bar : view::View) {
     comma_group_round(bar, pick_bar_desk_h, pick_bar_desk_pad)
     for i, act in actions {
       if i > 0 {
@@ -185,7 +192,14 @@ pub fn pick_bar_desk_node(parent : view::View, actions : Array[PickBarAction], l
       }
       pick_bar_desk_button(bar, act, loc=loc) |> ignore
     }
-  }, loc=loc)
+  }
+  // (in Comma's look its floating action bar: raised, a hairline round it, its keys' corner concentric with it)
+  let bar = if comma_look_set.untracked() {
+    comma_ui::floating_action_bar_node(parent, height=pick_bar_desk_h, pad=pick_bar_desk_pad, radius=comma_control_corner,
+      ground=fn() { theme().p.raised }, edge_color=fn() { theme().p.line }, loc=loc, body)
+  } else {
+    glass::liquid_pill_group_node(parent, height=pick_bar_desk_h, pad=pick_bar_desk_pad, gap=0.0, floating=false, solid=panel_ground, shadow=glass_control_shadow, solid_edge=fn() { (control_edge_w, theme().p.line) }, body, loc=loc)
+  }
   floating_host_lend(bar)
   // (it floats over what was picked: a wheel turned over it scrolls what is under it, as over the words themselves)
   bar.wheel_passes()

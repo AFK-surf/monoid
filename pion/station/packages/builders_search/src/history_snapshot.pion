@@ -166,7 +166,8 @@ fn hist_check_visible(
 ) -> Result[Unit, String] {
   match db_one(db, "SELECT ws FROM sessions WHERE key = ?", [key]) {
     Ok(Some(row)) => {
-      if hist_visible(asker, row_field(row, "ws")) {
+      let ws = row_field(row, "ws")
+      if hist_visible(asker, ws) && !session_is_handed_over_in_db(db, json_text_of(ws), key)? {
         Ok(())
       } else {
         Err("the session changed while searching; search again")
@@ -212,8 +213,15 @@ fn hist_load_profiles(data : String, sep : String, client : builders_core::Shell
 
 /// Exact SQL for history candidate sessions, ordered by `last_active_at DESC, rowid ASC`
 /// using `sessions_by_connect` so non-visible workspaces are never scanned.
-pub fn history_session_snapshot_sql() -> String {
-  "WITH RECURSIVE connects(connect) AS (\n  VALUES ((SELECT connect FROM sessions INDEXED BY sessions_by_connect ORDER BY connect LIMIT 1))\n  UNION ALL SELECT (SELECT connect FROM sessions INDEXED BY sessions_by_connect WHERE connect > c.connect ORDER BY connect LIMIT 1)\n    FROM connects c WHERE c.connect IS NOT NULL\n), workspaces(ws) AS (SELECT ?1 UNION SELECT '*' UNION SELECT NULL WHERE ?2)\nSELECT s.key, s.workspace, s.cwd, s.title FROM connects c CROSS JOIN workspaces w CROSS JOIN sessions s INDEXED BY sessions_by_connect\nWHERE c.connect IS NOT NULL AND s.connect = c.connect AND s.ws IS w.ws\nORDER BY s.last_active_at DESC, s.rowid ASC"
+/// Includes same-workspace `handed:<ws>` sessions only when they have no `handed_over` row
+/// (IM/connect zero-file handover where the source station holds the sole copy of pre-handover history).
+pub fn history_session_snapshot_sql(exclude_handed_over~ : Bool = true) -> String {
+  let handed_guard = if exclude_handed_over {
+    " AND (s.ws IS NULL OR s.ws NOT LIKE 'handed:%' OR NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key))"
+  } else {
+    ""
+  }
+  "WITH RECURSIVE connects(connect) AS (\n  VALUES ((SELECT connect FROM sessions INDEXED BY sessions_by_connect ORDER BY connect LIMIT 1))\n  UNION ALL SELECT (SELECT connect FROM sessions INDEXED BY sessions_by_connect WHERE connect > c.connect ORDER BY connect LIMIT 1)\n    FROM connects c WHERE c.connect IS NOT NULL\n), workspaces(ws) AS (SELECT ?1 UNION SELECT '*' UNION SELECT NULL WHERE ?2 UNION SELECT 'handed:' || ?1 WHERE ?1 <> '' AND ?1 <> '*')\nSELECT s.key, s.workspace, s.cwd, s.title, s.ws FROM connects c CROSS JOIN workspaces w CROSS JOIN sessions s INDEXED BY sessions_by_connect\nWHERE c.connect IS NOT NULL AND s.connect = c.connect AND s.ws IS w.ws" + handed_guard + "\nORDER BY s.last_active_at DESC, s.rowid ASC"
 }
 
 pub struct HistorySessionSnapshot {
@@ -237,7 +245,8 @@ pub fn HistorySessionSnapshot::open(
     base_codec::json_str(asker.workspace),
     base_codec::json_int(if asker.home { 1 } else { 0 }),
   ]
-  let sql = history_session_snapshot_sql()
+  let has_handed_over = db_exists(db, "table", "handed_over")?
+  let sql = history_session_snapshot_sql(exclude_handed_over=has_handed_over)
   match db.run("CREATE TEMP TABLE " + table + " AS " + sql, params) {
     Ok(_) => {
       let total = match db.all("SELECT COUNT(*) AS n FROM temp." + table, []) {

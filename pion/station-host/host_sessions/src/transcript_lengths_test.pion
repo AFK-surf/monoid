@@ -1,0 +1,148 @@
+import "base_codec"
+import "builders_core"
+import "host_native"
+import "locate"
+import "nodepath"
+import "host_shim"
+import "readops_core"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn take_length_read(g : TranscriptLengthsGatherer, key~ : String = "s") -> Int64 {
+  mtw_assert(g.reader.wake.try_recv() is Ok(Some(true)), "one reader wake")
+  let batch = g.reader.drain_pending(clear_wake=true)
+  mtw_assert(batch.length() == 1 && batch[0].0 == key, "one read for " + key)
+  mtw_assert(g.reader.wake.try_recv() is Err(_), "no extra wake")
+  batch[0].1
+}
+
+test "live step reads share a deadline and write on completion" (w : World) {
+  host_shim::set_world(w)
+  let tmp = station_sys::tmpdir() + "/lengths-" + station_sys::random_hex(6).unwrap_or("0")
+  mtw_assert(station_sys::mkdir_p(tmp), "create data directory")
+  let store = match station_store::Store::open(tmp + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let reader = match attach_lengths_reader(tmp) { Ok(d) => d; Err(e) => panic(e.message) }
+  mtw_assert(text_column(reader.all("PRAGMA journal_mode", []).unwrap_or([])[0], "journal_mode") == "wal", "disk WAL")
+  mtw_assert(int_column(reader.all("PRAGMA cache_size", []).unwrap_or([])[0], "cache_size") == -16384L, "16 MiB reader")
+  mtw_assert(int_column(reader.all("PRAGMA temp_store", []).unwrap_or([])[0], "temp_store") == 2L, "memory temp store")
+  let mut writes = 0
+  let g = TranscriptLengthsGatherer::new(on_written=fn(keys : Array[String]) -> Unit {
+    mtw_assert(keys.length() == 1 && keys[0] == "s", "only s changed")
+    writes += 1
+  })
+  g.request_live_step_refresh("s", 0L)
+  mtw_assert(g.apply_read(db, "s", take_length_read(g), 1L, 0L), "first read")
+  mtw_assert(writes == 1 && mtw_read_lengths(reader).get("s") == Some(1L), "first value committed")
+  let mut sql = 0
+  db.set_query_observer(Some(fn(_q : String, _a : Array[base_codec::Json], _r : Int, _s : Int) -> Unit { sql += 1 }))
+  for i in 0..<500 {
+    g.request_live_step_refresh("s", i.to_int64())
+  }
+  g.tick(db, 29999L)
+  mtw_assert(g.reader.wake.try_recv() is Err(_) && sql == 0, "no wake or SQL during burst")
+  mtw_assert(g.delay(0L) == Some(30000L), "fixed deadline")
+  g.tick(db, 30000L)
+  let ver = take_length_read(g)
+  g.request_live_step_refresh("s", 30001L)
+  mtw_assert(g.apply_read(db, "s", ver, 2L, 30002L), "new step keeps the read valid")
+  mtw_assert(sql == 4 && writes == 2 && mtw_read_lengths(reader).get("s") == Some(2L), "commit at deadline in four statements")
+  mtw_assert(g.delay(30001L) == Some(30000L), "next step has its own deadline")
+  g.tick(db, 60001L)
+  mtw_assert(reader.run("BEGIN IMMEDIATE", []).is_ok(), "hold writer lock")
+  mtw_assert(g.apply_read(db, "s", take_length_read(g), 3L, 60001L), "busy read")
+  mtw_assert(g.pending.get("s") == Some(3L) && g.delay(60001L) == Some(250L) && writes == 2, "retry in 250 ms")
+  mtw_assert(reader.run("ROLLBACK", []).is_ok(), "release lock")
+  g.tick(db, 60251L)
+  mtw_assert(writes == 3 && mtw_read_lengths(reader).get("s") == Some(3L), "retry committed")
+  for direct in [false, true] {
+    let at = if direct { 170000L } else { 100000L }
+    g.request_live_step_refresh("s", at - 30000L)
+    g.tick(db, at)
+    let old = take_length_read(g)
+    g.request_live_step_refresh("s", at)
+    if direct {
+      g.note(db, "s", 5L, at)
+    } else {
+      let _ = g.request_refresh("s")
+      mtw_assert(g.apply_read(db, "s", take_length_read(g), 4L, at), "turn end")
+    }
+    mtw_assert(!g.flush_on_read.contains("s") && !g.apply_read(db, "s", old, 7L, at + 1L), "reject old reply")
+    g.tick(db, at + 30000L)
+    mtw_assert(g.reader.wake.try_recv() is Err(_), "no cancelled read")
+  }
+  db.set_query_observer(None)
+  mtw_assert(mtw_read_lengths(reader).get("s") == Some(5L), "direct length wins")
+  reader.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(tmp)
+}
+
+fn missing_length_session(e : readops_core::ReadError) -> Bool {
+  match e {
+    readops_core::ReadError::RefusedCoded(404, msg, code) => msg == "unknown session absent" && field(code, "key") == "station.refused.chat.gone"
+    _ => false
+  }
+}
+
+test "transcript paths read only source columns on current and legacy databases" (w : World) {
+  host_shim::set_world(w)
+  let tmp = station_sys::tmpdir() + "/paths-" + station_sys::random_hex(6).unwrap_or("0")
+  mtw_assert(station_sys::mkdir_p(tmp), "create data directory")
+  mtw_assert(host_native::acquire_shell(tmp), "acquire shell")
+  let live_ws = tmp + "/live_ws"
+  let live_home = tmp + "/homes/cc"
+  mtw_assert(station_sys::mkdir_p(live_ws), "mkdir live_ws")
+  let proj = match locate::claude_project(live_ws) { Some(p) => p; None => panic("claude_project") }
+  let live_pdir = live_home + "/projects/" + proj
+  mtw_assert(station_sys::mkdir_p(live_pdir), "mkdir live_pdir")
+  mtw_assert(
+    station_sys::write_file_atomic(
+      tmp + "/config.json",
+      base_codec::json_stringify(base_codec::json_obj([
+        ("profiles", base_codec::json_arr([
+          base_codec::json_obj([
+            ("id", base_codec::json_str("cc")),
+            ("runtime", base_codec::json_str("claude")),
+            ("home", base_codec::json_str(live_home)),
+          ]),
+        ])),
+      ])).to_bytes(),
+    ),
+    "write config.json for live transcript_lengths",
+  )
+  let path = nodepath::join(transcript_path_sep(), [live_pdir, "rs_live.jsonl"])
+  mtw_assert(station_sys::write_file_atomic(path, "{}\n".to_bytes()), "write transcript")
+  for legacy in [false, true] {
+    let db = match sql_db::Db::create(tmp + (if legacy { "/old.db" } else { "/new.db" })) { Ok(d) => d; Err(e) => panic(e.message) }
+    let _ = db.all("PRAGMA journal_mode=WAL", [])
+    let extra = if legacy { "" } else { ", original_runtime TEXT" }
+    mtw_assert(db.run("CREATE TABLE sessions(key TEXT PRIMARY KEY, runtime TEXT, profile TEXT, runtime_session_id TEXT, workspace TEXT, cwd TEXT" + extra + ")", []).is_ok(), "sessions")
+    mtw_assert(db.run("CREATE TABLE runtime_sessions(session_key TEXT, id TEXT, runtime TEXT, profile TEXT, at INTEGER)", []).is_ok(), "history")
+    mtw_assert(db.run("INSERT INTO sessions(key, runtime, profile, runtime_session_id, workspace) VALUES ('s', 'claude', 'cc', 'rs_live', ?1)", [base_codec::json_str(live_ws)]).is_ok(), "session")
+    let state = readops_core::ReaderState::new(builders_core::ShellClient::new(), transcript_path_sep())
+    let mut wide = 0
+    db.set_query_observer(Some(fn(q : String, _a : Array[base_codec::Json], _r : Int, _s : Int) -> Unit {
+      if q.contains("SELECT * FROM sessions") { wide += 1 }
+    }))
+    let key = base_codec::json_str("s")
+    match readops_core::transcripts_of(db, state, tmp, key) {
+      Ok(Some((runtime, paths))) => mtw_assert(runtime == "claude" && paths.length() == 1 && paths[0].0 == path, "transcript path")
+      _ => panic("missing transcript")
+    }
+    match readops_core::transcripts_of_with_current(db, state, tmp, key) {
+      Ok(Some((runtime, paths, current))) => mtw_assert(current && runtime == "claude" && paths.length() == 1 && paths[0].0 == path, "current transcript path")
+      _ => panic("missing current transcript")
+    }
+    let absent = base_codec::json_str("absent")
+    mtw_assert(match readops_core::transcripts_of(db, state, tmp, absent) { Err(e) => missing_length_session(e); _ => false }, "missing session")
+    mtw_assert(match readops_core::transcripts_of_with_current(db, state, tmp, absent) { Err(e) => missing_length_session(e); _ => false }, "missing current session")
+    db.set_query_observer(None)
+    mtw_assert(wide == 0, "no full session reads")
+    db.close()
+  }
+  host_native::release_shell()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(tmp)
+}

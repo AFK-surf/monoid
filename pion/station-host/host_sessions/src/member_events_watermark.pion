@@ -1,0 +1,90 @@
+// Row writes and their event cursors (station/src/api/events.ts, routes/marks.ts and routes/hub.ts).
+// Wait for shared diffs on the sessions actor without blocking the actor or its read lane.
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "reader_serve"
+
+struct SharedFlushWaiter {
+  target_gen : Int64
+  on_done : (Option[String]) -> Unit
+}
+
+fn MemberEvents::shared_has_pending(self : MemberEvents) -> Bool {
+  self.shared.pending_whole || self.shared.pending_sessions.length() > 0 || self.shared.pending_threads.length() > 0
+}
+
+fn MemberEvents::shared_listening(self : MemberEvents) -> Bool {
+  self.clients.length() > 0 || self.local_clients.length() > 0 || self.listened > 0L || self.shared.pending_opens.length() > 0 || self.shared.pending_local_opens.length() > 0
+}
+
+fn MemberEvents::shared_has_work(self : MemberEvents) -> Bool {
+  self.shared.pool.is_some() && self.shared.told.is_some() && !self.shared.reading && self.shared_has_pending() && self.shared_listening()
+}
+
+fn MemberEvents::event_head(self : MemberEvents) -> Option[String] {
+  if self.shared_listening() { Some(self.log.at()) } else { None }
+}
+
+// How a member's read is answered: the shared list's with the head taken now, on the actor, before the lane's snapshot
+// begins (`shared_read_whole`); any other as it was read.
+fn MemberEvents::read_after(self : MemberEvents, method : String, path : String, query : String) -> LaneAfter {
+  if shared_read_whole(method, path, query) { LaneAfter::AnswerWithEvent(self.event_head()) } else { LaneAfter::Answer }
+}
+
+// The shared list read whole (`GET /chats?shared=1`, none scoped or archived) or what changed of it: each says the head
+// taken before its read (routes/chats.ts `wholeShared`), as every `chat-shared` up to it came of a read that ended first.
+fn shared_read_whole(method : String, path : String, query : String) -> Bool {
+  if method == "POST" { return path == "/changed/shared" }
+  if method != "GET" || path != "/chats" { return false }
+  let pairs = reader_serve::query_pairs(query)
+  s1a_query_has(pairs, "shared", "1") && !s1a_query_has(pairs, "marks", "1") && !s1a_query_scoped(pairs) && !s1a_query_has(pairs, "archived", "1")
+}
+
+// Callbacks stay on the sessions actor. Only the generation travels with the read.
+fn MemberEvents::after_shared_flushed(self : MemberEvents, on_done : (Option[String]) -> Unit) -> Unit {
+  let s = self.shared
+  if !self.shared_listening() || s.pool.is_none() || (s.told.is_none() && !s.reading) {
+    on_done(None)
+  } else if s.told.is_some() && !s.reading && !self.shared_has_pending() && s.dirty_gen <= s.flushed_gen {
+    on_done(Some(self.log.at()))
+  } else {
+    s.shared_waiters.push(SharedFlushWaiter::{ target_gen: s.dirty_gen, on_done })
+    self.flush_shared()
+  }
+}
+
+fn MemberEvents::cancel_shared_waiters(self : MemberEvents) -> Unit {
+  let waiting = self.shared.shared_waiters
+  self.shared.shared_waiters = []
+  for w in waiting { (w.on_done)(None) }
+}
+
+fn MemberEvents::resolve_shared_waiters_up_to(self : MemberEvents, gen : Int64) -> Unit {
+  if self.shared.shared_waiters.length() == 0 { return }
+  let waiting = self.shared.shared_waiters
+  self.shared.shared_waiters = []
+  let at = self.event_head()
+  for w in waiting {
+    if w.target_gen <= gen { (w.on_done)(at) } else { self.shared.shared_waiters.push(w) }
+  }
+}
+
+fn answer_json_with_event(ask : host_mesh::MemberAsk, raw : host_http::Reply, at : Option[String]) -> Unit {
+  answer_member_s1a_or_projected(ask, raw, None, event_at=at)
+}
+
+// Like hand_reads, after drain_archived. Keep the read's original cancellation and viewer context.
+fn MemberEvents::hand_shared_reads(self : MemberEvents, data : String) -> Unit {
+  let mine = take_kept_reads(data)
+  if mine.length() == 0 { return }
+  self.after_shared_flushed(fn(at) {
+    for i in 0..<mine.length() {
+      let r = mine[i]
+      if let LaneTo::Member(ask, Answer) = r.to {
+        mine[i] = LaneRead::{ ..r, to: LaneTo::Member(ask, LaneAfter::AnswerWithEvent(at)) }
+      }
+    }
+    submit_kept_reads(data, mine)
+  })
+}

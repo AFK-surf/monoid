@@ -72,5 +72,5 @@ test "an account's allowance refused: said failed where it was asked for a momen
 }
 
 test "a sign-in let go of (login.drop) is quiet: never on the doing topic" {
-  ch_must(doing_quiet("login.drop") && doing_quiet("signin.fill") && !doing_quiet("profile.quota"), "ops.ts QUIET_WRITES")
+  ch_must(doing_quiet("login.drop") && doing_quiet("signin.fill") && !doing_quiet("profile.quota"), "quiet writes")
 }

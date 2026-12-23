@@ -36,9 +36,12 @@ fn tape_page_pane(v : view::View, src : sfbase::Source) -> Unit {
   v.box(fn(panel) {
     let page_ground_c = signals::computed(fn(_) { tape_page_ground(panel) }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_page.pion@stillfail")
     panel.owns(fn() { page_ground_c.dispose() }) |> ignore
-    let page_ground = fn() { if signals::active_sub() is Option::None { tape_page_ground(panel) } else { page_ground_c.get() } }
+    let page_ground = fn() { page_ground_c.get_detached() }
     panel
     .grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail")
+    .basis(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail")
     .clips(.Is(true), loc="src/sfdesk/tape_page.pion@stillfail")
     // (out of the semantics tree while the tape's side is over it, as the old page's tape_behind was)
     .hides(.By(fn() { wide.tape_at.get() != Page }), loc="src/sfdesk/tape_page.pion@stillfail")
@@ -57,7 +60,7 @@ fn tape_page_pane(v : view::View, src : sfbase::Source) -> Unit {
     })
     sfbase::configure_wide_kept_left_limits(src)
     ui::nav_flat_view(panel, sfbase::app.nav, fn(_c, _p) { }, fn(p) { (tape_goes.ready)(p) }, tape_goes.most, bg=fn() { if shown_keys.get().length() > 1 { page_ground() } else { 0L } }, head=fn(b, k, made) {
-      // (and Home / Remote workbench, which draw their own top bar)
+      // (and Home and 远程, which draw their own top bar: 远程's tabs theirs, its launchpad its title)
       let own_bar = signals::untracked(fn() {
         sfbase::app.nav.page_of(k) is Some((p, _)) && (sfbase::chat_page_is(p) || p is sfbase::Page::Home || p == .Place("remote"))
       })
@@ -79,7 +82,8 @@ fn tape_page_pane(v : view::View, src : sfbase::Source) -> Unit {
       let page_right = tape_x_at(r, t) + tape_col_at(t) + tape_page_at(t)
       page_right > r.tw - sf::window_in + 0.5
     }, fn(veil) {
-      let is_remote = fn() { sfbase::app.nav.top() == .Place("remote") }
+      // (远程's workbench (实验性功能's remoteWorkspace off) on its own ground, a point short of its bar's line)
+      let is_remote = fn() { sfbase::app.nav.top() == .Place("remote") && !sfbase::remote_workspace_on(src) }
       veil
       .over(.Is(true), loc="src/sfdesk/tape_page.pion@stillfail")
       .ground(.By(fn() { if is_remote() { sf::theme().p.bg } else { page_ground() } }), loc="src/sfdesk/tape_page.pion@stillfail")
@@ -92,7 +96,7 @@ fn tape_page_pane(v : view::View, src : sfbase::Source) -> Unit {
       }), loc="src/sfdesk/tape_page.pion@stillfail")
       .width(.By(fn() { Some(tape_room_now().tw) }), loc="src/sfdesk/tape_page.pion@stillfail")
       .height(.By(fn() {
-        let h = sf::wide_bar_h + sf::tape_bar_over()
+        let h = sf::wide_bar_h() + sf::tape_bar_over()
         Some(if is_remote() { h - 1.0 } else { h })
       }), loc="src/sfdesk/tape_page.pion@stillfail")
       |> ignore
@@ -247,7 +251,7 @@ fn tape_bar_head(b : view::View, k : Int, made : Bool, tips : sf::TipLayer) -> U
 
 ///|
 /// The pages of the library's made once as nodes in the page's panel, in the place of their old view (nav_flat_view's
-/// `made`), by what each is: 关于, 记忆, 归档 and 自动决策, as the settings' list opens them; a station's own archiving, as 归档
+/// `made`), by what each is: 关于, 记忆, 归档, as the settings' list opens them; a station's own archiving, as 归档
 /// opens it; 更新日志 as 关于 opens it; 一台 station 的记忆 as 记忆 opens it. Each laid out by the page's width (the stack's
 /// in the panel at rest, as the tape lays it out now: page_node narrow or wide; narrow while that is not known); 关于,
 /// 记忆 and 更新日志 a right click in them copying what is picked. Under the tape's bar (tape_bar_head, from
@@ -291,11 +295,11 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
                 let here = fn() { settings::here_of(core, w.id, w.name) }
                 settings::frame(core, signals::untracked(here))
                 // (a dialog a fixture's mode puts up over its page, before the page is made: setting_page's)
-                settings_fixture(src, core)
+                run_settings_fixture(src, core)
                 // (made in a panel of its own: lent to all it makes, however late, its cards the panel's: @sf.pane_lent)
-                p.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").lends(sf::pane_lent, true) |> ignore
+                p.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").lends(sf::pane_lent, true) |> ignore
                 p.covered_box(fn() { wide.tape_at.get() != Page }, fn(a) {
-                  a.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
+                  a.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
                   f(a, core, here, stint, told, acts)
                 })
                 |> ignore
@@ -340,9 +344,9 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       sfpages::memories_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, bar_actions=acts)
     })
     .Setting(.McpServers) =>
-    made("mcp", fn(p, core, here, _stint, told, _acts) {
+    made("mcp", fn(p, core, here, _stint, told, acts) {
       context_node(p)
-      sfpages::mcp_servers_page_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
+      sfpages::mcp_servers_page_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, bar_actions=acts)
     })
     .Setting(.Presets) =>
     made("presets", fn(p, core, here, _stint, told, _acts) {
@@ -352,7 +356,7 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     .Setting(.Jobs) =>
     made("jobs", fn(p, core, here, _stint, told, _acts) {
       context_node(p)
-      sfpages::jobs_page_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
+      sfpages::jobs_page_node(p, core, here, src=src, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
     .Setting(.Changelog) =>
     made("changelog", fn(p, core, _here, _stint, told, _acts) {
@@ -375,6 +379,8 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       context_node(p)
       stations_place_node(p, src, core, here, stint, fn() { tape_made_frame }, width, said=told, tips=tips)
     })
+    // (远程: its canvas beside its sidebar of tabs, the launchpad (remote_hub_node, named by the tape's bar) while none
+    // is shown, its tabs' bars their panel's top row, as main's workbench's were: tape_remote_radii)
     sfbase::Page::Place("remote") =>
     Some(("place/remote", fn(v, _page, _under, _stint, k) {
       v.switch_by(fn() {
@@ -385,7 +391,9 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
         sfbase::record_entry_identity(k, wid)
         context_node(p)
         p.lends(sf::pane_lent, true) |> ignore
-        sfpages::remote_workbench_node(p, src, fn() { collections::opt_map_or(sfbase::workspace_in_view(src).0, wid, fn(w) { w.id }) }, tips, bar_ends=sf::BarEnds::{
+        let ws = fn() { collections::opt_map_or(sfbase::workspace_in_view(src).0, wid, fn(w) { w.id }) }
+        let told = fn(s : sf::PageSaid) { tape_bar_of(k).page_said.set(Some(s)) }
+        let bar_ends = sf::BarEnds::{
           start: fn() { sf::dmax(12.0, tape_remote_radii()[0]) },
           end: fn() {
             let base_end = tape_files_ends().1
@@ -395,34 +403,69 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
             sf::dmax(base_end, sf::window_keys_room_tape(roots=ui::tree_corner_roots_now()) - sf::window_in + bar_in)
           },
           over: sf::tape_bar_over,
-        }, foot_pad=fn() {
+        }
+        let foot_pad = fn() {
           if sf::soft_keyboard() {
             let r = tape_remote_radii()
             sf::dmax(0.0, sf::dmax(r[2], r[3]) - tape_remote_foot_in)
           } else {
             0.0
           }
-        }, width=width, shown=pane_shows(k), keep_screen=fn(st, sc) {
-          side_screen_shown(src, st, sc) ||
-          (sfbase::app.nav.top() is sfbase::Page::Screen(top) && top.station == st && top.screen == sc)
-        })
+        }
+        // (实验性功能's remoteWorkspace off: its workbench beside the stations' list, as it was)
+        p.pick(at_once=true, fn() { sfbase::remote_workspace_on(src) }, fn(b, on) {
+          b.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
+          if on {
+            sfpages::remote_arc_canvas_node(b, src, ws, tips, fn(c) {
+              sfpages::remote_hub_node(c, src, ws, on_back=fn() { sfbase::go_back() |> ignore }, frame=fn() { tape_remote_frame() }, said=told, width=width, tips=tips)
+            }, bar_ends=bar_ends, foot_pad=foot_pad, width=width, shown=pane_shows(k))
+          } else {
+            sfpages::remote_workbench_node(b, src, ws, tips, bar_ends=bar_ends, foot_pad=foot_pad, width=width, shown=pane_shows(k), keep_screen=fn(st, sc) {
+              side_screen_shown(src, st, sc) ||
+              (sfbase::app.nav.top() is sfbase::Page::Screen(top) && top.station == st && top.screen == sc)
+            })
+          }
+        }, loc="src/sfdesk/tape_page.pion@stillfail")
       }, loc="src/sfdesk/tape_page.pion@stillfail")
     }),)
     // (a place of the rail's whose page is one of those: that page as the settings open it, at the stack's root, made
     // under its own kind)
     // (a place of the rail's whose page is one of those: that page as the settings open it, at the stack's root, made
     // under its own kind)
-    // (a plugin's sidebar applet: its plugin's page beside it, of the station its views are read of)
+    // (a plugin's view: full-width main_page in the main pane, or sidebar applet with its plugin's settings page beside it;
+    // dispatched reactively via `p.pick` so cold-start / late-arriving `plugins` topic never leaves a main_page stuck on Settings)
     sfbase::Page::Place(name) if name.starts_with("plugin:") && !sfbase::plugins_feature.get() => Option::None
     sfbase::Page::Place(name) if name.starts_with("plugin:") =>
     match (sfbase::plugin_place_of(name), signals::untracked(fn() { sfbase::workspace_in_view(src).0 })) {
-      (Some((id, _)), Some(w)) =>
-      match signals::untracked(fn() { sfbase::plugin_views_station(src, w.id) }) {
-        "" => Option::None
-        st => collections::opt_map(tape_made(src, .Setting(.Plugin(sfbase::plugin_route(st, id))), tips), fn(m) { ("place/" + m.0, m.1) })
-      }
+      (Some((id, view)), Some(w)) =>
+      made("place/plugin/" + w.id + "/" + id + "/" + view, fn(p, core, here, _stint, told, _acts) {
+        p.pick(at_once=true, fn() {
+          (sfbase::plugin_place_is_main_page(src, w.id, name), sfbase::plugin_views_station(src, w.id))
+        }, fn(slot, state) {
+          slot.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
+          if state.0 {
+            plugin_main_node(slot, src, w.id, id, view)
+          } else if state.1 != "" {
+            context_node(slot)
+            sfpages::plugin_detail_node(slot, core, here, sfbase::plugin_route(state.1, id), on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
+          }
+        }, loc="src/sfdesk/tape_page.pion@stillfail")
+      })
       _ => Option::None
     }
+    // (待处理: dual-pane main prompt when `inbox` is ON; legacy page when `inbox` is OFF)
+    sfbase::Page::Place("attention") =>
+    made("place/attention", fn(p, core, _here, _stint, told, _acts) {
+      if sfbase::inbox_on(src) {
+        attention_main_node(p, src)
+      } else {
+        context_node(p)
+        match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+          Some(w) => attention_page_node(p, src, w, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
+          Option::None => ()
+        }
+      }
+    })
     sfbase::Page::Place(name) =>
     match settings::route_of(name) {
       // (those whose old view is gone: every frame makes them once, as a page or a place)
@@ -433,7 +476,7 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     }
     // (the settings come to beside their list: its first row's page, made once as that page is)
     // (the settings come to beside their list: its first row's page, made once as that page is)
-    .Settings | .Setting(settings::Route::Home) => collections::opt_map(tape_made(src, .Setting(settings_landing), tips), fn(m) { ("settings/" + m.0, m.1) })
+    .Settings | .Setting(settings::Route::Home) => collections::opt_map(tape_made(src, .Setting(signals::untracked(fn() { settings_landing(src) })), tips), fn(m) { ("settings/" + m.0, m.1) })
     // (by its station: another station's another page, not this one become it)
     // (by its station: another station's another page, not this one become it)
     .Setting(.Memory(address)) =>
@@ -471,10 +514,6 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       context_node(p)
       sfpages::memory_doc_node(p, core, here, address, skill, at, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, bar_actions=acts)
     })
-    .Setting(.AutoPolicy(st)) =>
-    made("auto-policy/" + st, fn(p, core, here, _stint, told, _acts) {
-      sfpages::policy_node(p, core, here, st, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
-    })
     .Setting(.Appearance) =>
     made("appearance", fn(p, core, _here, _stint, told, _acts) {
       sfpages::appearance_node(p, core, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
@@ -483,13 +522,13 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("experimental", fn(p, core, here, _stint, told, _acts) {
       sfpages::experimental_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
-    .Setting(.Projects) =>
-    made("projects", fn(p, core, here, _stint, told, _acts) {
-      sfpages::projects_page_node(p, src, core, here(), on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
+    .Setting(.Classic) =>
+    made("classic", fn(p, core, here, _stint, told, _acts) {
+      sfpages::classic_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
-    .Setting(.Project(name)) =>
-    made("project/" + name, fn(p, core, here, _stint, told, _acts) {
-      sfpages::project_detail_page_node(p, src, core, here(), name, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
+    .Setting(.Tags) =>
+    made("tags", fn(p, core, here, _stint, told, _acts) {
+      sfpages::tags_page_node(p, src, core, here(), on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
     // the stations' list, the profiles' (by station: another station's another page) and an account's on several
     // stations (sfpages' stations_list.mbt, profiles_list.mbt), their ＋ in the bar; made in every case, as they have no
@@ -500,12 +539,12 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     .Setting(.Stations) =>
     made("stations", fn(p, core, here, _stint, told, acts) {
       context_node(p)
-      sfpages::stations_list_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
+      sfpages::stations_list_node(p, core, here, src=src, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
     })
     .Setting(.StationsOverview) =>
     made("stations-overview", fn(p, core, here, _stint, told, acts) {
       context_node(p)
-      sfpages::stations_overview_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
+      sfpages::stations_overview_node(p, core, here, open_updates=fn() { sfpages::station_updates_dialog(src, core, here().workspace) }, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
     })
     .Setting(.Hub) =>
     made("hub", fn(p, core, here, _stint, told, _acts) {
@@ -559,6 +598,11 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       context_node(p)
       sfpages::local_station_node(p, core, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
+    .Setting(.Skydive) =>
+    made("skydive", fn(p, core, here, _stint, told, _acts) {
+      context_node(p)
+      sfpages::skydive_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
+    })
     // (by its station: another station's another page, not this one become it)
     // (by its station: another station's another page, not this one become it)
     .Setting(.Station(address)) =>
@@ -605,6 +649,11 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("vault-items", fn(p, core, here, _stint, told, _acts) {
       context_node(p)
       sfpages::vault_items_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
+    })
+    .Setting(.VaultGrants) =>
+    made("vault-grants", fn(p, core, here, _stint, told, _acts) {
+      context_node(p)
+      sfpages::vault_grants_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
     })
     // 文件 and a station's drive (sfpages' files_page_node.mbt): a bar of their own (no tape bar over them:
     // tape_bar_head), a folder opened from them another entry over them (files_go)
@@ -678,24 +727,10 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("connect/" + station + "/" + id, fn(p, core, here, stint, told, _acts) {
       sfpages::connect_node(p, src, core, here, station, id, on_back=core.pop, frame=fn() { tape_made_frame }, stint=stint, said=told, width=width, tips=tips)
     })
-    .Setting(.AutoCompletion) =>
-    made("auto-completion", fn(p, core, here, _stint, told, acts) {
-      context_node(p)
-      sfpages::completion_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
-    })
     .Setting(.Usage) =>
     made("usage", fn(p, core, here, _stint, told, acts) {
       context_node(p)
       sfpages::usage_node(p, core, src, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
-    })
-    // (待处理 as a phone's place, come to this frame as the window widened: its page, as the phone's is)
-    sfbase::Page::Place("attention") =>
-    made("place/attention", fn(p, core, _here, _stint, told, _acts) {
-      context_node(p)
-      match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
-        Some(w) => attention_page_node(p, src, w, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
-        Option::None => ()
-      }
     })
     // (by its days: another's of other days another page)
     // (by its days: another's of other days another page)
@@ -711,10 +746,6 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     .Setting(.Progress) =>
     made("progress", fn(p, core, here, _stint, told, _acts) {
       sfpages::progress_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
-    })
-    .Setting(.AutoDecisions) =>
-    made("auto-decisions", fn(p, core, here, _stint, told, _acts) {
-      sfpages::decisions_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
     })
     // (by its station: another station's another page, not this one become it)
     // (by its station: another station's another page, not this one become it)
@@ -814,7 +845,7 @@ fn tape_chat_bar_ends() -> ChatBarEnds {
       }
     },
     end: fn(_, finding) {
-      let side = if finding { sfpages::find_field_h } else { sf::bar_key_side }
+      let side = if finding { sfpages::find_field_h } else { sf::bar_key_side() }
       let base_end = tape_bar_end_room(corners(), side=side)
       if !ui::window_keys_own_now() {
         return base_end
@@ -873,15 +904,23 @@ fn tape_files_ends() -> (Double, Double, Double) {
 }
 
 ///|
-/// What a screen's row of actions at its foot keeps under them (sfpages' screen_foot, pb=S2).
-// kept across runs: a value (no field of it changes)
+/// What a tab's screen's row of actions at its foot keeps under them in 远程 on the tape (sfpages' screen_foot, pb=S2).
 // moved to 00_init_order.pion: tape_remote_foot_in
 
 ///|
-/// The radii of the page's panel on the tape as 远程's workbench stands in it (as tape_chat_bar_ends tells a chat's bar
+/// The radii of the page's panel on the tape as 远程's canvas stands in it (as tape_chat_bar_ends tells a chat's bar
 /// them): top left, top right, bottom right, bottom left.
 fn tape_remote_radii() -> FixedArray[Double] {
   let side = tape_shown_side()
   let under = if side is Option::None { tape_room_now().under } else { 0.0 }
   sf::corner_radii(beside_column(tape_pane_corners(TapePane::Page, side is Some(_)), under))
+}
+
+///|
+/// 远程's launchpad's frame on the tape: its own title at its top (the tape's bar is not over it: own_bar's), under the
+/// row the panel's top keeps.
+fn tape_remote_frame() -> sf::PageFrame {
+  // (clear of the window's own buttons where they are the app's, as a rail place's own title is on the pane)
+  let keys = if ui::window_keys_own_now() { sf::window_keys_band_now() } else { 0.0 }
+  sf::PageFrame::{ back: Option::None, top: sf::tape_bar_over() + keys, foot: 0.0, named: false }
 }

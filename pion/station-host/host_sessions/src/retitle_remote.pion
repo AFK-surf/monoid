@@ -1,0 +1,52 @@
+// chat_configure `title` for a chat this one leads on another station (chat-configure.ts `retitle`): asked of it
+// with `session.configure`, answered on the actor, which alone writes the mirror here and tells this chat.
+
+// None once asked (the answer goes on `done`), else what refuses it at once.
+fn Remoting::retitle_remote(self : Remoting, owner : TurnOwner, workspace : Option[String], caller : String, id : base_codec::Json, args : base_codec::Json, done : host_http::Pending) -> Option[base_codec::Json] {
+  if is_external_plugin_session(self.db,caller) { return Some(text_result(PLUGIN_EXTERNAL_REFUSAL,true)) }
+  if has_chat_settings(args) { return Some(text_result("title cannot be combined with other changes; call chat_configure separately",true)) }
+  let given = match prop(args,"title") { Str(t) => t; _ => return Some(text_result("title must be a string",true)) }
+  let title = match led_title(given) { Ok(t) => t; Err(e) => return Some(text_result(e.message,true)) }
+  let cloud = self.cloud_state()
+  let ws = workspace.unwrap_or(field(cloud,"workspace"))
+  if ws == "" || ws == "*" { return Some(text_result("workspace required",true)) }
+  let reference = field(args,"chat").trim()
+  let own = field(cloud,"station")
+  let (station,chat) = match remote_chat_reference(reference,own) {
+    Some((where,station)) if where == ws => (station,reference)
+    Some(_) => return Some(text_result("that chat is not shared with your workspace",true))
+    None => {
+      let key = moved_read_key(reference,own,ws)
+      match handed_to(self.db,caller,field(cloud,"workspace"),key) {
+        Some((station,where)) if where == ws => (station,key)
+        _ => return Some(text_result("give the link to a chat on another station",true))
+      }
+    }
+  }
+  let plane = match self.plane { Some(p) => p; None => return Some(text_result("station directory unavailable",true)) }
+  let ask = base_codec::json_obj([
+    ("method",base_codec::json_str("session.configure")),("session",base_codec::json_str(caller)),("chat",base_codec::json_str(chat)),("title",base_codec::json_str(title)),
+  ])
+  let rid = base_codec::json_stringify(id)
+  let db = self.db
+  let reply = self.pending(fn(answered : Result[host_mesh::PeerAnswer,String]) -> Unit {
+    let a = match answered { Ok(a) => a; Err(e) => return answer(rid,Err("rename request to station " + station + " failed: " + e),done) }
+    // (a station from before reads no title and answers what the chat runs)
+    let target = field(a.json(),"target").trim()
+    if !(prop(a.json(),"retitled") is Bool(true)) || target == "" { return answer(rid,Err("station " + station + " is not updated yet: its chats cannot be renamed from here"),done) }
+    let said = match text_from_peer(a) { Ok(t) => t; Err(e) => return answer(rid,Err(e),done) }
+    let named = match prop(a.json(),"title") { Str(t) if t != "" => t; _ => title }
+    // (only while this chat leads it still, so an answer come late never names one another took up; one opened here and
+    // handed over since keeps its row as opened here: store.ts `setOpenedTitle`)
+    match db.run_opened_view_child("UPDATE opened_chats SET title=?1 WHERE (child_station=?2 OR (child_station='' AND EXISTS (SELECT 1 FROM handed_over WHERE session=opened_chats.child AND station=?2))) AND child=?3 AND parent_station='' AND parent=?4 AND led=1 AND title IS NOT ?1",[base_codec::json_str(named),base_codec::json_str(station),base_codec::json_str(target),base_codec::json_str(caller)],target,false) {
+      Ok(n) => { if n > 0 {
+        match owner.told { Some(f) => f([chat_mark_event(caller)]); None => () }
+        told_session(owner,caller)
+      } answer(rid,Ok(said),done) }
+      Err(e) => answer(rid,Err(e.message),done)
+    }
+  })
+  if plane.try_enqueue_ask_to(Some(ws),station,ask,None,reply) { return None }
+  let _ = self.asks.remove(reply.token)
+  Some(text_result("rename request to station " + station + " failed: the station is busy; ask again shortly",true))
+}

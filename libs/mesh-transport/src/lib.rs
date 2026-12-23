@@ -23,7 +23,7 @@ pub fn pq_tls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
 /// `X25519MLKEM768` post-quantum key exchange.
 ///
 /// Uses `presets::Empty` + explicit `.crypto_provider(pq_tls_provider())` so Cargo feature
-/// unification (e.g. `iroh/tls-ring` from `iroh-mdns-address-lookup` or `client/iroh-wasm`)
+/// unification (e.g. `iroh/tls-ring` from `client/iroh-wasm`)
 /// can never silently downgrade native endpoints to `ring`.
 #[cfg(feature = "native")]
 pub fn pq_endpoint_builder() -> iroh::endpoint::Builder {

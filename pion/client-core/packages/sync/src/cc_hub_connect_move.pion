@@ -8,10 +8,148 @@ struct HubMoveIn {
   source_station : String
   id : String
   token : base_codec::Json
-  routes : Array[base_codec::Json]
+  paged : Bool
+  kind : String
+  has_feishu_threads : Bool
+  mut routes : Array[base_codec::Json]
   threads : base_codec::Json
   done : (Result[base_codec::Json, HubConnectFault]) -> Unit
   mut revision : Int64
+  mut batch_routes_unsupported : Bool
+  mut has_more_routes : Bool
+  mut next_channel : String
+  mut next_thread_ts : String
+}
+
+let HUB_FEISHU_PAGE_BYTES : Int = 163840
+let HUB_FEISHU_FRAME_HARD_BYTES : Int = 250000
+let HUB_FEISHU_PAGE_ENTRIES : Int = 500
+let HUB_ROUTES_PAGE_LIMIT : Int = 500
+let HUB_ROUTES_BATCH_SIZE : Int = 250
+// Below hub_wire.pion's HUB_CONNECTOR_MS (30000 ms) with 12 s headroom so the Hub
+// completes its final write and releases the migrating lease before the WS RPC times out.
+let HUB_ROUTES_BATCH_TIMEOUT_MS : Int = 18000
+
+fn hub_utf8_cmp(a : String, b : String) -> Int {
+  let ab = a.to_bytes()
+  let bb = b.to_bytes()
+  let n = if ab.length() < bb.length() { ab.length() } else { bb.length() }
+  for i in 0..<n {
+    let x = ab[i].to_int()
+    let y = bb[i].to_int()
+    if x < y { return -1 }
+    if x > y { return 1 }
+  }
+  if ab.length() < bb.length() { -1 } else if ab.length() > bb.length() { 1 } else { 0 }
+}
+
+fn hub_feishu_lane_rank(lane : String) -> Int {
+  match lane {
+    "chats" => 0
+    "topics" => 1
+    "seen" => 2
+    _ => -1
+  }
+}
+
+fn hub_feishu_lane_nonempty(page : base_codec::Json, key : String) -> Bool {
+  match hub_field(page, key) {
+    base_codec::Json::Obj(fs) => fs.length() > 0
+    _ => false
+  }
+}
+
+fn hub_feishu_page_nonempty(page : base_codec::Json) -> Bool {
+  present::cj_is_obj(page)
+  && (hub_feishu_lane_nonempty(page, "chats")
+    || hub_feishu_lane_nonempty(page, "topics")
+    || hub_feishu_lane_nonempty(page, "seen"))
+}
+
+fn hub_merge_keyed_pairs(
+  left : Array[(String, base_codec::Json)],
+  right : Array[(String, base_codec::Json)],
+) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  let mut i = 0
+  let mut j = 0
+  while i < left.length() && j < right.length() {
+    if hub_utf8_cmp(left[i].0, right[j].0) <= 0 {
+      out.push(left[i])
+      i += 1
+    } else {
+      out.push(right[j])
+      j += 1
+    }
+  }
+  while i < left.length() { out.push(left[i]); i += 1 }
+  while j < right.length() { out.push(right[j]); j += 1 }
+  out
+}
+
+fn hub_sort_keyed_pairs(items : Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)] {
+  let n = items.length()
+  if n <= 1 {
+    let out : Array[(String, base_codec::Json)] = []
+    for item in items { out.push(item) }
+    return out
+  }
+  let mid = n / 2
+  let left : Array[(String, base_codec::Json)] = []
+  let right : Array[(String, base_codec::Json)] = []
+  for i in 0..<mid { left.push(items[i]) }
+  for i in mid..<n { right.push(items[i]) }
+  hub_merge_keyed_pairs(hub_sort_keyed_pairs(left), hub_sort_keyed_pairs(right))
+}
+
+fn hub_feishu_chunk_inline(snap : base_codec::Json, max_bytes : Int, max_entries : Int) -> Array[base_codec::Json] {
+  let lanes = ["chats", "topics", "seen"]
+  let chunks : Array[base_codec::Json] = []
+  let mut chats_out : Array[(String, base_codec::Json)] = []
+  let mut topics_out : Array[(String, base_codec::Json)] = []
+  let mut seen_out : Array[(String, base_codec::Json)] = []
+  // Base empty JSON object: {"chats":{},"topics":{},"seen":{}} = 34 UTF-8 bytes.
+  let mut used_bytes = 34
+  let mut count = 0
+  let flush = fn() {
+    if count > 0 {
+      chunks.push(base_codec::json_obj([
+        ("chats", base_codec::json_obj(chats_out)),
+        ("topics", base_codec::json_obj(topics_out)),
+        ("seen", base_codec::json_obj(seen_out)),
+      ]))
+      chats_out = []
+      topics_out = []
+      seen_out = []
+      used_bytes = 34
+      count = 0
+    }
+  }
+  for li in 0..<3 {
+    let entries = match hub_field(snap, lanes[li]) {
+      base_codec::Json::Obj(fs) => hub_sort_keyed_pairs(fs)
+      _ => []
+    }
+    for kv in entries {
+      let (k, v) = kv
+      let lane_nonempty = if li == 0 { chats_out.length() > 0 } else if li == 1 { topics_out.length() > 0 } else { seen_out.length() > 0 }
+      let key_bytes = base_codec::json_stringify(base_codec::json_str(k)).to_bytes().length()
+      let val_bytes = base_codec::json_stringify(v).to_bytes().length()
+      let add_bytes = key_bytes + 1 + val_bytes + (if lane_nonempty { 1 } else { 0 })
+      if count >= max_entries || (count > 0 && used_bytes + add_bytes > max_bytes) {
+        flush()
+      }
+      let lane_nonempty_after = if li == 0 { chats_out.length() > 0 } else if li == 1 { topics_out.length() > 0 } else { seen_out.length() > 0 }
+      let add_after = key_bytes + 1 + val_bytes + (if lane_nonempty_after { 1 } else { 0 })
+      if li == 0 { chats_out.push((k, v)) }
+      else if li == 1 { topics_out.push((k, v)) }
+      else { seen_out.push((k, v)) }
+      used_bytes += add_after
+      count += 1
+    }
+  }
+  flush()
+  chunks
 }
 
 fn hub_move_find(frame : base_codec::Json, id : String) -> base_codec::Json {
@@ -46,7 +184,7 @@ fn hub_move_stopped(row : base_codec::Json) -> Bool {
 }
 
 fn hub_move_in(io : HubConnectIo, local_id : String, done : (Result[base_codec::Json, HubConnectFault]) -> Unit, source_station : String = "") -> Unit {
-  (io.station)(local_id, "prepare", base_codec::json_obj([]), fn(r : Result[base_codec::Json, HubConnectFault]) -> Unit {
+  (io.station)(local_id, "prepare", base_codec::json_obj([("paged", base_codec::json_bool(true))]), fn(r : Result[base_codec::Json, HubConnectFault]) -> Unit {
     let prepared = match r { Ok(j) => j; Err(e) => { done(Err(e)); return } }
     let id = j_str(prepared, "id")
     let token = hub_field(prepared, "token")
@@ -55,9 +193,13 @@ fn hub_move_in(io : HubConnectIo, local_id : String, done : (Result[base_codec::
       done(Err(hub_connect_fault(io.lang, "hub_migration_pending")))
       return
     }
+    let paged = j_bool(prepared, "paged")
+    let kind = j_str(cfg, "kind")
+    let has_feishu_threads = j_bool(prepared, "hasFeishuThreads")
     let mv = HubMoveIn::{
-      io, local_id, source_station, id, token, routes: present::cj_arr(prepared, "threads"), threads: hub_field(prepared, "feishuThreads"),
-      done, revision: 0L,
+      io, local_id, source_station, id, token, paged, kind, has_feishu_threads,
+      routes: present::cj_arr(prepared, "threads"), threads: hub_field(prepared, "feishuThreads"),
+      done, revision: 0L, batch_routes_unsupported: false, has_more_routes: false, next_channel: "", next_thread_ts: "",
     }
     hub_move_lookup(io, id, fn(found : Result[base_codec::Json, HubConnectFault]) -> Unit {
       let row = match found { Ok(j) => j; Err(e) => { hub_move_abort(mv, e); return } }
@@ -71,25 +213,185 @@ fn hub_move_in(io : HubConnectIo, local_id : String, done : (Result[base_codec::
         mv.revision = j_int64(row, "revision")
         if mv.revision <= 0L {
           hub_move_abort(mv, hub_connect_fault(io.lang, "hub_connector_changed"))
-        } else if present::cj_is_obj(mv.threads) {
-          (io.hub)("connect.admin", [
-            ("connectId", base_codec::json_str(id)), ("action", base_codec::json_str("importThreads")), ("params", mv.threads),
-          ], fn(imported : Result[base_codec::Json, HubConnectFault]) -> Unit {
-            match imported { Ok(_) => hub_move_routes(mv, 0); Err(e) => hub_move_abort(mv, e) }
-          })
+        } else if mv.paged && (mv.kind == "feishu" || mv.kind == "lark" || mv.has_feishu_threads) {
+          hub_move_fetch_feishu_threads(mv, "", "")
+        } else if !mv.paged && present::cj_is_obj(mv.threads) {
+          let chunks = hub_feishu_chunk_inline(mv.threads, HUB_FEISHU_PAGE_BYTES, HUB_FEISHU_PAGE_ENTRIES)
+          let to_send = if chunks.length() == 0 { [mv.threads] } else { chunks }
+          hub_move_send_feishu_chunks(mv, to_send, 0)
         } else {
-          hub_move_routes(mv, 0)
+          hub_move_start_routes(mv)
         }
       })
     })
   })
 }
 
-fn hub_move_routes(mv : HubMoveIn, index : Int) -> Unit {
-  if index >= mv.routes.length() {
-    hub_move_activate(mv)
+fn hub_move_fetch_feishu_threads(mv : HubMoveIn, lane : String, after : String) -> Unit {
+  let req = base_codec::json_obj([
+    ("token", mv.token),
+    ("lane", base_codec::json_str(lane)),
+    ("after", base_codec::json_str(after)),
+    ("maxBytes", base_codec::json_int(HUB_FEISHU_PAGE_BYTES)),
+    ("maxEntries", base_codec::json_int(HUB_FEISHU_PAGE_ENTRIES)),
+  ])
+  (mv.io.station)(mv.local_id, "feishu-threads", req, fn(r : Result[base_codec::Json, HubConnectFault]) -> Unit {
+    let reply = match r { Ok(j) => j; Err(e) => { hub_move_abort(mv, e); return } }
+    let page = hub_field(reply, "feishuThreads")
+    let next = hub_field(reply, "next")
+    let has_next = present::cj_is_obj(next)
+    let next_lane = if has_next { j_str(next, "lane") } else { "" }
+    let next_after = if has_next { j_str(next, "after") } else { "" }
+    if has_next {
+      let next_rank = hub_feishu_lane_rank(next_lane)
+      let cur_rank = hub_feishu_lane_rank(lane)
+      let advanced = if lane == "" {
+        next_rank >= 0 && next_after != ""
+      } else {
+        next_rank > cur_rank || (next_rank == cur_rank && hub_utf8_cmp(next_after, after) > 0)
+      }
+      if next_rank < 0 || next_after == "" || !advanced {
+        hub_move_abort(mv, hub_connect_fault(mv.io.lang, "hub_connector_changed"))
+        return
+      }
+    }
+    let advance = fn() {
+      if has_next { hub_move_fetch_feishu_threads(mv, next_lane, next_after) }
+      else { hub_move_start_routes(mv) }
+    }
+    if hub_feishu_page_nonempty(page) {
+      if base_codec::json_stringify(page).to_bytes().length() > HUB_FEISHU_FRAME_HARD_BYTES {
+        hub_move_abort(mv, hub_connect_fault(mv.io.lang, "hub_connector_changed"))
+        return
+      }
+      (mv.io.hub)("connect.admin", [
+        ("connectId", base_codec::json_str(mv.id)),
+        ("action", base_codec::json_str("importThreads")),
+        ("params", page),
+      ], fn(imported : Result[base_codec::Json, HubConnectFault]) -> Unit {
+        match imported { Ok(_) => advance(); Err(e) => hub_move_abort(mv, e) }
+      })
+    } else {
+      advance()
+    }
+  })
+}
+
+fn hub_move_send_feishu_chunks(mv : HubMoveIn, chunks : Array[base_codec::Json], index : Int) -> Unit {
+  if index >= chunks.length() {
+    hub_move_start_routes(mv)
     return
   }
+  let chunk = chunks[index]
+  if base_codec::json_stringify(chunk).to_bytes().length() > HUB_FEISHU_FRAME_HARD_BYTES {
+    hub_move_abort(mv, hub_connect_fault(mv.io.lang, "hub_connector_changed"))
+    return
+  }
+  (mv.io.hub)("connect.admin", [
+    ("connectId", base_codec::json_str(mv.id)),
+    ("action", base_codec::json_str("importThreads")),
+    ("params", chunk),
+  ], fn(imported : Result[base_codec::Json, HubConnectFault]) -> Unit {
+    match imported {
+      Ok(_) => hub_move_send_feishu_chunks(mv, chunks, index + 1)
+      Err(e) => hub_move_abort(mv, e)
+    }
+  })
+}
+
+fn hub_move_start_routes(mv : HubMoveIn) -> Unit {
+  if mv.paged {
+    hub_move_fetch_routes_page(mv, "", "")
+  } else {
+    mv.has_more_routes = false
+    hub_move_write_routes(mv, 0)
+  }
+}
+
+fn hub_move_fetch_routes_page(mv : HubMoveIn, after_channel : String, after_thread_ts : String) -> Unit {
+  let req = base_codec::json_obj([
+    ("token", mv.token),
+    ("afterChannel", base_codec::json_str(after_channel)),
+    ("afterThreadTs", base_codec::json_str(after_thread_ts)),
+    ("limit", base_codec::json_int(HUB_ROUTES_PAGE_LIMIT)),
+  ])
+  (mv.io.station)(mv.local_id, "routes", req, fn(r : Result[base_codec::Json, HubConnectFault]) -> Unit {
+    let reply = match r { Ok(j) => j; Err(e) => { hub_move_abort(mv, e); return } }
+    let items = match hub_field(reply, "threads") {
+      base_codec::Json::Arr(rows) => rows
+      _ => { hub_move_abort(mv, hub_connect_fault(mv.io.lang, "hub_connector_changed")); return }
+    }
+    let next = hub_field(reply, "next")
+    if present::cj_is_obj(next) {
+      let nc = j_str(next, "channel")
+      let nt = j_str(next, "threadTs")
+      let advanced = if after_channel == "" && after_thread_ts == "" {
+        nc != "" && nt != ""
+      } else {
+        hub_utf8_cmp(nc, after_channel) > 0 || (nc == after_channel && hub_utf8_cmp(nt, after_thread_ts) > 0)
+      }
+      if nc == "" || nt == "" || !advanced {
+        hub_move_abort(mv, hub_connect_fault(mv.io.lang, "hub_connector_changed"))
+        return
+      }
+      mv.has_more_routes = true
+      mv.next_channel = nc
+      mv.next_thread_ts = nt
+    } else {
+      mv.has_more_routes = false
+      mv.next_channel = ""
+      mv.next_thread_ts = ""
+    }
+    mv.routes = items
+    hub_move_write_routes(mv, 0)
+  })
+}
+
+fn hub_move_write_routes(mv : HubMoveIn, index : Int) -> Unit {
+  if index >= mv.routes.length() {
+    if mv.has_more_routes {
+      hub_move_fetch_routes_page(mv, mv.next_channel, mv.next_thread_ts)
+    } else {
+      hub_move_activate(mv)
+    }
+    return
+  }
+  if mv.batch_routes_unsupported {
+    hub_move_route_one(mv, index)
+    return
+  }
+  let end = if index + HUB_ROUTES_BATCH_SIZE < mv.routes.length() { index + HUB_ROUTES_BATCH_SIZE } else { mv.routes.length() }
+  let batch : Array[base_codec::Json] = []
+  for i in index..<end {
+    let row = mv.routes[i]
+    if !present::cj_is_obj(row) || j_str(row, "station") == "" {
+      hub_move_abort(mv, hub_connect_fault(mv.io.lang, "hub_connector_changed"))
+      return
+    }
+    batch.push(row)
+  }
+  let params = base_codec::json_obj([
+    ("routes", base_codec::json_arr(batch)),
+    ("sourceStation", base_codec::json_str(mv.source_station)),
+  ])
+  (mv.io.hub)("connect.admin", [
+    ("connectId", base_codec::json_str(mv.id)),
+    ("action", base_codec::json_str("importRoutes")),
+    ("params", params),
+    ("timeoutMs", base_codec::json_int(HUB_ROUTES_BATCH_TIMEOUT_MS)),
+  ], fn(imported : Result[base_codec::Json, HubConnectFault]) -> Unit {
+    match imported {
+      Ok(_) => hub_move_write_routes(mv, end)
+      Err(e) if e.refused && e.error.code == "unsupported" => {
+        mv.batch_routes_unsupported = true
+        hub_move_route_one(mv, index)
+      }
+      Err(e) => hub_move_abort(mv, e)
+    }
+  })
+}
+
+fn hub_move_route_one(mv : HubMoveIn, index : Int) -> Unit {
   let row = mv.routes[index]
   let target = j_str(row, "station")
   if !present::cj_is_obj(row) || target == "" {
@@ -104,13 +406,13 @@ fn hub_move_routes(mv : HubMoveIn, index : Int) -> Unit {
   fields.push(("expectedRev", base_codec::json_int(0)))
   (mv.io.hub)("connect.route", fields, fn(added : Result[base_codec::Json, HubConnectFault]) -> Unit {
     match added {
-      Ok(_) => hub_move_routes(mv, index + 1)
+      Ok(_) => hub_move_write_routes(mv, index + 1)
       Err(e) => {
         key.push(("read", base_codec::json_bool(true)))
         (mv.io.hub)("connect.route", key, fn(found : Result[base_codec::Json, HubConnectFault]) -> Unit {
           match found {
-            Ok(j) if j_bool(j, "found") && j_str(j, "station") == target => hub_move_routes(mv, index + 1)
-            Ok(j) if !j_bool(j, "found") && e.refused && e.error.code == "invalid" && e.error.message == "target station is not in this workspace" && target != mv.source_station => hub_move_routes(mv, index + 1)
+            Ok(j) if j_bool(j, "found") && j_str(j, "station") == target => hub_move_write_routes(mv, index + 1)
+            Ok(j) if !j_bool(j, "found") && e.refused && e.error.code == "invalid" && e.error.message == "target station is not in this workspace" && target != mv.source_station => hub_move_write_routes(mv, index + 1)
             _ => hub_move_abort(mv, e)
           }
         })
@@ -120,9 +422,12 @@ fn hub_move_routes(mv : HubMoveIn, index : Int) -> Unit {
 }
 
 fn hub_move_abort(mv : HubMoveIn, failure : HubConnectFault) -> Unit {
+  hub_move_abort_step(mv, failure, true)
+}
+
+fn hub_move_abort_step(mv : HubMoveIn, failure : HubConnectFault, can_wait_lease : Bool) -> Unit {
   (mv.io.station)(mv.local_id, "abort", base_codec::json_obj([("token", mv.token)]), fn(aborted : Result[base_codec::Json, HubConnectFault]) -> Unit {
     match aborted {
-      Err(e) => (mv.done)(Err(e))
       Ok(_) => {
         if mv.revision > 0L {
           (mv.io.hub)("connect.delete", [
@@ -131,6 +436,19 @@ fn hub_move_abort(mv : HubMoveIn, failure : HubConnectFault) -> Unit {
           ], fn(_) { (mv.done)(Err(failure)) })
         } else {
           (mv.done)(Err(failure))
+        }
+      }
+      Err(abort_err) => {
+        if can_wait_lease && mv.revision > 0L {
+          hub_wait_stopped(mv.io, mv.id, mv.revision, 0, false, fn(stopped : Result[Option[Int64], HubConnectFault]) -> Unit {
+            match stopped {
+              Ok(Some(next_rev)) if next_rev == mv.revision => hub_move_abort_step(mv, failure, false)
+              Err(e) if e.error.code == "hub_connector_changed" => (mv.done)(Err(e))
+              _ => (mv.done)(Err(abort_err))
+            }
+          }, max_attempts=64)
+        } else {
+          (mv.done)(Err(abort_err))
         }
       }
     }
@@ -194,7 +512,7 @@ fn hub_move_wait_export(io : HubConnectIo, id : String, revision : Int64, done :
   })
 }
 
-fn hub_wait_stopped(io : HubConnectIo, id : String, revision : Int64, attempt : Int, deleting : Bool, done : (Result[Option[Int64], HubConnectFault]) -> Unit) -> Unit {
+fn hub_wait_stopped(io : HubConnectIo, id : String, revision : Int64, attempt : Int, deleting : Bool, done : (Result[Option[Int64], HubConnectFault]) -> Unit, max_attempts : Int = 23) -> Unit {
   hub_move_lookup(io, id, fn(r : Result[base_codec::Json, HubConnectFault]) -> Unit {
     let row = match r { Ok(j) => j; Err(e) => { done(Err(e)); return } }
     if deleting && row is base_codec::Json::Null {
@@ -207,11 +525,11 @@ fn hub_wait_stopped(io : HubConnectIo, id : String, revision : Int64, attempt : 
       done(Err(hub_connect_fault(io.lang, "hub_connector_changed")))
     } else if hub_move_stopped(row) {
       done(Ok(Some(next)))
-    } else if attempt < 23 {
+    } else if attempt < max_attempts {
       // timer: bounded retry while the runner releases its lease.
       effect::sleep_k(250, fn(ex : effect::Exit[Unit]) -> Unit {
         match ex {
-          effect::Exit::Succeeded(_) => hub_wait_stopped(io, id, next, attempt + 1, deleting, done)
+          effect::Exit::Succeeded(_) => hub_wait_stopped(io, id, next, attempt + 1, deleting, done, max_attempts=max_attempts)
           _ => done(Err(hub_connect_fault(io.lang, "hub_connector_stopping")))
         }
       })

@@ -1,0 +1,76 @@
+fn org_count(op : String, statements : Int, writes : Int = 0, transactions : Int = 0) -> GateCount {
+  let c = GateCount::new(op)
+  c.statements = statements
+  c.writes = writes
+  c.transactions = transactions
+  c
+}
+
+test "check_organize_gate accepts O(1) read-only multi-station counts and rejects regressions" {
+  // Baseline passing cases.
+  match check_organize_gate("organize.personal", org_count("organize.personal", 1), org_count("organize.personal", 1), 20, 20, 20) {
+    Ok(_) => ()
+    Err(e) => panic("expected organize.personal pass, got " + e)
+  }
+  match check_organize_gate("organize.unlocked", org_count("organize.unlocked", 1), org_count("organize.unlocked", 1), 20, 20, 20) {
+    Ok(_) => ()
+    Err(e) => panic("expected organize.unlocked pass, got " + e)
+  }
+  match check_organize_gate("organize.unsorted", org_count("organize.unsorted", 3), org_count("organize.unsorted", 3), 20, 20, 20) {
+    Ok(_) => ()
+    Err(e) => panic("expected organize.unsorted pass, got " + e)
+  }
+  // Adversarial: zero statements (vacuous green) must fail.
+  if check_organize_gate("organize.personal", org_count("organize.personal", 0), org_count("organize.personal", 0), 20, 20, 20) is Ok(_) {
+    panic("expected 0-statement organize.personal to fail")
+  }
+  if check_organize_gate("organize.unsorted", org_count("organize.unsorted", 0), org_count("organize.unsorted", 0), 20, 20, 20) is Ok(_) {
+    panic("expected 0-statement organize.unsorted to fail")
+  }
+  // Adversarial: N+1 per-station statement scaling (2 stations -> 6 stations) must fail.
+  if check_organize_gate("organize.personal", org_count("organize.personal", 1), org_count("organize.personal", 3), 20, 20, 20) is Ok(_) {
+    panic("expected N+1 statement scaling to fail")
+  }
+  // Adversarial: exceeding hard statement ceiling must fail.
+  if check_organize_gate("organize.personal", org_count("organize.personal", 2), org_count("organize.personal", 2), 20, 20, 20) is Ok(_) {
+    panic("expected organize.personal > 1 statement to fail")
+  }
+  if check_organize_gate("organize.unlocked", org_count("organize.unlocked", 2), org_count("organize.unlocked", 2), 20, 20, 20) is Ok(_) {
+    panic("expected organize.unlocked > 1 statement to fail")
+  }
+  if check_organize_gate("organize.unsorted", org_count("organize.unsorted", 4), org_count("organize.unsorted", 4), 20, 20, 20) is Ok(_) {
+    panic("expected organize.unsorted > 3 statements to fail")
+  }
+  // Adversarial: non-zero writes or transactions must fail.
+  if check_organize_gate("organize.personal", org_count("organize.personal", 1, writes=1), org_count("organize.personal", 1), 20, 20, 20) is Ok(_) {
+    panic("expected write on organize read to fail")
+  }
+  if check_organize_gate("organize.unsorted", org_count("organize.unsorted", 3), org_count("organize.unsorted", 3, transactions=1), 20, 20, 20) is Ok(_) {
+    panic("expected transaction on organize read to fail")
+  }
+  // Adversarial: empty or short result rows must fail across all organize modes (blocks vacuous green and missed-station regressions).
+  if check_organize_gate("organize.personal", org_count("organize.personal", 1), org_count("organize.personal", 1), 0, 20, 20) is Ok(_) {
+    panic("expected empty 1x organize.personal result to fail")
+  }
+  if check_organize_gate("organize.personal", org_count("organize.personal", 1), org_count("organize.personal", 1), 19, 20, 20) is Ok(_) {
+    panic("expected short 1x organize.personal result to fail")
+  }
+  if check_organize_gate("organize.personal", org_count("organize.personal", 1), org_count("organize.personal", 1), 20, 0, 20) is Ok(_) {
+    panic("expected empty 3x organize.personal result to fail")
+  }
+  if check_organize_gate("organize.personal", org_count("organize.personal", 1), org_count("organize.personal", 1), 20, 19, 20) is Ok(_) {
+    panic("expected short 3x organize.personal result to fail")
+  }
+  if check_organize_gate("organize.unlocked", org_count("organize.unlocked", 1), org_count("organize.unlocked", 1), 20, 0, 20) is Ok(_) {
+    panic("expected empty 3x organize.unlocked result to fail")
+  }
+  if check_organize_gate("organize.unlocked", org_count("organize.unlocked", 1), org_count("organize.unlocked", 1), 20, 19, 20) is Ok(_) {
+    panic("expected short 3x organize.unlocked result to fail")
+  }
+  if check_organize_gate("organize.unsorted", org_count("organize.unsorted", 3), org_count("organize.unsorted", 3), 20, 0, 20) is Ok(_) {
+    panic("expected empty 3x organize.unsorted result to fail")
+  }
+  if check_organize_gate("organize.unsorted", org_count("organize.unsorted", 3), org_count("organize.unsorted", 3), 20, 19, 20) is Ok(_) {
+    panic("expected short 3x organize.unsorted result to fail")
+  }
+}

@@ -6,7 +6,6 @@ import "sf"
 import "sfbase"
 import "sfpages"
 import "signals"
-import "utf16"
 import "view"
 
 // A web service an agent started, or a visualization it posted, in a tab of the chat's side panel on the desktop (still.fail
@@ -19,23 +18,14 @@ import "view"
 ///|
 /// A tab's service, `service:<job>` (None: none).
 pub fn tab_service(tab : String) -> Option[String] {
-  if tab.starts_with("service:") {
-    Some(utf16::exact_view(tab, start=utf16::len("service:")))
-  } else {
-    Option::None
-  }
+  sfpages::tab_service(tab)
 }
 
 ///|
 /// A tab's visualization, `file:["<session>","<path>","<name>"]` (chat-tabs.ts): its session,
 /// its path and its name (None: none, or one that does not read).
 pub fn tab_file(tab : String) -> Option[(String, String, String)] {
-  if !tab.starts_with("file:") {
-    return Option::None
-  }
-  match (match codec::parse_json(utf16::exact_view(tab, start=utf16::len("file:"))) { Ok(v) => Some(v), Err(_) => None }) {
-    j => match j { Some(codec::Json::Array(xs)) => if xs.length() == 3 { let el = xs[0]; let item = xs[1]; let first = xs[2]; match (el, item, first) { (codec::Json::String(session0), codec::Json::String(path0), codec::Json::String(name0)) => if ({ let session = session0; let path = path0; let name = name0; !sfbase::is_mbui_viz(name) && !sfbase::is_mbui_viz(path) }) { { let session = session0; let path = path0; let name = name0; Some((session, path, name)) } } else { match j { _ => Option::None } }, _ => match j { _ => Option::None } } } else { match j { _ => Option::None } }, _ => match j { _ => Option::None } }
-  }
+  sfpages::tab_file(tab)
 }
 
 ///|
@@ -47,11 +37,7 @@ pub fn file_tab(session : String, path : String, name : String) -> String {
 ///|
 /// A service's or a visualization's page key among the service pages (sfbase's service_page_for): as the phone's are.
 fn tab_job(tab : String) -> Option[String] {
-  match (tab_service(tab), tab_file(tab)) {
-    (Some(job), _) => Some(job)
-    (_, Some((session, path, _))) => Some("file:" + session + "\n" + path)
-    _ => Option::None
-  }
+  sfpages::tab_job(tab)
 }
 
 ///|
@@ -190,7 +176,7 @@ fn service_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, j
         barred(b)
       }
       1 => {
-        sv_said_node(b, fn() { sfbase::svc("android-chat.preview.notFound", args=[("error", settings::text(now().1, "message"))]) })
+        sfpages::service_down_node(b, fn() { sf::t("web-pages.service.notOpened") }, fn() { settings::text(now().1, "message") }, name, Option::None, fn() { })
         barred(b)
       }
       2 => {
@@ -206,8 +192,14 @@ fn service_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, j
         }, fn() { b.window_w() }, close=close, full=full, round=round, tips=tips, beside=beside, loc="src/sfdesk/service_tab.pion@stillfail")
       }
       _ => {
-        sv_said_node(b, fn() {
+        sfbase::service_stopped(r.station, job)
+        sfpages::service_down_node(b, fn() {
           sf::t(if settings::text(now().0, "state") == "failed" { "web-pages.chat.serviceFailed" } else { "web-pages.chat.serviceStopped" }, args=[("name", name())])
+        }, fn() { sf::t("web-pages.service.startsAgain") }, name, Some(r), fn() {
+          // (over the whole window: put away, its chat's composer under it)
+          if signals::untracked(fn() { sfbase::tab_full_is(r.station, r.session, "service:" + job) }) {
+            sfbase::tab_full_close()
+          }
         })
         barred(b)
       }
@@ -273,16 +265,17 @@ fn beside_follow(v : view::View, src : sfbase::Source) -> Unit {
   v.reacts(fn() {
     { let subject = (sfbase::app.nav.top()); match subject {
       .Service(station, job) => { let p = subject; {
-        let session = settings::text(src.topic("job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) })).get().value, "session")
-        Some((p, session, if session == "" { ([], "") } else { tabs_of(station, session) }))
+        let job_val = src.topic("job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) })).get().value
+        let session = settings::text(job_val, "session")
+        Some((p, session, if session == "" { ([], "") } else { tabs_of(station, session) }, job_val))
       } }
-      .History(r, _, _) => { let p = subject; Some((p, "", side_now(src, r))) }
-      .PreviewFile(station, key, _, _) => { let p = subject; Some((p, "", tabs_of(station, key))) }
+      .History(r, _, _) => { let p = subject; Some((p, "", side_now(src, r), Option::None)) }
+      .PreviewFile(station, key, _, _) => { let p = subject; Some((p, "", tabs_of(station, key), Option::None)) }
       _ => None
     } }
   }, fn(top) {
     match top {
-      Some((.History(r, key, entry), _, now)) => {
+      Some((.History(r, key, entry), _, now, _)) => {
         sfbase::app.nav.replace(sfbase::Page::Chat(r))
         match entry {
           Some(e) => sfpages::history_focus(r.station, key, e)
@@ -290,9 +283,13 @@ fn beside_follow(v : view::View, src : sfbase::Source) -> Unit {
         }
         side_change_from(src, r, "open", Some(key), now)
       }
-      Some((p, session, now)) if (match p { .Service(station, job) => (session != ""), _ => false }) => match p { .Service(station, job) => tab_beside(src, station, session, "service:" + job, now, full=sfbase::page_full_taken(p)), _ => panic("unreachable") }
-      Some((p, _, now)) if (match p { .PreviewFile(station, key, path, name) => true, _ => false }) => match p { .PreviewFile(station, key, path, name) => {
-        let tab = if sfbase::is_mbui_viz(name) || sfbase::is_mbui_viz(path) {
+      Some((p, session, now, job_val)) if (match p { .Service(station, job) => (session != ""), _ => false }) => match p { .Service(station, job) => {
+        // (its tab and page open on the job as the station said it here, never on 服务 and 正在连接 meanwhile: job_handed)
+        job_handed(station, job, job_val)
+        tab_beside(src, station, session, "service:" + job, now, full=sfbase::page_full_taken(p))
+      }, _ => panic("unreachable") }
+      Some((p, _, now, _)) if (match p { .PreviewFile(station, key, path, name) => true, _ => false }) => match p { .PreviewFile(station, key, path, name) => {
+        let tab = if sfbase::is_widget_viz(name) || sfbase::is_widget_viz(path) {
           let a : sfbase::Attachment = sfbase::Attachment::{
             name: if name != "" { name } else { sfbase::viz_base_name(path) },
             path: path,
@@ -334,21 +331,20 @@ fn tab_beside(src : sfbase::Source, station : String, session : String, tab : St
   if sfbase::tab_window_front(r, tab) is Some(_) {
     return
   }
-  // (over the whole window and not live in the panel yet: put there under it, only to go there, lone)
+  // (over the whole window and not live in the panel: over it alone, lone, the panel's tabs never told of it)
   let in_panel = now.0.contains(tab) && tab_is_live(r, tab)
   if full && !in_panel {
-    side_under(src, r, "open", tab)
+    tab_kept(r, tab)
     sfbase::tab_full_open(r, tab, lone=true)
     return
   }
-  let keep_lone = full &&
-  signals::untracked(fn() { sfbase::tab_full_is(r.station, r.session, tab) }) &&
-  sfbase::tab_full_lone()
-  if !keep_lone {
-    side_change_from(src, r, "open", Some(tab), now)
+  // (asked in the panel, ⌘ held, while over the whole window: the layer put away, the tab opened beside the chat)
+  if !full && signals::untracked(fn() { sfbase::tab_full_is(r.station, r.session, tab) }) {
+    sfbase::tab_full_beside()
   }
+  side_change_from(src, r, "open", Some(tab), now)
   if full {
-    sfbase::tab_full_open(r, tab, lone=keep_lone)
+    sfbase::tab_full_open(r, tab, lone=false)
   }
 }
 

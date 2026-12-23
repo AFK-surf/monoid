@@ -19,7 +19,8 @@ fn maintenance(w : World,data : String,now : Int64,orphan : Bool) -> Result[Int,
   let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
   let token = host_runtime::CancelToken::new()
   let result = if orphan {
-    host_upkeep::reclaim_orphans(w,token,db,data,now,fn(room : String,run : () -> Result[Unit,String]) -> Result[Bool,String] {
+    // (the daily orphan rooms of the upkeep's patrol, patrol.pion: the rooms let go of, counted)
+    let gone = host_upkeep::prune_orphan_rooms_now(w,token,db,data,now,fn(room : String,run : () -> Result[Unit,String]) -> Result[Bool,String] {
       db.tx_err(fn(tx : sql_db::Db) -> Result[Bool,String] {
         let key = [base_codec::json_str(room)]
         match tx.run("INSERT INTO contract_orphan_leases(room) VALUES(?)",key) { Err(e) => return Err(e.message); Ok(_) => () }
@@ -27,10 +28,11 @@ fn maintenance(w : World,data : String,now : Int64,orphan : Bool) -> Result[Int,
         match tx.run("DELETE FROM contract_orphan_leases WHERE room=?",key) { Err(e) => Err(e.message); Ok(_) => Ok(true) }
       },fn(e : sql_db::SqlError) -> String { e.message })
     })
+    match gone { Ok(g) => Ok(g.length()); Err(e) => Err(e) }
   } else {
     let owner = host_upkeep::SessionMaintenance::{
-      with_archived:fn(key : String,at : Int64,run : () -> Result[Unit,String]) -> Result[Bool,String] { guarded(db,key,at,true,run) },
-      with_idle:fn(key : String,at : Int64,run : () -> Result[Unit,String]) -> Result[Bool,String] { guarded(db,key,at,false,run) },
+      with_archived:fn(db : sql_db::Db, key : String,at : Int64,run : () -> Result[Unit,String]) -> Result[Bool,String] { guarded(db,key,at,true,run) },
+      with_idle:fn(db : sql_db::Db, key : String,at : Int64,run : () -> Result[Unit,String]) -> Result[Bool,String] { guarded(db,key,at,false,run) },
       pack_history:fn(key : String,_token : host_runtime::CancelToken) -> Result[Unit,String] {
         let row = match db.first("SELECT runtime_session_id FROM sessions WHERE key=?",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return Err("missing session") }
         match row.get("runtime_session_id") { Some(Null) => Ok(()); _ => Err("runtime still owns a transcript") }
@@ -67,8 +69,8 @@ fn archive_upkeep_left_segments_case(w : World, data : String) -> Result[Unit, S
   }
   let token = host_runtime::CancelToken::new()
   let owner = host_upkeep::SessionMaintenance::{
-    with_archived: fn(_ : String, _ : Int64, _ : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
-    with_idle: fn(_ : String, _ : Int64, _ : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+    with_archived: fn(_db : sql_db::Db, _ : String, _ : Int64, _ : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+    with_idle: fn(_db : sql_db::Db, _ : String, _ : Int64, _ : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
     pack_history: fn(_ : String, _ : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
   }
   let res = host_upkeep::ArchiveCadence::new(0L).run_archive_upkeep_if_due(w, token, db, data, 700000L, 0L, owner)

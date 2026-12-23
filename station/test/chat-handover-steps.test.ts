@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { given } from "./hub-fakes.ts";
+import { given, settle } from "./hub-fakes.ts";
 import { MoveAsks } from "../src/tools/move.ts";
 import { WS, A, B, ANSWER_MS, type Station, world, stillfailChat, gitEnv, filesOf, retiredCopy } from "./move-world.ts";
 
@@ -23,8 +23,25 @@ const HOLD_MS = 10 * 60_000;
 async function pass(w: ReturnType<typeof world>, ms: number) {
   for (let t = 0; t < ms; t += 5_000) {
     await w.t.adjust(5_000);
-    for (const s of w.stations.values()) await s.rig.quiet();
+    for (;;) {
+      await settle(10);
+      let active = false;
+      for (const s of w.stations.values()) {
+        if (!s.rig.hub.live.isIdle()) {
+          active = true;
+          await s.rig.hub.live.idle();
+        }
+        const actors = [...s.rig.hub.actors.values()];
+        if (actors.length > 0) {
+          const wasSettled = actors.every((a) => a.settled());
+          await Promise.all(actors.map((a) => a.flushed()));
+          if (!wasSettled || !actors.every((a) => a.settled())) active = true;
+        }
+      }
+      if (!active) break;
+    }
   }
+  for (const s of w.stations.values()) await s.rig.quiet();
 }
 
 /// A hold of work: `at` once it is reached, let go by `release`.
@@ -345,6 +362,7 @@ const BOUNDED: Record<string, string> = {
   "handover.still": "memory",
   "handover.held": "memory",
   "move.told": "memory",
+  "move.result": "the caller's latest turn and a station notice",
   "move.tool": "station_move asked of another: a move or a move back a told step; a plan or a status a summary or a page",
   "move.open": "a statfs",
   "move.accounts": "the profiles",

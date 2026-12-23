@@ -1,0 +1,531 @@
+// An overview told whole read against the text it was told in (`overview_whole_shortcut`): each top-level field's
+// value text, and each profile's, as the station wrote it, set beside the text this core kept of the overview it holds.
+// Where the text told runs as the text kept, each field is found where the one before it ended (its key's and value's
+// text compared at once, no byte of it walked), and one told in the very text kept is taken as the value kept, so the
+// diff (`overview_text_diff`) walks no tree of it; only a field told otherwise is walked to its end. Text not as
+// `json_stringify` writes it (white space, a key told twice) takes nothing and leaves every field to the diff, never a
+// field said unmoved that moved. None held (as after a start) reads nothing so: reading the row and walking its text
+// costs what it would save.
+
+import "base_codec"
+import "store"
+
+/// Where `t[i]` begins a string (`"`): the offset just past its closing quote; -1 where it does not close.
+fn ots_string_end(t : String, i : Int) -> Int {
+  let n = t.length()
+  let mut j = i + 1
+  while j < n {
+    let c = t.code_unit_at(j)
+    if c == 92 {
+      j += 2
+      continue
+    }
+    if c == 34 {
+      return j + 1
+    }
+    j += 1
+  }
+  -1
+}
+
+/// Where `t[i]` begins a value: the offset just past it, for a value followed by `,`, `}` or `]`; -1 where it does not
+/// end so, or is not one as `json_stringify` writes it at its own level (white space before it or in a number or word
+/// ends nothing: no place is ever guessed).
+fn ots_value_end(t : String, i : Int, parents : Int = 0) -> Int {
+  let n = t.length()
+  if i >= n {
+    return -1
+  }
+  let c0 = t.code_unit_at(i)
+  if c0 == 34 {
+    return ots_string_end(t, i)
+  }
+  if c0 == 123 || c0 == 91 {
+    let mut depth = 0
+    let mut j = i
+    while j < n {
+      let c = t.code_unit_at(j)
+      if c == 34 {
+        j = ots_string_end(t, j)
+        if j < 0 {
+          return -1
+        }
+        continue
+      }
+      if c == 123 || c == 91 {
+        depth += 1
+        if depth + parents > base_codec::JSON_PARSE_MAX_DEPTH { return -1 }
+      } else if c <= 32 {
+        return -1
+      } else if c == 125 || c == 93 {
+        depth -= 1
+        if depth == 0 {
+          return j + 1
+        }
+      }
+      j += 1
+    }
+    return -1
+  }
+  // (a number, `true`, `false` or `null`: digits, letters, `.`, `+` and `-` alone, to the first `,`, `}` or `]`)
+  let mut j = i
+  while j < n {
+    let c = t.code_unit_at(j)
+    if c == 44 || c == 125 || c == 93 {
+      return if j > i { j } else { -1 }
+    }
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 46 || c == 43 || c == 45) {
+      return -1
+    }
+    j += 1
+  }
+  -1
+}
+
+/// Whether `t[from..)` is the text `w` followed by one of `stop` (each a byte): a whole value read so (its text ends
+/// where it is followed by `,`, `}` or `]`, which no value's text runs on past), compared byte for byte.
+fn ots_value_is(t : String, from : Int, w : String, stop : Int) -> Bool {
+  let end = from + w.length()
+  end < t.length() && (t.code_unit_at(end) == 44 || t.code_unit_at(end) == stop) && t.view(from, end).eq_str(w)
+}
+
+/// The items of the array told at `t[from..)` set beside the texts kept of the array at the same place (`kept`, of the
+/// items `prev`): each told in its text kept is the item kept. The offset just past the array, and the places of the
+/// items so; -1 where it is not one array of `n` items as `json_stringify` writes one.
+fn ots_items_told(t : String, from : Int, n : Int, kept : Array[store::OverviewProfileText], prev : Array[base_codec::Json], same : Array[Int]) -> Int {
+  if from + 1 >= t.length() || t.code_unit_at(from) != 91 {
+    return -1
+  }
+  if n == 0 {
+    return if t.code_unit_at(from + 1) == 93 { from + 2 } else { -1 }
+  }
+  let mut p = from + 1
+  for j in 0..<n {
+    let end = if j < kept.length() && j < prev.length() && physical_equal(kept[j].value, prev[j]) && ots_value_is(t, p, kept[j].text, 93) {
+      same.push(j)
+      p + kept[j].text.length()
+    } else {
+      ots_value_end(t, p)
+    }
+    if end < 0 || end >= t.length() {
+      return -1
+    }
+    let c = t.code_unit_at(end)
+    if j < n - 1 {
+      if c != 44 { return -1 }
+      p = end + 1
+    } else {
+      return if c == 93 { end + 1 } else { -1 }
+    }
+  }
+  -1
+}
+
+/// The fields of `next` (an overview told whole, parsed of `raw`) whose text in `raw` is the text kept of the field at
+/// the same place of the overview kept (`prev`, written as `kept` says, field for field), each put in `next` as the
+/// very value kept; and of `profiles`, where it moved, each profile whose text is the one kept at its place. Only where
+/// `raw` is read so to its end, its fields one for one with `next`'s: a key told twice (`json_parse` keeps one, in the
+/// first's place) leaves more fields told than parsed, and nothing is taken of it. What is kept is of what was parsed
+/// (no key twice in it), so a value told in its text is that value.
+fn ots_share_told(
+  raw : String,
+  prev : Array[(String, base_codec::Json)],
+  next : Array[(String, base_codec::Json)],
+  kept : OverviewJsonKept,
+) -> Unit {
+  let n = next.length()
+  let len = raw.length()
+  if n == 0 || n > prev.length() || n > kept.fields.length() || len < 2 || raw.code_unit_at(0) != 123 {
+    return
+  }
+  let fields : Array[Int] = []
+  let items : Array[Int] = []
+  let mut items_of = -1
+  let mut p = 1
+  for i in 0..<n {
+    let f = kept.fields[i]
+    let k = next[i].0
+    // (the field kept at its place is the overview kept's at its place: its text is that value's)
+    if f.key != k || prev[i].0 != k || !physical_equal(f.value, prev[i].1) {
+      return
+    }
+    let kl = f.key_text.length()
+    if p + kl >= len || raw.code_unit_at(p + kl) != 58 || !raw.view(p, p + kl).eq_str(f.key_text) {
+      return
+    }
+    let vs = p + kl + 1
+    let end = if ots_value_is(raw, vs, f.text, 125) {
+      fields.push(i)
+      vs + f.text.length()
+    } else {
+      match (k == "profiles", kept.profiles, prev[i].1, next[i].1) {
+        // (the profiles kept are the field's own where its index names this place)
+        (true, Some(texts), base_codec::Json::Arr(ps), base_codec::Json::Arr(qs)) if kept.index.get(k) == Some(i) && texts.length() == ps.length() => {
+          items_of = i
+          ots_items_told(raw, vs, qs.length(), texts, ps, items)
+        }
+        _ => ots_value_end(raw, vs)
+      }
+    }
+    if end < 0 || end >= len {
+      return
+    }
+    let c = raw.code_unit_at(end)
+    if i < n - 1 {
+      if c != 44 { return }
+      p = end + 1
+    } else if c != 125 || end != len - 1 {
+      return
+    }
+  }
+  for i in fields {
+    next[i] = prev[i]
+  }
+  if items_of < 0 {
+    return
+  }
+  match (prev[items_of].1, next[items_of].1) {
+    (base_codec::Json::Arr(ps), base_codec::Json::Arr(qs)) => {
+      // A prepared event can outlive the baseline it borrowed this array from.
+      if items.length() > 0 {
+        let copy = qs.copy()
+        for j in items { copy[j] = ps[j] }
+        next[items_of] = ("profiles", base_codec::Json::Arr(copy))
+      }
+    }
+    _ => ()
+  }
+}
+
+fn ots_shared(prev : Array[(String, base_codec::Json)], next : Array[(String, base_codec::Json)]) -> Bool {
+  if prev.length() != next.length() { return false }
+  for i in 0..<prev.length() {
+    if prev[i].0 != next[i].0 || !physical_equal(prev[i].1, next[i].1) { return false }
+  }
+  true
+}
+
+/// A changed value still goes through the wire parser. Count its enclosing containers against the same depth limit.
+fn ots_read_value(t : String, pos : Int, parents : Int) -> Option[(base_codec::Json, Int)] {
+  let end = ots_value_end(t, pos, parents=parents)
+  if end <= pos || end >= t.length() { return None }
+  match base_codec::json_parse(t.slice(pos, end)) {
+    base_codec::JsonParseResult::Ok(v) => Some((v, end))
+    _ => None
+  }
+}
+
+fn ots_read_profiles(t : String, pos : Int, texts : Array[store::OverviewProfileText], ps : Array[base_codec::Json]) -> Option[(base_codec::Json, Int)] {
+  let out : Array[base_codec::Json] = []
+  let mut p = pos + 1
+  if p < t.length() && t.code_unit_at(p) == 93 { return Some((base_codec::Json::Arr(out), p + 1)) }
+  while p < t.length() {
+    let j = out.length()
+    if j < texts.length() && j < ps.length() && physical_equal(texts[j].value, ps[j]) && ots_value_is(t, p, texts[j].text, 93) {
+      out.push(ps[j])
+      p += texts[j].text.length()
+    } else {
+      match ots_read_value(t, p, 2) {
+        Some((v, end)) => { out.push(v); p = end }
+        None => return None
+      }
+    }
+    if t.code_unit_at(p) == 93 { return Some((base_codec::Json::Arr(out), p + 1)) }
+    if t.code_unit_at(p) != 44 { return None }
+    p += 1
+  }
+  None
+}
+
+fn StationEvents::ots_read(self : StationEvents, t : String) -> Option[base_codec::Json] {
+  match (self.rd.kept, self.overview_json_kept(self.db)) {
+    (Some((id, gen, prev)), Some(k)) if id == k.db_id && gen == k.gen => ots_read_fields(t, prev, k)
+    _ => None
+  }
+}
+
+/// Match every key in order. Only publish the new array once the last delimiter and the end of input agree.
+fn ots_read_fields(t : String, prev : Array[(String, base_codec::Json)], k : OverviewJsonKept) -> Option[base_codec::Json] {
+  let n = k.fields.length()
+  if n != prev.length() || t.length() < 2 || t.code_unit_at(0) != 123 { return None }
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(n)
+  let mut p = 1
+  for i in 0..<n {
+    let f = k.fields[i]
+    let end = p + f.key_text.length()
+    if f.key != prev[i].0 || !physical_equal(f.value, prev[i].1) || k.index.get(f.key) != Some(i) ||
+    end + 1 >= t.length() || t.code_unit_at(end) != 58 || !t.view(p, end).eq_str(f.key_text) { return None }
+    p = end + 1
+    if ots_value_is(t, p, f.text, 125) {
+      out.push(prev[i])
+      p += f.text.length()
+    } else {
+      let read = match (f.value, k.profiles) {
+        (base_codec::Json::Arr(ps), Some(texts)) if f.key == "profiles" && t.code_unit_at(p) == 91 => ots_read_profiles(t, p, texts, ps)
+        _ => ots_read_value(t, p, 1)
+      }
+      match read {
+        Some((v, after)) => { out.push((f.key, v)); p = after }
+        None => return None
+      }
+    }
+    if i + 1 < n {
+      if p >= t.length() || t.code_unit_at(p) != 44 { return None }
+      p += 1
+    }
+  }
+  if p != t.length() - 1 || t.code_unit_at(p) != 125 { return None }
+  Some(base_codec::Json::Obj(out))
+}
+
+/// Match a quoted string. The codec decides the exact escape spelling on the slow path.
+fn ots_quoted(t : String, pos : Int, s : String, plain : Bool) -> Int {
+  if pos >= t.length() || t.code_unit_at(pos) != 34 { return -1 }
+  let end = pos + 1 + s.length()
+  if end < t.length() && t.code_unit_at(end) == 34 && t.view(pos + 1, end).eq_str(s) {
+    if plain { return end + 1 }
+    for i in 0..<s.length() {
+      let c = s.code_unit_at(i)
+      if c == 92 || c == 34 || c < 32 { return -1 }
+    }
+    return end + 1
+  }
+  let q = base_codec::json_stringify(base_codec::Json::Str(s))
+  ots_literal(t, pos, q)
+}
+
+fn ots_literal(t : String, pos : Int, s : String) -> Int {
+  let end = pos + s.length()
+  if end <= t.length() && t.view(pos, end).eq_str(s) { end } else { -1 }
+}
+
+/// Walk the parsed tree and the source together. Even a duplicate key deep inside a profile must fail the match.
+/// The codec retains the exact token of fractions, exponents, negative zero and integers outside the safe range.
+fn ots_canonical_end(t : String, pos : Int, v : base_codec::Json, plain : Bool) -> Int {
+  if pos >= t.length() { return -1 }
+  match v {
+    base_codec::Json::Null => ots_literal(t, pos, "null")
+    base_codec::Json::Bool(b) => ots_literal(t, pos, if b { "true" } else { "false" })
+    base_codec::Json::Str(s) => ots_quoted(t, pos, s, plain)
+    base_codec::Json::Num(n, repr) => {
+      if repr.length() > 0 { return ots_literal(t, pos, repr) }
+      let neg = t.code_unit_at(pos) == 45
+      let start = if neg { pos + 1 } else { pos }
+      let mut p = start
+      let mut x = 0L
+      while p < t.length() {
+        let c = t.code_unit_at(p)
+        if c < 48 || c > 57 { break }
+        if p - start >= 15 { return ots_literal(t, pos, base_codec::json_num_repr(n, repr)) }
+        x = x * 10L + (c - 48).to_int64()
+        p += 1
+      }
+      if p == start || (t.code_unit_at(start) == 48 && (neg || p > start + 1)) { return -1 }
+      if (if neg { -x } else { x }).to_double() == n { p } else { -1 }
+    }
+    base_codec::Json::Obj(fs) => {
+      if t.code_unit_at(pos) != 123 { return -1 }
+      let mut p = pos + 1
+      for i in 0..<fs.length() {
+        if i > 0 {
+          if p >= t.length() || t.code_unit_at(p) != 44 { return -1 }
+          p += 1
+        }
+        let (key, value) = fs[i]
+        p = ots_quoted(t, p, key, plain)
+        if p < 0 || p >= t.length() || t.code_unit_at(p) != 58 { return -1 }
+        p = ots_canonical_end(t, p + 1, value, plain)
+        if p < 0 { return -1 }
+      }
+      if p < t.length() && t.code_unit_at(p) == 125 { p + 1 } else { -1 }
+    }
+    base_codec::Json::Arr(xs) => ots_array_end(t, pos, xs, None, plain)
+  }
+}
+
+fn ots_array_end(t : String, pos : Int, xs : Array[base_codec::Json], items : Option[Array[store::OverviewProfileText]], plain : Bool) -> Int {
+  if pos >= t.length() || t.code_unit_at(pos) != 91 { return -1 }
+  let mut p = pos + 1
+  for i in 0..<xs.length() {
+    if i > 0 {
+      if p >= t.length() || t.code_unit_at(p) != 44 { return -1 }
+      p += 1
+    }
+    let start = p
+    let value = xs[i]
+    p = ots_canonical_end(t, p, value, plain)
+    if p < 0 { return -1 }
+    match items {
+      Some(out) => out.push(store::OverviewProfileText::{ id: j_opt_str(value, "id"), value, text: t.slice(start, p) })
+      None => ()
+    }
+  }
+  if p < t.length() && t.code_unit_at(p) == 93 { p + 1 } else { -1 }
+}
+
+/// Reuse the entire input only after every field matched. Rebuild just a noncanonical field if its boundary is known.
+fn ots_slice_canonical(t : String, fs : Array[(String, base_codec::Json)], split : Int = -1) -> Option[(String, Array[store::OverviewFieldText], Map[String, Int], Option[Array[store::OverviewProfileText]])] {
+  if t.length() < 2 || t.code_unit_at(0) != 123 { return None }
+  let fields : Array[store::OverviewFieldText] = Array::with_capacity(fs.length())
+  let index : Map[String, Int] = Map::new()
+  let mut profiles : Option[Array[store::OverviewProfileText]] = None
+  // This is the input of the parsed object. The parser rejects literal controls in strings. Without
+  // an escape in that input no decoded string contains a quote or a backslash either.
+  let plain = !t.contains("\\")
+  let mut whole = true
+  let mut p = 1
+  for i in 0..<fs.length() {
+    let (key, value) = fs[i]
+    if index.contains(key) { return None }
+    if i > 0 {
+      if p >= t.length() || t.code_unit_at(p) != 44 { return None }
+      p += 1
+    }
+    let colon = ots_quoted(t, p, key, plain)
+    if colon < 0 || colon >= t.length() || t.code_unit_at(colon) != 58 { return None }
+    let key_text = t.slice(p, colon)
+    let start = colon + 1
+    p = match value {
+      base_codec::Json::Arr(ps) if key == "profiles" => {
+        profiles = Some(Array::with_capacity(ps.length()))
+        ots_array_end(t, start, ps, profiles, plain)
+      }
+      _ => ots_canonical_end(t, start, value, plain)
+    }
+    let text = if p >= 0 && p < t.length() && (t.code_unit_at(p) == 44 || t.code_unit_at(p) == 125) {
+      t.slice(start, p)
+    } else {
+      whole = false
+      p = ots_value_end(t, start)
+      if p < 0 { return None }
+      match value {
+        base_codec::Json::Arr(ps) if key == "profiles" => {
+          let (s, items) = serialize_overview_profiles(ps, None)
+          profiles = Some(items)
+          s
+        }
+        _ => base_codec::json_stringify(value)
+      }
+    }
+    index.set(key, i)
+    fields.push(store::OverviewFieldText::{ key, key_text, value, text })
+  }
+  if p != t.length() - 1 || t.code_unit_at(p) != 125 { return None }
+  let text = if split >= 0 {
+    let size = t.length() - fields[index.get("profiles").unwrap_or(0)].text.length()
+    join_overview_fields(fields, if size < 0 { 24 } else { size + 24 }, split~)
+  } else if whole { t } else { join_overview_fields(fields, t.length()) }
+  Some((text, fields, index, profiles))
+}
+
+/// Strictly match a split overview row (`raw` with integer `$.profiles`) and its `station_profile` array JSON
+/// (`profiles_json`) against parsed `fs` byte for byte. Fail closed with `None` on any non-canonical formatting.
+fn ots_seed_split_kept(
+  raw : String,
+  profiles_json : String,
+  fs : Array[(String, base_codec::Json)],
+  fields_json : Option[String] = None,
+  overlay : Option[(Array[(String, base_codec::Json)], Array[(String, base_codec::Json)])] = None,
+  slots : Option[Array[store::OverviewProfileText]] = None,
+) -> Option[(Array[store::OverviewFieldText], Map[String, Int], Array[store::OverviewProfileText])] {
+  // Validate both sources before borrowing any text. A deleted field has no position in fs,
+  // and a newly added one has no position in the primary.
+  let sources = if fields_json is Some(packed) {
+    let base = match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(xs)) => xs
+      _ => return None
+    }
+    let edits = match store::overview_field_texts(packed) { Some(xs) => xs; None => return None }
+    Some((base, edits))
+  } else { overlay }
+  if sources is Some((base, edits)) {
+    let original : Array[(String, base_codec::Json)] = []
+    for pair in base {
+      let value = if base_codec::json_obj_get(edits, pair.0).is_some() { pair.1 } else {
+        match base_codec::json_obj_get(fs, pair.0) { Some(v) => v; None => return None }
+      }
+      original.push((pair.0, value))
+    }
+    let (old, positions, items) = match ots_seed_split_kept(raw, profiles_json, original, slots~) {
+      Some(v) => v
+      None => return None
+    }
+    for e in edits {
+      if !store::is_overview_overlay_field(e.0) { return None }
+      match (e.1, base_codec::json_obj_get(fs, e.0)) {
+        (base_codec::Json::Null, None) => ()
+        (base_codec::Json::Str(t), Some(v)) if ots_canonical_end(t, 0, v, !t.contains("\\")) == t.length() => ()
+        _ => return None
+      }
+    }
+    let out : Array[store::OverviewFieldText] = []
+    let by_key : Map[String, Int] = Map::new()
+    for pair in fs {
+      let (key, value) = pair
+      if by_key.contains(key) { return None }
+      by_key.set(key, out.length())
+      match base_codec::json_obj_get(edits, key) {
+        Some(base_codec::Json::Str(text)) => out.push(store::OverviewFieldText::{ key, value, text, key_text: base_codec::json_stringify(base_codec::json_str(key)) })
+        _ => match positions.get(key) { Some(at) => out.push(old[at]); None => return None }
+      }
+    }
+    return Some((out, by_key, items))
+  }
+  let len = raw.length()
+  if len < 2 || raw.code_unit_at(0) != 123 || raw.code_unit_at(len - 1) != 125 { return None }
+  let fields : Array[store::OverviewFieldText] = Array::with_capacity(fs.length())
+  let index : Map[String, Int] = Map::new()
+  let mut profiles : Option[Array[store::OverviewProfileText]] = None
+  let plain = !raw.contains("\\")
+  let mut p = 1
+  for i in 0..<fs.length() {
+    let (key, value) = fs[i]
+    if index.contains(key) { return None }
+    if i > 0 {
+      if p >= len || raw.code_unit_at(p) != 44 { return None }
+      p += 1
+    }
+    let colon = ots_quoted(raw, p, key, plain)
+    if colon < 0 || colon >= len || raw.code_unit_at(colon) != 58 { return None }
+    let key_text = raw.slice(p, colon)
+    let start = colon + 1
+    let text = if key == "profiles" {
+      let ps = match value {
+        base_codec::Json::Arr(xs) => xs
+        _ => return None
+      }
+      p = ots_literal(raw, start, ps.length().to_string())
+      if p < 0 || p >= len { return None }
+      if slots is Some(items) {
+        if items.length() != ps.length() { return None }
+        for i in 0..<items.length() {
+          let item = items[i]
+          if !physical_equal(item.value, ps[i]) || ots_canonical_end(item.text, 0, item.value, !item.text.contains("\\")) != item.text.length() { return None }
+        }
+        profiles = slots
+      } else {
+        let items : Array[store::OverviewProfileText] = Array::with_capacity(ps.length())
+        if ots_array_end(profiles_json, 0, ps, Some(items), !profiles_json.contains("\\")) != profiles_json.length() { return None }
+        profiles = Some(items)
+      }
+      profiles_json
+    } else {
+      p = ots_canonical_end(raw, start, value, plain)
+      if p < 0 || p >= len { return None }
+      raw.slice(start, p)
+    }
+    let delim = raw.code_unit_at(p)
+    if i + 1 < fs.length() {
+      if delim != 44 { return None }
+    } else if delim != 125 {
+      return None
+    }
+    index.set(key, i)
+    fields.push(store::OverviewFieldText::{ key, key_text, value, text })
+  }
+  if p != len - 1 || raw.code_unit_at(p) != 125 { return None }
+  match profiles {
+    Some(items) => Some((fields, index, items))
+    None => None
+  }
+}

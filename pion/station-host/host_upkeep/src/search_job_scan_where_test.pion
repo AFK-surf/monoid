@@ -1,0 +1,350 @@
+// Job scans filtered in SQLite (`WHERE`, a page's boundary sought by `OFFSET`) over real SQLite: the same bytes and
+// the same pauses as reading every job (`prefilter: false`), bounded or not, across ports of every type, keys a batch
+// cannot name and fields holding NUL or bytes not UTF-8; `(':' || port)` built only for words a port can hold; a page
+// of misses still pausing (a session moved meanwhile failing the search); every statement on an index.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+let SJW_PORTS : Array[String] = [
+  "NULL", "0", "8080", "-1", "9007199254740991", "9007199254740993", "-9007199254740993", "3000.5", "'8080/tcp'", "X'3830'",
+]
+
+let SJW_NAMES : Array[String] = [
+  "'needle job'", "'plain job'", "CAST(X'706C61696E006E6565646C65' AS TEXT)", "CAST(X'4E454544FF4C45' AS TEXT)",
+  "'Kk İi 中文'", "'plain'",
+]
+
+let SJW_COMMANDS : Array[String] = ["'run'", "'run needle'", "CAST(X'72756E006E' AS TEXT)", "'NEEDLE'"]
+
+let SJW_CWDS : Array[String] = ["'/w'", "CAST(X'2FFF77' AS TEXT)", "'/中文'"]
+
+// Other sessions' keys: a BLOB, a lossy TEXT, a TEXT holding NUL (all in W), and one of X.
+let SJW_KEYS : Array[String] = ["X'7331'", "CAST(X'FF61' AS TEXT)", "CAST(X'730073' AS TEXT)", "'x'"]
+
+fn sjw_sessions(db : sql_db::Db) -> Unit {
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+      "('s','ember','t','claude','cc','/w','ks',1,1,'W'),(X'7331','ember','t','claude','cc','/w','kb',1,1,'W')," +
+      "(CAST(X'FF61' AS TEXT),'ember','t','claude','cc','/w','kl',1,1,'W'),(CAST(X'730073' AS TEXT),'ember','t','claude','cc','/w','kn',1,1,'W')," +
+      "('x','ember','t','claude','cc','/w','kx',1,1,'X')",
+    ).is_ok(),
+    "sessions",
+  )
+}
+
+/// `n` jobs of session `s` at rowids `-900 + 3i` (gaps, negatives), and 40 of the other keys between them, their
+/// fields and ports cycling through every kind.
+fn sjw_seed(n : Int) -> sql_db::Db {
+  let db = spd_open_mem()
+  sjw_sessions(db)
+  let ok = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let add = fn(rowid : Int, i : Int, key : String) -> Result[Unit, sql_db::SqlError] {
+      let sql = "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2," + key + "," +
+      SJW_NAMES[i % SJW_NAMES.length()] +
+      "," +
+      SJW_COMMANDS[i % SJW_COMMANDS.length()] +
+      "," +
+      SJW_CWDS[i % SJW_CWDS.length()] +
+      "," +
+      SJW_PORTS[i % SJW_PORTS.length()] +
+      ",?2,'exited',?1,'')"
+      let _ = t.run(sql, [base_codec::json_int(rowid), base_codec::json_str("j" + rowid.to_string())])?
+      Ok(())
+    }
+    for i in 0..<n { add(-900 + 3 * i, i, "'s'")? }
+    for j in 0..<40 { add(-899 + 15 * j, j + 3, SJW_KEYS[j % SJW_KEYS.length()])? }
+    Ok(())
+  }, fn(e) { e })
+  debug_assert(ok.is_ok(), "seed jobs")
+  db
+}
+
+/// One search of jobs as `W` sees them: its result and the pauses it took.
+fn sjw_run(db : sql_db::Db, dir : String, q : String, bounded : Bool, prefilter : Bool) -> (String, Int) {
+  let client = builders_core::ShellClient::new()
+  let st = builders_search::ReadingStepper::new(
+    dir, "/", Some(["job"]), builders_search::Asker::{ workspace: "W", home: false, scopes: ["write"] }, false, builders_search::terms(q), 1000, 0,
+    prefilter~, until_ms=if bounded { Some(1000000000L) } else { None }, now_ms=fn() -> Int64 { 0L },
+  )
+  let mut yields = 0
+  for _ in 0..<5000 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Yielded => yields = yields + 1
+      builders_search::ReadStepResult::Finished => return (st.result_raw().join(","), yields)
+      builders_search::ReadStepResult::Failed(e) => panic("step: " + e)
+    }
+  }
+  panic("stepper did not finish")
+}
+
+fn sjw_ints(xs : Array[Int]) -> String {
+  let out : Array[String] = []
+  for x in xs { out.push(x.to_string()) }
+  "[" + out.join(",") + "]"
+}
+
+fn sjw_int(v : base_codec::Json) -> Int {
+  match v {
+    base_codec::Json::Num(d, repr) => if repr != "" { base_codec::parse_int64_str(repr).unwrap_or(0L).to_int() } else { d.to_int() }
+    _ => panic("not a number")
+  }
+}
+
+test "job scan where: filtered pages give the bytes and pauses of reading every job, bounded or not, for any port and key" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("sjw-parity")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let queries = ["needle", "8080", ":8080", "-1", "8080/tcp", "3000.5", "k", "i", "", "中文", "needle 8080", "plain :"]
+  for n in [0, 1, 255, 256, 257, 510, 600] {
+    let db = sjw_seed(n)
+    for q in queries {
+      // An empty query is never searched (no words): the filter for none is checked on its own below.
+      if builders_search::terms(q).length() == 0 { continue }
+      for bounded in [false, true] {
+        let (all, all_yields) = sjw_run(db, dir, q, bounded, false)
+        let (some, some_yields) = sjw_run(db, dir, q, bounded, true)
+        let tag = "n " + n.to_string() + " q '" + q + "' bounded " + bounded.to_string()
+        debug_assert(all == some, tag + ": same bytes\n" + all + "\n" + some)
+        debug_assert(q != "needle" || all.contains("\"job\":\"j"), tag + ": needle finds jobs: " + all)
+        debug_assert(all_yields == some_yields, tag + ": same pauses " + all_yields.to_string() + "/" + some_yields.to_string())
+      }
+    }
+    db.close()
+  }
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "job scan where: (':' || port) only for a word a port can hold, and every row a guard lets through still matched" (w : World) {
+  host_shim::set_world(w)
+  let port_part = "(':' || port)"
+  for q in ["needle", "k", "i", "8080/tcp", "3000.5", "中文", ":8080a", "needle 8080"] {
+    let words = builders_search::terms(q)
+    let filter = builders_search::search_job_filter_sql(words)
+    let has_port = q == "needle 8080"
+    debug_assert(filter.contains(port_part) == has_port, "'" + q + "' port part " + has_port.to_string() + ": " + filter)
+    for first in [true, false] {
+      for low in [true, false] {
+        let sql = builders_search::search_bounded_job_scan_sql(words, first, low~)
+        debug_assert(sql.contains(port_part) == has_port && !sql.contains("CASE"), "bounded '" + q + "': " + sql)
+        debug_assert(sql.contains("typeof(port) NOT IN ('null','integer') OR abs(CAST(port AS REAL)) > 9007199254740991"), "guard kept: " + sql)
+      }
+    }
+    let next = builders_search::search_job_scan_next_where_sql(words)
+    debug_assert(next.contains(port_part) == has_port && next.contains("typeof(port) NOT IN ('null','integer')"), "next '" + q + "': " + next)
+  }
+  for q in [":8080", "8080", "-1", ":", "-", "0"] {
+    let filter = builders_search::search_job_filter_sql(builders_search::terms(q))
+    debug_assert(filter.contains("stq_search_match(") && filter.contains(port_part) && !filter.contains("LIKE"), "'" + q + "' seeks the port: " + filter)
+  }
+  // No narrowing word: no WHERE beyond the page's bounds.
+  debug_assert(builders_search::search_job_filter_sql([]) == "", "no words, no filter")
+  debug_assert(!builders_search::search_bounded_job_scan_sql([], true).contains(" AND ("), "plain bounded scan")
+}
+
+test "job scan where: a bounded page ends at its 256th row down, and an unbounded long session's pages at theirs up" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("sjw-beats")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  for n in [256, 257, 510, 511, 512, 600] {
+    let db = spd_open_mem()
+    sjw_sessions(db)
+    let ok = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<n {
+        let _ = t.run(
+          "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,?2,'s','needle job','run','/w',?2,'exited',?1,'')",
+          [base_codec::json_int(-900 + 3 * i), base_codec::json_str("j" + i.to_string())],
+        )?
+      }
+      Ok(())
+    }, fn(e) { e })
+    debug_assert(ok.is_ok(), "seed")
+    let up : Array[Int] = []
+    for i in 0..<n { up.push(-900 + 3 * i) }
+    // Bounded: the pages' lows, each its 256th row from the top; every job read once.
+    let lows : Array[Int] = []
+    let rows = [0]
+    db.set_query_observer(Some(fn(sql : String, p : Array[base_codec::Json], r : Int, _vm : Int) -> Unit {
+      if sql.starts_with("SELECT rowid AS seq, session_key") {
+        rows[0] = rows[0] + r
+        if sql.contains("rowid >= ?1") { lows.push(sjw_int(p[0])) }
+      }
+    }))
+    let _ = sjw_run(db, dir, "needle", true, true)
+    db.set_query_observer(None)
+    let want_lows : Array[Int] = []
+    let mut k = 1
+    while k * 256 <= n {
+      want_lows.push(up[n - k * 256])
+      k = k + 1
+    }
+    debug_assert(lows == want_lows, "n " + n.to_string() + " bounded lows " + sjw_ints(lows) + " want " + sjw_ints(want_lows))
+    debug_assert(rows[0] == n, "n " + n.to_string() + " bounded rows " + rows[0].to_string())
+    // Unbounded: the first page whole, then each page's top its 256th row up, the last to the session's end.
+    let tops : Array[Int] = []
+    let urows = [0]
+    db.set_query_observer(Some(fn(sql : String, p : Array[base_codec::Json], r : Int, _vm : Int) -> Unit {
+      if sql.starts_with("SELECT rowid AS seq, id") {
+        urows[0] = urows[0] + r
+        if sql.contains("INDEXED BY jobs_by_session") { tops.push(sjw_int(p[2])) }
+      }
+    }))
+    let _ = sjw_run(db, dir, "needle", false, true)
+    db.set_query_observer(None)
+    let want_tops : Array[Int] = []
+    let mut pos = 256
+    while pos + 256 <= n {
+      want_tops.push(up[pos + 255])
+      pos = pos + 256
+    }
+    if pos < n { want_tops.push(up[n - 1]) }
+    debug_assert(tops == want_tops, "n " + n.to_string() + " unbounded tops " + sjw_ints(tops) + " want " + sjw_ints(want_tops))
+    debug_assert(urows[0] == n, "n " + n.to_string() + " unbounded rows " + urows[0].to_string())
+    db.close()
+  }
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "job scan where: misses stay in SQLite, one hit in a hundred reads one row in a hundred past the first page" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("sjw-sparse")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db = spd_open_mem()
+  sjw_sessions(db)
+  let ok = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<2000 {
+      let _ = t.run(
+        "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,'s',?2,'run','/w',?1,'exited',?3,'')",
+        [base_codec::json_str("j" + i.to_string()), base_codec::json_str(if i % 100 == 0 { "needle job" } else { "plain job" }), base_codec::json_int(i)],
+      )?
+    }
+    Ok(())
+  }, fn(e) { e })
+  debug_assert(ok.is_ok(), "seed")
+  let rows = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], r : Int, _vm : Int) -> Unit {
+    if sql.starts_with("SELECT rowid AS seq, session_key") { rows[0] = rows[0] + r }
+  }))
+  let _ = sjw_run(db, dir, "needle", true, true)
+  debug_assert(rows[0] == 20, "bounded reads the 20 hits alone: " + rows[0].to_string())
+  rows[0] = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], r : Int, _vm : Int) -> Unit {
+    if sql.starts_with("SELECT rowid AS seq, id") { rows[0] = rows[0] + r }
+  }))
+  let _ = sjw_run(db, dir, "needle", false, true)
+  db.set_query_observer(None)
+  // The first page whole (256), then the 17 hits past it.
+  debug_assert(rows[0] == 256 + 17, "unbounded reads its first page and the hits past it: " + rows[0].to_string())
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "job scan where: a page of misses still pauses, and a session moved meanwhile fails the search" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("sjw-moved")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+  let asker = builders_search::Asker::{ workspace: "W", home: false, scopes: ["write"] }
+  // Unbounded: 256 hits, then a tail of misses (a few, exactly a page, a page and more).
+  for misses in [4, 256, 300] {
+    let db = spd_open_mem()
+    sjw_sessions(db)
+    let ok = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<(256 + misses) {
+        let _ = t.run(
+          "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,'s',?2,'run','/w',?1,'exited',?3,'')",
+          [base_codec::json_str("j" + i.to_string()), base_codec::json_str(if i < 256 { "needle job" } else { "plain job" }), base_codec::json_int(i)],
+        )?
+      }
+      Ok(())
+    }, fn(e) { e })
+    debug_assert(ok.is_ok(), "seed")
+    let st = builders_search::ReadingStepper::new(dir, "/", Some(["job"]), asker, false, builders_search::terms("needle"), 20, 0)
+    let read = [0]
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      if sql.starts_with("SELECT rowid AS seq, id") && sql.contains("INDEXED BY jobs_by_session") { read[0] = read[0] + 1 }
+    }))
+    let _ = w48_step_until(st, db, client, fn() -> Bool { read[0] >= 1 })
+    db.set_query_observer(None)
+    debug_assert(db.exec("UPDATE sessions SET ws = 'X' WHERE key = 's'").is_ok(), "moved")
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Failed(e) => debug_assert(e == "the session changed while searching; search again", "moved: " + e)
+      _ => panic("a session moved after a page of " + misses.to_string() + " misses must fail the search")
+    }
+    db.close()
+  }
+  // Bounded: 256 newest hits of `s` (seen), then a full page of misses before it.
+  for misses in [256, 300] {
+    let db = spd_open_mem()
+    sjw_sessions(db)
+    let ok = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<(256 + misses) {
+        let _ = t.run(
+          "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,'s',?2,'run','/w',?1,'exited',?3,'')",
+          [base_codec::json_str("j" + i.to_string()), base_codec::json_str(if i >= misses { "needle job" } else { "plain job" }), base_codec::json_int(i)],
+        )?
+      }
+      Ok(())
+    }, fn(e) { e })
+    debug_assert(ok.is_ok(), "seed")
+    let st = builders_search::ReadingStepper::new(
+      dir, "/", Some(["job"]), asker, false, builders_search::terms("needle"), 20, 0,
+      until_ms=Some(1000L), now_ms=fn() -> Int64 { 0L },
+    )
+    let pages = [0]
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      if sql.starts_with("SELECT rowid AS seq, session_key") { pages[0] = pages[0] + 1 }
+    }))
+    let _ = w48_step_until(st, db, client, fn() -> Bool { pages[0] >= 2 })
+    db.set_query_observer(None)
+    debug_assert(db.exec("UPDATE sessions SET ws = 'X' WHERE key = 's'").is_ok(), "moved")
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Failed(e) => debug_assert(e == "the session changed while searching; search again", "moved: " + e)
+      _ => panic("bounded: a session moved after a page of " + misses.to_string() + " misses must fail the search")
+    }
+    db.close()
+  }
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "job scan where: boundaries and filtered pages seek the primary key or jobs_by_session, never scan or sort" (w : World) {
+  host_shim::set_world(w)
+  let db = sjw_seed(600)
+  let words = builders_search::terms("needle")
+  let needle = base_codec::json_str("needle")
+  let clean = fn(name : String, plan : String) -> Unit {
+    debug_assert(!plan.contains("SCAN") && !plan.contains("TEMP B-TREE"), name + ": " + plan)
+  }
+  for first in [true, false] {
+    let p1 = w48_plan(db, builders_search::search_bounded_job_boundary_sql(first), [base_codec::json_int(0), base_codec::json_int(255)])
+    clean("bounded boundary", p1)
+    debug_assert(p1.contains("SEARCH jobs USING INTEGER PRIMARY KEY (rowid<"), "bounded boundary seeks rowid: " + p1)
+    let p2 = w48_plan(db, builders_search::search_bounded_job_scan_sql(words, first, low=true), [base_codec::json_int(-600), base_codec::json_int(0), base_codec::json_int(256), needle])
+    clean("bounded low scan", p2)
+    debug_assert(p2.contains("SEARCH jobs USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)"), "bounded low scan seeks rowid: " + p2)
+    let p3 = w48_plan(db, builders_search::search_bounded_job_scan_sql(words, first), [base_codec::json_int(0), base_codec::json_int(256), needle])
+    clean("bounded last scan", p3)
+    debug_assert(p3.contains("SEARCH jobs USING INTEGER PRIMARY KEY (rowid<"), "bounded last scan seeks rowid: " + p3)
+  }
+  let s = base_codec::json_str("s")
+  let p4 = w48_plan(db, builders_search::search_session_job_boundary_sql(), [s, base_codec::json_int(-900), base_codec::json_int(900), base_codec::json_int(255)])
+  clean("session boundary", p4)
+  debug_assert(p4.contains("jobs_by_session (session_key=? AND rowid>? AND rowid<?)"), "session boundary on jobs_by_session: " + p4)
+  let p5 = w48_plan(db, builders_search::search_job_scan_next_where_sql(words), [s, base_codec::json_int(-900), base_codec::json_int(900), base_codec::json_int(256), needle])
+  clean("session page", p5)
+  debug_assert(p5.contains("jobs_by_session (session_key=? AND rowid>? AND rowid<?)"), "session page on jobs_by_session: " + p5)
+  let p6 = w48_plan(db, builders_search::search_session_job_any_sql(), [s, base_codec::json_int(-900), base_codec::json_int(900)])
+  clean("session any", p6)
+  debug_assert(p6.contains("jobs_by_session (session_key=? AND rowid>? AND rowid<?)"), "session any on jobs_by_session: " + p6)
+  db.close()
+}

@@ -12,7 +12,7 @@ import "view"
 //    and Underline stay 0 glass throughout).
 // 2. Holding (200ms) or horizontally dragging from the ALREADY-SELECTED segment lifts 1 clear `kind == 6`
 //    liquid glass lens (`blur == 0`, `droplet_role = 3`, `refraction > 0`, `chroma == 0.04 * p`) and settles back to 0.
-// 3. `MBUI_GLASS=solid`: zero glass instances while held/dragged, solid thumb stays opaque, selection still works.
+// 3. `INVAR_GLASS=solid`: zero glass instances while held/dragged, solid thumb stays opaque, selection still works.
 // 4. `reduced_motion`: the same lens while held/dragged (only its motions end at once), selection still works.
 // 5. `tabs_node(look=Underline)` stays glass-free.
 

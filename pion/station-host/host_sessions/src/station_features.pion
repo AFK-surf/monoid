@@ -9,9 +9,9 @@ struct StationFeatureSpec {
   station : Bool
 }
 
-// Node's (features.ts `GRADUATED_SAID`), and `scheduling`, which this host alone serves (GET/PUT /scheduling/policy,
-// /scheduling/explain and the rest: scheduling_door.pion), so an app hides the scheduler where a station has none.
-let GRADUATED_SAID : Array[String] = ["terminal", "projects", "stationMove", "scheduling"]
+// Node's (features.ts `GRADUATED_SAID`), plus `scheduling` (`scheduling_door.pion`) and `plugins` (`plugins_door.pion`),
+// which this host alone serves, so an app skips stations that have none.
+let GRADUATED_SAID : ImmArray[String] = ["terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions"]
 
 fn default_station_feature_registry() -> Array[StationFeatureSpec] {
   [
@@ -19,9 +19,9 @@ fn default_station_feature_registry() -> Array[StationFeatureSpec] {
     StationFeatureSpec::{ id: "selectionIntent", stage: "experimental", station: false },
     StationFeatureSpec::{ id: "cmdQuote", stage: "experimental", station: false },
     StationFeatureSpec::{ id: "plugins", stage: "experimental", station: false },
-    StationFeatureSpec::{ id: "rateOverlay", stage: "experimental", station: false },
     StationFeatureSpec::{ id: "commaLook", stage: "experimental", station: false },
     StationFeatureSpec::{ id: "winTextPolish", stage: "experimental", station: false },
+    StationFeatureSpec::{ id: "inbox", stage: "experimental", station: false },
     StationFeatureSpec::{ id: "backupSlowTiming", stage: "beta", station: false },
     StationFeatureSpec::{ id: "stationBackupSlowTiming", stage: "beta", station: true },
   ]
@@ -68,6 +68,23 @@ fn station_features_in(cfg : base_codec::Json, app : String, registry : Array[St
     out.push(g)
   }
   out
+}
+
+/// What a station the desktop app carries and runs itself says among its features: gone from its workspace as that app
+/// is, it is asked about before anyone else is let in (`settings` run_more.pion).
+let APP_CARRIED : String = "appCarried"
+
+/// Whether the release at `app` is one the app here carried (`<data>/bundled/<build>`, station_own.h), never an
+/// installer's.
+fn app_carried(app : String, data : String) -> Bool {
+  data != "" && app.replace("\\", "/").starts_with(data.replace("\\", "/") + "/bundled/")
+}
+
+fn station_features_said(cfg : base_codec::Json, app : String, data : String) -> base_codec::Json {
+  match station_features_json(cfg, app) {
+    Arr(xs) if app_carried(app, data) => { xs.push(base_codec::json_str(APP_CARRIED)); base_codec::json_arr(xs) }
+    said => said
+  }
 }
 
 fn station_features_json(cfg : base_codec::Json, app : String) -> base_codec::Json {

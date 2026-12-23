@@ -1,7 +1,7 @@
 // Non-tautological counterexample regression test verifying startup process-env reads:
-// Reads `MBUI_READONLY` directly from libc `getenv` (bypassing `hostapi` / `ui::env`
+// Reads `STILLFAIL_READONLY` directly from libc `getenv` (bypassing `hostapi` / `ui::env`
 // completely) so that if `invar/packages/hostapi`'s `startup_default_host()` regresses
-// to no-op env during `init_consts`, running under `MBUI_READONLY=1` MUST FAIL rather
+// to no-op env during `init_consts`, running under `STILLFAIL_READONLY=1` MUST FAIL rather
 // than comparing `false == false`.
 
 import "codec"
@@ -18,11 +18,11 @@ fn os_env_is_one(name_nul : String) -> Bool {
   cstr_to_str(p) == "1"
 }
 
-test "MBUI_READONLY=1 initializes stillfail core_source.read_only and refuses write calls" {
-  let os_ro = os_env_is_one("MBUI_READONLY\u{0}")
+test "STILLFAIL_READONLY=1 initializes stillfail core_source.read_only and refuses write calls" {
+  let os_ro = os_env_is_one("STILLFAIL_READONLY\u{0}")
   let src = stillfail::host_core_source()
   if src.read_only != os_ro {
-    panic("expected src.read_only == OS MBUI_READONLY (got src.read_only != os_ro)")
+    panic("expected src.read_only == OS STILLFAIL_READONLY (got src.read_only != os_ro)")
   }
   if os_ro {
     let mut got_code = ""

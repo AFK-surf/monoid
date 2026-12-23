@@ -1,10 +1,12 @@
+import "station_sys"
 // Regression test for farview_reap.c: an exited, not-yet-reaped (zombie) process must report
 // HOST_GONE (0) and succeed in InheritedFarview::end() rather than failing with HOST_UNCERTAIN (-1),
 // while a live unverified process in the same directory must still return HOST_UNCERTAIN (-1).
 
 extern "C" fn hc_farview_child_is_zombie(pid : Int, block : Int) -> Int
 
-test "farview_reap: zombie child reports HOST_GONE and live unverified child stays HOST_UNCERTAIN" {
+test "farview_reap: zombie child reports HOST_GONE and live unverified child stays HOST_UNCERTAIN" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let tmp = station_sys::tmpdir()
   let name = "sf-fv-reap-zombie-" + station_sys::random_hex(6).unwrap_or("0")

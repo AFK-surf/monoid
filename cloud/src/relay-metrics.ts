@@ -23,9 +23,14 @@ export type Load = {
   sent: number;
   recv: number;
   frames: number;
-  /** Packets it passed on to their destination, and those it dropped (the destination gone, or its queue full). */
+  /** Packets the relay forwarded and packets it dropped. */
   packets: number;
   dropped: number;
+  /** Reasons for the drops, when the relay reports all seven. */
+  drops?: DropCounts;
+  /** These count send events separately from dropped packets. */
+  send_queue_closed?: number;
+  send_flush_failed?: number;
   accepts: number;
   disconnects: number;
   /** The machine's network card's bytes in and out, all traffic (TLS, the entries' forwarding, ssh). */
@@ -56,6 +61,11 @@ export type Load = {
 };
 
 export type TokenCounts = { valid: number; missing: number; invalid: number; denied: number };
+
+const DROP_REASONS = ["no_client", "queue_full", "queue_expired", "write_failed", "udp_no_addr", "udp_too_large", "udp_send_failed"] as const;
+export type DropCounts = Record<(typeof DROP_REASONS)[number], number>;
+export const SEND_EVENTS = ["send_queue_closed", "send_flush_failed"] as const;
+const SEND_COUNTERS = new Set([...DROP_REASONS.map((reason) => `send_packets_dropped_${reason}`), ...SEND_EVENTS]);
 
 /** How long a closed connection lived. */
 export const LIVES = ["lt1s", "1s_10s", "10s_60s", "ge60s"] as const;
@@ -93,6 +103,29 @@ export function hasRelayCounterSample(text: string): boolean {
   return false;
 }
 
+/** The relay writes each counter once as a decimal integer. A missing or ambiguous count cannot stand for zero. */
+function readSendCounters(text: string, load: Load): void {
+  const counts = new Map<string, number | undefined>();
+  for (const raw of text.split("\n")) {
+    const match = /^relayserver_([a-z_]+)_total(?:[ \t]+(.*))?$/.exec(raw.trim());
+    if (!match || !SEND_COUNTERS.has(match[1]!)) continue;
+    const name = match[1]!;
+    const n = /^\d+$/.test(match[2] ?? "") ? Number(match[2]) : NaN;
+    counts.set(name, !counts.has(name) && Number.isSafeInteger(n) ? n : undefined);
+  }
+  for (const name of SEND_EVENTS) {
+    const n = counts.get(name);
+    if (n !== undefined) load[name] = n;
+  }
+  const drops: Partial<DropCounts> = {};
+  for (const reason of DROP_REASONS) {
+    const n = counts.get(`send_packets_dropped_${reason}`);
+    if (n === undefined) return;
+    drops[reason] = n;
+  }
+  load.drops = drops as DropCounts;
+}
+
 export function relayLoad(text: string): Load {
   const value = (name: string) => Number(new RegExp(`^${name} (\\S+)$`, "m").exec(text)?.[1] ?? NaN);
   const counter = (name: string) => value(`relayserver_${name}_total`) || 0;
@@ -106,6 +139,7 @@ export function relayLoad(text: string): Load {
     accepts: counters.accepts,
     disconnects: counters.disconnects,
   };
+  readSendCounters(text, load);
   // (an iroh-relay from before them says none of these lines: no `tokens` then)
   if (/^relayserver_access_token_valid_total /m.test(text)) {
     load.tokens = { valid: counter("access_token_valid"), missing: counter("access_token_missing"), invalid: counter("access_token_invalid"), denied: counter("access_token_denied") };

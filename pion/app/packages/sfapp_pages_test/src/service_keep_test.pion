@@ -1,0 +1,463 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+import "sfapp"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "utf16"
+
+// A service's page closed and opened again (sfbase's service_keep.pion): the same view, nothing loaded; let go of for
+// good past what is kept, as its time is over, as its service stopped or an account left; started again meanwhile,
+// loaded anew. Its static files asked again with their validators, or not at all. No answer said in the page's place.
+
+///|
+fn sk_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("service_keep_test: " + what) }
+}
+
+///|
+/// The fixture's service page with what is asked of its station held to be answered here.
+struct SkAsked {
+  params : codec::Json
+  on_value : (codec::Json, Option[Bytes]) -> Unit
+  done : (Result[codec::Json, codec::Json]) -> Unit
+}
+
+///|
+fn sk_tester(asked : Array[SkAsked]) -> ui::Tester {
+  sfapp::new_run()
+  let made = sffixture::fixture("service")
+  let src = sfbase::Source::{ ..made, stream: fn(name, params, body, on_value, done) {
+    if name != "station.preview" { return (made.stream)(name, params, body, on_value, done) }
+    asked.push(SkAsked::{ params: params, on_value: on_value, done: done })
+    asked.length() + 1000
+  } }
+  sfapp::open_drive_fixture("service")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/service_keep_test.pion:33@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+let sk_page : sfbase::Page = .Service("ws1/st1", "j-web")
+
+///|
+fn sk_key() -> String { sfbase::service_key("ws1/st1", "j-web") }
+
+///|
+fn sk_opens(t : ui::Tester) -> Int {
+  collections::arr_filter(t.views(), fn(s) { s.starts_with("open ") && s.contains(" 3 ") }).length()
+}
+
+///|
+fn sk_close(t : ui::Tester) -> Unit {
+  sfbase::app.nav.pop() |> ignore
+  t.run_for(ui::move_most_ms)
+  t.frame()
+}
+
+///|
+fn sk_open(t : ui::Tester) -> Unit {
+  sfbase::open_page(sk_page)
+  t.run_for(ui::move_most_ms)
+  t.frame()
+}
+
+///|
+fn sk_ask(t : ui::Tester, req : Int, path : String, headers? : String, page? : Bool) -> Unit {
+  t.site_says("{\"req\":" + req.to_string() + ",\"method\":\"GET\",\"path\":\"" + path + "\",\"headers\":[" + headers.unwrap_or("") + "],\"page\":" + (if page.unwrap_or(false) { "true" } else { "false" }) + "}")
+  t.frame()
+}
+
+///|
+fn sk_answer(t : ui::Tester, a : SkAsked, status : Int, headers : Array[(String, String)], body : String) -> Unit {
+  let hs = collections::arr_map(headers, fn(h) { codec::Json::Array([codec::Json::String(h.0), codec::Json::String(h.1)]) })
+  (a.on_value)(codec::Json::Object(collections::ordered_map_from_array([("head", codec::Json::Object(collections::ordered_map_from_array([("status", codec::Json::Number(status.to_double(), None)), ("headers", codec::Json::Array(hs))])))])), None)
+  if body != "" {
+    (a.on_value)(codec::Json::Object(collections::ordered_map_from_array([("chunk", codec::Json::True)])), Some(body.to_bytes()))
+  }
+  (a.done)(Ok(codec::Json::Null))
+  t.frame()
+}
+
+///|
+fn sk_header(a : SkAsked, name : String) -> String {
+  for h in settings::items(Some(a.params), "headers") {
+    match h {
+      .Array(xs) if xs.length() == 2 && xs[0] is .String(k) && xs[1] is .String(v) && utf16::to_lower(k) == name => return v
+      _ => ()
+    }
+  }
+  ""
+}
+
+///|
+/// A mark's picture under way, none taken yet.
+fn sk_shot() -> sfbase::Shooting {
+  sfbase::Shooting::{ k: 1, todo: [], i: 0, y0: 0.0, now: None, wait: sfbase::ShotWait::Scroll, place: (0.0, 0.0, 0.0, 0.0, 1.0), pictures: [], stamp: "s" }
+}
+
+///|
+/// The service's page in a window of its own, as its page's 在新窗口打开 or its link's menu opens it.
+fn sk_window(t : ui::Tester, page : sfbase::Page) -> Int {
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 1120.0, 800.0)
+  sk_must(sfbase::open_window(page), "a window of its own")
+  t.run_for(ui::move_most_ms)
+  t.windows_beside().length()
+}
+
+///|
+test "a workspace another account's now: a window of its own with its service closed, alone or as its chat's tab" {
+  let tab : sfbase::Page = .SideTab(sfbase::TabFull::{ chat: sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }, tab: "service:j-web" })
+  for page in [sk_page, tab] {
+    sfapp::new_run()
+    let src = sffixture::fixture("chat-info")
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/service_keep_test.pion:78@stillfail")
+    t.run_for(ui::move_most_ms)
+    sfbase::workspace_owner_set("ws1", "acct-a")
+    sk_must(sk_window(t, page) == 1, "one window")
+    sfbase::workspace_owner_set("ws2", "acct-b")
+    t.run_for(ui::move_most_ms)
+    sk_must(t.windows_beside().length() == 1, "another workspace's: left")
+    sfbase::workspace_owner_set("ws1", "acct-b")
+    t.run_for(ui::move_most_ms)
+    sk_must(t.windows_beside().length() == 0, "closed")
+  }
+}
+
+///|
+test "the second of two accounts signs out: its service's window of its own closed, the first's left" {
+  let tab : sfbase::Page = .SideTab(sfbase::TabFull::{ chat: sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }, tab: "service:j-web" })
+  for page in [sk_page, tab] {
+    for c in [("acct-b", 0), ("acct-a", 1)] {
+      sfapp::new_run()
+      let src = sffixture::fixture("chat-info")
+      let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/service_keep_test.pion:110@stillfail")
+      t.run_for(ui::move_most_ms)
+      sfbase::accounts_subs_sync(["acct-a", "acct-b"])
+      sfbase::workspace_owner_set("ws1", c.0)
+      sk_must(sk_window(t, page) == 1, "one window")
+      sfbase::accounts_subs_sync(["acct-a"])
+      t.run_for(ui::move_most_ms)
+      let n = t.windows_beside().length()
+      sk_must(n == c.1, c.0 + "'s: \{n} windows left")
+      // (signed in again: its tab is beside its chat as before, never held to be in a window that is gone)
+      if c.1 == 0 {
+        sfbase::accounts_subs_sync(["acct-a", "acct-b"])
+        sfbase::workspace_owner_set("ws1", c.0)
+        sk_must(!sfbase::window_has_tab("ws1/st1", "s-c1", "service:j-web"), "its tab in no window")
+      }
+    }
+  }
+}
+
+///|
+test "the first of two accounts signs out: its tab's window closed, and forgotten under the name it was opened by" {
+  let tab : sfbase::Page = .SideTab(sfbase::TabFull::{ chat: sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }, tab: "service:j-web" })
+  sfapp::new_run()
+  let src = sffixture::fixture("chat-info")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/service_keep_test.pion:140@stillfail")
+  t.run_for(ui::move_most_ms)
+  sfbase::accounts_subs_sync(["acct-a", "acct-b"])
+  sfbase::workspace_owner_set("ws1", "acct-a")
+  sk_must(sk_window(t, tab) == 1, "one window")
+  sfbase::accounts_subs_sync(["acct-b"])
+  t.run_for(ui::move_most_ms)
+  sk_must(t.windows_beside().length() == 0, "closed")
+  sfbase::accounts_subs_sync(["acct-a", "acct-b"])
+  sfbase::workspace_owner_set("ws1", "acct-a")
+  sk_must(!sfbase::window_has_tab("ws1/st1", "s-c1", "service:j-web"), "its tab in no window")
+}
+
+///|
+test "the first of two accounts signs out, the service the second's: its window left, found and opened no second time" {
+  let tab : sfbase::Page = .SideTab(sfbase::TabFull::{ chat: sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }, tab: "service:j-web" })
+  for page in [sk_page, tab] {
+    sfapp::new_run()
+    let src = sffixture::fixture("chat-info")
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/service_keep_test.pion:163@stillfail")
+    t.run_for(ui::move_most_ms)
+    sfbase::accounts_subs_sync(["acct-a", "acct-b"])
+    sfbase::workspace_owner_set("ws1", "acct-b")
+    sk_must(sk_window(t, page) == 1, "one window")
+    let wid = signals::untracked(fn() { sfbase::window_showing(page) })
+    sk_must(wid is Some(_), "found")
+    sfbase::accounts_subs_sync(["acct-b"])
+    t.run_for(ui::move_most_ms)
+    sk_must(signals::untracked(fn() { sfbase::window_showing(page) }) == wid, "the same one found still")
+    if page is .SideTab(_) {
+      sk_must(sfbase::window_has_tab("ws1/st1", "s-c1", "service:j-web"), "its tab in it still")
+    }
+    sk_must(sk_window(t, page) == 1, "opened again: no second")
+  }
+}
+
+///|
+test "closed and opened again: the same view, none opened; its files' time over, or an account gone, let go" {
+  let t = sk_tester([])
+  let site = collections::opt_unwrap(sfbase::service_pages.get(sk_key())).site
+  sk_must(sk_opens(t) == 1, "one view")
+  sk_close(t)
+  sk_must(!sfbase::service_pages.contains(sk_key()) && sfbase::service_is_kept(sk_key()), "closed, kept apart")
+  sk_open(t)
+  let again = collections::opt_unwrap(sfbase::service_pages.get(sk_key())).site
+  sk_must(physical_equal(collections::opt_unwrap(site), collections::opt_unwrap(again)) && sk_opens(t) == 1, "the same view")
+  sk_must(!sfbase::service_is_kept(sk_key()), "shown, not kept")
+  sk_close(t)
+  t.assert_idle()
+  t.run_for(sfbase::service_kept_ms + 1000.0)
+  sk_must(sfbase::service_kept_count() == 0, "its time over")
+  sk_open(t)
+  sk_must(sk_opens(t) == 2, "opened anew")
+  sk_close(t)
+  sk_must(sfbase::service_kept_count() == 1, "kept again")
+  sfbase::service_kept_clear()
+  sk_must(sfbase::service_kept_count() == 0, "an account left")
+}
+
+///|
+test "its service said to be down: its page kept no more" {
+  let t = sk_tester([])
+  sk_close(t)
+  sk_must(sfbase::service_is_kept(sk_key()), "kept")
+  sfbase::service_stopped("ws1/st1", "j-web")
+  sk_must(sfbase::service_kept_count() == 0, "let go")
+}
+
+///|
+test "a static file: fresh, not asked again; past it, asked by its validator and a 304 the whole file" {
+  let asked : Array[SkAsked] = []
+  let t = sk_tester(asked)
+  sk_ask(t, 1, "/app.js")
+  sk_answer(t, asked[0], 200, [("Content-Type", "text/javascript"), ("Cache-Control", "max-age=60"), ("ETag", "\"v1\"")], "let a = 1")
+  sk_ask(t, 2, "/app.js")
+  sk_must(asked.length() == 1, "fresh: not asked")
+  sk_must(collections::arr_any(t.views(), fn(s) { s.starts_with("site head ") && s.contains(" 2 200 ") }), "answered from here")
+  t.run_for(61000.0)
+  sk_ask(t, 3, "/app.js")
+  sk_must(asked.length() == 2 && sk_header(asked[1], "if-none-match") == "\"v1\"", "asked by its validator")
+  sk_answer(t, asked[1], 304, [("Cache-Control", "max-age=60")], "")
+  sk_must(collections::arr_any(t.views(), fn(s) { s.starts_with("site head ") && s.contains(" 3 200 ") }), "a 304 is the whole file to its page")
+  // the person's reload says so in its request: asked, however fresh
+  sk_ask(t, 4, "/app.js", headers="[\"Cache-Control\",\"max-age=0\"]")
+  sk_must(asked.length() == 3, "a reload asks")
+}
+
+///|
+test "a 304 that says no-store, or sets a cookie: the file told once more, kept no longer" {
+  for said in [("Cache-Control", "no-store, max-age=3600"), ("Set-Cookie", "a=1")] {
+    let asked : Array[SkAsked] = []
+    let t = sk_tester(asked)
+    sk_ask(t, 1, "/app.js")
+    sk_answer(t, asked[0], 200, [("Content-Type", "text/javascript"), ("ETag", "\"v1\"")], "let a = 1")
+    sk_ask(t, 2, "/app.js")
+    sk_must(sk_header(asked[1], "if-none-match") == "\"v1\"", "asked by its validator")
+    sk_answer(t, asked[1], 304, [said], "")
+    sk_must(collections::arr_any(t.views(), fn(s) { s.starts_with("site head ") && s.contains(" 2 200 ") }), "told whole")
+    sk_ask(t, 3, "/app.js")
+    sk_must(asked.length() == 3 && sk_header(asked[2], "if-none-match") == "", said.0 + ": asked whole again")
+  }
+}
+
+///|
+test "started again: a file still fresh of the run before is asked again, one on its way then never kept" {
+  let asked : Array[SkAsked] = []
+  let t = sk_tester(asked)
+  let fresh = [("Content-Type", "text/javascript"), ("Cache-Control", "max-age=3600")]
+  sk_ask(t, 1, "/app.js")
+  sk_answer(t, asked[0], 200, fresh, "old")
+  sk_ask(t, 2, "/late.js")
+  sfbase::service_run_over(collections::opt_unwrap(sfbase::service_pages.get(sk_key())))
+  sk_answer(t, asked[1], 200, fresh, "old")
+  sk_ask(t, 3, "/app.js")
+  sk_ask(t, 4, "/late.js")
+  sk_must(asked.length() == 4, "both asked of the new run: \{asked.length()}")
+}
+
+///|
+test "a workspace another account's now, both signed in: the page kept let go of; one open closed, opened again anew" {
+  let t = sk_tester([])
+  sfbase::workspace_owner_set("ws1", "acct-a")
+  sk_close(t)
+  sk_open(t)
+  sk_close(t)
+  sk_must(sfbase::service_is_kept(sk_key()), "kept for the first")
+  sfbase::workspace_owner_set("ws1", "acct-b")
+  sk_must(sfbase::service_kept_count() == 0, "let go of as it changes hands")
+  sk_open(t)
+  let one = collections::opt_unwrap(sfbase::service_pages.get(sk_key()))
+  let site = collections::opt_unwrap(one.site)
+  // (what was looked for in it, a mark being put in its chat's draft)
+  one.find_open.set(true)
+  one.find_field.set("secret words")
+  one.marks.shot = Some(sfbase::Shooting::{ ..sk_shot(), pictures: [("a.png", "x".to_bytes(), ("q", "w", "c"))] })
+  t.frame()
+  sk_must(t.query(.Button, label="关闭") is Some(_), "its find bar")
+  let shot = collections::opt_unwrap(one.marks.shot)
+  sfbase::workspace_owner_set("ws1", "acct-a")
+  t.frame()
+  sk_must(t.views().contains("close \{site.id()}") && one.closed.untracked(), "the one open closed at once")
+  sk_must(t.find("这个网页已关闭") is Some(_), "said so in its place")
+  sk_must(t.query(.Button, label="刷新") is None && one.find_field.text() == "" && one.marks.shot is None, "nothing of its bars, its fields or its marks")
+  sfbase::shot_done(one, site, shot)
+  sk_must(sfbase::draft_waiting("ws1/st1:s-c1").is_empty(), "its picture in no one's draft")
+  // (another opened under the same name while the first is still drawn)
+  let two = sfbase::service_page_for("ws1/st1", "j-web")
+  sk_must(!physical_equal(one, two) && two.site is None, "made anew, nothing of the first's")
+  sk_close(t)
+  sk_must(sfbase::service_kept_count() == 0 && !sfbase::service_is_kept(sk_key()), "the first never kept")
+}
+
+///|
+test "an account left: its own pages closed, another's left open" {
+  let t = sk_tester([])
+  let p = collections::opt_unwrap(sfbase::service_pages.get(sk_key()))
+  sfbase::service_pages_revoke(fn(q) { q.owner == "acct-other" })
+  t.frame()
+  sk_must(!p.closed.untracked() && sfbase::service_pages.contains(sk_key()), "another's stays")
+}
+
+///|
+test "a file kept past its page: its service started again since, asked again; one of a bare port always by its validator" {
+  let asked : Array[SkAsked] = []
+  let t = sk_tester(asked)
+  let fresh = [("Content-Type", "text/javascript"), ("Cache-Control", "max-age=3600"), ("ETag", "\"v1\"")]
+  sk_ask(t, 1, "/app.js")
+  sk_answer(t, asked[0], 200, fresh, "old")
+  sk_close(t)
+  t.run_for(sfbase::service_kept_ms + 1000.0)
+  sk_open(t)
+  sk_ask(t, 2, "/app.js")
+  sk_must(asked.length() == 1, "the same run: still fresh")
+  let p = collections::opt_unwrap(sfbase::service_pages.get(sk_key()))
+  p.restarts = p.restarts + 1
+  sk_ask(t, 3, "/app.js")
+  sk_must(asked.length() == 2 && sk_header(asked[1], "if-none-match") == "", "another run: asked whole")
+}
+
+///|
+test "a page that got no answer is not kept: opened again it asks again" {
+  let asked : Array[SkAsked] = []
+  let t = sk_tester(asked)
+  sk_ask(t, 1, "/", page=true)
+  sk_answer(t, asked[0], 502, [("Content-Type", "text/plain; charset=utf-8")], "本机的 localhost:5173 无响应")
+  sk_close(t)
+  sk_must(sfbase::service_kept_count() == 0, "not kept")
+  sk_open(t)
+  sk_must(sk_opens(t) == 2 && t.find("「web」没有响应") is None, "opened anew")
+}
+
+///|
+test "never kept: a page, a no-store, one that sets a cookie, one asked with an authorization, one cut short" {
+  let asked : Array[SkAsked] = []
+  let t = sk_tester(asked)
+  let twice = fn(path : String, headers : String, answer : Array[(String, String)]) {
+    let had = asked.length()
+    for i in 0..<2 {
+      sk_ask(t, had * 10 + i + 1, path, headers=headers)
+      sk_answer(t, asked[asked.length() - 1], 200, answer, "x")
+    }
+    sk_must(asked.length() == had + 2 && sk_header(asked[had + 1], "if-none-match") == "", path + " asked whole again")
+  }
+  twice("/", "", [("Content-Type", "text/html"), ("ETag", "\"a\""), ("Cache-Control", "max-age=60")])
+  twice("/a.js", "", [("Content-Type", "text/javascript"), ("ETag", "\"a\""), ("Cache-Control", "no-store")])
+  twice("/b.js", "", [("Content-Type", "text/javascript"), ("ETag", "\"a\""), ("Set-Cookie", "a=1")])
+  twice("/c.js", "[\"Authorization\",\"Bearer x\"]", [("Content-Type", "text/javascript"), ("ETag", "\"a\""), ("Cache-Control", "max-age=60")])
+  let had = asked.length()
+  sk_ask(t, 901, "/d.js")
+  let a = asked[had]
+  (a.on_value)(codec::Json::Object(collections::ordered_map_from_array([("head", codec::Json::Object(collections::ordered_map_from_array([("status", codec::Json::Number(200.0, None)), ("headers", codec::Json::Array([codec::Json::Array([codec::Json::String("Content-Type"), codec::Json::String("text/javascript")]), codec::Json::Array([codec::Json::String("Cache-Control"), codec::Json::String("max-age=60")])]))])))])), None)
+  (a.done)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("cut"))]))))
+  t.frame()
+  sk_ask(t, 902, "/d.js")
+  sk_must(asked.length() == had + 2, "one cut short asked again")
+}
+
+///|
+test "no answer: said in the page's place with its reason, 重试 asking again; the service's other files' never" {
+  let asked : Array[SkAsked] = []
+  let t = sk_tester(asked)
+  sk_ask(t, 1, "/x.js")
+  sk_answer(t, asked[0], 502, [("Content-Type", "text/plain; charset=utf-8")], "本机的 localhost:5173 无响应")
+  sk_must(t.find("「web」没有响应") is None, "a file's is not the page's")
+  sk_ask(t, 2, "/", page=true)
+  sk_answer(t, asked[1], 502, [("Content-Type", "text/plain; charset=utf-8")], "本机的 localhost:5173 无响应")
+  sk_must(t.find("「web」没有响应") is Some(_) && t.find("Willow 的") is Some(_), "the page's, and why")
+  t.click(.Button, label="重试")
+  t.frame()
+  sk_must(t.find("「web」没有响应") is None, "asked again")
+}
+
+///|
+test "why it got no answer is what is said, never that nothing runs there; a 502 the service itself answers is its page" {
+  let asked : Array[SkAsked] = []
+  let t = sk_tester(asked)
+  sk_ask(t, 1, "/", page=true)
+  (asked[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("Willow 已离线"))]))))
+  t.frame()
+  sk_must(t.find("Willow 已离线") is Some(_) && t.find("端口没有响应") is None, "the reason itself")
+  let asked : Array[SkAsked] = []
+  let t = sk_tester(asked)
+  sk_ask(t, 1, "/", page=true)
+  sk_answer(t, asked[0], 502, [("Content-Type", "text/plain"), ("Content-Length", "13")], "upstream down")
+  sk_must(t.find("「web」没有响应") is None, "the service's own")
+}
+
+///|
+test "one that stopped, opened from its chat: 让 agent 重新启动 puts the words in that chat's draft, sent by nobody" {
+  sfapp::new_run()
+  let made = sffixture::fixture("service-stopped")
+  let sent = signals::ref_new(0)
+  let drafted : Array[String] = []
+  let src = sfbase::Source::{ ..made, call: fn(name, params, done) {
+    if name == "chat.send" || name == "message.send" { sent.v += 1 }
+    if params.stringify().contains("请重新启动网页服务「web」") { drafted.push(name) }
+    (made.call)(name, params, done)
+  } }
+  sfapp::open_drive_fixture("service-stopped")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/service_keep_test.pion:196@stillfail")
+  t.run_for(ui::move_most_ms)
+  sk_must(t.find("「web」已停止") is Some(_), "said to have stopped")
+  t.click(.Button, label="让 agent 重新启动")
+  t.run_for(ui::move_most_ms)
+  t.frame()
+  sk_must(sfbase::app.nav.top() is .Chat(_), "its chat")
+  t.run_for(2000.0)
+  sk_must(sent.v == 0 && sfbase::draft_waiting("ws1/st1:s-c1").is_empty() && collections::arr_any(drafted, fn(n) { n.starts_with("composer.") }), "in its draft, not sent: " + drafted.join(",") + " waiting " + sfbase::draft_waiting("ws1/st1:s-c1").length().to_string())
+}
+
+///|
+test "an address of the station's own machine: told from any other" {
+  for h in ["http://localhost:5173/x", "HTTP://LOCALHOST:80", "http://127.0.0.1:8000", "http://0.0.0.0:3000/", "http://[::1]:9000/", "http://localhost:5173/@vite/client", "http://localhost:3000/?to=lin@example.com"] {
+    sk_must(sfbase::local_page_link(h), h)
+  }
+  for h in ["https://localhost:5173", "http://localhost.example.com", "http://example.com/?u=http://localhost", "http://lin@localhost/", "mailto:lin@example.com"] {
+    sk_must(!sfbase::local_page_link(h), h)
+  }
+}
+
+///|
+test "a link to it tapped in a chat: asked of the core with that chat, its service's page opened where it says" {
+  sfapp::new_run()
+  let made = sffixture::fixture("chat")
+  let told : signals::Ref[String] = signals::ref_new("")
+  let src = sfbase::Source::{ ..made, call: fn(name, params, done) {
+    if name != "link.parse" { return (made.call)(name, params, done) }
+    told.v = settings::text(Some(params), "station") + " " + settings::text(Some(params), "session")
+    done(Ok(codec::Json::Object(collections::ordered_map_from_array([("opens", codec::Json::String("item")), ("workspace", codec::Json::String("ws1")), ("station", codec::Json::String("st1")), ("session", codec::Json::String("s-c1")), ("service", codec::Json::String("j-web")), ("path", codec::Json::String("/docs?x=1"))]))))
+  } }
+  sfbase::app.nav.push(.Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/service_keep_test.pion:198@stillfail")
+  t.run_for(ui::move_most_ms)
+  sfbase::open_link("http://localhost:5173/docs?x=1")
+  t.run_for(ui::move_most_ms)
+  t.frame()
+  sk_must(told.v == "ws1/st1 s-c1", "the chat it was tapped in: " + told.v)
+  sk_must(sfbase::app.nav.top() == sk_page, "its page")
+  sk_must(collections::arr_any(t.views(), fn(s) { s.starts_with("open ") && s.ends_with(" 3 " + utf16::len("/docs?x=1").to_string()) }), "at its path (its host says how long it is)")
+}

@@ -480,6 +480,7 @@ pub fn download_title_of(name : String) -> String {
 /// (`kind`: a chat's file by its session `key` and its name there `file`; a drive's file, or a folder zipped, by its
 /// `root` and `path`), how far it has come, how it stands, and where it was opened (`opened`, KeptFrom).
 pub struct DownloadRow {
+  pub purpose : String
   pub id : String
   pub station : String
   /// `chat`, `drive` or `zip`.
@@ -553,6 +554,9 @@ pub fn download_shown(d : DownloadRow, lang : String = "zh") -> base_codec::Json
     i18n::tr(lang, "core-logic.download.failed", [("error", match d.error { Some(e) => e; None => "" })])
   }
   let fields : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(d.id)), ("station", base_codec::json_str(d.station))]
+  if d.purpose.length() > 0 && d.purpose != "save" {
+    fields.push(("purpose", base_codec::json_str(d.purpose)))
+  }
   if d.kind == "chat" {
     // (what the person called it as it went up, where its message said, else its name without what the station put)
     let original = match d.opened {

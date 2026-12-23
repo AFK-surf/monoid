@@ -1,5 +1,6 @@
 import "sf"
 import "sfbase"
+import "sfpages"
 import "ui"
 import "view"
 
@@ -17,4 +18,29 @@ fn plugin_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, a
     }, loc="src/sfdesk/plugin_side_node.pion@stillfail")
     |> ignore
   }, band_add=false)
+}
+
+fn plugin_main_pad() -> ui::Style {
+  css_kept("px=S5 py=S4")
+}
+
+///|
+/// A workspace plugin's full-width `main_page` view rendered directly in the main content pane (no sidebar),
+/// headed by a non-spoofable host-rendered attribution bar naming the plugin.
+fn plugin_main_node(s : view::View, src : sfbase::Source, ws : String, id : String, view : String) -> Unit {
+  let place = "plugin:" + id + "/" + view
+  s.box(fn(b) {
+    b.grow(.Is(1.0), loc="src/sfdesk/plugin_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/plugin_side_node.pion@stillfail") |> ignore
+    sf::style_node(b, plugin_main_pad, loc="src/sfdesk/plugin_side_node.pion@stillfail")
+    b.box(fn(hdr) {
+      sf::style_node(hdr, fn() { ui::style(row=true, gap=.S2, align=.ACenter, pb=.S3) }, loc="src/sfdesk/plugin_side_node.pion@stillfail")
+      sf::icon_node(hdr, "plug", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/plugin_side_node.pion@stillfail") |> ignore
+      sf::words_node(hdr, fn() { rail_label(src, place) + " · " + id }, fn() { ui::text_style(size=.Meta, color=.Subtle, leading=.L4_75, wrap=false) }, loc="src/sfdesk/plugin_side_node.pion@stillfail") |> ignore
+    }, loc="src/sfdesk/plugin_side_node.pion@stillfail")
+    |> ignore
+    sfbase::plugin_view_node(b, src, fn() { ws }, id, view, embed=fn(eb, emb) {
+      sfpages::plugin_embed_node(eb, src, ws, emb)
+    })
+  }, loc="src/sfdesk/plugin_side_node.pion@stillfail")
+  |> ignore
 }

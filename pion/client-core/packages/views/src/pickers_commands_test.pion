@@ -1,0 +1,50 @@
+import "base_codec"
+
+fn cmd_test_ids(query : String) -> Array[String] {
+  let offer = fn(id : String, label : String, words : String) {
+    base_codec::json_obj([("id", base_codec::json_str(id)), ("group", base_codec::json_str("settings")), ("label", base_codec::json_str(label)), ("words", base_codec::json_str(words))])
+  }
+  let result = commands_find(query, [
+    offer("settings.about", "关于", "更新 日志 设置"),
+    offer("settings.log", "关于 › 更新日志", "修复 设置"),
+    offer("settings.appearance", "外观", "深色 设置"),
+    offer("chat.new", "", ""),
+    offer("update.check", "", ""),
+    offer("settings", "", ""),
+    offer("settings.other", "导入 Chat 记录", ""),
+  ], "zh")
+  let ids : Array[String] = []
+  for g in j_arr(result, "groups") {
+    for c in j_arr(g, "commands") { ids.push(j_str(c, "id")) }
+  }
+  ids
+}
+
+test "commands_find matches all words across fields" {
+  if cmd_test_ids("外观\u{00A0}深色") != ["settings.appearance"] { panic("nonbreaking space") }
+  if cmd_test_ids("外观　深色") != ["settings.appearance"] || cmd_test_ids("外观 深色") != ["settings.appearance"] { panic("label and synonym") }
+  if cmd_test_ids("UPDATE\tcheck") != ["update.check"] || cmd_test_ids("update check") != ["update.check"] { panic("check update") }
+  if !cmd_test_ids("外观 日志").is_empty() { panic("required every word") }
+}
+
+test "commands_find ranks groups and keeps ties in offer order" {
+  if cmd_test_ids("设置") != ["settings", "settings.about", "settings.log", "settings.appearance"] { panic("exact before synonyms") }
+  if cmd_test_ids("更新 日志") != ["settings.log", "settings.about"] { panic("title before synonyms") }
+}
+
+test "commands_find distinguishes a bare id fragment from a dotted prefix" {
+  if cmd_test_ids("chat") != ["settings.other", "chat.new"] { panic("bare id beat title") }
+  if cmd_test_ids("chat.") != ["chat.new"] { panic("dotted prefix") }
+}
+
+test "commands_find empty query omits typed commands in original group order" {
+  if cmd_test_ids("　 ") != ["chat.new", "settings", "settings.about", "settings.log", "settings.appearance", "settings.other"] { panic("idle order") }
+}
+
+test "commands_find pinyin labels" {
+  for pair in [("sz", "settings"), ("shezhi", "settings"), ("gxrz", "settings.log")] {
+    let (query, id) = pair
+    let ids = cmd_test_ids(query)
+    if ids.is_empty() || ids[0] != id { panic(query) }
+  }
+}

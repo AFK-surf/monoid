@@ -1,0 +1,70 @@
+test "recv_trim_idle: after work one timed wait, then a wait with no deadline" {
+  let timed : Array[Int64] = []
+  let blocking = [0]
+  let (got, idle) = recv_trim_idle(
+    false,
+    fn() -> Option[Int] { blocking[0] = blocking[0] + 1; Some(7) },
+    fn(ms : Int64) -> Result[Option[Int], Unit] { timed.push(ms); Err(()) },
+    wait_ms=25L,
+  )
+  debug_assert(timed.length() == 1 && timed[0] == 25L, "one timed wait of wait_ms")
+  debug_assert(blocking[0] == 1, "then blocks with no deadline")
+  debug_assert(got == Some(7) && !idle, "what came after the timeout, re-armed for the next idle")
+}
+
+test "recv_trim_idle: idle already handed back never sets a deadline" {
+  let timed = [0]
+  let (got, idle) = recv_trim_idle(
+    true,
+    fn() -> Option[Int] { Some(3) },
+    fn(_ms : Int64) -> Result[Option[Int], Unit] { timed[0] = timed[0] + 1; Err(()) },
+  )
+  debug_assert(timed[0] == 0, "no timed wake while idle")
+  debug_assert(got == Some(3) && !idle, "work re-arms the one idle hand-back")
+}
+
+test "recv_trim_idle: a message or a close before the deadline ends the wait at once" {
+  let blocking = [0]
+  let (got, idle) = recv_trim_idle(
+    false,
+    fn() -> Option[Int] { blocking[0] = blocking[0] + 1; None },
+    fn(_ms : Int64) -> Result[Option[Int], Unit] { Ok(Some(5)) },
+  )
+  debug_assert(got == Some(5) && !idle && blocking[0] == 0, "message taken from the timed wait")
+  let (closed, _) = recv_trim_idle(
+    false,
+    fn() -> Option[Int] { blocking[0] = blocking[0] + 1; Some(9) },
+    fn(_ms : Int64) -> Result[Option[Int], Unit] { Ok(None) },
+  )
+  debug_assert(closed == None && blocking[0] == 0, "closed while timed: none at once, never blocks")
+  let ch : BoundedChan[Int] = BoundedChan::new(1)
+  ch.close()
+  let (gone, _) = recv_trim_idle(false, fn() -> Option[Int] { ch.recv() }, fn(ms : Int64) -> Result[Option[Int], Unit] { ch.recv_timeout(ms) })
+  debug_assert(gone == None, "a real closed channel ends the timed wait at once")
+}
+
+test "recv_trim_idle: on_idle runs once on the idle timeout alone, never on work or while already idle" {
+  let idles = [0]
+  let on_idle = fn() -> Unit { idles[0] = idles[0] + 1 }
+  // The timeout after work: once, before the wait with no deadline.
+  let order : Array[String] = []
+  let (got, idle) = recv_trim_idle(
+    false,
+    fn() -> Option[Int] { order.push("blocking"); Some(1) },
+    fn(_ms : Int64) -> Result[Option[Int], Unit] { Err(()) },
+    on_idle=fn() -> Unit { order.push("idle"); on_idle() },
+  )
+  debug_assert(got == Some(1) && !idle && idles[0] == 1, "one release on the timeout")
+  debug_assert(order.join(",") == "idle,blocking", "released before blocking with no deadline: " + order.join(","))
+  // Idle already handed back: no timed wait, so none again however long it waits.
+  let _ = recv_trim_idle(true, fn() -> Option[Int] { Some(2) }, fn(_ms : Int64) -> Result[Option[Int], Unit] { Err(()) }, on_idle=on_idle)
+  let _ = recv_trim_idle(true, fn() -> Option[Int] { None }, fn(_ms : Int64) -> Result[Option[Int], Unit] { Err(()) }, on_idle=on_idle)
+  debug_assert(idles[0] == 1, "no release while idle")
+  // Work (or a close) before the deadline: the hot path never releases.
+  let (hot, _) = recv_trim_idle(false, fn() -> Option[Int] { Some(9) }, fn(_ms : Int64) -> Result[Option[Int], Unit] { Ok(Some(3)) }, on_idle=on_idle)
+  let (closed, _) = recv_trim_idle(false, fn() -> Option[Int] { Some(9) }, fn(_ms : Int64) -> Result[Option[Int], Unit] { Ok(None) }, on_idle=on_idle)
+  debug_assert(hot == Some(3) && closed == None && idles[0] == 1, "no release on a wait that brought work or a close")
+  // The default: nothing to run.
+  let (plain, _) = recv_trim_idle(false, fn() -> Option[Int] { Some(4) }, fn(_ms : Int64) -> Result[Option[Int], Unit] { Err(()) })
+  debug_assert(plain == Some(4), "no on_idle given: as before")
+}

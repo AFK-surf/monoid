@@ -418,13 +418,13 @@ echo "You are now logged in as [a@x.com]."
     // The station does not decide it waits for the page's code: its agent, from the screen.
     const asks = m.logins.get(id)!;
     assert.deepEqual([asks.step, asks.url, asks.waiting, asks.paste], ["open", page, true, undefined]);
-    assert.match(first, /unless it asks for what the page it gave hands out \(a code to paste back\): then do not answer it; login \{id, paste: true\}/);
+    assert.match(first, /unless it asks for what the page it gave hands out \(a code to paste back\): then call login \{id, paste: true\}/);
     // Not before its agent says so: nothing is to be entered on the card yet.
     assert.throws(() => m.logins.answer(id, "4/abc"), /does not wait for a code/);
     const told = await tool!.run("chat:c-1", { id, paste: true });
     assert.equal(m.logins.get(id)!.paste, true);
     assert.match(told, /enter what it gives \(a code\) in the login card's field/);
-    assert.match(told, /do not answer its prompt yourself/);
+    assert.match(told, /let the person submit the code from the card/);
     assert.throws(() => m.logins.answer(id, "  "), /text/);
     assert.throws(() => m.logins.answer(id, "a\nb"), /one line/);
     const answered = m.logins.answer(id, " 4/0AXlq-code ", { email: "b@x.com", name: "李四" });
@@ -983,7 +983,7 @@ test("a callback is refused when the port is not the command's, or the command h
     await m.until(taken.id, (l) => l.step === "loopback", "loopback");
     await assert.rejects(
       m.logins.callback(taken.id, { method: "GET", path: "/cb?state=s1&code=x", headers: { host: `127.0.0.1:${port}` } }),
-      (e: unknown) => e instanceof Refused && e.status === 409 && e.message.includes(`does not listen on port ${port}`),
+      (e: unknown) => e instanceof Refused && e.status === 409 && e.message.includes(`does not listen on port ${port}`) && e.errorCode?.key === "station.refused.login.notListening" && e.errorCode.args?.port === port,
     );
     assert.equal(reached, 0, "the code never went to the other program");
     const cancelled = m.logins.cancel(taken.id);
@@ -1249,11 +1249,13 @@ test("the routes: a read-only member's list has no pages or codes; no route star
     assert.equal((await read(ask(answer!, "viewer", { text: "x" }, [started.id]))).status, 403);
     const typed = await read(ask(answer!, "member", { text: "x" }, [started.id]));
     assert.deepEqual([typed.status, typed.body.error], [409, "this login does not wait for a code from its page"]);
+    assert.deepEqual(typed.body.errorCode, { key: "station.refused.login.noCodeWait" });
     // Nor may its agent say it does, with a device code and no page to sign in on and come back from.
     assert.throws(() => m.logins.paste(started.id, true), /only once it has given a page to open/);
     // Switching to its code-pasting login: not a read-only member's, and only for one its agent gave one for.
     assert.equal((await read(ask(toCode!, "viewer", {}, [started.id]))).status, 403);
-    assert.equal((await read(ask(toCode!, "member", {}, [started.id]))).status, 409);
+    const noCode = await read(ask(toCode!, "member", {}, [started.id]));
+    assert.deepEqual([noCode.status, noCode.body.error, noCode.body.errorCode], [409, "this login has no code-pasting login to switch to", { key: "station.refused.login.noCodeLogin" }]);
     const cancelled = (await read(ask(cancel!, "member", {}, [started.id]))).body;
     assert.deepEqual([cancelled.state, cancelled.doneBy], ["cancelled", { email: "a@x.com", name: "张三" }], "who finished it: who cancelled it");
   } finally {
@@ -1294,7 +1296,7 @@ test("what a Slack login card shows: a device code's page and code, or a page th
 test("its agent told when a login's page is the command's own on the station and the station has no browser to open it: log in another way", () => {
   const logins = { screen: () => null } as unknown as Logins;
   const base: Login = { id: "l", name: "rclone", command: ["rclone", "config", "create", "gdrive", "drive"], state: "browser", step: "open", url: "http://127.0.0.1:53682/auth?state=x", waiting: false, by: { email: "", name: "" }, startedAt: 0, expiresAt: 1 };
-  assert.match(told(logins, base, null), /no device opens it, and there is no browser on this station to open it in[^]*log in another way, one that gives a link or a code[^]*or tell the person this tool cannot be logged in this way/);
+  assert.match(told(logins, base, null), /no device opens it, and there is no browser on this station to open it in[^]*log in another way, one that gives a link or a code[^]*or ask the person to use an alternative sign-in method/);
   assert.match(told(logins, base, null, { station: "st2", name: "willow" }), /Its page is the command's own on willow [^]*no browser on willow/);
   // Nor told to give its card a field for a code from a page no device opens.
   assert.doesNotMatch(told(logins, { ...base, browser: true }, null), /paste: true/);

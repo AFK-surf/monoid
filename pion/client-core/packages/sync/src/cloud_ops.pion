@@ -34,7 +34,8 @@ pub struct CloudOpAuth {
   pub still_current : () -> Bool
 }
 
-/// The cloud error codes the person reads in their words (`cloud.ts` `message`); any other code is said as it is.
+/// The cloud error codes the person reads in their words (`cloud.ts` `message`), an organization's refusals too; any
+/// other code is said as it is.
 fn cloud_error_key(code : String) -> Option[String] {
   match code {
     "workspace_not_found" => Some("core-misc.cloud.workspace_not_found")
@@ -56,6 +57,10 @@ fn cloud_error_key(code : String) -> Option[String] {
     "hub_not_configured" => Some("core-misc.cloud.hub_not_configured")
     "station_image_unavailable" => Some("core-misc.cloud.station_image_unavailable")
     "l4es_images_full" => Some("core-misc.cloud.l4es_images_full")
+    "garden_unavailable" => Some("core-misc.cloud.garden_unavailable")
+    "garden_expired" => Some("core-misc.cloud.garden_expired")
+    "garden_denied" => Some("core-misc.cloud.garden_denied")
+    "garden_not_started" => Some("core-misc.cloud.garden_not_started")
     "invalid_relay" => Some("core-misc.cloud.invalid_relay")
     "invalid_relays" => Some("core-misc.cloud.invalid_relays")
     "already_member" => Some("core-misc.cloud.already_member")
@@ -64,6 +69,7 @@ fn cloud_error_key(code : String) -> Option[String] {
     "last_station" => Some("core-misc.cloud.last_station")
     "locked_workspace" => Some("core-misc.cloud.locked_workspace")
     "station_in_others" => Some("core-misc.cloud.station_in_others")
+    "stations_changed" => Some("core-misc.cloud.stations_changed")
     "too_many_workspaces" => Some("core-misc.cloud.too_many_workspaces")
     "too_many_invitations" => Some("core-misc.cloud.too_many_invitations")
     "too_many_members" => Some("core-misc.cloud.too_many_members")
@@ -78,6 +84,19 @@ fn cloud_error_key(code : String) -> Option[String] {
     "referral_cycle" => Some("core-misc.cloud.referral_cycle")
     "referral_ineligible" => Some("core-misc.cloud.referral_ineligible")
     "not_beta" => Some("core-misc.cloud.not_beta")
+    "org_iam_managed_member" => Some("core-misc.cloud.org_iam_managed_member")
+    "org_guests_disabled" => Some("core-misc.cloud.org_guests_disabled")
+    "org_seats_full" => Some("core-misc.cloud.org_seats_full")
+    "org_suspended" => Some("core-misc.cloud.org_suspended")
+    "org_managed_stations_only" => Some("core-misc.cloud.org_managed_stations_only")
+    "org_managed_workspace" => Some("core-misc.cloud.org_managed_workspace")
+    "org_managed_no_lock" => Some("core-misc.cloud.org_managed_no_lock")
+    "org_station_boundary" => Some("core-misc.cloud.org_station_boundary")
+    "org_workspaces_full" => Some("core-misc.cloud.org_workspaces_full")
+    "last_org_owner" => Some("core-misc.cloud.last_org_owner")
+    "invalid_role" => Some("core-misc.cloud.invalid_role")
+    "agent_station_single_workspace" => Some("core-misc.cloud.agent_station_single_workspace")
+    "compute_station_pool_managed" => Some("core-misc.cloud.compute_station_pool_managed")
     _ => None
   }
 }
@@ -110,7 +129,7 @@ pub fn host_failure(lang : String, said : String, what : String = "core") -> pro
   let words = [
     "network", "connect", "dns", "resolve", "timed out", "timeout", "socket", "reset", "refused", "unreachable", "tls",
     "certificate", "fetch failed", "load failed", "offline", "econn", "etimedout", "enotfound", "eai_again", "epipe",
-    "ehostunreach", "enetunreach",
+    "ehostunreach", "enetunreach", "iroh operation failed", "no answer within ", "nothing more came within ",
   ]
   let mut networkish = false
   for i in 0..<words.length() {
@@ -454,8 +473,10 @@ pub fn cloud_op_rereads(
   let id = if in_ws { decode_segment(p[2]) } else { "" }
   let made = method == "POST" && at == "/v1/workspaces"
   let joined = at.starts_with("/v1/invitations/") && at.ends_with("/accept")
+  let declined = method == "POST" && at.starts_with("/v1/invitations/") && at.ends_with("/decline")
   let reaches = made ||
   joined ||
+  declined ||
   at == "/v1/me" ||
   at.starts_with("/v1/me/") ||
   (method == "DELETE" && in_ws && (p.length() == 3 || (p.length() == 5 && p[3] == "members" && decode_segment(p[4]) == sub)))

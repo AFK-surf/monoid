@@ -14,6 +14,8 @@
 mod display;
 #[allow(dead_code)]
 mod hdr;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ime_guard;
 #[cfg(windows)]
 mod input;
 #[cfg_attr(not(windows), allow(dead_code))]

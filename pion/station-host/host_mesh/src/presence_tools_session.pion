@@ -8,8 +8,8 @@ import "station_sys"
 // Session device tools (`session.start`, `session.say`, `session.status`) mirroring
 // `station/src/device/tools.ts` and `station/src/mesh/tools.ts` (`adminSessions`).
 
-let PT_RUNTIME_KINDS : Array[String] = [
-  "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp",
+let PT_RUNTIME_KINDS : ImmArray[String] = [
+  "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp",
 ]
 
 fn pt_pick_default_runtime(data_dir : String, env_override : Option[Map[String, String]]) -> String {
@@ -97,7 +97,7 @@ fn pt_admin_ask(
 }
 
 fn pt_tool_viewer(requester : String, workspace : String, station_id : String, is_home : Bool) -> Viewer {
-  Viewer::{
+  Viewer::{ managed_by_org: false, org_mode: "",
     sub: "",
     email: requester,
     name: "",

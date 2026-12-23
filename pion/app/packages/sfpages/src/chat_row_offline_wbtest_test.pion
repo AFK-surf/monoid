@@ -23,10 +23,10 @@ test "an offline chat's menu offers 归档 alone; chosen, it asks the core's cha
   if !(row_menu_offered(offline)) { panic("an offline chat offers its menu") }
   let items = chat_menu_items(src, offline, share_from=fn() { sf::at_point(0.0, 0.0) })
   if !(labels(items) == [sf::t("web-main.chat.archive")]) { panic("an offline chat's menu: 归档 alone, got " + labels(items).join(", ")) }
-  if labels(items).contains(sf::t("common.delete")) { panic("no 删除 for an offline chat") }
+  if labels(items).contains(sf::t("web-main.chat.deletePermanently")) { panic("no 删除 for an offline chat") }
   // (one whose station is there: as before, 归档 among what it offers, and more)
   let online = labels(chat_menu_items(src, made, share_from=fn() { sf::at_point(0.0, 0.0) }))
-  if online.contains(sf::t("common.delete")) || !online.contains(sf::t("web-main.chat.archive")) || online.length() < 2 { panic("an online chat's menu is as before") }
+  if online.contains(sf::t("web-main.chat.deletePermanently")) || !online.contains(sf::t("web-main.chat.archive")) || online.length() < 2 { panic("an online chat's menu is as before") }
   // (one with no session, its station not there: nothing to archive it by, so, as before, no menu)
   let sessionless = sfbase::ChatItem::{ ..offline, session: "" }
   if row_menu_offered(sessionless) { panic("an offline chat with no session offers no menu") }
@@ -46,6 +46,69 @@ test "an offline chat's menu offers 归档 alone; chosen, it asks the core's cha
   if !(settings::text(p, "session") == "s-1") { panic("chat.archive by its session") }
   if !(settings::flag(p, "archived")) { panic("chat.archive into the archive") }
   if !(calls.length() == 1) { panic("nothing else asked of the core") }
+  sf::presenters_reset()
+  sfbase::reset()
+}
+
+test "permanent deletion from the chat menu waits for confirmation and success" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  sf::presenters_reset()
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let src = sfbase::Source::{ ..sfbase::sample_source, read_only: false, call: fn(name, params, done) { calls.push((name, params, done)) } }
+  let item = sfbase::chat_item(settings::obj([
+    ("station", settings::str("ws1/st-a")), ("session", settings::str("s-1")),
+    ("title", settings::str("Release notes")), ("deletable", codec::Json::True),
+  ]))
+  let label = sf::t("web-main.chat.deletePermanently")
+  let mut left = false
+  let menu = fn(s : sfbase::Source, row : sfbase::ChatItem) {
+    let entries = chat_menu_items(s, row, share_from=fn() { sf::at_point(0.0, 0.0) }, archived=fn() { left = true })
+    collections::arr_iter(collections::arr_filter_map(entries, fn(e) { e })).find_first(fn(m) { m.label == label })
+  }
+  for row in [
+    sfbase::ChatItem::{ ..item, offline: Some("offline") },
+    sfbase::ChatItem::{ ..item, pending: true },
+    sfbase::ChatItem::{ ..item, moving: sfbase::chat_moving_of(Some(settings::obj([]))) },
+    sfbase::ChatItem::{ ..item, deletable: false },
+    sfbase::ChatItem::{ ..item, session: "" },
+  ] {
+    if menu(src, row) is Some(_) { panic("unsafe delete offered") }
+  }
+  if menu(sfbase::Source::{ ..src, read_only: true }, item) is Some(_) { panic("read-only delete") }
+  let del = collections::opt_unwrap(menu(src, item))
+  if !del.danger || del.quick { panic("delete must be a separate danger item") }
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    sf::presented_nodes(root, loc="src/sfpages/chat_row_offline_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, loc="src/sfpages/chat_row_offline_wbtest_test.pion:85@stillfail")
+  t.draw()
+  (del.select)()
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 0 || t.rect_of(item.title) is None { panic("confirm the named chat first") }
+  t.click(.Button, label=sf::t("common.cancel"))
+  t.run_for(ui::move_most_ms)
+  if left || calls.length() != 0 { panic("cancel changed the chat") }
+  for n in 0..<2 {
+    (del.select)()
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label=sf::t("common.delete"))
+    t.run_for(ui::move_most_ms)
+    if left || calls.length() != n + 1 || calls[n].0 != "session.delete" { panic("delete once, without archiving") }
+    let params = Some(calls[n].1)
+    if settings::text(params, "station") != item.station || settings::text(params, "key") != item.session { panic("wrong target") }
+    if n == 0 {
+      (calls[n].2)(Err(settings::obj([("message", settings::str("offline"))])))
+      if left { panic("leave after failed delete") }
+    } else {
+      (calls[n].2)(Ok(settings::obj([])))
+      if !left { panic("did not leave after success") }
+    }
+  }
+  let parent = collections::opt_unwrap(menu(src, sfbase::ChatItem::{ ..item, has_opened: true }))
+  (parent.select)()
+  if calls.length() != 3 || calls[2].0 != "session.deletePreview" { panic("preview the sub-chats first") }
   sf::presenters_reset()
   sfbase::reset()
 }

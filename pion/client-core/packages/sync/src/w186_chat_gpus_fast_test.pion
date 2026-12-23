@@ -1,0 +1,812 @@
+// Wave 186: semantic equivalence, concurrency fail-closed, SQL/EQP assertions,
+// and fair 5-round AB/BA real-SQLite 4 KiB WAL benchmark for chatGpus fast paths.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+// Embedded pre-Wave-186 SQLite JSON1 reference implementation for exact differential checks and AB/BA timing.
+fn w186_old_cold_slim_ok(t : String) -> String {
+  "EXISTS (SELECT 1 FROM station s9 WHERE s9.address=" + t + ".address AND s9.kind='overview' AND s9.made IN (2,-2))"
+}
+
+fn w186_old_cold_slim(t : String) -> String {
+  "CASE WHEN instr(" + t + ".profiled,'\"profiles\":')>0 THEN CASE WHEN json_valid(" + t + ".profiled) THEN CASE WHEN json_type(" + t + ".profiled,'$.profiles')='integer' THEN " + w186_old_cold_slim_ok(t) + " END END END"
+}
+
+fn w186_old_profile_sql(v : String) -> String {
+  "CASE WHEN instr(" + v + ", '\"machines\"') = 0 THEN json('{}') " +
+  "WHEN NOT ((SELECT coalesce(sum(k.key = 'id'), 0) <= 1 AND coalesce(sum(k.key = 'email'), 0) <= 1 AND coalesce(sum(k.key = 'name'), 0) <= 1 AND coalesce(sum(k.key = 'quota'), 0) <= 1 FROM json_each(" + v + ") AS k) " +
+  "AND (SELECT coalesce(sum(q.key = 'checkedAt'), 0) <= 1 AND coalesce(sum(q.key = 'machines'), 0) <= 1 FROM json_each(" + v + ", '$.quota') AS q)) THEN json(" + v + ") " +
+  "WHEN json_type(" + v + ", '$.quota.machines') = 'array' AND json_array_length(" + v + ", '$.quota.machines') > 0 " +
+  "THEN json_object('id', " + v + " -> '$.id', 'email', " + v + " -> '$.email', 'name', " + v + " -> '$.name', " +
+  "'quota', json_object('checkedAt', " + v + " -> '$.quota.checkedAt', 'machines', " + v + " -> '$.quota.machines')) " +
+  "ELSE json('{}') END"
+}
+
+fn w186_old_expr(t : String, slim : String) -> String {
+  let v = t + ".profiles"
+  "CASE WHEN " + v + " IS NULL THEN " + slim + " WHEN instr(" + v + ", '\"machines\"') = 0 THEN '{}' " +
+  "WHEN instr(" + v + ", '\\u') > 0 THEN " + v + " WHEN NOT json_valid(" + v + ") THEN " + v + " WHEN json_type(" + v + ") <> 'object' THEN " + v +
+  " ELSE coalesce((SELECT json_group_object(x.key, CASE WHEN x.type <> 'object' THEN json('{}') ELSE " + w186_old_profile_sql("x.value") + " END) FROM json_each(" + v + ") AS x), '{}') END"
+}
+
+fn w186_old_slim(t : String, machines : String) -> String {
+  "CASE WHEN " + t + ".profiles_rev IS NOT NULL THEN CASE WHEN " + w186_old_cold_slim(t) +
+  " THEN (SELECT CASE WHEN cnt = json_extract(" + t + ".profiled,'$.profiles') AND ok = cnt THEN CASE WHEN has_m = 0 THEN '{}' ELSE " + machines + " END END " +
+  "FROM (SELECT count(*) AS cnt, coalesce(sum(json_valid(c.json)),0) AS ok, coalesce(sum(c.pid IS NOT NULL AND instr(c.json, '\"machines\"') > 0),0) AS has_m " +
+  "FROM station_profile c WHERE c.address = " + t + ".address)) END END"
+}
+
+let W186_OLD_SINGLE_SQL : String = "SELECT " + w186_old_expr("station_part_profiles", w186_old_slim("station_part_profiles",
+  "(SELECT json_group_object(g.pid, CASE WHEN json_valid(g.json) THEN " + w186_old_profile_sql("g.json") + " ELSE json('{}') END) FROM (SELECT pid, json FROM station_profile " +
+  "WHERE address = ?1 AND pid IN (SELECT pid FROM station_profile WHERE address = ?1 AND pid IS NOT NULL AND instr(json, '\"machines\"') > 0) ORDER BY ord) AS g)")) +
+" FROM station_part_profiles WHERE address = ?1"
+
+let W186_OLD_BATCH_SQL : String = "SELECT p.address, " + w186_old_expr("p", w186_old_slim("p", "'M'")) +
+" FROM json_each(?1) AS j CROSS JOIN station_part_profiles p ON p.address = j.value"
+
+fn w186_addrs_json(addrs : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  sb.write_char('[')
+  for i in 0..<addrs.length() {
+    if i > 0 { sb.write_char(',') }
+    sb.write_string(base_codec::json_stringify(base_codec::json_str(addrs[i])))
+  }
+  sb.write_char(']')
+  sb.to_string()
+}
+
+fn w186_old_source(db : sql::Sql, address : String) -> sql::SqlResult[(Option[String], Bool)] {
+  if !db.verified_tables.contains("station_part") { return store::station_part_source(db, address, "profiles") }
+  match store::row_typed(db, W186_OLD_SINGLE_SQL, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
+    sql::SqlResult::Ok(Some(Some(text))) => sql::SqlResult::Ok((Some(text), true))
+    sql::SqlResult::Ok(_) => store::station_part_source(db, address, "profiles")
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn w186_old_batch(db : sql::Sql, addresses : Array[String]) -> sql::SqlResult[Map[String, (Option[String], Bool)]] {
+  let out : Map[String, (Option[String], Bool)] = Map::new()
+  let machines : Map[String, Bool] = Map::new()
+  for st in addresses { machines.set(st, false) }
+  let uniq = machines.keys()
+  let batch = db.verified_tables.contains("station_part") && uniq.length() > 1
+  if batch {
+    match db.query_each(W186_OLD_BATCH_SQL, [sql::SqlParam::Text(w186_addrs_json(uniq))], fn(r : sql::SqlRow) -> Bool {
+      match r.col_opt_text(1) {
+        Some("M") => machines.set(r.col_text(0), true)
+        Some(t) => out.set(r.col_text(0), (Some(t), true))
+        None => ()
+      }
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  for st in uniq {
+    if out.contains(st) { continue }
+    let got = if !batch || machines.get(st).unwrap_or(false) { w186_old_source(db, st) } else { store::station_part_source(db, st, "profiles") }
+    match got {
+      sql::SqlResult::Ok(v) => out.set(st, v)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// Canonical `chatGpus` semantic projection mirroring `cc_chat_gpus.pion` field extraction.
+fn w186_machines_summary(text : Option[String]) -> String {
+  match text {
+    None => "<none>"
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Err(_) => "<err>"
+      base_codec::JsonParseResult::Ok(v) => {
+        let items : Array[base_codec::Json] = match v {
+          base_codec::Json::Obj(fs) => {
+            let xs : Array[base_codec::Json] = []
+            for f in fs { xs.push(f.1) }
+            xs
+          }
+          base_codec::Json::Arr(xs) => xs
+          _ => return "[]"
+        }
+        let out : Array[base_codec::Json] = []
+        for p in items {
+          let quota = base_codec::json_get(p, "quota").unwrap_or(base_codec::Json::Null)
+          match base_codec::json_get(quota, "machines") {
+            Some(base_codec::Json::Arr(ms)) if ms.length() > 0 =>
+            out.push(base_codec::json_obj([
+              ("id", base_codec::json_get(p, "id").unwrap_or(base_codec::Json::Null)),
+              ("email", base_codec::json_get(p, "email").unwrap_or(base_codec::Json::Null)),
+              ("name", base_codec::json_get(p, "name").unwrap_or(base_codec::Json::Null)),
+              ("checkedAt", base_codec::json_get(quota, "checkedAt").unwrap_or(base_codec::Json::Null)),
+              ("machines", base_codec::json_arr(ms)),
+            ]))
+            _ => ()
+          }
+        }
+        base_codec::json_stringify(base_codec::json_arr(out))
+      }
+    }
+  }
+}
+
+fn w186_json_same(a : Option[String], b : Option[String], label : String) -> Unit {
+  match (a, b) {
+    (None, None) => ()
+    (Some(sa), Some(sb)) => match (base_codec::json_parse(sa), base_codec::json_parse(sb)) {
+      (base_codec::JsonParseResult::Ok(ja), base_codec::JsonParseResult::Ok(jb)) =>
+      if !base_codec::json_eq(ja, jb) {
+        panic("w186 json mismatch " + label + ":\n  old=" + sa + "\n  new=" + sb)
+      }
+      (base_codec::JsonParseResult::Err(_), base_codec::JsonParseResult::Err(_)) =>
+      ocs_must(sa == sb, label + " raw malformed mismatch")
+      _ => panic("w186 parse shape mismatch " + label + ":\n  old=" + sa + "\n  new=" + sb)
+    }
+    _ => panic("w186 presence mismatch " + label)
+  }
+}
+
+fn w186_check_sql_and_eqp(db : sql::Sql, sh : sqlite_shell::SqliteShell, at : Int, params_by_idx : Array[Array[base_codec::Json]], label : String) -> Unit {
+  let count = sh.ran.length() - at
+  ocs_must(count > 0, label + ": expected at least 1 SQL statement")
+  for k in 0..<count {
+    let q = sh.ran[at + k]
+    ocs_must(!q.contains("json_each(x.value"), label + ": leaked json_each(x.value): " + q)
+    ocs_must(!q.contains("json_each(g.json"), label + ": leaked json_each(g.json): " + q)
+    ocs_must(!q.contains("$.quota"), label + ": leaked $.quota in SQL: " + q)
+    let ps = if k < params_by_idx.length() { params_by_idx[k] } else { [] }
+    let rows = pcb_ok(db.all("EXPLAIN QUERY PLAN " + q, params=ps))
+    ocs_must(rows.length() > 0, label + ": empty EQP for " + q)
+    for r in rows {
+      let detail = sql::col_text(r, 3)
+      ocs_must(!detail.contains("CORRELATED LIST SUBQUERY"), label + ": CORRELATED LIST SUBQUERY in " + detail)
+      ocs_must(!detail.contains("TEMP B-TREE"), label + ": TEMP B-TREE in " + detail)
+    }
+  }
+}
+
+fn w186_seed_whole(db : sql::Sql, addr : String, profiles_json : String, overview_json : String = "{}") -> Unit {
+  mt_run(db, "DELETE FROM station WHERE address=?1; DELETE FROM station_part_profiles WHERE address=?1; DELETE FROM station_profile WHERE address=?1", params=[base_codec::json_str(addr)])
+  mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES (?1,'overview',?2,1,1)", params=[base_codec::json_str(addr), base_codec::json_str(overview_json)])
+  mt_run(db, "INSERT OR REPLACE INTO station_part_profiles(address,profiles,profiles_rev,profiled) VALUES (?1,?2,1,'{\"profiles\":[]}')", params=[base_codec::json_str(addr), base_codec::json_str(profiles_json)])
+}
+
+fn w186_seed_slim(db : sql::Sql, addr : String, slots : Array[(Option[String], String)], overview_json : String = "{}") -> Unit {
+  mt_run(db, "DELETE FROM station WHERE address=?1; DELETE FROM station_part_profiles WHERE address=?1; DELETE FROM station_profile WHERE address=?1", params=[base_codec::json_str(addr)])
+  mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES (?1,'overview',?2,1,2)", params=[base_codec::json_str(addr), base_codec::json_str(overview_json)])
+  mt_run(db, "INSERT OR REPLACE INTO station_part_profiles(address,profiles,profiles_rev,profiled) VALUES (?1,NULL,1,?2)", params=[
+    base_codec::json_str(addr),
+    base_codec::json_str("{\"profiles\":" + slots.length().to_string() + "}"),
+  ])
+  for i in 0..<slots.length() {
+    let pid_param = match slots[i].0 { Some(p) => base_codec::json_str(p); None => base_codec::Json::Null }
+    mt_run(db, "INSERT INTO station_profile(address,ord,pid,json) VALUES (?1,?2,?3,?4)", params=[
+      base_codec::json_str(addr),
+      base_codec::json_int(i),
+      pid_param,
+      base_codec::json_str(slots[i].1),
+    ])
+  }
+}
+
+fn w186_machine_json(pid : String, email : String, name : String, checked_at : Int, vm_id : String, session : String) -> String {
+  "{\"id\":\"" + pid + "\",\"email\":\"" + email + "\",\"name\":\"" + name + "\",\"models\":[{\"id\":\"m0\"}],\"quota\":{\"checkedAt\":" +
+  checked_at.to_string() + ",\"machines\":[{\"id\":\"" + vm_id + "\",\"pool\":{\"chat\":{\"session\":\"" + session + "\"}}}]}}"
+}
+
+fn w186_plain_json(idx : Int, models_count : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"id\":\"p-")
+  sb.write_string(idx.to_string())
+  sb.write_string("\",\"email\":\"u")
+  sb.write_string(idx.to_string())
+  sb.write_string("@example.com\",\"name\":\"User ")
+  sb.write_string(idx.to_string())
+  sb.write_string("\",\"quota\":{\"usedPercent\":12},\"models\":[")
+  for m in 0..<models_count {
+    if m > 0 { sb.write_char(',') }
+    sb.write_string("{\"id\":\"model-")
+    sb.write_string(m.to_string())
+    sb.write_string("\",\"label\":\"Model ")
+    sb.write_string(m.to_string())
+    sb.write_string("\",\"enabled\":true}")
+  }
+  sb.write_string("]}")
+  sb.to_string()
+}
+
+fn w186_plain_map_json(profiles_count : Int, models_count : Int, with_machines : Bool, st_idx : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_char('{')
+  for i in 0..<profiles_count {
+    if i > 0 { sb.write_char(',') }
+    let pid = "p-" + i.to_string()
+    sb.write_char('"')
+    sb.write_string(pid)
+    sb.write_string("\":")
+    if with_machines && (i == 3 || i == 12) {
+      sb.write_string(w186_machine_json(pid, "pool" + i.to_string() + "@example.com", "Pool " + i.to_string(), 1797107500 + st_idx, "vm-" + st_idx.to_string() + "-" + i.to_string(), "s-" + i.to_string()))
+    } else {
+      sb.write_string(w186_plain_json(i, models_count))
+    }
+  }
+  sb.write_char('}')
+  sb.to_string()
+}
+
+test "w186 chat_gpus fast: whole and slim semantic equivalence across edge cases" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "w186-equiv")
+  let db = core.db
+  let m1 = "{\"id\":\"vm-a\",\"pool\":{\"chat\":{\"session\":\"s-2\"}}}"
+  let m2 = "{\"id\":\"vm-b\",\"pool\":{\"chat\":{\"session\":\"s-2\"}}}"
+  // All 12 raw whole cases from chat_gpus_kept_test plus missing fields, empty states, sentinel `"M"`, and non-quota `"machines"`.
+  let whole_cases : Array[(String, String)] = [
+    ("malformed", "{\"p\":{\"quota\":{\"machines\":[" + m1),
+    ("array", "[{\"id\":\"p\",\"quota\":{\"machines\":[" + m1 + "]}}]"),
+    ("dup_id_last_none", "{\"p\":{\"id\":\"p\",\"quota\":{\"machines\":[" + m1 + "]}},\"p\":{\"id\":\"p\"}}"),
+    ("dup_id_last_m", "{\"p\":{\"id\":\"p\"},\"q\":{\"id\":\"q\",\"email\":\"lin@example.com\"},\"p\":{\"id\":\"p\",\"quota\":{\"machines\":[" + m1 + "]}}}"),
+    ("dup_quota_last_none", "{\"p\":{\"id\":\"p\",\"quota\":{\"machines\":[" + m1 + "]},\"quota\":{\"checkedAt\":1}}}"),
+    ("dup_quota_last_m", "{\"p\":{\"id\":\"p\",\"quota\":{\"checkedAt\":1},\"quota\":{\"checkedAt\":2,\"machines\":[" + m1 + "]}}}"),
+    ("dup_machines", "{\"p\":{\"id\":\"p\",\"quota\":{\"machines\":[" + m1 + "],\"machines\":[" + m2 + "]}}}"),
+    ("dup_email", "{\"p\":{\"id\":\"p\",\"email\":\"a@example.com\",\"email\":\"b@example.com\",\"quota\":{\"machines\":[" + m1 + "]}}}"),
+    ("escaped_key", "{\"p\":{\"id\":\"p\",\"qu\\u006fta\":{\"m\\u0061chines\":[" + m2 + "]}},\"q\":{\"id\":\"q\",\"quota\":{\"machines\":[]}}}"),
+    ("escaped_key_dup_email", "{\"p\":{\"id\":\"p\",\"email\":\"a@example.com\",\"email\":\"b@example.com\",\"quota\":{\"m\\u0061chines\":[" + m1 + "]}},\"q\":{\"machines\":[]}}"),
+    ("nul_key", "{\"p\\u0000x\":{\"id\":\"x\",\"quota\":{\"machines\":[" + m1 + "]}},\"p\":{\"id\":\"p\",\"quota\":{\"machines\":[" + m2 + "]}}}"),
+    ("non_object_entry", "{\"p\":3,\"q\":{\"id\":\"q\",\"quota\":{\"machines\":[" + m2 + "]}}}"),
+    ("missing_optional_fields", "{\"p\":{\"id\":\"p\",\"quota\":{\"machines\":[" + m1 + "]}}}"),
+    ("empty_obj", "{}"),
+    ("ws_empty_obj", "{ }"),
+    ("empty_machines", "{\"p\":{\"id\":\"p\",\"quota\":{\"checkedAt\":1,\"machines\":[]}}}"),
+    ("null_quota", "{\"p\":{\"id\":\"p\",\"quota\":null}}"),
+    ("sentinel_literal_M", "M"),
+    ("machines_outside_quota", "{\"p\":{\"id\":\"p\",\"machines\":1,\"quota\":{}}}"),
+  ]
+  for c in whole_cases {
+    w186_seed_whole(db, "ws/w", c.1)
+    let (old_t, old_k) = pcb_ok(w186_old_source(db, "ws/w"))
+    let (new_t, new_k) = pcb_ok(store::station_chat_gpus_source(db, "ws/w"))
+    ocs_must(old_k && new_k, c.0 + ": kept mismatch")
+    ocs_must(w186_machines_summary(old_t) == w186_machines_summary(new_t), c.0 + ": summary mismatch old=" + w186_machines_summary(old_t) + " new=" + w186_machines_summary(new_t))
+    if c.0 == "missing_optional_fields" {
+      ocs_must(new_t == Some("{\"p\":{\"id\":\"p\",\"email\":null,\"name\":null,\"quota\":{\"checkedAt\":null,\"machines\":[" + m1 + "]}}}"), c.0 + ": null fields exact shape: " + new_t.unwrap_or("none"))
+    }
+    if c.0 == "sentinel_literal_M" {
+      ocs_must(new_t == Some("{}"), "sentinel literal M has no literal machines marker and short-circuits to {}, got " + new_t.unwrap_or("none"))
+    }
+    if c.0 == "ws_empty_obj" {
+      ocs_must(new_t == Some("{}"), "ws_empty_obj must normalize to {}")
+    }
+    if c.0 == "null_quota" {
+      ocs_must(new_t == Some("{}"), "null_quota has no literal machines marker and short-circuits to {}, got " + new_t.unwrap_or("none"))
+    }
+    if c.0 == "empty_machines" || c.0 == "machines_outside_quota" {
+      ocs_must(new_t == Some("{\"p\":{}}"), c.0 + ": non-machine profile projects to {}, got " + new_t.unwrap_or("none"))
+    }
+  }
+  // Slim single and batch equivalence (including duplicate pid ordering, double-machine pid dedup, escaped name, U+0000 pid, corrupt & missing slots).
+  let mp1 = w186_machine_json("m-1", "a@example.com", "Pool 1", 10, "vm-1", "s1")
+  let mp1_esc = w186_machine_json("m-1", "a@example.com", "\\u0050ool 1", 10, "vm-1", "s1")
+  let mp2 = w186_machine_json("m-2", "b@example.com", "Pool 2", 20, "vm-2", "s2")
+  let mp3 = w186_machine_json("m-3", "c@example.com", "Pool 3", 30, "vm-3", "s3")
+  let plain = "{\"id\":\"p-0\",\"name\":\"Plain\"}"
+  w186_seed_slim(db, "ws/s0", [(Some("p-0"), plain)])
+  w186_seed_slim(db, "ws/s1", [(Some("m-1"), mp1), (Some("p-0"), plain)])
+  w186_seed_slim(db, "ws/s2", [(Some("m-1"), mp1), (Some("m-2"), mp2), (Some("m-1"), "{\"id\":\"m-1\"}")])
+  w186_seed_slim(db, "ws/s3", [(Some("m-1"), "{\"id\":\"m-1\"}"), (Some("m-2"), mp2), (Some("m-1"), mp1_esc)])
+  w186_seed_slim(db, "ws/s4", [(Some("m-1"), mp1), (Some("m-1"), mp3), (Some("m-2"), mp2)])
+  w186_seed_slim(db, "ws/s5", [(Some("p\u{0000}x"), mp1), (Some("p"), mp2)])
+  w186_seed_slim(db, "ws/s-corrupt-m", [(Some("m-1"), "{"), (Some("m-2"), mp2)], overview_json="{\"id\":\"s-corrupt-m\",\"profiles\":[" + mp2 + "]}")
+  w186_seed_slim(db, "ws/s-corrupt-p", [(Some("p-0"), "{"), (Some("m-2"), mp2)], overview_json="{\"id\":\"s-corrupt-p\",\"profiles\":[" + mp2 + "]}")
+  w186_seed_slim(db, "ws/s-gap", [(Some("m-1"), mp1), (Some("m-2"), mp2)], overview_json="{\"id\":\"s-gap\",\"profiles\":[" + mp1 + "," + mp2 + "]}")
+  mt_run(db, "DELETE FROM station_profile WHERE address='ws/s-gap' AND ord=1")
+  w186_seed_whole(db, "ws/w-m", "{\"m-1\":" + mp1 + "}")
+  w186_seed_whole(db, "ws/w-0", "{\"p-0\":" + plain + "}")
+  w186_seed_whole(db, "ws/w-sentinel", "M")
+  mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/unfilled','overview',?1,1,1)", params=[base_codec::json_str("{\"id\":\"u\",\"profiles\":[" + mp1 + "]}")])
+  mt_run(db, "INSERT INTO station_part_profiles(address,profiles,profiles_rev,profiled) VALUES ('ws/unfilled',NULL,NULL,NULL)")
+
+  let all_addrs = ["ws/s0", "ws/s1", "ws/s2", "ws/s3", "ws/s4", "ws/s5", "ws/s-corrupt-m", "ws/s-corrupt-p", "ws/s-gap", "ws/w-m", "ws/w-0", "ws/w-sentinel", "ws/unfilled", "ws/missing"]
+  let old_b = pcb_ok(w186_old_batch(db, all_addrs))
+  let new_b = pcb_ok(store::station_chat_gpus_batch(db, all_addrs))
+  ocs_must(old_b.length() == new_b.length(), "mixed batch length mismatch")
+  for a in all_addrs {
+    let ov = old_b.get(a).unwrap_or((None, false))
+    let nv = new_b.get(a).unwrap_or((None, false))
+    ocs_must(ov.1 == nv.1, "mixed batch kept mismatch for " + a)
+    if a == "ws/s5" {
+      // Old SQLite json_group_object truncates pid at U+0000 (collapsing "p\u0000x" into "p" and dropping vm-1);
+      // the new json_group_array + Pion projector preserves both entries and matches the whole object representation.
+      let new_sum = w186_machines_summary(nv.0)
+      ocs_must(new_sum.contains("vm-1") && new_sum.contains("vm-2"), "ws/s5 new must preserve both vm-1 and vm-2: " + new_sum)
+      ocs_must(!w186_machines_summary(ov.0).contains("vm-1"), "ws/s5 documents old SQLite json_group_object NUL truncation")
+      ocs_must(nv == pcb_ok(store::station_chat_gpus_source(db, a)), "ws/s5 batch == single")
+    } else {
+      ocs_must(w186_machines_summary(ov.0) == w186_machines_summary(nv.0), "mixed batch summary mismatch for " + a)
+    }
+    if a == "ws/s0" || a == "ws/s1" || a == "ws/s2" || a == "ws/s4" || a == "ws/w-m" || a == "ws/w-0" {
+      w186_json_same(ov.0, nv.0, "mixed batch " + a)
+    }
+    if a == "ws/s3" {
+      // Escaped name decoded identically and key order preserves first position of m-1 before m-2.
+      let t = nv.0.unwrap_or("")
+      ocs_must(t.contains("\"Pool 1\"") && t.index_of("\"m-1\"") < t.index_of("\"m-2\""), "ws/s3 dup key order/escape: " + t)
+      // Single-station and batch must agree byte-for-byte on slim stations.
+      ocs_must(nv == pcb_ok(store::station_chat_gpus_source(db, a)), "ws/s3 batch == single")
+    }
+    if a == "ws/s4" {
+      // Two machine slots for the same pid must deduplicate by ord and keep the last slot (mp3).
+      let t = nv.0.unwrap_or("")
+      ocs_must(!t.contains("vm-1") && t.contains("vm-3") && t.contains("vm-2"), "ws/s4 dup machine dedup: " + t)
+    }
+    if a == "ws/s-corrupt-m" || a == "ws/s-corrupt-p" || a == "ws/s-gap" || a == "ws/unfilled" || a == "ws/missing" {
+      ocs_must(!nv.1, a + " must fall back (from_part=false)")
+    }
+    if a == "ws/w-sentinel" {
+      ocs_must(nv == (Some("{}"), true), "ws/w-sentinel has no literal machines marker and short-circuits to {}")
+    }
+  }
+  // Empty and single-station batch edge cases.
+  ocs_must(pcb_ok(store::station_chat_gpus_batch(db, [])).length() == 0, "empty batch")
+  ocs_must(pcb_ok(store::station_chat_gpus_batch(db, ["ws/s1"])).get("ws/s1") == Some(pcb_ok(store::station_chat_gpus_source(db, "ws/s1"))), "single batch")
+  // Whole-only mode (no station_profile table verified).
+  db.verified_tables.remove("station_profile")
+  let whole_only = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w-m", "ws/w-0", "ws/w-sentinel"]))
+  ocs_must(whole_only.get("ws/w-0") == Some((Some("{}"), true)) && whole_only.get("ws/w-sentinel") == Some((Some("{}"), true)), "whole-only batch")
+  ocs_must(w186_machines_summary(whole_only.get("ws/w-m").unwrap_or((None, false)).0).contains("vm-1"), "whole-only w-m")
+  db.verified_tables.set("station_profile", true)
+  sh.dispose()
+}
+
+test "w186 chat_gpus fast: concurrency fail-closed when write_generation moves between batch queries" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "w186-race")
+  let db = core.db
+  let mp_old = w186_machine_json("m-1", "a@example.com", "Pool 1", 10, "vm-old", "s1")
+  let mp_new = w186_machine_json("m-1", "a@example.com", "Pool 1", 11, "vm-new", "s1")
+  let mp_ov = w186_machine_json("m-1", "a@example.com", "Pool 1", 12, "vm-ov", "s1")
+  let mp_a = w186_machine_json("m-a", "a@example.com", "Pool A", 13, "vm-a", "s1")
+  let mp_b = w186_machine_json("m-b", "b@example.com", "Pool B", 14, "vm-b", "s1")
+  let mp_a_new = w186_machine_json("m-a", "a@example.com", "Pool A", 15, "vm-a-new", "s1")
+  w186_seed_slim(db, "ws/m0", [(Some("m-1"), mp_old)], overview_json="{\"id\":\"m0\",\"profiles\":[" + mp_old + "]}")
+  w186_seed_slim(db, "ws/m1", [(Some("m-1"), mp_old)], overview_json="{\"id\":\"m1\",\"profiles\":[" + mp_old + "]}")
+  // Case 1: slot updated right before Query 2 -> write_generation moves -> fallback reads vm-new.
+  let raced1 = [false]
+  db.trace_reads = Some(fn(sql_text : String) -> Unit {
+    if !raced1[0] && sql_text.contains("station_profile h") {
+      raced1[0] = true
+      db.trace_reads = None
+      mt_run(db, "UPDATE station_profile SET json = ?1 WHERE address = 'ws/m0' AND ord = 0", params=[base_codec::json_str(mp_new)])
+    }
+  })
+  let res1 = pcb_ok(store::station_chat_gpus_batch(db, ["ws/m0", "ws/m1"]))
+  db.trace_reads = None
+  ocs_must(raced1[0], "race hook 1 fired")
+  ocs_must(w186_machines_summary(res1.get("ws/m0").unwrap_or((None, false)).0).contains("vm-new"), "race 1 returned fresh vm-new")
+  // Case 2: all slots deleted right before Query 2 -> write_generation moves & m_rows empty -> fallback reads overview (from_part=false).
+  let raced2 = [false]
+  db.trace_reads = Some(fn(sql_text : String) -> Unit {
+    if !raced2[0] && sql_text.contains("station_profile h") {
+      raced2[0] = true
+      db.trace_reads = None
+      mt_run(db, "DELETE FROM station_profile WHERE address = 'ws/m0'")
+    }
+  })
+  let res2 = pcb_ok(store::station_chat_gpus_batch(db, ["ws/m0", "ws/m1"]))
+  db.trace_reads = None
+  ocs_must(raced2[0], "race hook 2 fired")
+  match res2.get("ws/m0") {
+    Some((Some(t), false)) => ocs_must(t.contains("vm-old"), "race 2 overview fallback content")
+    _ => panic("race 2 must fall back to overview with from_part=false")
+  }
+  // Anti-case 3: only station.made flips to 1 between Q1 and Q2 (slots untouched; overview carries vm-ov).
+  w186_seed_slim(db, "ws/m0", [(Some("m-1"), mp_old)], overview_json="{\"id\":\"m0\",\"profiles\":[" + mp_ov + "]}")
+  let raced3 = [false]
+  db.trace_reads = Some(fn(sql_text : String) -> Unit {
+    if !raced3[0] && sql_text.contains("station_profile h") {
+      raced3[0] = true
+      db.trace_reads = None
+      mt_run(db, "UPDATE station SET made = 1 WHERE address = 'ws/m0' AND kind = 'overview'")
+    }
+  })
+  let res3 = pcb_ok(store::station_chat_gpus_batch(db, ["ws/m0", "ws/m1"]))
+  db.trace_reads = None
+  ocs_must(raced3[0], "race hook 3 fired")
+  match res3.get("ws/m0") {
+    Some((Some(t), false)) => ocs_must(w186_machines_summary(Some(t)).contains("vm-ov"), "race 3 must return vm-ov from overview: " + t)
+    _ => panic("race 3 must fall back to overview with from_part=false")
+  }
+  // Anti-case 4: two machine slots and Q2 hook deletes only ord=1 (m_rows stays non-empty!).
+  w186_seed_slim(db, "ws/m0", [(Some("m-a"), mp_a), (Some("m-b"), mp_b)], overview_json="{\"id\":\"m0\",\"profiles\":[" + mp_ov + "]}")
+  let raced4 = [false]
+  db.trace_reads = Some(fn(sql_text : String) -> Unit {
+    if !raced4[0] && sql_text.contains("station_profile h") {
+      raced4[0] = true
+      db.trace_reads = None
+      mt_run(db, "DELETE FROM station_profile WHERE address = 'ws/m0' AND ord = 1")
+    }
+  })
+  let res4 = pcb_ok(store::station_chat_gpus_batch(db, ["ws/m0", "ws/m1"]))
+  db.trace_reads = None
+  ocs_must(raced4[0], "race hook 4 fired")
+  match res4.get("ws/m0") {
+    Some((Some(t), false)) => ocs_must(w186_machines_summary(Some(t)).contains("vm-ov"), "race 4 must fall back to overview: " + t)
+    _ => panic("race 4 must fall back to overview with from_part=false")
+  }
+  // Anti-case 5: mixed batch [ws/a (whole {}), ws/m0 ('M')], Q2 hook updates ws/a to include vm-a-new -> Q1's stale {} is discarded.
+  w186_seed_whole(db, "ws/a", "{}")
+  w186_seed_slim(db, "ws/m0", [(Some("m-1"), mp_old)], overview_json="{\"id\":\"m0\",\"profiles\":[" + mp_old + "]}")
+  let raced5 = [false]
+  db.trace_reads = Some(fn(sql_text : String) -> Unit {
+    if !raced5[0] && sql_text.contains("station_profile h") {
+      raced5[0] = true
+      db.trace_reads = None
+      mt_run(db, "UPDATE station_part_profiles SET profiles = ?1 WHERE address = 'ws/a'", params=[base_codec::json_str("{\"m-a\":" + mp_a_new + "}")])
+    }
+  })
+  let res5 = pcb_ok(store::station_chat_gpus_batch(db, ["ws/a", "ws/m0"]))
+  db.trace_reads = None
+  ocs_must(raced5[0], "race hook 5 fired")
+  ocs_must(w186_machines_summary(res5.get("ws/a").unwrap_or((None, false)).0).contains("vm-a-new"), "race 5 must discard stale Q1 {} for ws/a")
+  sh.dispose()
+}
+
+test "w186 chat_gpus fast: 520-deep JSON preserves visible machines and 100 duplicate machine pids stay linear" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "w186-deep-dup")
+  let db = core.db
+  // Build a valid 520-level nested array (exceeds base_codec 512 cap, within SQLite 1000 cap).
+  let sb = StringBuilder::with_capacity(1040)
+  for _ in 0..<520 { sb.write_char('[') }
+  for _ in 0..<520 { sb.write_char(']') }
+  let deep = sb.to_string()
+  let deep_slot = "{\"id\":\"m-deep\",\"email\":\"deep@example.com\",\"name\":\"Deep\",\"junk\":" + deep + ",\"quota\":{\"checkedAt\":7,\"machines\":[{\"id\":\"vm-deep\",\"pool\":{\"chat\":{\"session\":\"s-deep\"}}}]}}"
+  let deep_whole = "{\"m-deep\":" + deep_slot + "}"
+  w186_seed_whole(db, "ws/deep-whole", deep_whole)
+  w186_seed_slim(db, "ws/deep-slim", [(Some("m-deep"), deep_slot)])
+  w186_seed_slim(db, "ws/plain", [(Some("p-0"), w186_plain_json(0, 4))])
+  for addr in ["ws/deep-whole", "ws/deep-slim"] {
+    let old_s = pcb_ok(w186_old_source(db, addr))
+    let new_s = pcb_ok(store::station_chat_gpus_source(db, addr))
+    ocs_must(old_s.1 && new_s.1, "520-deep single kept: " + addr)
+    ocs_must(w186_machines_summary(new_s.0).contains("vm-deep"), "520-deep single kept vm-deep: " + addr)
+    ocs_must(w186_machines_summary(old_s.0) == w186_machines_summary(new_s.0), "520-deep single matches old: " + addr)
+  }
+  let deep_addrs = ["ws/deep-whole", "ws/deep-slim", "ws/plain"]
+  let old_db = pcb_ok(w186_old_batch(db, deep_addrs))
+  let new_db = pcb_ok(store::station_chat_gpus_batch(db, deep_addrs))
+  for addr in deep_addrs {
+    let ov = old_db.get(addr).unwrap_or((None, false))
+    let nv = new_db.get(addr).unwrap_or((None, false))
+    ocs_must(ov.1 && nv.1, "520-deep batch kept: " + addr)
+    ocs_must(w186_machines_summary(ov.0) == w186_machines_summary(nv.0), "520-deep batch matches old: " + addr)
+    if addr != "ws/plain" {
+      ocs_must(w186_machines_summary(nv.0).contains("vm-deep"), "520-deep batch kept vm-deep: " + addr)
+    }
+  }
+  // 100 duplicate slots sharing pid="dup-p", every slot containing "machines": Q2 must emit 100 rows (not 10,000) with clean EQP.
+  let dup_slots : Array[(Option[String], String)] = []
+  for i in 0..<100 {
+    dup_slots.push((Some("dup-p"), w186_machine_json("dup-p", "dup@example.com", "Dup", i, "vm-" + i.to_string(), "s-dup")))
+  }
+  w186_seed_slim(db, "ws/dup100", dup_slots)
+  let at = sh.ran.length()
+  let dup_res = pcb_ok(store::station_chat_gpus_batch(db, ["ws/dup100", "ws/plain"]))
+  let count = sh.ran.length() - at
+  ocs_must(count == 2, "dup100 batch stmt count == 2, got " + count.to_string())
+  let dup_text = dup_res.get("ws/dup100").unwrap_or((None, false)).0.unwrap_or("")
+  ocs_must(dup_text.contains("\"vm-99\"") && !dup_text.contains("\"vm-0\""), "dup100 retains last slot ord=99: " + dup_text)
+  let q2 = sh.ran[at + 1]
+  ocs_must(q2.contains("NOT EXISTS"), "dup100 Q2 includes first-slot dedup guard")
+  w186_check_sql_and_eqp(db, sh, at, [[base_codec::json_str(w186_addrs_json(["ws/dup100", "ws/plain"]))], [base_codec::json_str("[\"ws/dup100\"]")]], "dup100")
+  let q2_rows = mt_rows_p(db, q2, [base_codec::json_str("[\"ws/dup100\"]")])
+  ocs_must(q2_rows.length() == 100, "dup100 Q2 must return exactly 100 rows, got " + q2_rows.length().to_string())
+  sh.dispose()
+}
+
+test "w186 chat_gpus fast: SQL bans, N+1 elimination, and zero TEMP B-TREE / CORRELATED LIST SUBQUERY plans" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "w186-plan")
+  let db = core.db
+  let m_addrs : Array[String] = []
+  for i in 0..<8 {
+    let addr = "ws/m" + i.to_string()
+    m_addrs.push(addr)
+    let slots : Array[(Option[String], String)] = []
+    for j in 0..<10 {
+      slots.push((Some("p-" + j.to_string()), if j == 2 { w186_machine_json("p-2", "u@example.com", "Pool", 1, "vm-" + i.to_string(), "s1") } else { w186_plain_json(j, 8) }))
+    }
+    w186_seed_slim(db, addr, slots)
+  }
+  w186_seed_slim(db, "ws/s0", [(Some("p-0"), w186_plain_json(0, 8))])
+  w186_seed_whole(db, "ws/w-m", w186_plain_map_json(10, 8, true, 0))
+  w186_seed_whole(db, "ws/w-0", w186_plain_map_json(10, 8, false, 1))
+  // Single statements.
+  for addr in ["ws/m0", "ws/s0", "ws/w-m", "ws/w-0"] {
+    let at = sh.ran.length()
+    let _ = pcb_ok(store::station_chat_gpus_source(db, addr))
+    ocs_must(sh.ran.length() == at + 1, "single stmt count for " + addr)
+    w186_check_sql_and_eqp(db, sh, at, [[base_codec::json_str(addr)]], "single " + addr)
+  }
+  // Batch with 8 'M' stations: strictly <= 2 SQL statements (no N+1).
+  let all_batch : Array[String] = []
+  for a in m_addrs { all_batch.push(a) }
+  all_batch.push("ws/s0")
+  all_batch.push("ws/w-m")
+  all_batch.push("ws/w-0")
+  let at_b = sh.ran.length()
+  let res_b = pcb_ok(store::station_chat_gpus_batch(db, all_batch))
+  let stmt_count = sh.ran.length() - at_b
+  ocs_must(res_b.length() == all_batch.length(), "batch result count")
+  ocs_must(stmt_count <= 2, "expected <= 2 SQL statements for 8 M stations, got " + stmt_count.to_string())
+  w186_check_sql_and_eqp(db, sh, at_b, [[base_codec::json_str(w186_addrs_json(all_batch))], [base_codec::json_str(w186_addrs_json(m_addrs))]], "batch 8M")
+  // Whole-only batch path.
+  db.verified_tables.remove("station_profile")
+  let at_w = sh.ran.length()
+  let _ = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w-m", "ws/w-0"]))
+  ocs_must(sh.ran.length() == at_w + 1, "whole-only batch stmt count")
+  w186_check_sql_and_eqp(db, sh, at_w, [[base_codec::json_str(w186_addrs_json(["ws/w-m", "ws/w-0"]))]], "whole-only batch")
+  db.verified_tables.set("station_profile", true)
+  sh.dispose()
+}
+
+fn w186_steps_since(sh : sqlite_shell::SqliteShell, at : Int) -> Int64 {
+  let mut s = 0L
+  for i in at..<sh.ran_steps.length() { s += sh.ran_steps[i] }
+  s
+}
+
+fn w186_seed_bench(db : sql::Sql) -> (Array[String], Array[String], Int, Int) {
+  mt_run(db, "DELETE FROM station; DELETE FROM station_part_profiles; DELETE FROM station_profile")
+  let slim_addrs : Array[String] = []
+  let whole_addrs : Array[String] = []
+  let mut slim_total = 0
+  let mut whole_total = 0
+  for i in 0..<30 {
+    let with_m = i % 6 == 0
+    // 30 slim stations x 20 profiles, 5 stations with pool machines.
+    let s_addr = "ws/slim-" + i.to_string()
+    slim_addrs.push(s_addr)
+    let slots : Array[(Option[String], String)] = []
+    for j in 0..<20 {
+      let pid = "p-" + j.to_string()
+      let js = if with_m && (j == 3 || j == 12) {
+        w186_machine_json(pid, "pool" + j.to_string() + "@example.com", "Pool " + j.to_string(), 1797107500 + i, "vm-" + i.to_string() + "-" + j.to_string(), "s-" + j.to_string())
+      } else {
+        w186_plain_json(j, 40)
+      }
+      slim_total += js.to_bytes().length()
+      slots.push((Some(pid), js))
+    }
+    w186_seed_slim(db, s_addr, slots)
+    // 30 whole stations x 20 profiles, 5 stations with pool machines.
+    let w_addr = "ws/whole-" + i.to_string()
+    whole_addrs.push(w_addr)
+    let w_json = w186_plain_map_json(20, 40, with_m, i)
+    whole_total += w_json.to_bytes().length()
+    w186_seed_whole(db, w_addr, w_json)
+  }
+  (slim_addrs, whole_addrs, slim_total / 30, whole_total / 30)
+}
+
+fn w186_sql_bytes_old_single(db : sql::Sql, addr : String) -> Int {
+  let rows = mt_rows_p(db, W186_OLD_SINGLE_SQL, [base_codec::json_str(addr)])
+  if rows.length() == 0 { return 0 }
+  match rows[0][0] { base_codec::Json::Str(s) => s.to_bytes().length(); _ => 0 }
+}
+
+fn w186_sql_bytes_new_single(db : sql::Sql, addr : String) -> Int {
+  let q = "SELECT CASE WHEN profiles IS NOT NULL THEN CASE WHEN instr(profiles,'\"machines\"')=0 THEN '{}' ELSE profiles END END, " +
+  "CASE WHEN profiles IS NULL AND profiles_rev IS NOT NULL THEN (SELECT CASE WHEN coalesce(sum(pid IS NOT NULL AND instr(json,'\"machines\"')>0),0)=0 THEN '{}' ELSE " +
+  "(SELECT json_group_array(json_array(g.pid, g.json)) FROM (SELECT pid, json FROM station_profile WHERE address=?1 AND pid IN (SELECT pid FROM station_profile WHERE address=?1 AND pid IS NOT NULL AND instr(json,'\"machines\"')>0) ORDER BY ord) AS g) END FROM station_profile WHERE address=?1) END " +
+  "FROM station_part_profiles WHERE address=?1"
+  let mut b = 0
+  let _ = db.query_each(q, [sql::SqlParam::Text(addr)], fn(r : sql::SqlRow) -> Bool {
+    match r.col_opt_text(0) { Some(s) => b += s.to_bytes().length(); None => () }
+    match r.col_opt_text(1) { Some(s) => b += s.to_bytes().length(); None => () }
+    true
+  })
+  b
+}
+
+fn w186_sql_bytes_batch(db : sql::Sql, addrs : Array[String], is_new : Bool, is_slim : Bool) -> Int {
+  let mut b = 0
+  if is_new {
+    let m_addrs : Array[String] = []
+    let q1 = "SELECT p.address, CASE WHEN p.profiles IS NOT NULL THEN CASE WHEN instr(p.profiles,'\"machines\"')=0 THEN '{}' ELSE p.profiles END END, " +
+    "CASE WHEN p.profiles IS NULL AND p.profiles_rev IS NOT NULL THEN CASE WHEN EXISTS (SELECT 1 FROM station_profile c WHERE c.address=p.address AND c.pid IS NOT NULL AND instr(c.json,'\"machines\"')>0) THEN 'M' ELSE '{}' END END " +
+    "FROM json_each(?1) AS j CROSS JOIN station_part_profiles p ON p.address = j.value"
+    let _ = db.query_each(q1, [sql::SqlParam::Text(w186_addrs_json(addrs))], fn(r : sql::SqlRow) -> Bool {
+      b += r.col_text(0).to_bytes().length()
+      match r.col_opt_text(1) { Some(s) => b += s.to_bytes().length(); None => () }
+      match r.col_opt_text(2) {
+        Some("M") => {
+          b += 1
+          m_addrs.push(r.col_text(0))
+        }
+        Some(s) => b += s.to_bytes().length()
+        None => ()
+      }
+      true
+    })
+    if is_slim && m_addrs.length() > 0 {
+      let q2 = "SELECT c.address, c.ord, c.pid, c.json FROM json_each(?1) AS a " +
+      "CROSS JOIN station_profile h ON h.address = a.value " +
+      "CROSS JOIN station_profile c INDEXED BY station_profile_pid ON c.address = h.address AND c.pid = h.pid " +
+      "WHERE h.pid IS NOT NULL AND instr(h.json,'\"machines\"')>0 " +
+      "AND NOT EXISTS (SELECT 1 FROM station_profile prev INDEXED BY station_profile_pid " +
+      "WHERE prev.address = h.address AND prev.pid = h.pid AND prev.ord < h.ord AND instr(prev.json,'\"machines\"')>0)"
+      let _ = db.query_each(q2, [sql::SqlParam::Text(w186_addrs_json(m_addrs))], fn(r : sql::SqlRow) -> Bool {
+        // `ord` byte count uses the decimal text width of the INTEGER column.
+        b += r.col_text(0).to_bytes().length() + r.col_int64(1).to_string().to_bytes().length() + r.col_text(2).to_bytes().length() + r.col_text(3).to_bytes().length()
+        true
+      })
+    }
+  } else {
+    let m_addrs : Array[String] = []
+    let _ = db.query_each(W186_OLD_BATCH_SQL, [sql::SqlParam::Text(w186_addrs_json(addrs))], fn(r : sql::SqlRow) -> Bool {
+      b += r.col_text(0).to_bytes().length()
+      match r.col_opt_text(1) {
+        Some("M") => {
+          b += 1
+          m_addrs.push(r.col_text(0))
+        }
+        Some(s) => b += s.to_bytes().length()
+        None => ()
+      }
+      true
+    })
+    for a in m_addrs { b += w186_sql_bytes_old_single(db, a) }
+  }
+  b
+}
+
+fn w186_map_out_bytes(m : Map[String, (Option[String], Bool)]) -> Int {
+  let mut b = 0
+  for k in m.keys() {
+    match m.get(k) {
+      Some((Some(t), _)) => b += t.to_bytes().length()
+      _ => ()
+    }
+  }
+  b
+}
+
+fn w186_run_bench_one(
+  db : sql::Sql,
+  sh : sqlite_shell::SqliteShell,
+  slim_addrs : Array[String],
+  whole_addrs : Array[String],
+  round : Int,
+  order : Int,
+  is_new : Bool,
+  sb_bs : Int,
+  sb_bw : Int,
+  sb_ss : Int,
+  sb_sw : Int,
+) -> Unit {
+  let side = if is_new { "B_new" } else { "A_old" }
+  // 1. batch_slim_30st_5m
+  let at1 = sh.ran.length()
+  let t1 = clock_monotonic_us()
+  let m1 = if is_new { pcb_ok(store::station_chat_gpus_batch(db, slim_addrs)) } else { pcb_ok(w186_old_batch(db, slim_addrs)) }
+  let us1 = clock_monotonic_us() - t1
+  let steps1 = w186_steps_since(sh, at1)
+  let stmts1 = sh.ran.length() - at1
+  cw_say("w186-csv," + round.to_string() + "," + order.to_string() + ",batch_slim_30st_5m," + side + "," + us1.to_string() + "," + steps1.to_string() + "," + stmts1.to_string() + "," + sb_bs.to_string() + "," + w186_map_out_bytes(m1).to_string() + "," + m1.length().to_string())
+  // 2. batch_whole_30st_5m
+  let at2 = sh.ran.length()
+  let t2 = clock_monotonic_us()
+  let m2 = if is_new { pcb_ok(store::station_chat_gpus_batch(db, whole_addrs)) } else { pcb_ok(w186_old_batch(db, whole_addrs)) }
+  let us2 = clock_monotonic_us() - t2
+  let steps2 = w186_steps_since(sh, at2)
+  let stmts2 = sh.ran.length() - at2
+  cw_say("w186-csv," + round.to_string() + "," + order.to_string() + ",batch_whole_30st_5m," + side + "," + us2.to_string() + "," + steps2.to_string() + "," + stmts2.to_string() + "," + sb_bw.to_string() + "," + w186_map_out_bytes(m2).to_string() + "," + m2.length().to_string())
+  // 3. single_slim_20p_2m
+  let s_one = slim_addrs[0]
+  let at3 = sh.ran.length()
+  let t3 = clock_monotonic_us()
+  let r3 = if is_new { pcb_ok(store::station_chat_gpus_source(db, s_one)) } else { pcb_ok(w186_old_source(db, s_one)) }
+  let us3 = clock_monotonic_us() - t3
+  let steps3 = w186_steps_since(sh, at3)
+  let stmts3 = sh.ran.length() - at3
+  let ob3 = match r3.0 { Some(t) => t.to_bytes().length(); None => 0 }
+  cw_say("w186-csv," + round.to_string() + "," + order.to_string() + ",single_slim_20p_2m," + side + "," + us3.to_string() + "," + steps3.to_string() + "," + stmts3.to_string() + "," + sb_ss.to_string() + "," + ob3.to_string() + ",1")
+  // 4. single_whole_20p_2m
+  let w_one = whole_addrs[0]
+  let at4 = sh.ran.length()
+  let t4 = clock_monotonic_us()
+  let r4 = if is_new { pcb_ok(store::station_chat_gpus_source(db, w_one)) } else { pcb_ok(w186_old_source(db, w_one)) }
+  let us4 = clock_monotonic_us() - t4
+  let steps4 = w186_steps_since(sh, at4)
+  let stmts4 = sh.ran.length() - at4
+  let ob4 = match r4.0 { Some(t) => t.to_bytes().length(); None => 0 }
+  cw_say("w186-csv," + round.to_string() + "," + order.to_string() + ",single_whole_20p_2m," + side + "," + us4.to_string() + "," + steps4.to_string() + "," + stmts4.to_string() + "," + sb_sw.to_string() + "," + ob4.to_string() + ",1")
+}
+
+test "w186 AB/BA real SQLite 4KiB WAL benchmark" {
+  let p = smf_getenv(str_data_ptr("W186_BENCH\u{0}"))
+  if ptr_is_null(p) || cstr_to_str(p) != "1" { return }
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/w186-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("w186", path)
+  let db = pcb_ok(store::open_account_db(sh.sh, "w186")).db
+  mt_exec(db, "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0")
+  let core = ClientCore::new("ws", OR_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let (slim_addrs, whole_addrs, slim_avg, whole_avg) = w186_seed_bench(db)
+  let _ = pcb_ok(db.flush_soon())
+  let page = pcs_int(core, "PRAGMA page_size")
+  let jm = sql::col_text(mt_rows(db, "PRAGMA journal_mode")[0], 0)
+  cw_say("w186-meta,stations=30,machines=5,profiles_per_station=20,slim_avg_bytes=" + slim_avg.to_string() + ",whole_avg_bytes=" + whole_avg.to_string() + ",page_size=" + page.to_string() + ",journal_mode=" + jm)
+  // Semantic equivalence gate outside timing.
+  let os = pcb_ok(w186_old_batch(db, slim_addrs))
+  let ns = pcb_ok(store::station_chat_gpus_batch(db, slim_addrs))
+  ocs_must(os.length() == 30 && ns.length() == 30, "bench slim batch count")
+  for a in slim_addrs {
+    let ov = os.get(a).unwrap_or((None, false))
+    let nv = ns.get(a).unwrap_or((None, false))
+    ocs_must(ov.1 && nv.1, "bench slim kept " + a)
+    w186_json_same(ov.0, nv.0, "bench slim " + a)
+    ocs_must(w186_machines_summary(ov.0) == w186_machines_summary(nv.0), "bench slim summary " + a)
+  }
+  let ow = pcb_ok(w186_old_batch(db, whole_addrs))
+  let nw = pcb_ok(store::station_chat_gpus_batch(db, whole_addrs))
+  ocs_must(ow.length() == 30 && nw.length() == 30, "bench whole batch count")
+  for a in whole_addrs {
+    let ov = ow.get(a).unwrap_or((None, false))
+    let nv = nw.get(a).unwrap_or((None, false))
+    ocs_must(ov.1 && nv.1, "bench whole kept " + a)
+    w186_json_same(ov.0, nv.0, "bench whole " + a)
+    ocs_must(w186_machines_summary(ov.0) == w186_machines_summary(nv.0), "bench whole summary " + a)
+  }
+  let so = pcb_ok(w186_old_source(db, slim_addrs[0]))
+  let sn = pcb_ok(store::station_chat_gpus_source(db, slim_addrs[0]))
+  ocs_must(so.1 && sn.1, "bench single slim kept")
+  w186_json_same(so.0, sn.0, "bench single slim")
+  let wo = pcb_ok(w186_old_source(db, whole_addrs[0]))
+  let wn = pcb_ok(store::station_chat_gpus_source(db, whole_addrs[0]))
+  ocs_must(wo.1 && wn.1, "bench single whole kept")
+  w186_json_same(wo.0, wn.0, "bench single whole")
+  // Measure SQL transfer bytes once per (scenario, side) outside the timed rounds.
+  let old_sb_bs = w186_sql_bytes_batch(db, slim_addrs, false, true)
+  let old_sb_bw = w186_sql_bytes_batch(db, whole_addrs, false, false)
+  let old_sb_ss = w186_sql_bytes_old_single(db, slim_addrs[0])
+  let old_sb_sw = w186_sql_bytes_old_single(db, whole_addrs[0])
+  let new_sb_bs = w186_sql_bytes_batch(db, slim_addrs, true, true)
+  let new_sb_bw = w186_sql_bytes_batch(db, whole_addrs, true, false)
+  let new_sb_ss = w186_sql_bytes_new_single(db, slim_addrs[0])
+  let new_sb_sw = w186_sql_bytes_new_single(db, whole_addrs[0])
+  // Warmup round 0 (excluded from summary).
+  w186_run_bench_one(db, sh, slim_addrs, whole_addrs, 0, 1, false, old_sb_bs, old_sb_bw, old_sb_ss, old_sb_sw)
+  w186_run_bench_one(db, sh, slim_addrs, whole_addrs, 0, 2, true, new_sb_bs, new_sb_bw, new_sb_ss, new_sb_sw)
+  // 5 alternating AB/BA rounds.
+  for round in 1..<6 {
+    let first_new = round % 2 == 0
+    if first_new {
+      w186_run_bench_one(db, sh, slim_addrs, whole_addrs, round, 1, true, new_sb_bs, new_sb_bw, new_sb_ss, new_sb_sw)
+      w186_run_bench_one(db, sh, slim_addrs, whole_addrs, round, 2, false, old_sb_bs, old_sb_bw, old_sb_ss, old_sb_sw)
+    } else {
+      w186_run_bench_one(db, sh, slim_addrs, whole_addrs, round, 1, false, old_sb_bs, old_sb_bw, old_sb_ss, old_sb_sw)
+      w186_run_bench_one(db, sh, slim_addrs, whole_addrs, round, 2, true, new_sb_bs, new_sb_bw, new_sb_ss, new_sb_sw)
+    }
+  }
+  core.stop()
+  db.close()
+  sh.dispose()
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let file = path + suffix
+    let _ = unlink(file.as_cstr())
+    let _ = file.length()
+  }
+}

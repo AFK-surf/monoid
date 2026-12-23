@@ -191,16 +191,22 @@ test "D4: Android splash mark gathers and scales up centered from t=0 while load
   let rest_side = 56.0 * launch_rest_scale
   let (cx_rest, cy_rest) = ((win_w - rest_side) / 2.0, (win_h - rest_side) / 2.0)
 
-  // 1) Android (platform=2) Starting: frame 0 exact (cx, cy, 56, 56); animates smoothly from t=0 during Starting
+  // 1) Android (platform=2) Starting: frame 0..splash_min_ms holds motionless at exact (cx, cy, 56, 56) for 0px
+  //    system-splash handoff; past splash_min_ms gathers and scales up continuously during slow Starting
   new_run()
   let accounts = signals::signal(false, same=fn(a, b) { a == b })
   let src_and = splash_src(accounts)
   let t_and = ui::Tester::new(fn(c) { view(c, src_and) }, tree=app_tree(src_and), w=win_w, h=win_h, platform=2, loc="src/sfapp/splash_moment_wbtest.mbt:226:15-226:112@stillfail")
   let m0 = collections::opt_unwrap(mark_box())
   if !((m0.x, m0.y, m0.w, m0.h) == (cx, cy, 56.0, 56.0)) { panic("assert_eq failed at splash_moment_wbtest.mbt:228: frame-0 mark must match Android system splash exactly") }
-  t_and.run_for(launch_intro_ms * 0.10)
+  // Mid-handoff-hold (splash_min_ms * 0.5 < splash_min_ms): stays motionless at exact 56x56 (0px handoff jump, animating==0 for GPU prewarm)
+  t_and.run_for(splash_min_ms * 0.5)
+  let m_hold = collections::opt_unwrap(mark_box())
+  if !((m_hold.x, m_hold.y, m_hold.w, m_hold.h) == (cx, cy, 56.0, 56.0)) { panic("assert_eq failed at splash_moment_wbtest.mbt:229: mark must stay motionless 56x56 during splash_min_ms hold: got (\{dmath::format_double_shortest(m_hold.x)}, \{dmath::format_double_shortest(m_hold.y)}, \{dmath::format_double_shortest(m_hold.w)}, \{dmath::format_double_shortest(m_hold.h)})") }
+  // Past splash_min_ms: slow load begins gather (<50pt) and continuous scale-up (>180pt)
+  t_and.run_for(splash_min_ms * 0.5 + launch_intro_ms * 0.10)
   let m_gather = collections::opt_unwrap(mark_box())
-  if !(m_gather.w < 50.0) { panic("assertion failed at splash_moment_wbtest.mbt:231: Starting frame must already gather (<50pt) from t=0: w=\{dmath::format_double_shortest(m_gather.w)}") }
+  if !(m_gather.w < 50.0) { panic("assertion failed at splash_moment_wbtest.mbt:231: Starting frame past splash_min_ms must gather (<50pt): w=\{dmath::format_double_shortest(m_gather.w)}") }
   t_and.run_for(launch_intro_ms * 0.35)
   let m_grow = collections::opt_unwrap(mark_box())
   if !(m_grow.w > 180.0) { panic("assertion failed at splash_moment_wbtest.mbt:234: Starting frame must keep growing continuously (>180pt) before SignedIn: w=\{dmath::format_double_shortest(m_grow.w)}") }
@@ -245,4 +251,349 @@ test "D4: Android splash mark gathers and scales up centered from t=0 while load
   t_desk.run_for(splash_side)
   if !(frame_bare.v) { panic("assertion failed at splash_moment_wbtest.mbt:280: expected true") }
   if !(t_desk.drawn_shapes().length() == 0) { panic("assert_eq failed at splash_moment_wbtest.mbt:281: Desktop splash draws no shapes before splash_label_ms") }
+}
+
+///|
+test "Android launch splash never replays after warm-DB Frame-0 Home transiently drops to Starting or Reading" {
+  let (win_w, win_h) = (390.0, 844.0)
+  let centered_splash_mark = fn() {
+    collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) {
+      d.alpha > 0.0 &&
+      d.w >= 45.0 &&
+      d.w <= 320.0 &&
+      (d.w - d.h).abs() < 1.0 &&
+      (d.x + d.w / 2.0 - win_w / 2.0).abs() < 1.0 &&
+      (d.y + d.h / 2.0 - win_h / 2.0).abs() < 1.0
+    })
+  }
+  new_run()
+  let accounts_ready = signals::signal(true, same=fn(a, b) { a == b })
+  let workspaces_ready = signals::signal(true, same=fn(a, b) { a == b })
+  let base = sffixture::fixture("home")
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "accounts" && !accounts_ready.get() {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    } else if name == "workspaces" && !workspaces_ready.get() {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=win_w, h=win_h, platform=2, loc="src/sfapp/splash_moment_wbtest_test.pion@stillfail")
+  t.frame()
+  if !(app_is(src) == SignedIn) { panic("expected SignedIn on warm-DB Frame 0") }
+  if !(first_shown.get()) { panic("expected first_shown on warm-DB Frame 0") }
+  if launch_intro_is_active() { panic("expected launch_intro_active false on warm-DB Frame 0") }
+  if !(splash_from.v < 0.0) { panic("expected splash_from < 0 on warm-DB Frame 0") }
+
+  // Transient drop to Starting
+  accounts_ready.set(false)
+  t.frame()
+  if !(app_is(src) == Starting) { panic("expected Starting on accounts invalidation") }
+  if launch_intro_is_active() { panic("launch_intro_active must stay false after Home was shown (Starting)") }
+  if sfbase::first_splash_leaving.get() { panic("first_splash_leaving must stay false on transient Starting") }
+  match centered_splash_mark() {
+    Some(m) => panic("no t=0 splash mark may draw on transient Starting before splash_label_ms: (\{dmath::format_double_shortest(m.x)}, \{dmath::format_double_shortest(m.y)}, \{dmath::format_double_shortest(m.w)}, \{dmath::format_double_shortest(m.h)}, a=\{dmath::format_double_shortest(m.alpha)})")
+    None => ()
+  }
+  t.run_for(launch_intro_ms * 0.35)
+  if launch_intro_is_active() { panic("launch_intro_active must stay false during transient Starting") }
+  match centered_splash_mark() {
+    Some(m) => panic("no splash mark may draw during transient Starting before splash_label_ms: (\{dmath::format_double_shortest(m.x)}, \{dmath::format_double_shortest(m.y)}, \{dmath::format_double_shortest(m.w)}, \{dmath::format_double_shortest(m.h)}, a=\{dmath::format_double_shortest(m.alpha)})")
+    None => ()
+  }
+
+  // Recover to Stacked
+  accounts_ready.set(true)
+  t.frame()
+  if !(app_is(src) == SignedIn) { panic("expected SignedIn after Starting recovery") }
+  if launch_intro_is_active() { panic("launch_intro_active must stay false after recovery from Starting") }
+  if sfbase::first_splash_leaving.get() { panic("first_splash_leaving must stay false after recovery from Starting") }
+
+  // Transient drop to Reading
+  workspaces_ready.set(false)
+  t.frame()
+  if !(app_is(src) == SignedIn) { panic("expected SignedIn during transient Reading") }
+  if !(shell_is(src, win_w) is .Reading) { panic("expected Reading on workspaces invalidation") }
+  if launch_intro_is_active() { panic("launch_intro_active must stay false after Home was shown (Reading)") }
+  if sfbase::first_splash_leaving.get() { panic("first_splash_leaving must stay false on transient Reading") }
+  match centered_splash_mark() {
+    Some(m) => panic("no t=0 splash mark may draw on transient Reading before splash_label_ms: (\{dmath::format_double_shortest(m.x)}, \{dmath::format_double_shortest(m.y)}, \{dmath::format_double_shortest(m.w)}, \{dmath::format_double_shortest(m.h)}, a=\{dmath::format_double_shortest(m.alpha)})")
+    None => ()
+  }
+  t.run_for(launch_intro_ms * 0.35)
+  if launch_intro_is_active() { panic("launch_intro_active must stay false during transient Reading") }
+  match centered_splash_mark() {
+    Some(m) => panic("no splash mark may draw during transient Reading before splash_label_ms: (\{dmath::format_double_shortest(m.x)}, \{dmath::format_double_shortest(m.y)}, \{dmath::format_double_shortest(m.w)}, \{dmath::format_double_shortest(m.h)}, a=\{dmath::format_double_shortest(m.alpha)})")
+    None => ()
+  }
+
+  // Recover to Stacked
+  workspaces_ready.set(true)
+  t.frame()
+  if launch_intro_is_active() { panic("launch_intro_active must stay false after recovery from Reading") }
+  if sfbase::first_splash_leaving.get() { panic("first_splash_leaving must stay false after recovery from Reading") }
+}
+
+///|
+test "Android launch splash never plays after cold start lands directly in SignedOut" {
+  let (win_w, win_h) = (390.0, 844.0)
+  let centered_splash_mark = fn() {
+    collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) {
+      d.alpha > 0.0 &&
+      d.w >= 45.0 &&
+      d.w <= 320.0 &&
+      (d.w - d.h).abs() < 1.0 &&
+      (d.x + d.w / 2.0 - win_w / 2.0).abs() < 1.0 &&
+      (d.y + d.h / 2.0 - win_h / 2.0).abs() < 1.0
+    })
+  }
+  new_run()
+  let accounts_state = signals::signal(0, same=fn(a, b) { a == b })
+  let workspaces_ready = signals::signal(false, same=fn(a, b) { a == b })
+  let chats_ready = signals::signal(false, same=fn(a, b) { a == b })
+  let base = sffixture::fixture("home")
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "accounts" && accounts_state.get() == 0 {
+      sfbase::Topic::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 }
+    } else if name == "workspaces" && !workspaces_ready.get() {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    } else if (name == "chats" || name == "workspaceMarks") && !chats_ready.get() {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=win_w, h=win_h, platform=2, loc="src/sfapp/splash_moment_wbtest_test.pion@stillfail")
+  t.frame()
+  if !(app_is(src) == SignedOut) { panic("expected SignedOut on Frame 0") }
+  if !(splash_from.v < 0.0) { panic("expected splash_from < 0 on SignedOut Frame 0") }
+  if launch_intro_is_active() { panic("launch_intro_active must be false on SignedOut Frame 0") }
+
+  // Sign in -> Reading
+  accounts_state.set(1)
+  t.frame()
+  if !(app_is(src) == SignedIn) { panic("expected SignedIn after sign-in") }
+  if !(shell_is(src, win_w) is .Reading) { panic("expected Reading after sign-in before workspaces") }
+  if launch_intro_is_active() { panic("launch_intro_active must stay false after SignedOut -> Reading") }
+  if sfbase::first_splash_leaving.get() { panic("first_splash_leaving must stay false in Reading after SignedOut") }
+  match centered_splash_mark() {
+    Some(m) => panic("no t=0 splash mark may draw in Reading after SignedOut: (\{dmath::format_double_shortest(m.x)}, \{dmath::format_double_shortest(m.y)}, \{dmath::format_double_shortest(m.w)}, \{dmath::format_double_shortest(m.h)}, a=\{dmath::format_double_shortest(m.alpha)})")
+    None => ()
+  }
+  t.run_for(launch_intro_ms * 0.35)
+  if launch_intro_is_active() { panic("launch_intro_active must stay false while Reading after SignedOut") }
+  match centered_splash_mark() {
+    Some(m) => panic("no splash mark may draw while Reading after SignedOut: (\{dmath::format_double_shortest(m.x)}, \{dmath::format_double_shortest(m.y)}, \{dmath::format_double_shortest(m.w)}, \{dmath::format_double_shortest(m.h)}, a=\{dmath::format_double_shortest(m.alpha)})")
+    None => ()
+  }
+
+  // Workspaces arrive while chats are slow -> Stacked waiting
+  workspaces_ready.set(true)
+  t.frame()
+  if !(sfbase::first_page_waits.get()) { panic("expected first_page_waits while chats unanswered") }
+  if first_shown.get() { panic("expected first_shown false while chats unanswered") }
+  if launch_intro_is_active() { panic("launch_intro_active must stay false in Stacked waiting after SignedOut") }
+  if sfbase::first_splash_leaving.get() { panic("first_splash_leaving must stay false in Stacked waiting after SignedOut") }
+  match centered_splash_mark() {
+    Some(m) => panic("no t=0 splash mark may draw in Stacked waiting after SignedOut: (\{dmath::format_double_shortest(m.x)}, \{dmath::format_double_shortest(m.y)}, \{dmath::format_double_shortest(m.w)}, \{dmath::format_double_shortest(m.h)}, a=\{dmath::format_double_shortest(m.alpha)})")
+    None => ()
+  }
+
+  // Chats arrive -> first_shown, no 220ms hollow-eye exit
+  chats_ready.set(true)
+  t.frame()
+  if !(first_shown.get()) { panic("expected first_shown once chats arrive") }
+  if launch_intro_is_active() { panic("launch_intro_active must stay false once chats arrive after SignedOut") }
+  if sfbase::first_splash_leaving.get() { panic("first_splash_leaving must stay false once chats arrive after SignedOut") }
+  let shapes_at_reveal = t.drawn_shapes().length()
+  t.run_for(splash_leave_ms * 0.25)
+  if sfbase::first_splash_leaving.get() { panic("first_splash_leaving must stay false after chats arrival (SignedOut)") }
+  if !(t.drawn_shapes().length() == shapes_at_reveal) { panic("expected no transient hollow-eye exit shapes mid-leave after SignedOut: reveal=\{shapes_at_reveal}, mid=\{t.drawn_shapes().length()}") }
+  t.run_for(splash_leave_ms + 50.0)
+  if sfbase::first_splash_leaving.get() { panic("first_splash_leaving must stay false once settled after SignedOut") }
+  if !(t.drawn_shapes().length() == shapes_at_reveal) { panic("expected no transient hollow-eye exit shapes after SignedOut: reveal=\{shapes_at_reveal}, settled=\{t.drawn_shapes().length()}") }
+}
+
+///|
+test "Android launch splash never plays after cold start lands directly in Landing" {
+  let (win_w, win_h) = (390.0, 844.0)
+  let centered_splash_mark = fn() {
+    collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) {
+      d.alpha > 0.0 &&
+      d.w >= 45.0 &&
+      d.w <= 320.0 &&
+      (d.w - d.h).abs() < 1.0 &&
+      (d.x + d.w / 2.0 - win_w / 2.0).abs() < 1.0 &&
+      (d.y + d.h / 2.0 - win_h / 2.0).abs() < 1.0
+    })
+  }
+  new_run()
+  let workspaces_state = signals::signal(0, same=fn(a, b) { a == b })
+  let chats_ready = signals::signal(false, same=fn(a, b) { a == b })
+  let base = sffixture::fixture("home")
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "workspaces" && workspaces_state.get() == 0 {
+      sfbase::Topic::{
+        value: Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u1"))]))), ("workspaces", codec::Json::Array([])), ("loaded", codec::Json::True)]))])),
+        error: Option::None,
+        version: 1,
+      }
+    } else if (name == "chats" || name == "workspaceMarks") && !chats_ready.get() {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=win_w, h=win_h, platform=2, loc="src/sfapp/splash_moment_wbtest_test.pion@stillfail")
+  t.frame()
+  if !(app_is(src) == SignedIn) { panic("expected SignedIn on Landing Frame 0") }
+  if !(shell_is(src, win_w) is ShellIs::Landing) { panic("expected Landing on Frame 0") }
+  if !(splash_from.v < 0.0) { panic("expected splash_from < 0 on Landing Frame 0") }
+  if launch_intro_is_active() { panic("launch_intro_active must be false on Landing Frame 0") }
+
+  // Workspace created while chats are slow -> Stacked waiting
+  workspaces_state.set(1)
+  t.frame()
+  if !(sfbase::first_page_waits.get()) { panic("expected first_page_waits while chats unanswered after Landing") }
+  if launch_intro_is_active() { panic("launch_intro_active must stay false in Stacked waiting after Landing") }
+  if sfbase::first_splash_leaving.get() { panic("first_splash_leaving must stay false in Stacked waiting after Landing") }
+  match centered_splash_mark() {
+    Some(m) => panic("no t=0 splash mark may draw in Stacked waiting after Landing: (\{dmath::format_double_shortest(m.x)}, \{dmath::format_double_shortest(m.y)}, \{dmath::format_double_shortest(m.w)}, \{dmath::format_double_shortest(m.h)}, a=\{dmath::format_double_shortest(m.alpha)})")
+    None => ()
+  }
+
+  // Chats arrive -> no hollow-eye exit
+  chats_ready.set(true)
+  t.frame()
+  if !(first_shown.get()) { panic("expected first_shown once chats arrive after Landing") }
+  if launch_intro_is_active() { panic("launch_intro_active must stay false once chats arrive after Landing") }
+  if sfbase::first_splash_leaving.get() { panic("first_splash_leaving must stay false once chats arrive after Landing") }
+  let shapes_at_reveal = t.drawn_shapes().length()
+  t.run_for(splash_leave_ms * 0.25)
+  if sfbase::first_splash_leaving.get() { panic("first_splash_leaving must stay false mid-leave after Landing") }
+  if !(t.drawn_shapes().length() == shapes_at_reveal) { panic("expected no transient hollow-eye exit shapes mid-leave after Landing: reveal=\{shapes_at_reveal}, mid=\{t.drawn_shapes().length()}") }
+  t.run_for(splash_leave_ms + 50.0)
+  if sfbase::first_splash_leaving.get() { panic("first_splash_leaving must stay false once settled after Landing") }
+  if !(t.drawn_shapes().length() == shapes_at_reveal) { panic("expected no transient hollow-eye exit shapes after Landing: reveal=\{shapes_at_reveal}, settled=\{t.drawn_shapes().length()}") }
+}
+
+///|
+test "Android launch splash clears stale launch_intro_active if first_shown completes while Reading is active" {
+  let (win_w, win_h) = (390.0, 844.0)
+  let centered_splash_mark = fn() {
+    collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) {
+      d.alpha > 0.0 &&
+      d.w >= 45.0 &&
+      d.w <= 320.0 &&
+      (d.w - d.h).abs() < 1.0 &&
+      (d.x + d.w / 2.0 - win_w / 2.0).abs() < 1.0 &&
+      (d.y + d.h / 2.0 - win_h / 2.0).abs() < 1.0
+    })
+  }
+  new_run()
+  let accounts_ready = signals::signal(false, same=fn(a, b) { a == b })
+  let workspaces_ready = signals::signal(true, same=fn(a, b) { a == b })
+  let chats_ready = signals::signal(false, same=fn(a, b) { a == b })
+  let base = sffixture::fixture("home")
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "accounts" && !accounts_ready.get() {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    } else if name == "workspaces" && !workspaces_ready.get() {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    } else if (name == "chats" || name == "workspaceMarks") && !chats_ready.get() {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=win_w, h=win_h, platform=2, loc="src/sfapp/splash_moment_wbtest_test.pion@stillfail")
+  t.frame()
+  if !(app_is(src) == Starting && launch_intro_is_active()) { panic("expected Starting with active launch_intro") }
+
+  t.run_for(launch_intro_ms * 0.25)
+  accounts_ready.set(true)
+  t.frame()
+  if !(first_from.v >= 0.0 && !first_shown.get() && launch_intro_is_active()) { panic("expected Stacked waiting with active launch_intro") }
+
+  // Drop to Reading (unmounts first_splash_node) before first_page_ms expires
+  workspaces_ready.set(false)
+  t.frame()
+  if !(shell_is(src, win_w) is .Reading) { panic("expected Reading after workspaces drop") }
+
+  // Expire first_page_ms while Reading is active
+  t.run_for(first_page_ms + 50.0)
+  if !(first_shown.get()) { panic("expected first_shown true after first_page_ms expiry in Reading") }
+
+  // Return to Stacked -> first_splash_node clears stale launch_intro_active
+  workspaces_ready.set(true)
+  t.frame()
+  if !(first_shown.get() && !launch_intro_is_active()) { panic("expected stale launch_intro_active cleared upon returning to Stacked") }
+
+  // Drop to Reading again -> must not show grown 280pt mascot
+  workspaces_ready.set(false)
+  t.frame()
+  if launch_intro_is_active() { panic("launch_intro_active must stay false on later Reading") }
+  let no_grown_mascot = match centered_splash_mark() {
+    Some(m) => m.w <= 60.0
+    None => true
+  }
+  if !no_grown_mascot { panic("grown mascot must not draw on later Reading after first_shown") }
+}
+
+///|
+test "LaunchIntroPhase transitions are monotonic and Spent is irreversible until reset" {
+  new_run()
+  // Use a platform-2 Tester so `ui::platform() == 2` inside launch_intro_start.
+  let _t = ui::Tester::new(fn(_c) { () }, tree=fn(_v) { () }, w=390.0, h=844.0, platform=2, loc="src/sfapp/splash_moment_wbtest_test.pion@stillfail")
+  if launch_intro_phase.get() != LaunchIntroPhase::Pending { panic("expected initial Pending") }
+  if launch_intro_is_active() || launch_intro_is_spent() { panic("Pending must not be Active or Spent") }
+  if sfbase::first_splash_leaving.get() { panic("first_splash_leaving must be false in Pending") }
+
+  // Pending -> Active -> Leaving -> Spent
+  launch_intro_start(10.0, true)
+  if launch_intro_phase.get() != LaunchIntroPhase::Active { panic("expected Active after start") }
+  if !launch_intro_is_active() || launch_intro_is_spent() { panic("Active predicates mismatch") }
+  if sfbase::first_splash_leaving.get() { panic("first_splash_leaving must be false in Active") }
+
+  if !launch_intro_begin_leave() { panic("expected Active -> Leaving transition") }
+  if launch_intro_phase.get() != LaunchIntroPhase::Leaving { panic("expected Leaving after begin_leave") }
+  if launch_intro_is_active() || launch_intro_is_spent() { panic("Leaving must not be Active or Spent") }
+  if !sfbase::first_splash_leaving.get() { panic("first_splash_leaving must be true during Leaving") }
+
+  launch_intro_finish_leave()
+  if launch_intro_phase.get() != LaunchIntroPhase::Spent { panic("expected Spent after finish_leave") }
+  if !launch_intro_is_spent() || launch_intro_is_active() { panic("Spent predicates mismatch") }
+  if sfbase::first_splash_leaving.get() { panic("first_splash_leaving must clear after finish_leave") }
+
+  // Once Spent, no call may move phase back or set first_splash_leaving.
+  launch_intro_start(100.0, true)
+  if launch_intro_phase.get() != LaunchIntroPhase::Spent { panic("start must be no-op once Spent") }
+  if launch_intro_begin_leave() { panic("begin_leave must return false once Spent") }
+  if launch_intro_phase.get() != LaunchIntroPhase::Spent { panic("begin_leave must keep Spent") }
+  if sfbase::first_splash_leaving.get() { panic("first_splash_leaving must stay false once Spent") }
+  launch_intro_note_first_shown()
+  if launch_intro_phase.get() != LaunchIntroPhase::Spent { panic("note_first_shown must keep Spent") }
+
+  // Pending -> Spent via launch_intro_note_first_shown refuses later start.
+  launch_intro_reset()
+  if launch_intro_phase.get() != LaunchIntroPhase::Pending { panic("expected Pending after reset") }
+  launch_intro_note_first_shown()
+  if launch_intro_phase.get() != LaunchIntroPhase::Spent { panic("expected Spent after note_first_shown from Pending") }
+  launch_intro_start(100.0, true)
+  if launch_intro_phase.get() != LaunchIntroPhase::Spent { panic("start must be refused after Pending -> Spent") }
+
+  // Active -> Leaving -> Spent via launch_intro_spend clears first_splash_leaving and blocks re-entry until reset.
+  launch_intro_reset()
+  launch_intro_start(20.0, true)
+  if !launch_intro_begin_leave() { panic("expected Active -> Leaving before mid-leave spend") }
+  if !sfbase::first_splash_leaving.get() { panic("expected first_splash_leaving true mid-leave") }
+  launch_intro_spend()
+  if launch_intro_phase.get() != LaunchIntroPhase::Spent { panic("expected Spent after mid-leave spend") }
+  if sfbase::first_splash_leaving.get() { panic("expected first_splash_leaving cleared after mid-leave spend") }
+  launch_intro_start(100.0, true)
+  if launch_intro_phase.get() != LaunchIntroPhase::Spent { panic("start must be refused after mid-leave spend") }
+  if launch_intro_begin_leave() { panic("begin_leave must return false after mid-leave spend") }
+  launch_intro_reset()
+  if launch_intro_phase.get() != LaunchIntroPhase::Pending { panic("expected Pending after final reset") }
 }

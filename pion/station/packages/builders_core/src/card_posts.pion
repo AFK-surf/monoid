@@ -78,13 +78,19 @@ fn card_positions_query(column : Option[String], after : Bool) -> String {
 }
 
 /// One batch of at most `limit` (128 at most) of `thread`'s old entries; whether all are prepared then.
+/// When `scan_limit` is non-zero (at least `limit`, at most 2048), the unindexed fallback phase (`at == 3`,
+/// `add_range_sql`) advances by up to `scan_limit` rows per batch while indexed phases keep `limit`.
 pub fn card_posts_step(
   db : sql_db::Db,
   thread : Int64,
   limit : Int = 128,
+  scan_limit : Int = 0,
 ) -> Result[Bool, StepError] {
   if limit < 1 || limit > 128 {
     return Err(StepError::App("card post batch must be between 1 and 128"))
+  }
+  if scan_limit != 0 && (scan_limit < limit || scan_limit > 2048) {
+    return Err(StepError::App("card post scan batch must be 0 or between limit and 2048"))
   }
   let t = sql_db::int64_to_json(thread)
   match card_check(db) {
@@ -172,9 +178,13 @@ pub fn card_posts_step(
   } else {
     Some("options")
   }
+  let batch = match column {
+    None => if scan_limit > 0 { scan_limit } else { limit }
+    Some(_) => limit
+  }
   let last = sql_db::row_val(before, "last_n")
   let end = sql_db::row_val(before, "end_n")
-  let lim = base_codec::json_int(limit)
+  let lim = base_codec::json_int(batch)
   let rows = match last {
     base_codec::Json::Null => {
       match db.all(card_positions_query(column, false), [t, end, lim]) {
@@ -190,6 +200,7 @@ pub fn card_posts_step(
     }
   }
   let add_sql = "INSERT INTO card_posts(thread,n) SELECT e.thread,e.n FROM entries e WHERE e.thread=?1 AND e.n=CAST(?2 AS INTEGER) AND e.kind='message' AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM card_posts p WHERE p.thread=e.thread AND p.n=e.n)"
+  let add_range_sql = "INSERT INTO card_posts(thread,n) SELECT e.thread,e.n FROM entries e WHERE e.thread=?1 AND e.n>=CAST(?2 AS INTEGER) AND e.n<=CAST(?3 AS INTEGER) AND e.kind='message' AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM card_posts p WHERE p.thread=e.thread AND p.n=e.n)"
   db.tx_err(
     fn(tx_db : sql_db::Db) -> Result[Bool, StepError] {
       let now = match card_scope_of(tx_db, t) {
@@ -199,13 +210,28 @@ pub fn card_posts_step(
       if !card_same_scope(now, before) {
         return Ok(card_phase(now) == 2)
       }
-      for i in 0..<rows.length() {
-        let _ = match tx_db.run(add_sql, [t, sql_db::row_val(rows[i], "n")]) {
-          Ok(k) => k
-          Err(e) => return Err(StepError::Sql(e))
+      match column {
+        None => {
+          if rows.length() > 0 {
+            let _ = match tx_db.run(
+              add_range_sql,
+              [t, sql_db::row_val(rows[0], "n"), sql_db::row_val(rows[rows.length() - 1], "n")],
+            ) {
+              Ok(k) => k
+              Err(e) => return Err(StepError::Sql(e))
+            }
+          }
+        }
+        Some(_) => {
+          for i in 0..<rows.length() {
+            let _ = match tx_db.run(add_sql, [t, sql_db::row_val(rows[i], "n")]) {
+              Ok(k) => k
+              Err(e) => return Err(StepError::Sql(e))
+            }
+          }
         }
       }
-      let end_of_phase = rows.length() < limit
+      let end_of_phase = rows.length() < batch
       let next = if !end_of_phase {
         at
       } else {
@@ -261,6 +287,37 @@ pub fn cards_ready(db : sql_db::Db, thread : base_codec::Json) -> Result[Bool, S
     Ok(sc) => Ok(card_phase(sc) == 2)
     Err(e) => Err(e)
   }
+}
+
+/// `cards_ready` of each of `threads` at once: those whose card posts are not made yet, in their order.
+pub fn cards_unready(db : sql_db::Db, threads : Array[base_codec::Json]) -> Result[Array[base_codec::Json], StepError] {
+  if threads.length() == 0 {
+    return Ok([])
+  }
+  match card_check(db) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  let rows = match db.all(
+    "SELECT s.thread AS thread, s.phase AS phase FROM json_each(?1) j CROSS JOIN card_post_scopes s ON s.thread = j.value",
+    [base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(threads)))],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(StepError::Sql(e))
+  }
+  let ready : Map[String, Bool] = Map::new()
+  for i in 0..<rows.length() {
+    if card_phase(Some(rows[i])) == 2 {
+      ready.set(sql_db::stringify_json(sql_db::row_val(rows[i], "thread")), true)
+    }
+  }
+  let out : Array[base_codec::Json] = []
+  for i in 0..<threads.length() {
+    if !ready.contains(sql_db::stringify_json(threads[i])) {
+      out.push(threads[i])
+    }
+  }
+  Ok(out)
 }
 
 pub fn run_card_posts(db_path : String) -> Int {

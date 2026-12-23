@@ -1,0 +1,24 @@
+test "station file paths strip only whole workspace components" {
+  debug_assert(station_file_rel_for(false, "/work//", "/work/A") is Ok("A"), "trailing slash")
+  debug_assert(station_file_rel_for(false, "/", "/A") is Ok("A"), "root")
+  debug_assert(station_file_rel_for(false, "/work", "/Work/A") is Err(_), "case sensitive")
+  debug_assert(station_file_rel_for(false, "/work", "/work2/A") is Err(_), "sibling")
+  debug_assert(station_file_rel_for(false, "/work", "C:/A") is Ok("C:/A"), "relative on POSIX")
+  debug_assert(station_file_rel_for(true, "C:\\Work\\", "c:/WORK/Dir\\File") is Ok("Dir/File"), "mixed separators and case")
+  debug_assert(station_file_rel_for(true, "C:/", "c:\\A") is Ok("A"), "drive root")
+  debug_assert(station_file_rel_for(true, "//server/share", "\\\\Server\\Share\\A") is Ok("A"), "UNC")
+  debug_assert(station_file_rel_for(true, "C:/work", "C:/work2/A") is Err(_), "sibling")
+  debug_assert(station_file_rel_for(true, "C:/work", "D:/work/A") is Err(_), "different drive")
+  debug_assert(station_file_rel_for(true, "C:/work", "sub/A") is Ok("sub/A"), "relative")
+  debug_assert(station_file_rel_for(true, "C:/work", "C:/work/../A") is Ok("../A"), "transfer checks parent components")
+}
+
+test "remote paths use platform separators and preserve roots" {
+  debug_assert(resolve_remote_path_for(false, "/work", "/a/../b") == "/b", "absolute")
+  debug_assert(resolve_remote_path_for(false, "/work", "a/../b") == "/work/b", "relative")
+  debug_assert(resolve_remote_path_for(false, "/work", "C:\\a") == "/work/C:\\a", "literal backslash")
+  debug_assert(resolve_remote_path_for(true, "D:/work", "C:/a/../b") == "C:\\b", "drive")
+  debug_assert(resolve_remote_path_for(true, "D:/work", "C:\\a\\b") == "C:\\a\\b", "backslashes")
+  debug_assert(resolve_remote_path_for(true, "D:/work", "\\\\server\\share\\a\\..\\b") == "\\\\server\\share\\b", "UNC")
+  debug_assert(resolve_remote_path_for(true, "D:/work", "a\\..\\b") == "D:\\work\\b", "relative")
+}

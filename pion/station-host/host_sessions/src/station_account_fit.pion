@@ -1,0 +1,155 @@
+import "base_codec"
+import "station_sessions"
+
+// Whether a station can run a chat of `(runtime, model)`, read of what its `describe` says of its accounts
+// (`scheduling.accountSummary`, account_summary.pion) alone: the one reading for a connect's new chat placed with no
+// policy in force (connect_peer_routing.pion `probe_stations_concurrent`) and for a handoff's target
+// (cross_station_handoff.pion `peer_summary_capacity`), as Monoid Hub's placement reads the same buckets.
+//
+// A station that says its accounts is believed for them, `[]` included (none usable: no match); `describe.runtimes`
+// (the runtimes turned on, whatever their accounts' standing) is read only for a station from before that says no
+// summary. Only a station with no account for the chat is no match. One whose accounts are all at their cap, or all
+// out for a while, stays a candidate behind the others: a chat sent there waits in its account's queue, where a
+// person may still let it start, and is never refused for capacity.
+
+enum StationAccountFit {
+  // An account for the chat with room now.
+  Available
+  // Accounts for the chat, each at its session cap.
+  AtCap
+  // Accounts for the chat, each out for a while (its circuit open, its quota spent).
+  CircuitOpen
+  // A station from before saying no summary: its runtimes do not rule the chat out.
+  Legacy
+  // No account for the chat.
+  NoMatch
+}
+
+// Where a fit stands among the stations a chat may go to: 0 room now (or a station from before), 1 every account at
+// its cap, 2 every account out for a while; -1 for no match, which is no candidate.
+fn station_fit_rank(fit : StationAccountFit) -> Int {
+  match fit {
+    Available => 0
+    Legacy => 0
+    AtCap => 1
+    CircuitOpen => 2
+    NoMatch => -1
+  }
+}
+
+fn summary_num(bucket : base_codec::Json, names : Array[String]) -> Option[Int] {
+  for name in names {
+    match base_codec::json_get(bucket, name) {
+      Some(Num(n, _)) => return Some(n.to_int())
+      _ => ()
+    }
+  }
+  None
+}
+
+/// Whether one of `names` (a bucket's `models`, of runtime `rt`) is `model`, as the account pick reads a profile's list
+/// (`station_drivers::profile_serves_model`): two spellings of one model are one (`station_sessions::same_model`), an
+/// Antigravity model with or without its effort too; an ACP runtime's names compare as written.
+fn summary_names_model(rt : String, names : Array[String], model : String) -> Bool {
+  if rt == "acp" { return names.contains(model) }
+  for n in names { if station_sessions::same_model(n, model) { return true } }
+  if rt == "agy" {
+    let (base, _) = station_sessions::agy_base_model(model)
+    for n in names {
+      if station_sessions::same_model(n, base) || station_sessions::same_model(station_sessions::agy_base_model(n).0, base) { return true }
+    }
+  }
+  false
+}
+
+/// Whether a summary bucket does not serve `model` ("": any): turned off by its name or, for a context variant
+/// (`x[1m]`), by its base before the first `[`, an Antigravity model with an effort by its base too
+/// (`station_drivers::profile_model_disabled_for`); else, where the bucket lists `models`, not among them
+/// (`summary_names_model`). Turned off wins over listed.
+fn summary_model_refused(bucket : base_codec::Json, model : String) -> Bool {
+  if model == "" { return false }
+  let rt = field(bucket, "runtime")
+  let off = string_items(prop(bucket, "disabledModels"))
+  if rt == "acp" {
+    if off.contains(model) { return true }
+  } else {
+    let bases : Array[String] = [model]
+    if model.index_of("[") >= 0 { bases.push(station_sessions::base_model_key(model)) }
+    if rt == "agy" {
+      let (base, effort) = station_sessions::agy_base_model(model)
+      if effort is Some(_) { bases.push(base) }
+    }
+    for d in off {
+      for m in bases { if station_sessions::same_model(d, m) { return true } }
+    }
+  }
+  let models = string_items(prop(bucket, "models"))
+  models.length() > 0 && !summary_names_model(rt, models, model)
+}
+
+/// Whether a bucket's accounts are of `runtime` ("": any), or of another runtime that lists `model` itself (never an
+/// ACP one, never one that keeps to no list).
+fn summary_bucket_runs(bucket : base_codec::Json, runtime : String, model : String) -> Bool {
+  let rt = field(bucket, "runtime")
+  if runtime == "" || rt == runtime || string_items(prop(bucket, "runtimes")).contains(runtime) { return true }
+  model != "" && rt != "acp" && rt != "" && summary_names_model(rt, string_items(prop(bucket, "models")), model)
+}
+
+/// A bucket that counts no usable account: `usableCount` said and not above 0, or `usable` false (a bucket that says
+/// neither counts, as older stations' do).
+fn summary_bucket_empty(bucket : base_codec::Json) -> Bool {
+  match base_codec::json_get(bucket, "usableCount") {
+    Some(Num(n, _)) if n <= 0.0 => return true
+    _ => ()
+  }
+  prop(bucket, "usable") is Bool(false)
+}
+
+/// A bucket whose accounts are out for a while: its circuit open or its quota spent.
+fn summary_bucket_open(bucket : base_codec::Json) -> Bool {
+  field(bucket, "circuit") == "open" || prop(bucket, "quotaExhausted") is Bool(true) || prop(bucket, "spent") is Bool(true)
+}
+
+/// A bucket whose accounts all have a session cap and are at it (`maxConcurrent` and `activeSessions`, or what older
+/// stations said in their place).
+fn summary_bucket_full(bucket : base_codec::Json) -> Bool {
+  let cap = summary_num(bucket, ["maxConcurrent", "maxSessions", "cap"]).unwrap_or(-1)
+  cap > 0 && summary_num(bucket, ["activeSessions", "sessions"]).unwrap_or(0) >= cap
+}
+
+/// How a station fits a chat of `(runtime, model)` ("" each: any), by what it `described` of itself.
+fn station_account_fit(described : base_codec::Json, runtime : String, model : String) -> StationAccountFit {
+  let buckets = match base_codec::json_get(prop(described, "scheduling"), "accountSummary") {
+    Some(Arr(bs)) => bs
+    // (a summary that is no list says nothing a chat can be placed by: no match, as the policy's projection reads it)
+    Some(Obj(_)) | Some(Str(_)) | Some(Num(_, _)) | Some(Bool(_)) => return StationAccountFit::NoMatch
+    _ => {
+      match base_codec::json_get(described, "runtimes") {
+        Some(Arr(rts)) if runtime != "" => {
+          for r in rts {
+            match r { Str(s) if s == runtime => return StationAccountFit::Legacy; _ => () }
+          }
+          return StationAccountFit::NoMatch
+        }
+        _ => return StationAccountFit::Legacy
+      }
+    }
+  }
+  let mut best = StationAccountFit::NoMatch
+  for b in buckets {
+    if !is_obj(b) || summary_bucket_empty(b) || !summary_bucket_runs(b, runtime, model) || summary_model_refused(b, model) { continue }
+    if summary_bucket_open(b) {
+      if best is NoMatch { best = StationAccountFit::CircuitOpen }
+    } else if summary_bucket_full(b) {
+      if !(best is Available) { best = StationAccountFit::AtCap }
+    } else {
+      return StationAccountFit::Available
+    }
+  }
+  best
+}
+
+/// Whether a station can run `runtime` at all ("": any), whatever the model (`workspace.ts` `stationSupportsRuntime`).
+fn station_supports_runtime(described : base_codec::Json, runtime : String) -> Bool {
+  !(station_account_fit(described, runtime, "") is NoMatch)
+}

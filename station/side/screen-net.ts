@@ -85,7 +85,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /// A source whose pictures change all the time (a video, a scroll): a frame each 1/60 s when one is asked, its size what
 /// `bitrate()` says now, the first and those asked for key frames (8 times as large).
-function movingSource(): ScreenSource {
+function movingSource(stamps: Map<number, StageStamp>): ScreenSource {
   return {
     id: "desktop",
     kind: "desktop",
@@ -118,8 +118,13 @@ function movingSource(): ScreenSource {
           if (now() < due) await sleep(due - now());
           if (closed) return null;
           last = now();
+          const captureStartUs = nowUs();
           const bytes = Math.max(200, Math.round(bitrate / 8 / FPS) * (key ? 8 : 1));
-          const f: Frame = { key, ts: nowUs(), data: randomBytes(bytes), ...(first ? { config: { codec: "h264", ...size, description: new Uint8Array([1]) } } : {}) };
+          const ts = nowUs();
+          const data = randomBytes(bytes);
+          const producedUs = nowUs();
+          stamps.set(ts, { captureStartUs, captureDoneUs: ts, producedUs });
+          const f: Frame = { key, ts, data, ...(first ? { config: { codec: "h264", ...size, description: new Uint8Array([1]) } } : {}) };
           key = false;
           first = false;
           return f;
@@ -201,8 +206,73 @@ function units(frame: Buffer): Buffer[] {
 }
 
 const pct = (xs: number[], p: number) => (xs.length === 0 ? NaN : [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(xs.length * p))]!);
+const round2 = (n: number) => (Number.isFinite(n) ? +n.toFixed(2) : NaN);
+const stageStats = (xs: number[]) => ({ p50: round2(pct(xs, 0.5)), p95: round2(pct(xs, 0.95)), p99: round2(pct(xs, 0.99)) });
 
-async function run(link: Link, station: Endpoint, device: Endpoint) {
+type StageStamp = {
+  captureStartUs: number;
+  captureDoneUs: number;
+  producedUs: number;
+  writeStartUs?: number;
+  writeEndUs?: number;
+};
+
+function instrumentSource(source: ScreenSource, stamps: Map<number, StageStamp>): ScreenSource {
+  return {
+    id: source.id,
+    kind: source.kind,
+    title: () => source.title(),
+    size: () => source.size(),
+    ...(source.access ? { access: () => source.access!() } : {}),
+    async open(options) {
+      const view = await source.open(options);
+      const origNext = view.next.bind(view);
+      return Object.assign(Object.create(Object.getPrototypeOf(view)), view, {
+        async next(): Promise<Frame | null> {
+          const callUs = nowUs();
+          const f = await origNext();
+          if (f !== null && !stamps.has(f.ts)) {
+            const retUs = nowUs();
+            stamps.set(f.ts, { captureStartUs: callUs, captureDoneUs: f.ts, producedUs: retUs });
+          }
+          return f;
+        },
+        ...(view.nextAudio ? { nextAudio: view.nextAudio.bind(view) } : {}),
+        ...(view.keyframe ? { keyframe: view.keyframe.bind(view) } : {}),
+        ...(view.rate ? { rate: view.rate.bind(view) } : {}),
+        ...(view.bounds ? { bounds: view.bounds.bind(view) } : {}),
+        ...(view.input ? { input: view.input.bind(view) } : {}),
+        ...(view.close ? { close: view.close.bind(view) } : {}),
+        ...(view.why ? { why: view.why.bind(view) } : {}),
+        ...(view.video ? { video: view.video.bind(view) } : {}),
+      });
+    },
+  };
+}
+
+function instrumentStream<S extends { write(data: Buffer): Promise<void> }>(stream: S, stamps: Map<number, StageStamp>): S {
+  return new Proxy(stream, {
+    get(target, prop) {
+      if (prop === "write") {
+        return async (chunk: Buffer) => {
+          let stamp: StageStamp | undefined;
+          if (chunk.length >= 14 && chunk[0] === KIND.video) {
+            const ts = Number(chunk.readBigUInt64BE(6));
+            stamp = stamps.get(ts);
+            if (stamp) stamp.writeStartUs = nowUs();
+          }
+          await target.write(chunk);
+          if (stamp) stamp.writeEndUs = nowUs();
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+async function run(link: Link, station: Endpoint, device: Endpoint, stamps: Map<number, StageStamp>) {
+  stamps.clear();
   // A device of its own each link: iroh keeps the ways it knew to a station, the last link's proxy among them. Through a
   // relay (RELAY): no proxy, the real way there and back.
   const proxy = link.relay ? { close() {} } : await impair(link, station.sockets().find((s) => !s.startsWith("0.0.0.0") && !s.startsWith("["))!);
@@ -215,6 +285,12 @@ async function run(link: Link, station: Endpoint, device: Endpoint) {
   const frames = new FrameIn(stream, reader.carry, 64 * 1024 * 1024);
   const late: number[] = [];
   const drawn: number[] = [];
+  const captureMs: number[] = [];
+  const encodeMs: number[] = [];
+  const stationQueueMs: number[] = [];
+  const wireSendMs: number[] = [];
+  const reassembleMs: number[] = [];
+  const ackPresentMs: number[] = [];
   let bytes = 0;
   let audioBytes = 0;
   let videoBytes = 0;
@@ -260,20 +336,41 @@ async function run(link: Link, station: Endpoint, device: Endpoint) {
       }
     }
     if (f.kind !== KIND.video) continue;
+    const reassembledUs = nowUs();
+    const frameTs = Number(f.payload.readBigUInt64BE(1));
     if (now() >= counted) videoBytes += f.payload.length;
     if (DUMP) kept.push(...units(f.payload.subarray(9)));
     await sleep(DRAW_MS);
+    const presentDoneUs = nowUs();
     const at = now();
+    const ackSent = stream.write(frame(KIND.ack, f.payload.subarray(1, 9))).catch(() => {});
     if (at >= counted) {
-      late.push((nowUs() - Number(f.payload.readBigUInt64BE(1))) / 1000);
+      late.push((presentDoneUs - frameTs) / 1000);
       drawn.push(at);
       bytes += f.payload.length;
+      const stamp = stamps.get(frameTs);
+      if (stamp) {
+        stamps.delete(frameTs);
+        captureMs.push(Math.max(0, (stamp.captureDoneUs - stamp.captureStartUs) / 1000));
+        encodeMs.push(Math.max(0, (stamp.producedUs - stamp.captureDoneUs) / 1000));
+        if (stamp.writeStartUs !== undefined) {
+          stationQueueMs.push(Math.max(0, (stamp.writeStartUs - stamp.producedUs) / 1000));
+        }
+        if (stamp.writeStartUs !== undefined && stamp.writeEndUs !== undefined) {
+          wireSendMs.push(Math.max(0, (stamp.writeEndUs - stamp.writeStartUs) / 1000));
+          reassembleMs.push(Math.max(0, (reassembledUs - stamp.writeEndUs) / 1000));
+        }
+      }
+      ackPresentMs.push(Math.max(0, (presentDoneUs - reassembledUs) / 1000));
+    } else {
+      stamps.delete(frameTs);
     }
-    void stream.write(frame(KIND.ack, f.payload.subarray(1, 9))).catch(() => {});
+    void ackSent;
   }
   await stream.finish().catch(() => {});
   conn.close(0, "done");
   proxy.close();
+  stamps.clear();
   if (DUMP) writeFileSync(`${DUMP}-${link.name}.${codec}`, Buffer.concat(kept));
   if (SOUND_DUMP) writeFileSync(`${SOUND_DUMP}-${link.name}.bin`, Buffer.concat([Buffer.from(`${audioCodec}\n`), ...sound]));
   const span = (now() - counted) / 1000;
@@ -286,10 +383,20 @@ async function run(link: Link, station: Endpoint, device: Endpoint) {
     fps: +(drawn.length / span).toFixed(1),
     lateP50: Math.round(pct(late, 0.5)),
     lateP95: Math.round(pct(late, 0.95)),
+    lateP99: Math.round(pct(late, 0.99)),
     stationSaid: said,
     stalls: stalls.length,
     stalledMs: Math.round(stalls.reduce((a, b) => a + b, 0)),
+    bytesPerFrame: drawn.length > 0 ? Math.round(bytes / drawn.length) : 0,
     mbps: +((bytes * 8) / span / 1e6).toFixed(2),
+    stages: {
+      capture: stageStats(captureMs),
+      encode: stageStats(encodeMs),
+      stationQueue: stageStats(stationQueueMs),
+      wireSend: stageStats(wireSendMs),
+      reassemble: stageStats(reassembleMs),
+      ackPresent: stageStats(ackPresentMs),
+    },
     ...(AUDIO ? soundOf(audioCodec, heard, soundLate, span) : {}),
     ...(AUDIO ? { audioShare: +(audioBytes / Math.max(1, audioBytes + videoBytes)).toFixed(2), audioKbps: Math.round((audioBytes * 8) / span / 1000), videoKbps: Math.round((videoBytes * 8) / span / 1000) } : {}),
   };
@@ -312,9 +419,11 @@ async function main() {
   const bind = (at: string) => mesh.bind({ secretKey: randomBytes(32), alpns: [ALPN], relayUrls: relay ? [relay] : [], discovery: false, ...(relay ? { relayOnly: true } : { bindAddr: at }) });
   const station = await bind(process.env.STATION_AT ?? (relay ? "" : `${tunnel()}:0`));
   if (relay) await station.online();
+  const stamps = new Map<number, StageStamp>();
   const hub = new ScreenHub();
-  const source: ScreenSource = SOURCE === "helper" ? new Desktop({ supported: true, helper: new HelperApp({ app: helperApp(), dir: mkdtempSync(join(tmpdir(), "screen-net-")) }), changed: () => {}, synthetic: "moving" })
-    : SOURCE === "x11" ? new X11Desktop({ changed: () => {} }) : movingSource();
+  const rawSource: ScreenSource = SOURCE === "helper" ? new Desktop({ supported: true, helper: new HelperApp({ app: helperApp(), dir: mkdtempSync(join(tmpdir(), "screen-net-")) }), changed: () => {}, synthetic: "moving" })
+    : SOURCE === "x11" ? new X11Desktop({ changed: () => {} }) : movingSource(stamps);
+  const source = instrumentSource(rawSource, stamps);
   // FIXED_RATE: the source never asked for another bit rate (as before the pace asked it).
   hub.add(process.env.FIXED_RATE ? { id: source.id, kind: source.kind, title: () => source.title(), size: () => source.size(), open: async (o) => Object.assign(await source.open(o), { rate: undefined }) } : source);
   const viewer = { sub: "u", email: "bench@still.fail", name: "bench", role: "member", workspace: "w", device: "d" };
@@ -324,7 +433,7 @@ async function main() {
         for (let s = await conn.acceptBi(); s; s = await conn.acceptBi()) {
           const reader = new Reader(s);
           const head = await reader.line();
-          void answerScreen(hub, s, reader.carry, head, viewer, () => true);
+          void answerScreen(hub, instrumentStream(s, stamps), reader.carry, head, viewer, () => true);
         }
       })().catch(() => {});
     }
@@ -334,12 +443,27 @@ async function main() {
   const links = relay ? [{ name: `relay ${new URL(relay).host}`, rttMs: 0, loss: 0, mbps: null, relay }] : LINKS.filter((l) => !only || only.includes(l.name));
   for (const link of links) {
     const device = await bind("127.0.0.1:0");
-    const row = await run(link, station, device);
+    const row = await run(link, station, device, stamps);
     await device.close();
     console.log(JSON.stringify(row));
     rows.push(row);
   }
-  console.table(rows);
+  console.table(rows.map(({ stages: _stages, ...rest }) => rest));
+  const fmt = (s: { p50: number; p95: number; p99: number }) => `${s.p50}/${s.p95}/${s.p99}`;
+  console.table(
+    rows.map((r) => ({
+      link: r.link,
+      "capture p50/95/99": fmt(r.stages.capture),
+      "encode p50/95/99": fmt(r.stages.encode),
+      "queue p50/95/99": fmt(r.stages.stationQueue),
+      "wire p50/95/99": fmt(r.stages.wireSend),
+      "reasm p50/95/99": fmt(r.stages.reassemble),
+      "ack/pres p50/95/99": fmt(r.stages.ackPresent),
+      "stalls>200ms": r.stalls,
+      bytesPerFrame: r.bytesPerFrame,
+    })),
+  );
+  if (process.env.JSON_OUT) writeFileSync(process.env.JSON_OUT, JSON.stringify({ rows }, null, 2) + "\n");
   await station.close();
   process.exit(0);
 }

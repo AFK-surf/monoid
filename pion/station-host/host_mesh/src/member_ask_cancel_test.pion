@@ -11,7 +11,7 @@ import "station_common"
 import "station_sys"
 
 fn mac_viewer() -> Viewer {
-  Viewer::{
+  Viewer::{ managed_by_org: false, org_mode: "",
     sub: "usr_a",
     email: "lin@example.com",
     name: "Lin",
@@ -32,7 +32,7 @@ fn mac_setup_door(p : Plane, conn : Int64) -> (Door, MemberQueue) {
     state: mesh_door::DoorConn::new(conn),
     control: 0L,
     writing: false,
-    queue: [],
+    queue: station_common::FifoQueue::new(),
     viewer: Some(viewer),
     lock_id: None,
     named: "owner",
@@ -95,8 +95,11 @@ fn mac_wait_one(pending : Map[Int64, host_shim::ShellDone], want_id : Int64) -> 
     Some(d) => { let _ = pending.remove(want_id); return d }
     None => ()
   }
-  for _ in 0..<50 {
-    match host_shim::wait(100L) {
+  let deadline = host_shim::now_ms() + 5000L
+  while host_shim::now_ms() < deadline {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 100L { left } else { 100L }) {
       Some(ShellDone(d)) => {
         if d.id == want_id { return d }
         pending.set(d.id, d)
@@ -112,7 +115,8 @@ fn mac_call_sync(pending : Map[Int64, host_shim::ShellDone], id : Int64, op : St
   mac_wait_one(pending, id)
 }
 
-test "parity(reader-cancel): AskStopped cancels in-flight GET and POST /batch reads while parent door stays open, and ignores writes" {
+test "parity(reader-cancel): AskStopped cancels in-flight GET and POST /batch reads while parent door stays open, and ignores writes" (w : World) {
+  station_sys::set_world(w)
   debug_assert(is_member_read("GET", "/chats"), "GET is read")
   debug_assert(is_member_read("GET", "/threads/1/entries?limit=50"), "GET with query is read")
   debug_assert(is_member_read("POST", "/batch"), "POST /batch is read")
@@ -207,7 +211,8 @@ fn mac_drain_streamed(p : Plane) -> Unit {
   }
 }
 
-test "parity(reader-cancel): late stream_open after AskStopped or ask deadline emits MemberNote::Gone only once" {
+test "parity(reader-cancel): late stream_open after AskStopped or ask deadline emits MemberNote::Gone only once" (w : World) {
+  station_sys::set_world(w)
   let p = stream_test_plane("/member-ask-late-stream", "", false)
   let (door, q) = mac_setup_door(p, 78L)
 
@@ -253,7 +258,8 @@ test "parity(reader-cancel): late stream_open after AskStopped or ask deadline e
   debug_assert(q.try_take() is None, "unknown stream_open emits exactly one Gone")
 }
 
-test "parity(reader-cancel): live QUIC stream.reset(0) cancels in-flight GET and POST /batch via istream.stopped while connection stays open" {
+test "parity(reader-cancel): live QUIC stream.reset(0) cancels in-flight GET and POST /batch via istream.stopped while connection stays open" (w : World) {
+  station_sys::set_world(w)
   if !host_shim::shell_active() {
     let _ = host_shim::start(station_sys::tmpdir(), false)
   }
@@ -371,7 +377,8 @@ test "parity(reader-cancel): live QUIC stream.reset(0) cancels in-flight GET and
   let mut dev_read_id = next_id()
   host_shim::shell_call(dev_read_id, "istream.read", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(dev_sid2))])), None)
   let mut got_resp = ""
-  for _ in 0..<50 {
+  let deadline = host_shim::now_ms() + 5000L
+  while host_shim::now_ms() < deadline {
     if got_resp.contains("stillOpen") { break }
     let keys = pending.keys()
     for k in keys {
@@ -393,7 +400,9 @@ test "parity(reader-cancel): live QUIC stream.reset(0) cancels in-flight GET and
       }
     }
     if got_resp.contains("stillOpen") { break }
-    match host_shim::wait(100L) {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 100L { left } else { 100L }) {
       Some(ShellDone(d)) => {
         if d.id == dev_read_id {
           match d.bytes {

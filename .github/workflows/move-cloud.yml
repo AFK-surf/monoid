@@ -26,10 +26,14 @@ jobs:
     environment: production
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup
       - name: Deploy still.fail's api (${{ inputs.step }})
         env:
+          MONOID_ENTERPRISE_DEPLOY_KEY: ${{ secrets.MONOID_ENTERPRISE_DEPLOY_KEY }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           STILLFAIL_ADMIN_EMAIL: ${{ secrets.STILLFAIL_ADMIN_EMAIL }}
           DEPLOY_KEYS_JSON: ${{ secrets.DEPLOY_KEYS_JSON }}
@@ -41,13 +45,13 @@ jobs:
           FCM_SERVICE_ACCOUNT_MORE_JSON: ${{ secrets.MONOID_FCM_SERVICE_ACCOUNT_JSON }}
           APNS_MORE_JSON: ${{ secrets.MONOID_APNS_JSON }}
           APPLE_JSON: ${{ secrets.APPLE_JSON }}
+          AFK_OIDC_JSON: ${{ secrets.AFK_OIDC_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
-          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
           MOVING: ${{ inputs.step == 'freeze' && '1' || '' }}
           FORWARD_TO: ${{ inputs.step == 'open' && 'https://app.monoid.build' || '' }}
           FORWARD_SECRET: ${{ inputs.step == 'open' && secrets.CLOUD_FORWARD_SECRET || '' }}
-        run: sh .github/deploy.sh api
+        run: sh .github/deploy-enterprise.sh api
 
   monoid:
     needs: [still-fail]
@@ -56,10 +60,14 @@ jobs:
     environment: production
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup
       - name: Deploy monoid's api (${{ inputs.step }})
         env:
+          MONOID_ENTERPRISE_DEPLOY_KEY: ${{ secrets.MONOID_ENTERPRISE_DEPLOY_KEY }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           STILLFAIL_CLOUD: monoid
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           STILLFAIL_ADMIN_EMAIL: ${{ secrets.STILLFAIL_ADMIN_EMAIL }}
@@ -75,11 +83,11 @@ jobs:
           FCM_SERVICE_ACCOUNT_MORE_JSON: ${{ secrets.FCM_SERVICE_ACCOUNT_JSON }}
           APNS_MORE_JSON: ${{ secrets.APNS_JSON }}
           APPLE_JSON: ${{ secrets.APPLE_JSON }}
+          AFK_OIDC_JSON: ${{ secrets.AFK_OIDC_JSON }}
           L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
-          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
-        run: sh .github/deploy.sh api
+        run: sh .github/deploy-enterprise.sh api
 
   copy:
     if: github.repository_owner == 'AFK-surf' && github.ref == 'refs/heads/main' && inputs.step == 'copy'
@@ -87,7 +95,7 @@ jobs:
     environment: production
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
       - name: Copy still.fail's accounts into monoid's cloud
         env:

@@ -1,10 +1,10 @@
 // Thin Win32 GUI-subsystem stub launcher for immutable versioned slots (`<install_dir>\<exe>.exe`):
-// Linked with the app's `app.res` (icon, `FILEVERSION`, `RCDATA "MBUI_ENV"`) so Start Menu / Desktop / pinned
+// Linked with the app's `app.res` (icon, `FILEVERSION`, `RCDATA "INVAR_ENV"`) so Start Menu / Desktop / pinned
 // taskbar shortcuts stay pinned to `<install_dir>\<exe>.exe` across updates with zero console flash and zero
 // Visual C++ redistributable dependency.
 //
 // Delegates launch to `<install_dir>\stillfail-updater.exe launch-slot --root <install_dir> --state-dir
-// %LOCALAPPDATA%\<MBUI_APP_ID>\updater --exe <exe>.exe --initial-build <MBUI_BUILD> -- <original_args>`,
+// %LOCALAPPDATA%\<INVAR_APP_ID>\updater --exe <exe>.exe --initial-build <INVAR_BUILD> -- <original_args>`,
 // which activates staged slots, runs the 20s health-gated trial watchdog, and automatically rolls back to the
 // last-known-good slot on startup failure.
 #ifndef _WIN32_WINNT
@@ -25,10 +25,10 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(linker, "/SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup")
 
-// Read NAME from this executable's embedded `RCDATA "MBUI_ENV"` resource (UTF-8 NAME=VALUE lines).
-static int read_mbui_env(const wchar_t *name, wchar_t *out, size_t cap) {
+// Read NAME from this executable's embedded `RCDATA "INVAR_ENV"` resource (UTF-8 NAME=VALUE lines).
+static int read_res_env(const wchar_t *name, wchar_t *out, size_t cap) {
   out[0] = 0;
-  HRSRC r = FindResourceW(NULL, L"MBUI_ENV", MAKEINTRESOURCEW(10));
+  HRSRC r = FindResourceW(NULL, L"INVAR_ENV", MAKEINTRESOURCEW(10));
   HGLOBAL g = r ? LoadResource(NULL, r) : NULL;
   const char *p = g ? (const char *)LockResource(g) : NULL;
   int n = r ? (int)SizeofResource(NULL, r) : 0;
@@ -158,8 +158,8 @@ int wmain(int argc, wchar_t **argv) {
   *sep = 0;  // `self` is now `<install_dir>`
 
   wchar_t app_id[256] = L"", build_s[64] = L"";
-  read_mbui_env(L"MBUI_APP_ID", app_id, 256);
-  read_mbui_env(L"MBUI_BUILD", build_s, 64);
+  read_res_env(L"INVAR_APP_ID", app_id, 256);
+  read_res_env(L"INVAR_BUILD", build_s, 64);
 
   wchar_t state_dir[MAX_PATH * 2] = L"";
   PWSTR local = NULL;
@@ -207,9 +207,9 @@ int wmain(int argc, wchar_t **argv) {
     }
   } else {
     // Fallback if helper was removed externally: trust `lkg.json` so we never resurrect a quarantined
-    // build left in `releases\current` or embedded in `MBUI_BUILD`. Only use `releases\current` when
+    // build left in `releases\current` or embedded in `INVAR_BUILD`. Only use `releases\current` when
     // its verified marker matches `lkg.json`; otherwise launch `releases\<lkg>\<exe>`, falling back to
-    // embedded `MBUI_BUILD` only when `lkg.json` is unavailable.
+    // embedded `INVAR_BUILD` only when `lkg.json` is unavailable.
     wchar_t lkg_build[64] = L"";
     wchar_t cur_marker[MAX_PATH * 4];
     int has_lkg = read_lkg_build(state_dir, lkg_build, 64);

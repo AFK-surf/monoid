@@ -2,6 +2,15 @@ import "host_runtime"
 
 extern "C" fn upkeep_read_memory(meminfo : Ptr, psi : Ptr, available : Ptr, total : Ptr, full : Ptr, some : Ptr, anon : Ptr) -> Unit
 
+extern "C" fn upkeep_darwin_available_bytes(
+  hw_total : Int64,
+  page_size : Int64,
+  free_count : Int64,
+  speculative_count : Int64,
+  external_page_count : Int64,
+  purgeable_count : Int64,
+) -> Int64
+
 pub enum MemoryPressure {
   Unknown
   Normal
@@ -9,12 +18,21 @@ pub enum MemoryPressure {
   Critical
 }
 
+let HIGH_AVAILABLE_CAP_BYTES : Int64 = 4294967296L // 4 GiB
+let CRITICAL_AVAILABLE_CAP_BYTES : Int64 = 2147483648L // 2 GiB
+
 pub fn memory_pressure(available : Int64, total : Int64, full : Double, some : Double = -1.0, swapless_anon : Double = -1.0) -> MemoryPressure {
   let known = available >= 0L && total > 0L && available <= total
   let share = if known { available.to_double() / total.to_double() } else { 1.0 }
   let tight = !known || share < 0.25
-  if share < 0.04 || full >= 50.0 || swapless_anon >= 0.88 || (tight && (full >= 20.0 || some >= 60.0)) { return Critical }
-  if share < 0.1 || swapless_anon >= 0.8 || (tight && (full >= 10.0 || some >= 30.0)) { return High }
+  // Cap available-memory thresholds at 4 GiB (high) / 2 GiB (critical) so large-memory machines (e.g. 256 GiB+)
+  // do not falsely classify tens of GiB of free RAM as memory pressure (station/src/platform/text.ts).
+  let low_critical = known && share < 0.04 && available < CRITICAL_AVAILABLE_CAP_BYTES
+  let low_high = known && share < 0.1 && available < HIGH_AVAILABLE_CAP_BYTES
+  // A severe stall with a quarter or more available is file cache reclaim or writeback, which stopping a job does
+  // not ease: high (new work waits), critical only while memory is tight (station/src/platform/text.ts).
+  if low_critical || swapless_anon >= 0.88 || (tight && (full >= 20.0 || some >= 60.0)) { return Critical }
+  if low_high || full >= 50.0 || swapless_anon >= 0.8 || (tight && (full >= 10.0 || some >= 30.0)) { return High }
   if known || full >= 0.0 || some >= 0.0 || swapless_anon >= 0.0 { Normal } else { Unknown }
 }
 
@@ -25,9 +43,13 @@ fn sample_memory(meminfo : String, psi : String) -> (MemoryPressure, Int64) {
   let some = ptr_alloc(8L)
   let anon = ptr_alloc(8L)
   upkeep_read_memory(meminfo.as_cstr(),psi.as_cstr(),a,t,p,some,anon)
-  // `upkeep_read_memory` reports `available` and `total` in KiB on Linux, macOS, and Windows.
+  // `upkeep_read_memory` reports `available` and `total` in KiB on Linux, macOS, and Windows; convert to bytes
+  // so `memory_pressure` applies its absolute byte caps consistently across all callers.
+  let avail_kib = ptr_read_i64(a,0L)
   let total_kib = ptr_read_i64(t,0L)
-  let reading = memory_pressure(ptr_read_i64(a,0L),total_kib,ptr_read_f64(p,0L),some=ptr_read_f64(some,0L),swapless_anon=ptr_read_f64(anon,0L))
+  let avail_bytes = if avail_kib >= 0L { avail_kib * 1024L } else { -1L }
+  let total_bytes_raw = if total_kib > 0L { total_kib * 1024L } else { -1L }
+  let reading = memory_pressure(avail_bytes,total_bytes_raw,ptr_read_f64(p,0L),some=ptr_read_f64(some,0L),swapless_anon=ptr_read_f64(anon,0L))
   ptr_free(some)
   ptr_free(anon)
   ptr_free(a)
@@ -91,15 +113,26 @@ pub fn MemoryWatch::run(self : MemoryWatch, w : World, token : host_runtime::Can
 // token while connected. Normal completion means the lock is current; only
 // a failed/disconnected transport arms the retry timer.
 pub fn follow_lock(w : World, token : host_runtime::CancelToken, attempt : (host_runtime::CancelToken) -> Result[Unit,String]) -> Result[Unit,String] {
+  follow_lock_with_backoff(w, token, 5000, 600000, attempt)
+}
+
+pub fn follow_lock_with_backoff(
+  w : World,
+  token : host_runtime::CancelToken,
+  initial_delay_ms : Int,
+  max_delay_ms : Int,
+  attempt : (host_runtime::CancelToken) -> Result[Unit,String],
+) -> Result[Unit,String] {
   let poll : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w,token)?
-  let mut delay = 5000
+  let mut delay = if initial_delay_ms > 0 { initial_delay_ms } else { 1 }
+  let cap = if max_delay_ms >= delay { max_delay_ms } else { delay }
   let mut result : Result[Unit,String] = Ok(())
   while !host_runtime::cancelled(token) {
     match attempt(token) {
       Ok(_) => break
       Err(_) => {
         match poll.wait(w,delay) {
-          Ok(_) => delay = if delay < 300000 { delay * 2 } else { 600000 }
+          Ok(_) => delay = if delay < cap / 2 { delay * 2 } else { cap }
           Err(e) => { result = Err(e); break }
         }
       }

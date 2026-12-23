@@ -2,7 +2,8 @@
 
 import "station_sys"
 
-test "drive-trash parity: Finder trash preserves dangling symlink when another file or folder takes its name" {
+test "drive-trash parity: Finder trash preserves dangling symlink when another file or folder takes its name" (w : World) {
+  station_sys::set_world(w)
   // Windows has no Finder trash and may not allow symlinks (machine_trash() returns None on Windows).
   if machine_trash().is_none() {
     return

@@ -1,0 +1,911 @@
+// Zero-file Cross-Station Session Handoff (Phase 2: Native still.fail/ember chats).
+// Initiator-side eligibility, off-actor read-only SQLite export, paginated row streaming,
+// Fence 2 atomic `handed_over` commit, Fence 4 `handed:<ws>` + `moved` event finalization,
+// `session.handoff.chat.status` read-only oracle, and crash recovery.
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+let HANDOFF_DELIVERY_PAGE : String = "SELECT thread, n, session, delivered_at FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL AND n>?3 ORDER BY n ASC LIMIT ?4"
+let HANDOFF_LETTER_PAGE : String = "SELECT thread, n, session, delivered_at FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL AND n>?3 ORDER BY n ASC LIMIT ?4"
+
+let HANDOFF_CHAT_PREPARE : String = "session.handoff.chat.prepare"
+let HANDOFF_CHAT_ROWS : String = "session.handoff.chat.rows"
+let HANDOFF_CHAT_ACTIVATE : String = "session.handoff.chat.activate"
+let HANDOFF_CHAT_STATUS : String = "session.handoff.chat.status"
+let HANDOFF_CHAT_PAGE_LIMIT : Int = 500
+let HANDOFF_CHAT_PAGE_MAX_BYTES : Int = 2 * 1024 * 1024
+let HANDOFF_CHAT_PAGE_WIRE_MAX_BYTES : Int = 4 * 1024 * 1024
+/// Said both ways once a station hands over the `opened_chats`, `session_creators` and `shown_chats` rows of a native chat:
+/// a target says it in `connect.describe` (it puts them in; one from before refuses those tables, so they are not sent to
+/// it), and an origin in `session.handoff.chat.prepare` (it sends them; a target refuses an origin from before, which
+/// would drop a led chat's leader). A target from before ignores the field.
+let HANDOFF_CHAT_OPENED_FLAG : String = "sessionChatHandoffOpened"
+let HANDOFF_CHAT_OPENED_TABLES : Array[String] = ["opened_chats", "session_creators", "shown_chats"]
+/// Advertised in `connect.describe` once a target station accepts `letter_deliveries` pages in `session.handoff.chat.rows`.
+let HANDOFF_CHAT_LETTERS_FLAG : String = "sessionChatHandoffLetters"
+/// The tables whose rows of a native chat go as pages (`handoff_chat_export_pages_ro`), each put in by its target
+/// (`handoff_chat_insert_row_in_tx`). Its target makes `HANDOFF_CHAT_MADE_TABLES`' rows of it from the prepare and
+/// activate requests. Every other table of the store stays where it is, each for a reason
+/// station/test/handoff-chat-tables.test.ts gives, which fails on a table none of the three names.
+let HANDOFF_CHAT_ROW_TABLES : Array[String] = [
+  "entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "reads", "hidden_chats", "shown_chats",
+  "muted_chats", "thread_mentions", "kept_chats", "dismissed", "pins", "deliveries", "letter_deliveries", "opened_chats",
+  "session_creators",
+]
+let HANDOFF_CHAT_MADE_TABLES : Array[String] = ["threads", "sessions", "thread_sessions", "moved_notes", "handed_over", "session_stations"]
+
+pub struct NativeChatHandoffJob {
+  pub token : Int64
+  pub data : String
+  pub here : String
+  pub here_name : String
+  pub key : String
+  pub ws : String
+  pub home_ws : String
+  pub reason : String
+  pub explicit_to : String
+  pub active_turn : Bool
+  pub defer_transfer : Bool
+  pub infer_runtime : Bool
+  pub local : HandoffLocal
+  pub policy_json : String
+  pub plugins : Option[host_plugins::PluginTools]
+  pub home_thread_id : Int64
+  pub thread_json : String
+  pub session_json : String
+  pub runtime : String
+  pub model : String
+  pub workspace_path : String
+  pub origin_link : String
+  pub origin_message_count : Int64
+  /// An agent opened it and still hears of it (`opened_chats` led): handed only to a target that keeps that.
+  pub agent_led : Bool
+  /// The stations it may be handed to by itself (`session_stations_wire`): a station picked for it is one of them, and
+  /// its target keeps them.
+  pub station_scope_json : String
+  pub candidates : ImmArray[(String, String)]
+  pub now_ms : Int64
+  pub stop : host_runtime::CancelToken
+  pub plane : Option[host_mesh::PlaneInbox]
+  pub box : host_runtime::Mailbox[Request]
+  pub turn : String
+  pub error_msg : String
+  pub fail_kind : TurnFailKind
+  pub pending_reply : Option[HandoffReply]
+  pub subscription_only : Bool
+  pub resume_unanswered : Bool
+}
+
+pub struct NativeChatHandoffOutcome {
+  pub token : Int64
+  pub key : String
+  pub ws : String
+  pub home_ws : String
+  pub reason : String
+  pub ok : Bool
+  pub retain_in_flight : Bool
+  pub to : String
+  pub to_name : String
+  pub thread_a : Int64
+  pub thread_b : Int64
+  pub target_link : String
+  pub handoff_id : String
+  pub exported_max_n : Int64
+  pub exported_max_letter_n : Int64
+  pub choice : Option[HandoffChoice]
+  pub deferred : Bool
+  pub resolved_runtime : String
+  pub error : String
+  pub turn : String
+  pub error_msg : String
+  pub fail_kind : TurnFailKind
+  pub pending_reply : Option[HandoffReply]
+  pub subscription_only : Bool
+}
+
+pub struct NativeChatActivateJob {
+  pub token : Int64
+  pub data : String
+  pub ws : String
+  pub home_ws : String
+  pub to : String
+  pub handoff_id : String
+  pub session : String
+  pub thread_a : Int64
+  pub thread_b : Int64
+  pub target_link : String
+  pub out_file : String
+  pub delta_entries_json : String
+  pub delta_deliveries_json : String
+  pub delta_letters_json : String
+  pub delta_letter_deliveries_json : String
+  pub stop : host_runtime::CancelToken
+  pub plane : host_mesh::PlaneInbox
+  pub box : host_runtime::Mailbox[Request]
+  pub pending_reply : Option[HandoffWaiter]
+}
+
+pub struct HandoffVerifyPreparedChatJob {
+  pub data : String
+  pub here : String
+  pub ws : String
+  pub session_key : String
+  pub origin_station : String
+  pub handoff_id : String
+  pub stop : host_runtime::CancelToken
+  pub plane : host_mesh::PlaneInbox
+  pub box : host_runtime::Mailbox[Request]
+}
+
+struct NativeChatEligible {
+  row : Map[String, base_codec::Json]
+  thread_row : Map[String, base_codec::Json]
+  ws : String
+  home_thread_id : Int64
+  origin_message_count : Int64
+  agent_led : Bool
+}
+
+fn handoff_is_native_surface(surf : String) -> Bool {
+  surf == "chat" || surf == "stillfail" || surf == "ember"
+}
+
+fn handoff_row_to_json(row : Map[String, base_codec::Json]) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = []
+  for k in row.keys() { fs.push((k, row[k])) }
+  base_codec::json_obj(fs)
+}
+
+fn handoff_ws_is_inactive(ws_raw : String) -> Bool {
+  ws_raw.starts_with("handed:") || ws_raw.starts_with("coming:") || ws_raw.starts_with("retired:")
+}
+
+/// Checks Phase 2 eligibility for a single-session native client chat (`surface IN ('chat','stillfail','ember')`).
+fn handoff_check_native_chat_eligibility(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  data : String,
+  key : String,
+  home_ws : String,
+  allow_pinned_manual~ : Bool = false,
+) -> Result[NativeChatEligible, String] {
+  if moving_here(owner, key) { return Err("session is already moving") }
+  let row = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return Err("unknown session " + key)
+  }
+  match sql_db::row_val(row, "archived_at") { Null => (); _ => return Err("archived sessions cannot be handed off") }
+  if !allow_pinned_manual {
+    if !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0) {
+      return Err("session is pinned to a specific local profile")
+    }
+    if parse_session_profiles(row).length() > 0 {
+      return Err("session is restricted to a local profile list")
+    }
+  }
+  let ws_raw = text_column(row, "ws")
+  if handoff_ws_is_inactive(ws_raw) {
+    return Err("session is not live in workspace (" + ws_raw + ")")
+  }
+  let ws = if ws_raw != "" { ws_raw } else { home_ws }
+  if ws == "" { return Err("session has no workspace") }
+  match db.first("SELECT 1 FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => return Err("session is already handed over")
+    Err(e) => return Err(e.message)
+    Ok(None) => ()
+  }
+  let thread_row = match db.first(
+    "SELECT t.* FROM threads t WHERE t.home=?1 AND t.surface IN ('chat','stillfail','ember') ORDER BY t.id ASC LIMIT 1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => r
+    Ok(None) => match db.first(
+      "SELECT t.* FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface IN ('chat','stillfail','ember') ORDER BY (t.home=?1) DESC, t.id ASC LIMIT 1",
+      [base_codec::json_str(key)],
+    ) {
+      Ok(Some(r)) => r
+      Ok(None) => return Err("session has no native home thread")
+      Err(e) => return Err(e.message)
+    }
+    Err(e) => return Err(e.message)
+  }
+  if host_upkeep::handover_together(db, key).length() != 1 {
+    return Err("multi-session or linked native chat cannot use zero-file handoff")
+  }
+  if relay_session_has_claim(owner, key) {
+    return Err("native chat has an in-flight relay and cannot use zero-file handoff")
+  }
+  match db.first(
+    "SELECT 1 FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface NOT IN ('chat','stillfail','ember') LIMIT 1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(_)) => return Err("native chat has active relayed external thread(s) and cannot use zero-file handoff")
+    Err(e) => return Err(e.message)
+    Ok(None) => ()
+  }
+  if host_upkeep::cloud_away(data, [key]) {
+    return Err("cloud-archived session cannot use zero-file handoff")
+  }
+  let tid = int_column(thread_row, "id")
+  let msg_count = match db.first(
+    "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND kind='message' AND letter IS NULL",
+    [sql_db::int64_to_json(tid)],
+  ) {
+    Ok(Some(cr)) => int_column(cr, "c")
+    _ => 0L
+  }
+  let agent_led = match db.first(
+    "SELECT 1 FROM opened_chats WHERE child_station='' AND child=?1 AND (led IS NULL OR led!=0) LIMIT 1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(e) => return Err(e.message)
+  }
+  Ok(NativeChatEligible::{ row, thread_row, ws, home_thread_id: tid, origin_message_count: msg_count, agent_led })
+}
+
+/// Checks whether session `key` has a native chat home thread (used to route between Phase 1 and Phase 2).
+fn handoff_session_is_native_chat(db : sql_db::Db, key : String) -> Bool {
+  match db.first(
+    "SELECT 1 FROM threads WHERE home=?1 AND surface IN ('chat','stillfail','ember') LIMIT 1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(_)) => true
+    _ => match db.first(
+      "SELECT 1 FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface IN ('chat','stillfail','ember') LIMIT 1",
+      [base_codec::json_str(key)],
+    ) {
+      Ok(Some(_)) => true
+      _ => false
+    }
+  }
+}
+
+/// Submits a non-blocking Phase 2 native chat handoff job onto `connect_pool`.
+fn try_submit_native_chat_handoff(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  cloud : base_codec::Json,
+  here : String,
+  here_name : String,
+  home_ws : String,
+  pool : WaitPool,
+  plane : host_mesh::PlaneInbox,
+  key : String,
+  reason : String,
+  explicit_to : String,
+  now_ms : Int64,
+  turn : String,
+  error_msg : String,
+  fail_kind : TurnFailKind,
+  pending_reply : Option[HandoffReply],
+  change : Option[base_codec::Json],
+  active_turn~ : Bool = false,
+  defer_transfer~ : Bool = false,
+  infer_runtime~ : Bool = false,
+  subscription_only~ : Bool = false,
+  unlock_auto~ : Bool = false,
+  resume_unanswered~ : Bool = false,
+  allow_pinned_manual~ : Bool = false,
+) -> Result[Int64, String] {
+  let eff_allow_pinned = reason == "manual" && allow_pinned_manual
+  let elig = handoff_check_native_chat_eligibility(db, owner, owner.data, key, home_ws, allow_pinned_manual=eff_allow_pinned)?
+  // (only a person moves a chat its opener put on one station: never a limit, a spent account or a failover)
+  let kept_to = session_stations_read(db, key)
+  if reason != "manual" && reason != "model_change" && !session_stations_allow_auto(kept_to) {
+    return Err("chat stays on the station it was opened on: only a person moves it")
+  }
+  let wire_scope = if reason == "manual" && unlock_auto {
+    if !session_stations_allow_auto(kept_to) {
+      SessionStations::{ auto: true, stations: [] }
+    } else if !kept_to.auto && explicit_to != "" {
+      let bare_to = session_station_bare(explicit_to)
+      if bare_to != "" && bare_to.to_bytes().length() <= SESSION_STATION_ID_MOST && !kept_to.stations.contains(bare_to) && kept_to.stations.length() < SESSION_STATIONS_MOST {
+        let next : Array[String] = []
+        for s in kept_to.stations { next.push(s) }
+        next.push(bare_to)
+        SessionStations::{ auto: false, stations: next }
+      } else {
+        kept_to
+      }
+    } else {
+      kept_to
+    }
+  } else {
+    kept_to
+  }
+  let policy_json = match sched_policy_standing(db, elig.ws) {
+    Ok(p) => match p.enforced() { Some(ep) => base_codec::json_stringify(ep); None => "" }
+    Err(e) => return Err("scheduling policy unavailable: " + e)
+  }
+  if reason == "model_change" && policy_json == "" { return Err("scheduling policy changed during model selection") }
+  owner.failover.handoff_next_token = owner.failover.handoff_next_token + 1L
+  let token = owner.failover.handoff_next_token
+  owner.failover.handoff_in_flight.set(key, token)
+  owner.failover.handoff_active_jobs.set(key, true)
+  let target = handoff_target_settings(elig.row,change)
+  let job = NativeChatHandoffJob::{
+    active_turn, defer_transfer, infer_runtime, local: handoff_local(db,owner,here,elig.ws,home_ws,elig.row,now_ms,policy_json),
+    token, data: owner.data, here, here_name, key, ws: elig.ws, home_ws, reason, explicit_to,
+    policy_json, plugins: owner.failover.handoff_plugins, home_thread_id: elig.home_thread_id,
+    thread_json: base_codec::json_stringify(handoff_row_to_json(elig.thread_row)),
+    session_json: base_codec::json_stringify(target),
+    runtime: field(target,"runtime"), model: field(target,"model"),
+    workspace_path: text_column(elig.row, "workspace"),
+    origin_link: handoff_session_link(cloud, elig.ws, here, key),
+    origin_message_count: elig.origin_message_count, agent_led: elig.agent_led,
+    station_scope_json: base_codec::json_stringify(session_stations_wire(wire_scope)),
+    candidates: ImmArray::from_array([]), now_ms, stop: owner.stop, plane: Some(plane), box: owner.box,
+    turn, error_msg, fail_kind, pending_reply, subscription_only, resume_unanswered,
+  }
+  if !pool.submit(Job::HandoffWork(HandoffPoolJob::StartChat(job))) {
+    let _ = owner.failover.handoff_in_flight.remove(key)
+    let _ = owner.failover.handoff_active_jobs.remove(key)
+    return Err("station connect pool is full; retry shortly")
+  }
+  Ok(token)
+}
+
+/// Off-actor read-only SQLite export (`PRAGMA query_only = ON`): exports paginated lightweight chat rows
+/// (`<= 500` rows and `<= 2 MiB` serialized JSON per page); fails closed on SQL errors.
+fn handoff_chat_export_pages_ro(
+  data : String,
+  key : String,
+  thread_id : Int64,
+) -> Result[(Array[base_codec::Json], Int64), String] {
+  let (pages, max_n, _) = handoff_chat_export_pages_ro_full(data, key, thread_id)?
+  Ok((pages, max_n))
+}
+
+fn handoff_chat_export_pages_ro_full(
+  data : String,
+  key : String,
+  thread_id : Int64,
+) -> Result[(Array[base_codec::Json], Int64, Int64), String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err("failed to open store for handoff export: " + e.message)
+  }
+  match db.set_query_only(true) {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e.message) }
+  }
+  let pages : Array[base_codec::Json] = []
+  let mut exported_max_n = 0L
+  let mut exported_max_letter_n = 0L
+  let tid_j = sql_db::int64_to_json(thread_id)
+  let key_j = base_codec::json_str(key)
+  let lim_j = base_codec::json_int(HANDOFF_CHAT_PAGE_LIMIT)
+  let push_table_rows = fn(table : String, rows : Array[Map[String, base_codec::Json]]) -> Result[Unit, String] {
+    if rows.length() == 0 { return Ok(()) }
+    let mut cur : Array[base_codec::Json] = []
+    let mut cur_bytes = 0
+    for r in rows {
+      let obj = handoff_row_to_json(r)
+      let row_bytes = base_codec::json_stringify(obj).to_bytes().length()
+      if row_bytes > HANDOFF_CHAT_PAGE_MAX_BYTES {
+        return Err("chat row exceeds cross-station handoff page byte limit")
+      }
+      if cur.length() >= HANDOFF_CHAT_PAGE_LIMIT || (cur.length() > 0 && cur_bytes + row_bytes > HANDOFF_CHAT_PAGE_MAX_BYTES) {
+        pages.push(base_codec::json_obj([("table", base_codec::json_str(table)), ("rows", base_codec::json_arr(cur))]))
+        cur = []
+        cur_bytes = 0
+      }
+      cur.push(obj)
+      cur_bytes = cur_bytes + row_bytes + 1
+    }
+    if cur.length() > 0 {
+      pages.push(base_codec::json_obj([("table", base_codec::json_str(table)), ("rows", base_codec::json_arr(cur))]))
+    }
+    Ok(())
+  }
+  let export_all = fn() -> Result[Unit, String] {
+    // Paginate `entries` (core) and optional migration n-keyed thread tables (`<= 500` rows & `<= 2 MiB`/page).
+    for table in ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes"] {
+      let optional_tbl = table != "entries"
+      let mut after_n = -1L
+      while true {
+        let rows = match db.all(
+          "SELECT * FROM " + table + " WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT ?3",
+          [tid_j, sql_db::int64_to_json(after_n), lim_j],
+        ) {
+          Ok(rs) => rs
+          Err(e) => if optional_tbl && e.message.contains("no such table") { break } else { return Err(e.message) }
+        }
+        if rows.length() == 0 { break }
+        push_table_rows(table, rows)?
+        let last_n = int_column(rows[rows.length() - 1], "n")
+        if table == "entries" && last_n > exported_max_n { exported_max_n = last_n }
+        if table == "letters" && last_n > exported_max_letter_n { exported_max_letter_n = last_n }
+        after_n = last_n
+        if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
+      }
+    }
+    // Paginate viewer-keyed core thread tables (fail closed on any SQL error).
+    for table in ["reads", "hidden_chats", "shown_chats", "muted_chats", "thread_mentions", "kept_chats"] {
+      let mut after_v = ""
+      while true {
+        let rows = match db.all(
+          "SELECT * FROM " + table + " WHERE thread=?1 AND viewer>?2 ORDER BY viewer ASC LIMIT ?3",
+          [tid_j, base_codec::json_str(after_v), lim_j],
+        ) {
+          Ok(rs) => rs
+          Err(e) => return Err(e.message)
+        }
+        if rows.length() == 0 { break }
+        push_table_rows(table, rows)?
+        after_v = text_column(rows[rows.length() - 1], "viewer")
+        if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
+      }
+    }
+    // Paginate `dismissed` (viewer, n).
+    let mut d_v = ""
+    let mut d_n = -1L
+    while true {
+      let rows = match db.all(
+        "SELECT * FROM dismissed WHERE thread=?1 AND (viewer>?2 OR (viewer=?2 AND n>?3)) ORDER BY viewer ASC, n ASC LIMIT ?4",
+        [tid_j, base_codec::json_str(d_v), sql_db::int64_to_json(d_n), lim_j],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(e.message)
+      }
+      if rows.length() == 0 { break }
+      push_table_rows("dismissed", rows)?
+      let last = rows[rows.length() - 1]
+      d_v = text_column(last, "viewer")
+      d_n = int_column(last, "n")
+      if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
+    }
+    // Export `pins` for this session.
+    let mut pin_v = ""
+    while true {
+      let rows = match db.all(
+        "SELECT * FROM pins WHERE session=?1 AND viewer>?2 ORDER BY viewer ASC LIMIT ?3",
+        [key_j, base_codec::json_str(pin_v), lim_j],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(e.message)
+      }
+      if rows.length() == 0 { break }
+      push_table_rows("pins", rows)?
+      pin_v = text_column(rows[rows.length() - 1], "viewer")
+      if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
+    }
+    // Who began it (`session_creators`), and the agents' chats it is one of (`opened_chats`): its opener's row of it, and
+    // those of the chats it opened, by their keys (store/handover.ts `chatPage`), put in by the target as
+    // `handoff_chat_put_opened` says. Without them a chat an agent leads came to its target as a person's own.
+    match db.all("SELECT * FROM session_creators WHERE session_key=?1", [key_j]) {
+      Ok(rs) => push_table_rows("session_creators", rs)?
+      Err(e) => return Err(e.message)
+    }
+    match db.all("SELECT * FROM opened_chats WHERE child_station='' AND child=?1", [key_j]) {
+      Ok(rs) => push_table_rows("opened_chats", rs)?
+      Err(e) => return Err(e.message)
+    }
+    let mut o_st = ""
+    let mut o_ch = ""
+    while true {
+      let rows = match db.all(
+        "SELECT * FROM opened_chats WHERE parent_station='' AND parent=?1 AND (child_station>?2 OR (child_station=?2 AND child>?3)) ORDER BY child_station ASC, child ASC LIMIT ?4",
+        [key_j, base_codec::json_str(o_st), base_codec::json_str(o_ch), lim_j],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(e.message)
+      }
+      if rows.length() == 0 { break }
+      push_table_rows("opened_chats", rows)?
+      let last = rows[rows.length() - 1]
+      o_st = text_column(last, "child_station")
+      o_ch = text_column(last, "child")
+      if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
+    }
+    // Paginate undelivered `deliveries` for this session.
+    let mut del_n = -1L
+    while true {
+      let rows = match db.all(
+        HANDOFF_DELIVERY_PAGE,
+        [key_j, tid_j, sql_db::int64_to_json(del_n), lim_j],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(e.message)
+      }
+      if rows.length() == 0 { break }
+      push_table_rows("deliveries", rows)?
+      del_n = int_column(rows[rows.length() - 1], "n")
+      if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
+    }
+    // Paginate undelivered `letter_deliveries` for this session.
+    let mut ldel_n = -1L
+    while true {
+      let rows = match db.all(
+        HANDOFF_LETTER_PAGE,
+        [key_j, tid_j, sql_db::int64_to_json(ldel_n), lim_j],
+      ) {
+        Ok(rs) => rs
+        Err(e) => if e.message.contains("no such table") { break } else { return Err(e.message) }
+      }
+      if rows.length() == 0 { break }
+      push_table_rows("letter_deliveries", rows)?
+      ldel_n = int_column(rows[rows.length() - 1], "n")
+      if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
+    }
+    Ok(())
+  }
+  let res = export_all()
+  db.close()
+  res?
+  Ok((pages, exported_max_n, exported_max_letter_n))
+}
+
+/// Off-actor pool execution for native chat handoff (`HandoffPoolJob::StartChat`).
+fn run_native_chat_handoff_job(w : World, job : NativeChatHandoffJob, sched_cache : host_plugins::CompiledSchedCache) -> Unit {
+  let plane = match job.plane { Some(p) => p; None => return }
+  let effective_job = if job.active_turn || job.candidates.length() > 0 {
+    job
+  } else {
+    let q = host_mesh::ReplyQueue::new(1)
+    let _ = plane.roster_to(Some(job.ws), host_mesh::Reply::{ queue: q, token: 0L, wake: 0L })
+    let mut roster_j = base_codec::json_null()
+    for _ in 0..<40 {
+      if host_runtime::cancelled(job.stop) { break }
+      match q.recv_timeout(50L) {
+        Ok(Some(r)) => {
+          roster_j = match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
+          break
+        }
+        Ok(None) => continue
+        Err(_) => break
+      }
+    }
+    let cands : Array[(String, String)] = []
+    for st in values(prop(roster_j, "stations")) {
+      let sid = field(st, "id")
+      if sid == "" || sid == job.here { continue }
+      if prop(st, "online") is Bool(false) { continue }
+      if field(st, "mode") == "tasks" { continue }
+      let sname = { let n = field(st, "name"); if n != "" { n } else { sid } }
+      cands.push((sid, sname))
+    }
+    NativeChatHandoffJob::{ ..job, candidates: ImmArray::from_array(cands) }
+  }
+  let sched_plugins = if effective_job.policy_json != "" {
+    sched_plugins_live(w, effective_job.plugins, effective_job.ws, sched_cache)
+  } else {
+    None
+  }
+  let outcome = execute_native_chat_handoff_with(
+    effective_job,
+    fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      let rep = plane.ask_cancel_reply(effective_job.stop, Some(effective_job.ws), dest, req, None)
+      match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
+    },
+    plugins=sched_plugins,
+  )
+  sched_plugins_done(w, sched_plugins)
+  if effective_job.box.send(Request::NativeChatHandoffPrepared(outcome)) { wake() }
+}
+
+/// Core Phase 2 off-actor staging (`prepare` + paginated `rows`), testable with injected `ask_fn`.
+fn execute_native_chat_handoff_with(
+  job : NativeChatHandoffJob,
+  ask_fn : (String, base_codec::Json) -> Result[base_codec::Json, String],
+  plugins~ : Option[host_plugins::SchedPlugins] = None,
+) -> NativeChatHandoffOutcome {
+  let fail = fn(err : String, retain : Bool) -> NativeChatHandoffOutcome {
+    NativeChatHandoffOutcome::{
+      deferred:false, resolved_runtime:"", choice: None, token: job.token, key: job.key, ws: job.ws, home_ws: job.home_ws, reason: job.reason,
+      ok: false, retain_in_flight: retain, to: "", to_name: "", thread_a: job.home_thread_id,
+      thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L, error: err,
+      turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
+      subscription_only: job.subscription_only,
+    }
+  }
+  let prev_meta = handoff_read_json(handoff_in_path(job.data, job.key))
+  let cooldown_origin = match prev_meta {
+    Some(m) => {
+      let rec_at = match base_codec::json_get(m, "receivedAt") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+      if job.now_ms - rec_at < HANDOFF_COOLDOWN_MS { field(prop(m, "origin"), "station") } else { "" }
+    }
+    None => ""
+  }
+  let policy_opt = if job.policy_json != "" {
+    match base_codec::json_parse(job.policy_json) { Ok(p) => Some(p); Err(_) => return fail("invalid scheduling policy",false) }
+  } else {
+    None
+  }
+  // (a station picked for it by itself is one its opener left it to: any where it was left to automatic assignment)
+  let kept_to = match base_codec::json_parse(job.station_scope_json) {
+    Ok(j) => session_stations_of_wire(j)
+    Err(_) => session_stations_none()
+  }
+  // (fail closed whatever asked it: only a person moves a chat its opener put on one station)
+  if job.reason != "manual" && job.reason != "model_change" && !session_stations_allow_auto(kept_to) {
+    return fail("chat stays on the station it was opened on: only a person moves it", false)
+  }
+  let cand_names : Map[String, String] = Map::new()
+  let probed : Array[(String, base_codec::Json)] = []
+  let scored : Array[(Int, StationCandidate, String)] = []
+  let mut idx = 0
+  let mut explicit_found = false
+  // A person changing the model may move an unscoped chat. An explicit
+  // multi-station selection still restricts what the scheduler may choose.
+  let scope_limits = job.reason != "manual" && (job.reason != "model_change" || session_stations_allow_auto(kept_to))
+  for c in job.candidates {
+    if job.active_turn { break }
+    if scope_limits && !session_stations_admits(kept_to,job.here,c.0) { continue }
+    if job.explicit_to != "" {
+      if c.0 != job.explicit_to { continue }
+      explicit_found = true
+    } else if c.0 == job.here || (cooldown_origin != "" && c.0 == cooldown_origin) {
+      continue
+    }
+    cand_names.set(c.0, c.1)
+    match ask_fn(c.0, build_connect_describe_request(job.ws)) {
+      Ok(desc) => {
+        // Mixed-version fail-closed gate: target MUST advertise `sessionChatHandoff: true`.
+        if !(prop(desc, "sessionChatHandoff") is Bool(true)) { continue }
+        // A chat an agent leads goes only where its opener keeps hearing of it: a target from before took it as a
+        // person's own and asked people what its leader was to decide.
+        if job.agent_led && !(prop(desc, HANDOFF_CHAT_OPENED_FLAG) is Bool(true)) { continue }
+        // (asked for a subscription alone: a station from before ignores it and could take it on a key; one's metered
+        // buckets are none of it, its subscriptions' circuits kept for a policy's spillover)
+        if job.subscription_only && !(prop(desc, "sessionSubscriptionHandoff") is Bool(true)) { continue }
+        let desc = if job.subscription_only { handoff_desc_without_metered(desc) } else { desc }
+        probed.push((c.0, desc))
+        if job.explicit_to == "" && policy_opt.is_none() {
+          let cap = peer_summary_capacity(desc, job.runtime, optional(job.model), subscription_only=job.subscription_only)
+          if cap == "none" { continue }
+          match parse_station_load_candidate(c.0, idx, desc, false) {
+            Some(sc) => {
+              scored.push((if cap == "usable" { 0 } else { 1 }, sc, c.1))
+              idx = idx + 1
+            }
+            None => ()
+          }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  let job = if job.infer_runtime {
+    let (rt,model) = match peer_model_runtime(probed,job.model) { Ok(v) => v; Err(e) => return fail(e,false) }
+    let original = match base_codec::json_parse(job.session_json) { Ok(v) => v; Err(_) => return fail("invalid session",false) }
+    let (target,pending_reply) = resolved_model_target(original,job.pending_reply,rt,model)
+    NativeChatHandoffJob::{..job,runtime:rt,model,pending_reply,session_json:base_codec::json_stringify(target)}
+  } else { job }
+  if job.explicit_to != "" && !explicit_found {
+    return fail("target station " + job.explicit_to + " is not an online eligible station in workspace", false)
+  }
+  if job.explicit_to != "" && probed.length() == 0 {
+    let needs = if job.agent_led { " for a chat an agent leads (" + HANDOFF_CHAT_OPENED_FLAG + ")" } else { "" }
+    return fail("target station " + job.explicit_to + " does not support sessionChatHandoff" + needs, false)
+  }
+  let ranked : Array[(String, String)] = []
+  if policy_opt.is_none() {
+    if job.explicit_to != "" {
+      ranked.push((job.explicit_to, cand_names.get(job.explicit_to).unwrap_or(job.explicit_to)))
+    } else {
+      let sorted : Array[(Int, StationCandidate, String)] = []
+      for item in scored {
+        let mut at = sorted.length()
+        for i in 0..<sorted.length() {
+          let cmp = if item.0 != sorted[i].0 { item.0 - sorted[i].0 } else { candidate_cmp(item.1, sorted[i].1, scored.length(), 0) }
+          if cmp < 0 { at = i; break }
+        }
+        let next : Array[(Int, StationCandidate, String)] = []
+        for i in 0..<sorted.length() { if i == at { next.push(item) }; next.push(sorted[i]) }
+        if at == sorted.length() { next.push(item) }
+        sorted.clear()
+        for x in next { sorted.push(x) }
+      }
+      for s in sorted { ranked.push((s.1.station, s.2)) }
+    }
+    if ranked.length() == 0 { return fail("no eligible peer station available for native chat handoff", false) }
+  }
+  // A local decision never needs the transcript. Reuse one snapshot on a retry.
+  let mut exported : Option[(Array[base_codec::Json],Int64,Int64)] = None
+  let anchor = match prev_meta {
+    Some(m) if is_obj(prop(m, "workspaceAnchor")) && field(prop(m, "workspaceAnchor"), "station") != "" => prop(m, "workspaceAnchor")
+    _ => base_codec::json_obj([
+      ("station", base_codec::json_str(job.here)),
+      ("stationName", base_codec::json_str(job.here_name)),
+      ("path", base_codec::json_str(job.workspace_path)),
+    ])
+  }
+  let chain : Array[base_codec::Json] = []
+  match prev_meta { Some(m) => { for h in values(prop(m, "chain")) { chain.push(h) } }; None => () }
+  chain.push(base_codec::json_obj([
+    ("station", base_codec::json_str(job.here)),
+    ("stationName", base_codec::json_str(job.here_name)),
+    ("session", base_codec::json_str(job.key)),
+    ("link", base_codec::json_str(job.origin_link)),
+  ]))
+  let trimmed_chain : Array[base_codec::Json] = []
+  let start = if chain.length() > HANDOFF_CHAIN_MAX { chain.length() - HANDOFF_CHAIN_MAX } else { 0 }
+  for i in start..<chain.length() { trimmed_chain.push(chain[i]) }
+
+  let handoff_id = handoff_hash(job.here + ":chat:" + job.key + ":" + job.now_ms.to_string() + ":" + job.reason)
+  let sess_j = match base_codec::json_parse(job.session_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+  let thread_j = match base_codec::json_parse(job.thread_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+  let out_path = handoff_out_path(job.data, job.key)
+  let mut last_err = "all candidate stations refused native chat handoff"
+  let place_req = handoff_request(job.key,job.here,job.reason,job.runtime,job.model,job.local.account,field(sess_j,"connect"),field(thread_j,"surface"),field(thread_j,"channel"),field(thread_j,"thread_ts"),speed=field(sess_j,"speed"))
+  let excluded : Array[String] = []
+  if cooldown_origin != "" && job.explicit_to == "" { excluded.push(cooldown_origin) }
+  let mut policy_left = probed
+  let mut rank_pos = 0
+  let max_attempts = if policy_opt.is_some() { probed.length() + 1 } else { ranked.length() }
+
+  for _ in 0..<max_attempts {
+    let (to_id, to_name) = match policy_opt {
+      Some(pol) => {
+        let choice = handoff_choose(pol,job.local,policy_left,place_req,excluded,job.now_ms,plugins)
+        // Active settings may switch locally, but may never initiate a peer operation.
+        if job.active_turn && !(choice is StayHere(_) || choice is QueueHere(_)) {
+          return fail("session is currently running a turn",false)
+        }
+        match choice {
+          Transfer(id) => (id,cand_names.get(id).unwrap_or(id))
+          other => {
+            let why = other.description(job.here)
+            return NativeChatHandoffOutcome::{ ..fail(why,false), choice:Some(other), resolved_runtime:job.runtime,pending_reply:job.pending_reply }
+          }
+        }
+      }
+      None => {
+        if rank_pos >= ranked.length() { break }
+        let pair = ranked[rank_pos]
+        rank_pos = rank_pos + 1
+        pair
+      }
+    }
+    if job.defer_transfer {
+      return NativeChatHandoffOutcome::{..fail("",false),deferred:true,to:to_id,to_name,resolved_runtime:job.runtime,pending_reply:job.pending_reply}
+    }
+    let (pages,exported_max_n,exported_max_letter_n) = match exported {
+      Some(p) => p
+      None => match handoff_chat_export_pages_ro_full(job.data,job.key,job.home_thread_id) {
+        Ok(p) => { exported = Some(p); p }
+        Err(e) => return fail(e,false)
+      }
+    }
+    let write_out = fn(state : String, tb : Int64, t_link : String) -> Unit {
+      let _ = handoff_write_json(out_path, base_codec::json_obj([
+        ("kind", base_codec::json_str("chat")),
+        ("handoffId", base_codec::json_str(handoff_id)),
+        ("session", base_codec::json_str(job.key)),
+        ("workspace", base_codec::json_str(job.ws)),
+        ("homeWorkspace", base_codec::json_str(job.home_ws)),
+        ("to", base_codec::json_str(to_id)),
+        ("toName", base_codec::json_str(to_name)),
+        ("threadA", sql_db::int64_to_json(job.home_thread_id)),
+        ("threadB", sql_db::int64_to_json(tb)),
+        ("exportedMaxN", sql_db::int64_to_json(exported_max_n)),
+        ("exportedMaxLetterN", sql_db::int64_to_json(exported_max_letter_n)),
+        ("targetLink", if t_link != "" { base_codec::json_str(t_link) } else { base_codec::json_null() }),
+        ("state", base_codec::json_str(state)),
+        ("startedAt", sql_db::int64_to_json(job.now_ms)),
+        ("workspaceAnchor", anchor),
+        ("chain", base_codec::json_arr(trimmed_chain)),
+      ]))
+    }
+    write_out("preparing", 0L, "")
+    let prep_req = base_codec::json_obj([
+      ("method", base_codec::json_str(HANDOFF_CHAT_PREPARE)),
+      ("workspace", base_codec::json_str(job.ws)),
+      ("handoffId", base_codec::json_str(handoff_id)),
+      ("origin", base_codec::json_obj([
+        ("station", base_codec::json_str(job.here)),
+        ("stationName", base_codec::json_str(job.here_name)),
+        ("session", base_codec::json_str(job.key)),
+        ("link", base_codec::json_str(job.origin_link)),
+        ("workspace", base_codec::json_str(job.ws)),
+        ("workspacePath", base_codec::json_str(job.workspace_path)),
+      ])),
+      ("workspaceAnchor", anchor),
+      ("chain", base_codec::json_arr(trimmed_chain)),
+      ("originMessageCount", sql_db::int64_to_json(job.origin_message_count)),
+      ("session", sess_j),
+      ("thread", thread_j),
+      ("reason", base_codec::json_str(job.reason)),
+      (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
+      ("stationScope", session_stations_wire(kept_to)),
+    ])
+    let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }
+    let prep_req = if job.resume_unanswered { with_key(prep_req, "resumeUnanswered", base_codec::json_bool(true)) } else { prep_req }
+    let prep_ans = match ask_fn(to_id, prep_req) {
+      Ok(v) => v
+      Err(e) => {
+        last_err = e
+        if may_have_run_handoff_error(e) {
+          let abort_ok = ask_fn(to_id, base_codec::json_obj([
+            ("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str(job.ws)),
+            ("handoffId", base_codec::json_str(handoff_id)), ("session", base_codec::json_str(job.key)),
+          ])).is_ok()
+          if abort_ok { let _ = station_sys::unlink(out_path) }
+          return fail("native chat handoff to " + to_id + " uncertain: " + e, !abort_ok)
+        }
+        let _ = station_sys::unlink(out_path)
+        if policy_opt.is_some() { excluded.push(to_id); policy_left = connect_left_without(policy_left, job.ws, to_id, e, true) }
+        continue
+      }
+    }
+    let thread_b = match base_codec::json_get(prep_ans, "thread") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+    let target_link = field(prep_ans, "link")
+    if thread_b <= 0L {
+      last_err = "target station returned invalid thread id"
+      let abort_ok = ask_fn(to_id, base_codec::json_obj([
+        ("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str(job.ws)),
+        ("handoffId", base_codec::json_str(handoff_id)), ("session", base_codec::json_str(job.key)),
+      ])).is_ok()
+      if abort_ok { let _ = station_sys::unlink(out_path) }
+      return fail(last_err, !abort_ok)
+    }
+    write_out("staging", thread_b, target_link)
+    let mut target_has_mentions = false
+    let mut target_has_opened = false
+    let mut target_has_letters = false
+    for pair in probed {
+      if pair.0 == to_id {
+        target_has_mentions = prop(pair.1, "threadMentions") is Bool(true)
+        target_has_opened = prop(pair.1, HANDOFF_CHAT_OPENED_FLAG) is Bool(true)
+        target_has_letters = prop(pair.1, HANDOFF_CHAT_LETTERS_FLAG) is Bool(true)
+        break
+      }
+    }
+    let mut rows_err = ""
+    for p_idx in 0..<pages.length() {
+      let page_table = field(pages[p_idx], "table")
+      if !target_has_mentions && page_table == "thread_mentions" {
+        continue
+      }
+      if !target_has_opened && HANDOFF_CHAT_OPENED_TABLES.contains(page_table) {
+        continue
+      }
+      if !target_has_letters && page_table == "letter_deliveries" {
+        continue
+      }
+      let page_req = base_codec::json_obj([
+        ("method", base_codec::json_str(HANDOFF_CHAT_ROWS)),
+        ("workspace", base_codec::json_str(job.ws)),
+        ("handoffId", base_codec::json_str(handoff_id)),
+        ("session", base_codec::json_str(job.key)),
+        ("page", base_codec::json_str(handoff_id + "-" + p_idx.to_string())),
+        ("tables", base_codec::json_arr([pages[p_idx]])),
+      ])
+      match ask_fn(to_id, page_req) {
+        Ok(_) => ()
+        Err(e) => { rows_err = e; break }
+      }
+    }
+    if rows_err != "" {
+      last_err = rows_err
+      let abort_ok = ask_fn(to_id, base_codec::json_obj([
+        ("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str(job.ws)),
+        ("handoffId", base_codec::json_str(handoff_id)), ("session", base_codec::json_str(job.key)),
+      ])).is_ok()
+      if abort_ok { let _ = station_sys::unlink(out_path) }
+      // Never blindly try C if rows failed on B without clean abort!
+      if !abort_ok || may_have_run_handoff_error(rows_err) || job.reason == "manual" {
+        return fail("native chat row staging failed: " + rows_err, !abort_ok)
+      }
+      if policy_opt.is_some() { excluded.push(to_id); policy_left = connect_left_without(policy_left, job.ws, to_id, rows_err, false) }
+      continue
+    }
+    return NativeChatHandoffOutcome::{
+      deferred:false, resolved_runtime:"", choice: None, token: job.token, key: job.key, ws: job.ws, home_ws: job.home_ws, reason: job.reason,
+      ok: true, retain_in_flight: false, to: to_id, to_name, thread_a: job.home_thread_id,
+      thread_b, target_link, handoff_id, exported_max_n, exported_max_letter_n, error: "",
+      turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
+      subscription_only: job.subscription_only,
+    }
+  }
+  fail(last_err, false)
+}

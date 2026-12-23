@@ -341,3 +341,50 @@ test "a choice's row as a node in a panel's body: a sheet opened by nothing and 
 
   ), "choice_row_node_wbtest.mbt:234")
 }
+
+///|
+test "narrow grouped choices: the hover meets the single separator and the edges in Comma look" {
+  let failures : Array[String] = []
+  for comma in [false, true] {
+    let nodes : Array[view::View] = []
+    let t = ui::Tester::new(fn(_) { }, w=360.0, h=500.0, platform=0, loc="src/controls/choice_row_node_wbtest_test.pion@ui")
+    ui::set_view_app(fn(root) {
+      set_comma_look(comma)
+      look_lent(root, .Narrow)
+      group_node(root, fn(card) {
+        nodes.push(card)
+        for label in ["First", "Second"] {
+          choice_row_node(card, fn() { label }, fn() { false }, grounded=fn(row) { nodes.push(row) })
+        }
+      })
+    }, theme=ui_theme_now)
+    t.draw()
+    let (x, y, w, h) = nodes[2].placed_window_now()
+    t.move_to(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    t.draw()
+    let (left, _, width, _) = nodes[0].placed_window_now()
+    let inset = if comma { 0.0 } else { list_pad }
+    let radius = if comma { 0.0 } else { look_concentric(card_corner, corner_inset) }
+    let mut lines = 0
+    let mut clipped = false
+    let mut hovered = false
+    for d in collections::opt_unwrap(ui::view_tree()).drawn() {
+      if d.id == nodes[0].id() {
+        clipped = d.clips
+        for rect in d.rects {
+          if rect.h == rule_w && rect.w == width { lines = lines + 1 }
+        }
+      }
+      if d.h == rule_w && d.w == width && d.ground != 0L { lines = lines + 1 }
+      if d.id == nodes[2].id() { hovered = d.ground != 0L && d.radius == radius }
+    }
+    for row in [nodes[1], nodes[2]] {
+      let (rx, _, rw, _) = row.placed_window_now()
+      cc_fail(failures, rx == left + inset && rw == width - inset * 2.0, "row inset, Comma=\{comma}")
+    }
+    cc_fail(failures, clipped && hovered, "card clip and hovered row radius, Comma=\{comma}")
+    cc_fail(failures, lines == (if comma { 1 } else { 0 }), "drawn separators: \{lines}, Comma=\{comma}")
+  }
+  cc_end(failures)
+}

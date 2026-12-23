@@ -1,0 +1,257 @@
+// Each thread's held entries counted beside the log (`entry_span`): how many, and its lowest and highest number, kept by
+// triggers on `entry` at a constant cost a row, so a history tally reads a thread's span by one key instead of counting
+// its numbers (`history_entries_batch`, `entry_coverage`). Made whole on open where `entry` is empty; else filled by
+// `entry.span` after the first views a page of the log's rows a step (`(station, thread, n)` order, so a thread of any
+// length is cut), and read only once whole.
+//
+// Two states, each told by what `sqlite_master` holds, so whichever core opens it finds where it was:
+// - whole: `entry_span` and its four triggers (`entry_span_was`, `_put`, `_set`, `_drop`), nothing else;
+// - filling: `entry_span`, the one-row cursor `entry_span_fill` (the last row counted; none yet) and four triggers
+//   (`entry_span_fill_*`) that keep only the rows at or before it, those after counted as the fill reaches them. The
+//   fill's last step drops them and makes the whole state's triggers in its transaction.
+//
+// A bound let go of (`min_n` / `max_n` `NULL`) says only that it is not known here: the entry deleted was the lowest or
+// highest, and finding the next would read the log. A reader looks it up by the log's key then (one seek), and an
+// insert never sets a bound not known (`min(NULL, n)` would be wrong where lower numbers are held). An
+// `INSERT OR REPLACE` over a number held runs no `DELETE` trigger (`recursive_triggers` off, `sql_native`'s
+// `OPEN_PRAGMAS`): `_was` takes it off, `_put` puts it back, its bounds kept as the number stays.
+import "sql"
+
+/// What `verified_tables` holds once `entry_span` is whole: its triggers current and no `entry.span` fill left.
+pub let ENTRY_SPAN_READY : String = "entry_span"
+/// What `verified_tables` holds while `entry.span` has rows left to count (`entry_span_fill` stands).
+pub let ENTRY_SPAN_FILL_KEY : String = "entry_span_fill"
+
+let ENTRY_SPAN_TABLE : String = "CREATE TABLE IF NOT EXISTS entry_span (station TEXT NOT NULL, thread INTEGER NOT NULL, cnt INTEGER NOT NULL, min_n INTEGER, max_n INTEGER, PRIMARY KEY (station, thread)) WITHOUT ROWID"
+let ENTRY_SPAN_FILL_TABLE : String = "CREATE TABLE IF NOT EXISTS entry_span_fill (k INTEGER PRIMARY KEY CHECK (k = 1), st TEXT NOT NULL, th INTEGER NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID"
+let ENTRY_SPAN_WAS : String = "CREATE TRIGGER entry_span_was BEFORE INSERT ON entry BEGIN UPDATE entry_span SET cnt = cnt - 1 WHERE station = new.station AND thread = new.thread AND EXISTS (SELECT 1 FROM entry AS e WHERE e.station = new.station AND e.thread = new.thread AND e.n = new.n); END"
+let ENTRY_SPAN_PUT : String = "CREATE TRIGGER entry_span_put AFTER INSERT ON entry BEGIN INSERT INTO entry_span (station, thread, cnt, min_n, max_n) VALUES (new.station, new.thread, 1, new.n, new.n) ON CONFLICT (station, thread) DO UPDATE SET cnt = cnt + 1, min_n = CASE WHEN min_n IS NOT NULL THEN min(min_n, excluded.min_n) END, max_n = CASE WHEN max_n IS NOT NULL THEN max(max_n, excluded.max_n) END; END"
+let ENTRY_SPAN_SET : String = "CREATE TRIGGER entry_span_set AFTER UPDATE OF station, thread, n ON entry WHEN old.station IS NOT new.station OR old.thread IS NOT new.thread OR old.n IS NOT new.n BEGIN UPDATE entry_span SET cnt = cnt - 1, min_n = CASE WHEN min_n = old.n THEN NULL ELSE min_n END, max_n = CASE WHEN max_n = old.n THEN NULL ELSE max_n END WHERE station = old.station AND thread = old.thread; DELETE FROM entry_span WHERE station = old.station AND thread = old.thread AND cnt <= 0; INSERT INTO entry_span (station, thread, cnt, min_n, max_n) VALUES (new.station, new.thread, 1, new.n, new.n) ON CONFLICT (station, thread) DO UPDATE SET cnt = cnt + 1, min_n = CASE WHEN min_n IS NOT NULL THEN min(min_n, excluded.min_n) END, max_n = CASE WHEN max_n IS NOT NULL THEN max(max_n, excluded.max_n) END; END"
+let ENTRY_SPAN_DROP : String = "CREATE TRIGGER entry_span_drop AFTER DELETE ON entry BEGIN UPDATE entry_span SET cnt = cnt - 1, min_n = CASE WHEN min_n = old.n THEN NULL ELSE min_n END, max_n = CASE WHEN max_n = old.n THEN NULL ELSE max_n END WHERE station = old.station AND thread = old.thread; DELETE FROM entry_span WHERE station = old.station AND thread = old.thread AND cnt <= 0; END"
+let ENTRY_SPAN_FILL_WAS : String = "CREATE TRIGGER entry_span_fill_was BEFORE INSERT ON entry WHEN EXISTS (SELECT 1 FROM entry_span_fill AS f WHERE (new.station, new.thread, new.n) <= (f.st, f.th, f.n)) BEGIN UPDATE entry_span SET cnt = cnt - 1 WHERE station = new.station AND thread = new.thread AND EXISTS (SELECT 1 FROM entry AS e WHERE e.station = new.station AND e.thread = new.thread AND e.n = new.n); END"
+let ENTRY_SPAN_FILL_PUT : String = "CREATE TRIGGER entry_span_fill_put AFTER INSERT ON entry WHEN EXISTS (SELECT 1 FROM entry_span_fill AS f WHERE (new.station, new.thread, new.n) <= (f.st, f.th, f.n)) BEGIN INSERT INTO entry_span (station, thread, cnt, min_n, max_n) VALUES (new.station, new.thread, 1, new.n, new.n) ON CONFLICT (station, thread) DO UPDATE SET cnt = cnt + 1, min_n = CASE WHEN min_n IS NOT NULL THEN min(min_n, excluded.min_n) END, max_n = CASE WHEN max_n IS NOT NULL THEN max(max_n, excluded.max_n) END; END"
+let ENTRY_SPAN_FILL_SET : String = "CREATE TRIGGER entry_span_fill_set AFTER UPDATE OF station, thread, n ON entry WHEN old.station IS NOT new.station OR old.thread IS NOT new.thread OR old.n IS NOT new.n BEGIN UPDATE entry_span SET cnt = cnt - 1, min_n = CASE WHEN min_n = old.n THEN NULL ELSE min_n END, max_n = CASE WHEN max_n = old.n THEN NULL ELSE max_n END WHERE station = old.station AND thread = old.thread AND EXISTS (SELECT 1 FROM entry_span_fill AS f WHERE (old.station, old.thread, old.n) <= (f.st, f.th, f.n)); DELETE FROM entry_span WHERE station = old.station AND thread = old.thread AND cnt <= 0; INSERT INTO entry_span (station, thread, cnt, min_n, max_n) SELECT new.station, new.thread, 1, new.n, new.n WHERE EXISTS (SELECT 1 FROM entry_span_fill AS f WHERE (new.station, new.thread, new.n) <= (f.st, f.th, f.n)) ON CONFLICT (station, thread) DO UPDATE SET cnt = cnt + 1, min_n = CASE WHEN min_n IS NOT NULL THEN min(min_n, excluded.min_n) END, max_n = CASE WHEN max_n IS NOT NULL THEN max(max_n, excluded.max_n) END; END"
+let ENTRY_SPAN_FILL_DROP : String = "CREATE TRIGGER entry_span_fill_drop AFTER DELETE ON entry WHEN EXISTS (SELECT 1 FROM entry_span_fill AS f WHERE (old.station, old.thread, old.n) <= (f.st, f.th, f.n)) BEGIN UPDATE entry_span SET cnt = cnt - 1, min_n = CASE WHEN min_n = old.n THEN NULL ELSE min_n END, max_n = CASE WHEN max_n = old.n THEN NULL ELSE max_n END WHERE station = old.station AND thread = old.thread; DELETE FROM entry_span WHERE station = old.station AND thread = old.thread AND cnt <= 0; END"
+
+/// The whole state's table and four triggers, by name, as `sqlite_master` keeps them (`IF NOT EXISTS` aside).
+pub fn entry_span_defs() -> Array[(String, String)] {
+  [("entry_span", ENTRY_SPAN_TABLE), ("entry_span_was", ENTRY_SPAN_WAS), ("entry_span_put", ENTRY_SPAN_PUT), ("entry_span_set", ENTRY_SPAN_SET), ("entry_span_drop", ENTRY_SPAN_DROP)]
+}
+
+/// The filling state's objects but `entry_span`: its cursor and four triggers.
+pub fn entry_span_fill_defs() -> Array[(String, String)] {
+  [("entry_span_fill", ENTRY_SPAN_FILL_TABLE), ("entry_span_fill_was", ENTRY_SPAN_FILL_WAS), ("entry_span_fill_put", ENTRY_SPAN_FILL_PUT), ("entry_span_fill_set", ENTRY_SPAN_FILL_SET), ("entry_span_fill_drop", ENTRY_SPAN_FILL_DROP)]
+}
+
+/// Every name either state makes (what an open reads of `sqlite_master`).
+pub fn entry_span_names() -> Array[String] {
+  let out : Array[String] = []
+  for d in entry_span_defs() { out.push(d.0) }
+  for d in entry_span_fill_defs() { out.push(d.0) }
+  out
+}
+
+/// The whole state's four triggers' statements (what the fill's last step and `cache.clearAll` make).
+pub fn entry_span_triggers() -> Array[String] {
+  [ENTRY_SPAN_WAS, ENTRY_SPAN_PUT, ENTRY_SPAN_SET, ENTRY_SPAN_DROP]
+}
+
+fn span_matches(defs : Map[String, String], pairs : Array[(String, String)]) -> Bool {
+  for pair in pairs {
+    if defs.get(pair.0) != Some(pair.1.replace(" IF NOT EXISTS", "")) { return false }
+  }
+  true
+}
+
+fn span_absent(defs : Map[String, String], pairs : Array[(String, String)]) -> Bool {
+  for pair in pairs {
+    if defs.contains(pair.0) { return false }
+  }
+  true
+}
+
+fn connect_set_upgrade(defs : Map[String, String], whole : Array[(String, String)], fill : Array[(String, String)]) -> Bool {
+  defs.get("session_connect_set") == Some("prior") && span_matches(defs, [whole[0], whole[1], whole[2]]) && span_absent(defs, fill)
+}
+
+/// `entry_span` as an open finds it (`defs`: what `sqlite_master` keeps of every name `entry_span_names` says): read of
+/// where whole, its fill taken up where filling; anything else made again, whole at once where `entry` is empty, else
+/// filling from the first row (never counted on open); a handle that may not write leaves it as it is, read past.
+fn entry_span_open(db : sql::Sql, defs : Map[String, String], writable : Bool) -> sql::SqlResult[Unit] {
+  counted_open(db, defs, writable, entry_span_defs(), entry_span_fill_defs(), "SELECT 1 FROM entry WHERE station >= '' LIMIT 1")
+}
+
+// Both states start with a table definition followed by the triggers that maintain it.
+fn counted_open(db : sql::Sql, defs : Map[String, String], writable : Bool, whole : Array[(String, String)], fill : Array[(String, String)], probe : String) -> sql::SqlResult[Unit] {
+  db.verified_tables.remove(whole[0].0)
+  db.verified_tables.remove(fill[0].0)
+  let steady : Array[(String, String)] = []
+  for i in 1..<whole.length() { steady.push(whole[i]) }
+  if span_matches(defs, whole) && span_absent(defs, fill) {
+    db.verified_tables.set(whole[0].0, true)
+    return sql::SqlResult::Ok(())
+  }
+  if span_matches(defs, [whole[0]]) && span_matches(defs, fill) && span_absent(defs, steady) {
+    if writable { db.verified_tables.set(fill[0].0, true) }
+    return sql::SqlResult::Ok(())
+  }
+  if !writable { return sql::SqlResult::Ok(()) }
+  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    // (triggers first, then the tables, every one either state made: made again from an empty table)
+    let olds : Array[(String, String)] = []
+    for i in 1..<whole.length() { olds.push(whole[i]) }
+    for i in 1..<fill.length() { olds.push(fill[i]) }
+    olds.push(fill[0])
+    olds.push(whole[0])
+    for pair in olds {
+      if defs.contains(pair.0) {
+        let drop = if pair.0 == whole[0].0 || pair.0 == fill[0].0 { "DROP TABLE " } else { "DROP TRIGGER " }
+        match b.exec(drop + pair.0) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+    }
+    let any = [false]
+    let empty = match b.query_each(probe, [], fn(_r : sql::SqlRow) -> Bool {
+      any[0] = true
+      false
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => !any[0]
+    }
+    for pair in (if empty { whole } else { [whole[0]] }) {
+      match b.exec(pair.1) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    if !empty {
+      for pair in fill {
+        match b.exec(pair.1) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+    }
+    sql::SqlResult::Ok(empty)
+  })
+  match res {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(empty) => {
+      if empty { db.verified_tables.set(whole[0].0, true) } else { db.verified_tables.set(fill[0].0, true) }
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// Whether `entry.span` has rows left to count (`entry_span_open` left its fill to the register).
+pub fn maint_entry_span_pending(db : sql::Sql) -> Bool {
+  db.verified_tables.contains(ENTRY_SPAN_FILL_KEY)
+}
+
+/// One thread's rows of a page: how many, the lowest and highest.
+struct SpanRun {
+  st : String
+  th : Int
+  mut cnt : Int
+  lo : Int
+  mut hi : Int
+}
+
+/// One step of `entry.span`: the next `n` rows of the log after the cursor, by `entry_n` in its key order (no sort, no
+/// item read; a thread of any length cut where the page ends), added to each thread's row in the step's one transaction
+/// with the cursor moved to the last of them (its row then kept by the fill's triggers); a page short of `n` is the
+/// last: the whole state's triggers made in place of the fill's. `true` while rows are left.
+fn entry_span_step_in(db : sql::Sql, n : Int) -> sql::SqlResult[Bool] {
+  let cursor = match row_typed(db, "SELECT st, th, n FROM entry_span_fill WHERE k = 1", [], fn(r : sql::SqlRow) -> (String, Int, Int) { (r.col_text(0), r.col_int(1), r.col_int(2)) }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(c) => c
+  }
+  let params : Array[sql::SqlParam] = []
+  let lower = match cursor {
+    Some((st, th, at)) => {
+      params.push(sql::SqlParam::Text(st))
+      params.push(sql::SqlParam::Int(th))
+      params.push(sql::SqlParam::Int(at))
+      "(station, thread, n) > (?, ?, ?)"
+    }
+    None => "station >= ''"
+  }
+  params.push(sql::SqlParam::Int(n))
+  let runs : Array[SpanRun] = []
+  let mut count = 0
+  let last : Array[(String, Int, Int)] = []
+  match db.query_each("SELECT station, thread, n FROM entry WHERE " + lower + " ORDER BY station, thread, n LIMIT ?", params, fn(r : sql::SqlRow) -> Bool {
+    let st = r.col_text(0)
+    let th = r.col_int(1)
+    let at = r.col_int(2)
+    count += 1
+    let k = runs.length()
+    if k > 0 && runs[k - 1].th == th && runs[k - 1].st == st {
+      runs[k - 1].cnt += 1
+      runs[k - 1].hi = at
+    } else {
+      runs.push(SpanRun::{ st, th, cnt: 1, lo: at, hi: at })
+    }
+    last.clear()
+    last.push((st, th, at))
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  for run in runs {
+    match db.run_typed("INSERT INTO entry_span (station, thread, cnt, min_n, max_n) VALUES (?, ?, ?, ?, ?) ON CONFLICT (station, thread) DO UPDATE SET cnt = cnt + excluded.cnt, min_n = CASE WHEN min_n IS NOT NULL THEN min(min_n, excluded.min_n) END, max_n = CASE WHEN max_n IS NOT NULL THEN max(max_n, excluded.max_n) END", params=[sql::SqlParam::Text(run.st), sql::SqlParam::Int(run.th), sql::SqlParam::Int(run.cnt), sql::SqlParam::Int(run.lo), sql::SqlParam::Int(run.hi)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  if count == n && n > 0 {
+    let (end_st, end_th, end_n) = last[0]
+    match db.run_typed("INSERT OR REPLACE INTO entry_span_fill (k, st, th, n) VALUES (1, ?, ?, ?)", params=[sql::SqlParam::Text(end_st), sql::SqlParam::Int(end_th), sql::SqlParam::Int(end_n)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => return sql::SqlResult::Ok(true)
+    }
+  }
+  let fill = entry_span_fill_defs()
+  for i in 1..<fill.length() {
+    match db.exec("DROP TRIGGER " + fill[i].0) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  match db.exec("DROP TABLE entry_span_fill") {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  for t in entry_span_triggers() {
+    match db.exec(t) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  sql::SqlResult::Ok(false)
+}
+
+/// `entry.span`'s step (`n` rows at most) under the register's budget: once none is left, `entry_span` is read of.
+pub fn maint_entry_span(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  // (made whole meanwhile, `cache.clearAll`: a step queued before finds no fill left)
+  if db.verified_tables.contains(ENTRY_SPAN_READY) {
+    db.verified_tables.remove(ENTRY_SPAN_FILL_KEY)
+    return MaintStepped::More(false)
+  }
+  let step = maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { entry_span_step_in(d, n) }), fn(more : Bool) -> Bool { more })
+  match step {
+    MaintStepped::More(false) => {
+      db.verified_tables.remove(ENTRY_SPAN_FILL_KEY)
+      db.verified_tables.set(ENTRY_SPAN_READY, true)
+    }
+    _ => ()
+  }
+  step
+}
+
+/// A thread's held entries `(count, lowest, highest)` of `entry_span` (`?1` station, `?2` thread): one key read, a bound
+/// let go of looked up by the log's key; no row where none is held.
+pub let ENTRY_SPAN_COVERAGE : String = "SELECT s.cnt, COALESCE(s.min_n, (SELECT n FROM entry WHERE station = ?1 AND thread = ?2 ORDER BY n LIMIT 1)), COALESCE(s.max_n, (SELECT n FROM entry WHERE station = ?1 AND thread = ?2 ORDER BY n DESC LIMIT 1)) FROM entry_span AS s WHERE s.station = ?1 AND s.thread = ?2 AND s.cnt > 0"

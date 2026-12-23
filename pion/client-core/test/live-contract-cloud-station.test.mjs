@@ -6,20 +6,22 @@
 // `/v1/auth/logout`, `/v1/auth/password`), `cloud/src/account.ts` (`refresh`: the retry of the last rotation alone),
 // `cloud/src/password.ts` (`passwordAccounts`, `passwordIdentity`, `passwordSignIn`), `cloud/src/api.ts`
 // (`socketToken`), `cloud/src/directory/types.ts` (`EVENTS_PROTOCOLS`),
-// `station/src/api/oldest.ts` (`OLDEST_CORE`, `buildOf`, `COUNTED_FROM`) and `client/core-ts/src/station/oldest.ts`
-// (`OLDEST_STATION`). A field, name or encoding of the core's that drifts from them fails here.
+// `station/src/api/oldest.ts` (`OLDEST_CORE`, `buildOf`, `COUNTED_FROM`) and the core's own
+// `packages/sync/src/station_build.pion` (`OLDEST_STATION`, the headers it says). A field, name or encoding of the
+// core's that drifts from them fails here.
 //
 // Every wait is on what the core or the loopback servers said (no sleeps, no retries). Needs `pionc` (`PIONC`), the
 // Pion runtime (`PION_RT_DIR`) and a `libstillfail_shell` (`client/target/debug`, or `scripts/native.ts`'s prebuilt).
 
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, describe, test } from "node:test";
+import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { gzipSync, zstdCompressSync } from "node:zlib";
@@ -28,6 +30,9 @@ import { registerBatchTest } from "./live-contract-batch.mjs";
 import { registerArchiveTest } from "./live-contract-archive.mjs";
 import { registerMultiAccountTests } from "./live-contract-multi-account.mjs";
 import { registerHubTests } from "./live-contract-hub.mjs";
+import { digest as rowDigest } from "../../../shared/digest.ts";
+import { changed } from "../../../station/src/api/routes/changed.ts";
+import { json as stationJson } from "../../../station/src/api/request.ts";
 import { runtimeCompatible } from "../../../station/src/api/runtime-compat.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -88,9 +93,13 @@ const CLOUD = {
 const runtimeCompatTs = read("station/src/api/runtime-compat.ts");
 const agentRuntimeTs = read("station/src/agents/runtime.ts");
 const eventRoutesTs = read("station/src/api/routes/events.ts");
-const stationRequestsTs = read("client/core-ts/src/station/requests.ts");
-const stationLinkTs = read("client/core-ts/src/station/link.ts");
+const chatRoutes = read("station/src/api/routes/chats.ts");
+const stationBuild = read("pion/client-core/packages/sync/src/station_build.pion");
+const stationReads = read("pion/client-core/packages/sync/src/cc_station_reads.pion");
+const stationReconnect = read("pion/client-core/packages/sync/src/station_events_reconnect.pion");
 const STATION = {
+  entries: regexAfter(chatRoutes, "station/src/api/routes/chats.ts", String.raw`\/entries$/`),
+  letters: regexAfter(chatRoutes, "station/src/api/routes/chats.ts", String.raw`\/letters$/`),
   oldestCore: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "OLDEST_CORE"),
   countedFrom: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "COUNTED_FROM"),
   buildOf: regexAfter(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "const m = /^"),
@@ -98,32 +107,58 @@ const STATION = {
   profileServicesHeader: stringOf(runtimeCompatTs, "station/src/api/runtime-compat.ts", "PROFILE_SERVICES_HEADER"),
   legacyRuntimes: listOf(runtimeCompatTs, "station/src/api/runtime-compat.ts", "LEGACY"),
   runtimeKinds: listOf(agentRuntimeTs, "station/src/agents/runtime.ts", "RUNTIME_KINDS"),
-  langHeader: stringOf(stationRequestsTs, "client/core-ts/src/station/requests.ts", "LANG_HEADER"),
-  readsHeader: stringOf(stationRequestsTs, "client/core-ts/src/station/requests.ts", "READS"),
+  langHeader: stringOf(stationBuild, "station_build.pion", "LANG_HEADER"),
+  // (said as it is by every read the core posts: held in SAID below)
+  readsHeader: "stillfail-reads",
 };
 const hubRoutes = read("station/src/api/routes/hub.ts");
 const sessionRoutes = read("station/src/api/routes/sessions.ts");
 const openSession = regexAfter(sessionRoutes, "station/src/api/routes/sessions.ts", "([^/]+))?(?:");
+const transferRoutes = ["pause", "resume"].map((action) => regexAfter(read("station/src/move/routes.ts"), "station/src/move/routes.ts", "pattern: /^\\/move\\/" + action));
 const movedRoute = regexAfter(hubRoutes, "station/src/api/routes/hub.ts", "pattern: /^\\/moved");
 const markRoutes = read("station/src/mesh/serve.ts");
 const paceRoutes = read("station/src/api/routes/accounts.ts");
 const presetRoutes = read("station/src/api/routes/presets.ts");
-const OLDEST_STATION = numberOf(read("client/core-ts/src/station/oldest.ts"), "client/core-ts/src/station/oldest.ts", "OLDEST_STATION");
+const OLDEST_STATION = numberOf(stationBuild, "station_build.pion", "OLDEST_STATION");
+// How many chats one `POST /threads/batch-classify` takes (station/src/api/routes/projects.ts), and what a tidy's plan
+// may be asked with (station/src/projects/organize.ts; its body as the core holds it, cc_calls_organize.pion).
+const BATCH_CLASSIFY_MOST = numberOf(read("station/src/api/routes/projects.ts"), "station/src/api/routes/projects.ts", "BATCH_CLASSIFY_MOST");
+const organizeTs = read("station/src/projects/organize.ts");
+const TIDY = {
+  chatsMost: numberOf(organizeTs, "station/src/projects/organize.ts", "ORGANIZE_CHATS_MOST"),
+  foldersMost: numberOf(organizeTs, "station/src/projects/organize.ts", "ORGANIZE_FOLDERS_MOST"),
+  bodyMost: numberOf(read("pion/client-core/packages/sync/src/cc_calls_organize.pion"), "cc_calls_organize.pion", "ORGANIZE_BODY_MOST"),
+};
 
 // What each route of the real cloud reads, as its source reads it: a route whose source no longer says so fails here
 // rather than passing against a contract of the past.
 const SAID = [
+  ["station/src/api/routes/chats.ts", chatRoutes, [
+    'read(r, "entries", { viewer: r.viewer, thread: Number(id), params: r.query })',
+    'read(r, "letters", { viewer: r.viewer, thread: Number(id), params: r.query })',
+  ]],
   ["pion/station-host/host_sessions/src/scheduling_door.pion", read("pion/station-host/host_sessions/src/scheduling_door.pion"), [
     '("GET","/scheduling/policy") => self.sched_policy_route(w,owner,ask,a)',
     '("POST","/scheduling/explain") | ("POST","/scheduling/simulate") =>',
     '[("ok",base_codec::json_bool(ok)),("lines",base_codec::json_arr(lines)),("decision",prop(out,"decision")),("trace",prop(out,"trace"))]',
+  ]],
+  ["pion/station-host/host_sessions/src/move_member.pion", read("pion/station-host/host_sessions/src/move_member.pion"), [
+    'method == "POST" && (path == "/sessions/unlock-auto" || path == "/sessions/handoff-batch")',
+  ]],
+  ["pion/station-host/host_sessions/src/member_reads.pion", read("pion/station-host/host_sessions/src/member_reads.pion"), [
+    'if path == "/switchable-chats" && changed.is_none()',
   ]],
   ["cloud/src/api.ts", apiTs, ['path === "/v1/telemetry/traces" && method === "POST"', "receiveTraces(request, env, claims?.sub ?? null, ctx)"]],
   ["cloud/src/tracing.ts", read("cloud/src/tracing.ts"), ['request.headers.get("content-type")?.split(";")[0] !== "application/json"', "if (!Array.isArray(value.resourceSpans))"]],
 
   ["station/src/api/routes/hub.ts", hubRoutes, ['param(r, "after")', 'param(r, "limit") ?? 200', '({ session: h.session, station: h.station, thread: h.thread, there: h.there, at: h.at })', "complete: moved.length < limit"]],
   ["station/src/api/routes/sessions.ts", sessionRoutes, ['if (action === "peek") return peek(', 'if (action === "open") return openFile(', '"stillfail-path"']],
-  ["station/src/api/routes/accounts.ts", paceRoutes, ['param(r, "v"), sinceRev: param(r, "sinceRev")']],
+  ["station/src/api/routes/sessions.ts", sessionRoutes, [
+    String.raw`method: "POST", pattern: /^\/changed\/threads$/, handle: (r) => changed(read, r, "threads", threadsOf(r), "id")`,
+    // (`?archived=0`: the live chats' threads alone, what the core lists first)
+    '...(param(r, "archived") === "0" ? { archived: false } : {}),',
+  ]],
+  ["station/src/api/routes/accounts.ts", paceRoutes, ['v: param(r, "v"),', 'sinceRev: param(r, "sinceRev"),', 'compact: param(r, "compact"),']],
   ["station/src/api/routes/presets.ts", presetRoutes, [
     String.raw`pattern: /^\/presets\/others$/`,
     "records: await presets.others(wsOf(r), askerOf(r))",
@@ -144,24 +179,25 @@ const SAID = [
   ]],
   ["station/src/api/routes/events.ts", eventRoutesTs, [
     'const running = param(r, "running") === "1";',
-    'const overviewPatch = param(r, "overviewPatch") === "1";',
-    'const profilePatch = overviewPatch && param(r, "profilePatch") === "1";',
+    'const profilePatch = param(r, "profilePatch") === "1";',
     'langOf(param(r, "lang") ?? r.lang)',
   ]],
-  ["client/core-ts/src/station/requests.ts", stationRequestsTs, [
-    'export const LANG_HEADER = "stillfail-lang";',
-    'h.push(["stillfail-runtimes", RUNTIMES.join(",")]);',
-    'h.push(["stillfail-profile-services", "1"]);',
+  ["pion/client-core/packages/sync/src/station_build.pion", stationBuild, [
+    'pub let LANG_HEADER : String = "stillfail-lang"',
+    'pub let RUNTIMES_HEADER : String = "stillfail-runtimes"',
+    'pub let PROFILE_SERVICES_HEADER : String = "stillfail-profile-services"',
   ]],
-  ["client/core-ts/src/station/link.ts", stationLinkTs, [
-    'const query: string[] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1", "profilePatch=1"];',
+  ["pion/client-core/packages/sync/src/cc_station_reads.pion", stationReads, ['base_headers.push(("stillfail-reads", "1"))']],
+  ["pion/client-core/packages/sync/src/station_events_reconnect.pion", stationReconnect, [
+    'let query : Array[String] = ["running=1", "overviewPatch=1", "profilePatch=1"]',
   ]],
+  // (a workspace's records, read as a station's link opens: cc_ws_records.pion, views/ws-records.ts)
+  ["station/src/mesh/ws-records-routes.ts", read("station/src/mesh/ws-records-routes.ts"), ['if (route === "/ws-records") {', 'const since = queryOf(query, "sinceRev");', 'return [200, records.read(ws, owner, recordKinds(queryOf(query, "kinds")), sinceRev)];']],
+  ["pion/station-host/host_mesh/src/ws_records_plane.pion", read("pion/station-host/host_mesh/src/ws_records_plane.pion"), ['if route == "/ws-records" {', 'records_query(api, "sinceRev")']],
   ["station/src/mesh/serve.ts", markRoutes, ['route === "/station-marks" || route === "/station-mark"', 'method === "GET" ? [200, { marks:', 'if (method !== "PUT")', 'marks.change({ name: said.name, emoji: said.emoji, icon: said.icon }']],
 
   // (a workspace's plugins, an agent's asks and an installed plugin's module, as the Pion station's member door and
-  // syncing thread answer them: client/core-ts/src/views/plugins.ts and plugin-module.ts, pion/client-core
-  // cc_plugins.pion, cc_plugin_asks.pion and cc_plugin_module.pion)
-  ["client/core-ts/src/views/plugin-module.ts", read("client/core-ts/src/views/plugin-module.ts"), ['moduleOf(env, at, `sha256=${c.sha256}`, size, c.sha256, stands)']],
+  // syncing thread answer them: pion/client-core cc_plugins.pion, cc_plugin_asks.pion and cc_plugin_module.pion)
   ["pion/client-core/packages/sync/src/cc_plugin_module.pion", read("pion/client-core/packages/sync/src/cc_plugin_module.pion"), ['self.plugin_module_k(st, f, "sha256=" + a.sha256, size.to_int(), a.sha256,']],
   ["pion/station-host/host_sessions/src/plugins_door.pion", read("pion/station-host/host_sessions/src/plugins_door.pion"), [
     'route == ("GET", "/plugins")',
@@ -204,6 +240,8 @@ const SAID = [
   ]],
   ["cloud/src/api.ts", apiTs, ['if (path === "/v1/push/key" && method === "GET") return pushKey(env);', 'if (path === "/v1/me" && method === "DELETE") {', "await env.ACCOUNTS.getByName(sub).erase();", "return { deleted: true };"]],
   ["cloud/src/push.ts", read("cloud/src/push.ts"), ['return keys ? reply({ vapid: keys.publicKey }) : reply({ error: "push_not_configured" }, 404);']],
+  ["cloud/src/api.ts", apiTs, ['if (path === "/v1/presence" && method === "POST") {', 'if (status === 204) return new Response(null, { status });']],
+  ["cloud/src/account.ts", accountTs, ['if (typeof input.focused !== "boolean" || typeof input.app !== "string" || !PRESENCE_APPS.has(input.app)) return 400;']],
   ["cloud/src/auth.ts", authTs, ['export const denied = () => reply({ error: "invalid_session" }, 401);', 'request.headers.get("content-type")?.split(";")[0] !== "application/json"', 'value === `${origin}/auth/callback`', 'url.protocol === "http:" && url.hostname === "127.0.0.1" && Number(url.port) > 0 && url.pathname === "/oauth/callback" && !url.username && !url.password && !url.search && !url.hash']],
 ];
 for (const [file, source, lines] of SAID) {
@@ -248,26 +286,19 @@ function findShellLib() {
   return { lib: path.join(dir, name), extra };
 }
 
+const execFileAsync = promisify(execFile);
+
 let buildDir = null;
 let driverBin = null;
 let shellLibDir = null;
 
-before(() => {
+async function buildLiveContractDriver() {
   buildDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-"));
   const { lib, extra } = findShellLib();
   shellLibDir = path.dirname(lib);
-  const host = [`-I${path.join(repoRoot, "client/hermes-host")}`, `-I${path.join(repoRoot, "pion/app/native")}`];
+  const host = [`-I${path.join(repoRoot, "pion/client-core/packages/core_abi/native")}`, `-I${path.join(repoRoot, "pion/app/native")}`];
   const staticLib = path.join(buildDir, "libpion_core_runtime.a");
-  execFileSync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime"], { cwd: repoRoot, stdio: "pipe" });
-  const objs = [];
-  const cc = (src, flags) => {
-    const out = path.join(buildDir, `${path.basename(src)}.o`);
-    execFileSync("cc", ["-O2", ...flags, "-c", path.join(src.startsWith("/") ? "" : repoRoot, src), "-o", out], { cwd: repoRoot, stdio: "pipe" });
-    objs.push(out);
-  };
   const strict = ["-Wall", "-Wextra", "-Werror"];
-  cc("pion/client-core/packages/core_runtime/native/core_runtime_stdio.c", [...strict, ...host]);
-  cc("pion/client-core/packages/core_runtime/native/core_runtime_bridge.c", [...strict, "-DPION_CORE_E2E_HOOKS", ...host]);
   const hooksC = path.join(buildDir, "live_contract_hooks.c");
   fs.writeFileSync(hooksC, [
     "#include <pthread.h>",
@@ -305,31 +336,44 @@ before(() => {
     "}",
     "",
   ].join("\n"));
-  cc(hooksC, strict);
-  cc("pion/client-core/packages/core_abi/native/core_pion.c", [...strict, ...host, `-I${pionRtDir}`]);
-  cc("pion/base/packages/shell/native/shell_pion.c", [...strict, "-Dsf_shell_call=lc_sf_shell_call"]);
+  const ccJobs = [
+    ["pion/client-core/packages/core_runtime/native/core_runtime_stdio.c", [...strict, ...host]],
+    ["pion/client-core/packages/core_runtime/native/core_runtime_bridge.c", [...strict, "-DPION_CORE_E2E_HOOKS", ...host]],
+    [hooksC, strict],
+    ["pion/client-core/packages/core_abi/native/core_pion.c", [...strict, ...host, `-I${pionRtDir}`]],
+    ["pion/base/packages/shell/native/shell_pion.c", [...strict, "-Dsf_shell_call=lc_sf_shell_call"]],
+  ];
   let secureLibs = [];
   if (process.platform === "darwin") {
-    cc("pion/client-core/packages/core_runtime/native/core_secure_apple.m", [...strict, "-fobjc-arc", ...host]);
+    ccJobs.push(["pion/client-core/packages/core_runtime/native/core_secure_apple.m", [...strict, "-fobjc-arc", ...host]]);
     secureLibs = ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication", "-Wl,-U,_mb_perf_on", "-Wl,-U,_mb_perf_note"];
   } else {
-    cc("pion/client-core/packages/core_runtime/native/core_secure_posix.c", strict);
+    ccJobs.push(["pion/client-core/packages/core_runtime/native/core_secure_posix.c", strict]);
   }
-  cc(path.join(pionRtDir, "pion_rt.c"), [`-I${pionRtDir}`]);
+  ccJobs.push([path.join(pionRtDir, "pion_rt.c"), ["-DPION_RT_WITH_MATH", `-I${pionRtDir}`]]);
+  const objs = ccJobs.map(([src]) => path.join(buildDir, `${path.basename(src)}.o`));
+  await Promise.all([
+    execFileAsync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime_direct"], { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 }),
+    ...ccJobs.map(([src, flags], i) =>
+      execFileAsync("cc", ["-O2", ...flags, "-c", path.join(src.startsWith("/") ? "" : repoRoot, src), "-o", objs[i]], { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 })
+    ),
+  ]);
   driverBin = path.join(buildDir, "core_runtime_stdio");
-  execFileSync("cc", ["-O2", ...objs, staticLib, lib, ...extra, ...secureLibs, "-lpthread", "-lm", "-ldl", "-o", driverBin], { cwd: repoRoot, stdio: "pipe" });
-});
-
-after(() => {
-  if (buildDir) fs.rmSync(buildDir, { recursive: true, force: true });
-});
+  await execFileAsync("cc", ["-O2", ...objs, staticLib, lib, ...extra, ...secureLibs, "-lpthread", "-lm", "-ldl", "-o", driverBin], { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 });
+}
 
 class Core {
   constructor(dataDir, origin, extraEnv = {}) {
     const libDirs = [path.join(repoRoot, "client/target/debug"), shellLibDir].join(":");
+    const env = { ...process.env, DYLD_LIBRARY_PATH: libDirs, LD_LIBRARY_PATH: libDirs, STILLFAIL_KEYS_IN_FILES: "1", ...extraEnv };
+    if (process.platform === "linux") {
+      // Keep the test driver off the host's session bus. D-Bus accepts each UTF-8 byte as %HH.
+      const socket = Buffer.from(path.join(buildDir, "no-session-bus")).toString("hex").replace(/../g, "%$&");
+      env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${socket}`;
+    }
     this.proc = spawn(driverBin, [dataDir, origin], {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, DYLD_LIBRARY_PATH: libDirs, LD_LIBRARY_PATH: libDirs, MBUI_KEYS_IN_FILES: "1", ...extraEnv },
+      env,
     });
     this.buf = "";
     this.messages = [];
@@ -374,6 +418,11 @@ class Core {
     this.send({ id, call, params });
     return this.reply(id);
   }
+  /// Ended cleanly so pending deferred SQLite transactions flush before exit.
+  async close() {
+    this.proc.stdin.end();
+    await this.exited;
+  }
   /// Ended at once: its data directory is thrown away with it.
   async stop() {
     this.proc.stdin.end();
@@ -410,7 +459,7 @@ class Loopback {
     this.idleWaiters = [];
     this.cloudDown = false;
     this.meWorkspaces = new Map(); // sub -> the workspaces its `/v1/me` lists (`{ id, name }`), else the one `WS`
-    this.stationBuild = "0.1.9999";
+    this.stationBuild = "0.1.99999";
     this.stationChats = [{
       id: "chat-1", session: "s-1", thread: 1, title: "", lastActiveAt: 1700000000000,
       named: { thread: { title: "交付排期" }, firstText: null, channelName: null },
@@ -422,6 +471,12 @@ class Loopback {
     }];
     this.stationMarks = { reads: {}, pins: {}, kept: [], dismissed: [], hidden: [], muted: [], selves: [] };
     this.stationProfiles = [];
+    // (a station a tidy's moves are asked of: thread -> the folder it was put in and whether locked; off for every other
+    // test)
+    this.projectChats = null;
+    // (a station keeping folders, its PROJECTS.jsonl: `features` says "projects"; off for every other test)
+    this.projectFolders = null;
+    this.projectsOld = false;
     this.chatResponses = new Map();
     this.sse = new Set(); // { res, send }
     this.posted = [];
@@ -429,6 +484,7 @@ class Loopback {
     this.server = http.createServer((req, res) => this.#take(req, res));
     this.server.on("connection", (socket) => {
       this.sockets.add(socket);
+      socket.on("error", () => {});
       socket.on("close", () => this.sockets.delete(socket));
     });
     this.server.on("upgrade", (req, socket) => this.#upgrade(req, socket));
@@ -481,6 +537,85 @@ class Loopback {
     if (process.env.LIVE_CONTRACT_TRACE) console.error(`srv> ${entry.method} ${entry.path}`);
     this.seen.push(entry);
     this.waiters = this.waiters.filter((w) => (w.pred(entry) ? (w.resolve(entry), false) : true));
+  }
+  /// The folders' routes as station/src/api/routes/projects.ts takes them (null: not one of them): PROJECTS.jsonl
+  /// read and written (PUT edits; POST makes one only where there is none, 409 where it is there; a station from
+  /// before, `projectsOld`, has no POST: 404), a folder let go of (`onlyIfEmpty`: 409 while a chat is in it), its chats
+  /// in batches (`expectProject`, `appliedItems`' `prevProject` / `prevLocked`) and a tidy's plan, its body held as the
+  /// station holds it.
+  #folders(req, res, method, p, url, raw, headers) {
+    let body = null;
+    try {
+      const b = JSON.parse(raw || "{}");
+      if (b !== null && typeof b === "object" && !Array.isArray(b)) body = b;
+    } catch {}
+    const folders = this.projectFolders;
+    if (method === "GET" && p === "/projects/info") return this.#json(res, 200, { projects: folders }, headers);
+    if ((method === "PUT" || method === "POST") && p === "/projects/info") {
+      if (body === null || typeof body.name !== "string" || "createOnly" in body) return this.#refuse(res, `${method} ${p}: ${raw}`, 400, "bad_request");
+      // (a station from before: no such route)
+      if (method === "POST" && this.projectsOld) return this.#json(res, 404, { error: `no route POST ${p}` }, headers);
+      if (method === "POST" && Object.hasOwn(folders, body.name)) {
+        return this.#json(res, 409, { error: `project ${body.name} already exists`, code: "project_already_exists", alreadyExists: true }, headers);
+      }
+      const updatedAt = (this.folderClock = (this.folderClock ?? 1000) + 1);
+      if (method === "PUT" && body.delete === true) delete folders[body.name];
+      else folders[body.name] = { ...(typeof body.note === "string" ? { note: body.note } : {}), updatedAt };
+      return this.#json(res, 200, method === "POST" ? { ok: true, created: true, updatedAt, projects: folders } : { projects: folders }, headers);
+    }
+    if (method === "DELETE" && /^\/projects\/[^/]+$/.test(p)) {
+      const name = decodeURIComponent(p.slice("/projects/".length));
+      if ((url.searchParams.get("onlyIfEmpty") === "true" || body?.onlyIfEmpty === true) && [...(this.projectChats?.values() ?? [])].some((c) => c.project === name)) {
+        return this.#json(res, 409, { error: `project ${name} still has chats`, code: "project_not_empty", notEmpty: true }, headers);
+      }
+      const asOf = url.searchParams.get("ifUpdatedAt");
+      if (asOf !== null && !Number.isFinite(Number(asOf))) return this.#refuse(res, `DELETE ${p}: ifUpdatedAt ${asOf}`, 400, "bad_request");
+      if (asOf !== null && folders[name] !== undefined && folders[name].updatedAt !== Number(asOf)) {
+        return this.#json(res, 409, { error: `project ${name} was modified`, code: "project_modified", modified: true }, headers);
+      }
+      delete folders[name];
+      return this.#json(res, 200, { projects: folders }, headers);
+    }
+    if (method === "POST" && p === "/projects/organize-plan") {
+      const fine = body !== null && Buffer.byteLength(raw) <= TIDY.bodyMost && Array.isArray(body.chats) && body.chats.length <= TIDY.chatsMost
+        && (body.folders === undefined || (Array.isArray(body.folders) && body.folders.length <= TIDY.foldersMost && body.folders.every((f) => typeof f?.name === "string")))
+        && body.chats.every((c) => typeof c?.station === "string" && Number.isSafeInteger(c?.thread) && c.thread > 0 && typeof c?.title === "string");
+      if (!fine) return this.#refuse(res, `POST ${p}: ${raw}`, 400, "bad_request");
+      return this.#json(res, 200, { newFolders: [{ name: "Billing", note: "Money." }], moves: body.chats.map((c) => ({ station: c.station, thread: c.thread, project: "Ops" })) }, headers);
+    }
+    return null;
+  }
+
+  /// `POST /threads/batch-classify` as station/src/api/routes/projects.ts takes it: at most BATCH_CLASSIFY_MOST items,
+  /// each a thread, a project (or none) and whether it is locked, what each was put in said back (`appliedItems`).
+  #batchClassify(res, p, raw, headers) {
+    let body;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return this.#refuse(res, `POST ${p}: no JSON body`, 400, "bad_request");
+    }
+    if (!Array.isArray(body?.items) || body.items.length > BATCH_CLASSIFY_MOST) return this.#refuse(res, `POST ${p}: ${raw}`, 400, "bad_request");
+    const results = [];
+    const appliedItems = [];
+    for (const item of body.items) {
+      const fine = item !== null && typeof item === "object" && Number.isSafeInteger(item.thread) && item.thread > 0
+        && (item.project === undefined || item.project === null || typeof item.project === "string")
+        && (item.locked === undefined || typeof item.locked === "boolean")
+        && (item.expectProject === undefined || typeof item.expectProject === "string");
+      if (!fine) return this.#refuse(res, `POST ${p}: item ${JSON.stringify(item)}`, 400, "bad_request");
+      const project = item.project ?? "";
+      const prev = this.projectChats.get(item.thread) ?? { project: "", locked: false };
+      if (item.expectProject !== undefined && prev.project !== item.expectProject) {
+        results.push({ thread: item.thread, ok: false, error: `thread ${item.thread} is in another project now`, skipped: true });
+        continue;
+      }
+      const locked = item.locked ?? project !== "";
+      this.projectChats.set(item.thread, { project, locked });
+      results.push({ thread: item.thread, ok: true, changed: true });
+      appliedItems.push({ thread: item.thread, project, locked, prevProject: prev.project, prevLocked: prev.locked });
+    }
+    return this.#json(res, 200, { results, appliedItems }, headers);
   }
   #refuse(res, why, status, error) {
     this.broken.push(why);
@@ -709,6 +844,19 @@ class Loopback {
       }
       return this.#json(res, 200, { accepted: true });
     }
+    // a desktop or web app in front or not (`api.ts` `/v1/presence`, `account.ts` `presence`): answered 204 alone
+    if (method === "POST" && p === "/v1/presence") {
+      let body;
+      try {
+        body = this.#readJson(req, raw);
+      } catch (error) {
+        return this.#refuse(res, `/v1/presence body refused: ${error.message}`, 400, "invalid_request");
+      }
+      if (typeof body?.focused !== "boolean" || !["desktop", "web"].includes(body?.app)) return this.#refuse(res, `/v1/presence: ${raw}`, 400, "invalid_request");
+      for (const k of ["workspace", "chat"]) if (body[k] !== null && typeof body[k] !== "string") return this.#refuse(res, `/v1/presence ${k}: ${raw}`, 400, "invalid_request");
+      res.writeHead(204);
+      return res.end();
+    }
     // the account deleted (`api.ts` `DELETE /v1/me`): every session of it ended (`erase`)
     if (method === "DELETE" && p === "/v1/me") {
       for (const [, a] of [...this.sessions]) if (a.sub === account.sub) this.revoke(a.sid);
@@ -716,7 +864,7 @@ class Loopback {
       return this.#json(res, 200, { deleted: true });
     }
     if (method === "GET" && p === "/v1/me") {
-      if (this.meError) return this.#json(res, this.meError.status, { error: this.meError.code });
+      if (this.meError && (!this.meError.sub || this.meError.sub === account.sub)) return this.#json(res, this.meError.status, { error: this.meError.code });
       const listed = this.meWorkspaces.get(account.sub) ?? [{ id: WS, name: "Contract Workspace" }];
       return this.#json(res, 200, {
         user: { sub: account.sub, email: account.email, name: account.name },
@@ -798,6 +946,9 @@ class Loopback {
       res.on("close", () => this.sse.delete(entry));
       return;
     }
+    if (method === "POST" && transferRoutes.some((route) => route.test(p))) {
+      return this.#json(res, 200, { ok: true, paused: p === "/move/pause" }, headers);
+    }
     if (method === "GET" && movedRoute.test(p)) {
       const after = url.searchParams.get("after");
       const limit = Number(url.searchParams.get("limit"));
@@ -807,6 +958,17 @@ class Loopback {
       return this.#json(res, 200, { moved: [], complete: true }, headers);
     }
     if (method === "GET" && p === "/station-marks") return this.#json(res, 200, { marks: {} }, headers);
+    if (method === "GET" && p === "/sidebar-order") return this.#json(res, 200, { orders: {} }, headers);
+    if (method === "GET" && p === "/ws-records") return this.#json(res, 200, { rev: 0, viewer: "", rows: [] }, headers);
+    if (method === "POST" && p === "/copies/compact") {
+      if (raw !== "{}") return this.#refuse(res, `POST ${p}: expected an empty JSON object`, 400, "bad_request");
+      return this.#json(res, 202, { accepted: true }, headers);
+    }
+    if (this.projectChats !== null && method === "POST" && p === "/threads/batch-classify") return this.#batchClassify(res, p, raw, headers);
+    if (this.projectFolders !== null) {
+      const answered = this.#folders(req, res, method, p, url, raw, headers);
+      if (answered !== null) return answered;
+    }
     // the workspace's scheduling policy and what it would decide (pion/station-host scheduling_door.pion), read-only
     if (method === "GET" && p === "/scheduling/policy") {
       return this.#json(res, 200, { ok: true, epoch: 2, policyHash: "a".repeat(64), policy: { version: 1, mode: "shadow", pools: [], rules: [] }, shadowStats: { evaluated: 0, diverged: 0, lastDivergences: [] } }, headers);
@@ -866,7 +1028,39 @@ class Loopback {
         return;
       }
     }
+    if (this.revisions && method === "GET") {
+      const { thread, page } = this.revisions;
+      if (p === "/threads") return this.#json(res, 200, [thread], headers);
+      if (p === "/threads/1") return this.#json(res, 200, thread, headers);
+      if (p === "/sessions") return this.#json(res, 200, [], headers);
+      for (const log of ["entries", "letters"]) {
+        if (STATION[log].exec(p)?.[1] !== "1") continue;
+        if (url.searchParams.has("revisedAfter")) {
+          const through = log === "entries" ? thread.entryRevision : thread.letterRevision;
+          if (!through || url.search !== "?revisedAfter=0&limit=8" || req.headers["idempotency-key"] || req.headers["stillfail-wake"]) {
+            return this.#refuse(res, "invalid revision read " + p + url.search, 400, "bad_request");
+          }
+          return this.#json(res, 200, { ...page(log, "new"), revisedThrough: through }, headers);
+        }
+        if (url.search === "?after=1&limit=50") return this.#json(res, 200, { last: 1, [log]: [] }, headers);
+        if (url.search === "?limit=50" || url.search === "?from=1&to=1") return this.#json(res, 200, page(log, "old"), headers);
+        return this.#refuse(res, "invalid history read " + p + url.search, 400, "bad_request");
+      }
+    }
     if (this.history && method === "GET" && p === "/threads") return this.#json(res, 200, this.history.threads, headers);
+    if (this.history && method === "POST" && p === "/changed/threads") {
+      const read = async (_request, _op, { held, id }) => {
+        const order = this.history.threads.map(row => row[id]);
+        const rows = this.history.threads.filter(row => held[row[id]] !== rowDigest(row));
+        return stationJson(200, JSON.stringify({ order, rows }));
+      };
+      const request = { method, path: p, headers: req.headers, body: Buffer.from(raw), query: [], lang: "en" };
+      changed(read, request, "threads", {}, "id").then(answer => {
+        res.writeHead(answer.status, { ...headers, ...answer.headers });
+        res.end(answer.body);
+      }, err => res.destroy(err));
+      return;
+    }
     if (this.history && method === "GET" && p === "/sessions") return this.#json(res, 200, [], headers);
     if (this.history && method === "POST" && p === "/batch") {
       const { gets } = JSON.parse(raw);
@@ -879,9 +1073,21 @@ class Loopback {
     if (method === "GET" && p === "/overview") {
       const overview = { id: STATION_ID, name: "Contract Station", online: true };
       if (this.stationProfiles.length > 0) overview.profiles = this.stationProfiles;
+      // (one keeping folders says so, in an overview this core reads whole: `Overview`, shared/shapes/station.ts)
+      if (this.projectFolders !== null) {
+        Object.assign(overview, { viewer: { via: "mesh" }, connects: [], profiles: overview.profiles ?? [], processes: [], counts: { sessions: 0, running: 0, warm: 0 }, slackUsers: [], slackTeams: [], logins: [], processesText: "", features: ["projects"] });
+      }
       return this.#stationJson(req, res, p, raw, 200, overview, headers);
     }
     if (method === "GET" && p === "/chats") {
+      // (the chats a page's links name, many at once: `chats_read`'s scoped rows, archived ones too)
+      const scoped = url.searchParams.getAll("session").length + url.searchParams.getAll("thread").length > 0;
+      if (url.searchParams.get("archived") === "1" && scoped && this.linkedChats) {
+        const sessions = new Set(url.searchParams.getAll("session"));
+        const threads = new Set(url.searchParams.getAll("thread").map(Number));
+        const rows = this.linkedChats.filter(r => sessions.has(r.id) || sessions.has(r.session) || threads.has(r.thread));
+        return this.#stationJson(req, res, p, raw, 200, { rows, scope: rows.map(r => r.id) }, headers);
+      }
       if (url.searchParams.get("archived") === "1" && this.archive) {
         this.archive(url.searchParams.get("page") ?? "").then(
           page => this.#stationJson(req, res, p, raw, 200, page, headers),
@@ -902,6 +1108,9 @@ class Loopback {
       }
     }
     if (method === "GET" && p === "/lock") return this.#json(res, 200, { serves: ["told"], head: null, entries: [] }, headers);
+    if (method === "GET" && p === "/threads/1" && this.threadPage) {
+      return this.#json(res, 200, { id: 1, last: this.threadPage.last }, headers);
+    }
     if (method === "GET" && p === "/threads/1/entries" && this.threadPage) {
       return this.#json(res, 200, this.threadPage, headers);
     }
@@ -939,6 +1148,18 @@ async function settle(core, server) {
   }
 }
 
+/// A freshly booted core starts its own /v1/me reconcile asynchronously; if that
+/// races with an explicit cloud.sync and marks it stale, settle and retry once
+/// the startup reconcile has landed.
+async function syncFresh(core, server, params) {
+  for (let i = 0; i < 4; i++) {
+    const res = await core.call(settleIds++, "cloud.sync", params);
+    if (!res.ok?.stale) return res;
+    await settle(core, server);
+  }
+  return core.call(settleIds++, "cloud.sync", params);
+}
+
 /// Once the file at `file` says what `pred` takes, read again after each round trip to the core (the core writes it on
 /// its own thread, so each answer of a call is a turn of it past). Never a watch: macOS's file events start only some
 /// time after `fs.watch` returns, so a write just then is never told (it hung here 2 runs in 48 under load).
@@ -962,14 +1183,20 @@ async function browse(url) {
   return { status: res.status, query: location ? new URL(location).search : null };
 }
 
+describe("live contract", { concurrency: 6 }, () => {
+before(buildLiveContractDriver);
+
+after(() => {
+  if (buildDir) fs.rmSync(buildDir, { recursive: true, force: true });
+});
+
 test("live contract: the contract read from the cloud's and station's sources", () => {
   assert.equal(CLOUD.validSecret.source, "^[A-Za-z0-9_-]{43}$");
   assert.ok(validId("01ARZ3NDEKTSV4RRFFQ69G5FAV") && !validId("81ARZ3NDEKTSV4RRFFQ69G5FAV"));
   assert.ok(CLOUD.appRedirects.includes("stillfail://auth/callback"));
   assert.deepEqual(CLOUD.eventsProtocols, ["stillfail-events"]);
-  // The core keeps the same floor for stations as the TypeScript core (`station_build.pion` `OLDEST_STATION`).
-  const pionOldest = numberOf(read("pion/client-core/packages/sync/src/station_build.pion"), "station_build.pion", "OLDEST_STATION");
-  assert.equal(pionOldest, OLDEST_STATION, "pion/client-core OLDEST_STATION follows client/core-ts/src/station/oldest.ts");
+  // The core's floor for stations (`station_build.pion` `OLDEST_STATION`), the one the refusal below is held to: a build.
+  assert.ok(Number.isInteger(OLDEST_STATION) && OLDEST_STATION > 0, `OLDEST_STATION ${OLDEST_STATION}`);
   // The core advertises every runtime the real station runs (`station/src/agents/runtime.ts` `RUNTIME_KINDS`),
   // matching both Node and Pion stations (`runtime_compat.pion` `KNOWN_RUNTIME_KINDS`), never falling back to `LEGACY`.
   const pionRuntimes = listOf(read("pion/client-core/packages/present/src/choose_words.pion"), "choose_words.pion", "CHOOSE_RUNTIMES");
@@ -1092,6 +1319,24 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     assert.equal(telemetry.headers.traceparent, undefined);
     assert.equal(cloud.sessions.get(bearerOf(telemetry))?.kind, "access");
     await core.call(63, "client.reports", { on: false });
+    state.step = "push key";
+    // `push.key`: asked as nobody (`account-provider.ts` `pushKey`), its `vapid` answered
+    const key = await core.call(17, "push.key", {});
+    assert.deepEqual(key.ok, { vapid: "BLoopbackVapidKey" }, JSON.stringify(key));
+    const keyAsk = await cloud.heard((e) => e.path === "/v1/push/key");
+    assert.equal(keyAsk.headers.authorization, undefined, "no token sent for it");
+    state.step = "presence";
+    // a desktop in front (`presence.ts`): said to the cloud a second after it settles, its 204 taken
+    await core.call(18, "client.device", { app: "desktop", build: BUILD, client: "still.fail mbui", userAgent: "Mac OS X" });
+    await core.call(19, "client.focus", { visible: true, focused: true, workspace: WS });
+    const here = await cloud.heard((e) => e.path === "/v1/presence");
+    assert.deepEqual(JSON.parse(here.raw), { focused: true, app: "desktop", workspace: WS, chat: null });
+    assert.equal(bearerOf(here)?.length > 0, true, "said as the account");
+    // (said with the live session's access token and answered 204: asked after the session ends below, its 401 would
+    // end the account in the core and race the sign-out, which would then send no /v1/auth/logout)
+    assert.equal(cloud.sessions.get(bearerOf(here))?.kind, "access", "said with the live session's access token");
+    assert.deepEqual(cloud.endedAsked, [], "nothing asked of a session that ended");
+    assert.deepEqual(cloud.broken, [], "every request is one still.fail cloud takes");
     state.step = "a refresh token two rotations back";
     // the cloud keeps the last rotation alone to answer again: the refresh token signed in with, two rotations back,
     // is reuse (`refresh_reused`), and its session ends whole (asked of the live session, the core idle meanwhile)
@@ -1108,12 +1353,6 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     const ended = await fetch(`${cloud.origin}/v1/auth/refresh`, { method: "POST", headers: { authorization: `Bearer ${lastRefresh}`, "content-type": "application/json" }, body: JSON.stringify({ request_id: "01ARZ3NDEKTSV4RRFFQ69G5FAW" }) });
     assert.equal(ended.status, 401);
     assert.equal((await ended.json()).error, "invalid_session");
-    state.step = "push key";
-    // `push.key`: asked as nobody (`account-provider.ts` `pushKey`), its `vapid` answered
-    const key = await core.call(17, "push.key", {});
-    assert.deepEqual(key.ok, { vapid: "BLoopbackVapidKey" }, JSON.stringify(key));
-    const keyAsk = await cloud.heard((e) => e.path === "/v1/push/key");
-    assert.equal(keyAsk.headers.authorization, undefined, "no token sent for it");
     state.step = "sign-out";
     // sign-out: /v1/auth/logout with the refresh token, `{ all: false }` (its session's end taken as `account.ts`
     // `logout` takes it: a session already ended signs out all the same)
@@ -1123,6 +1362,7 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     assert.equal(JSON.parse(logout.raw).all, false, "one session signed out, not all");
     assert.equal(bearerOf(logout), lastRefresh, "signed out with the last refresh token");
     assert.deepEqual(cloud.broken, [], "every request is one still.fail cloud takes");
+    assert.deepEqual(cloud.endedAsked, [], "nothing asked with the access token of the session ended");
   } finally {
     state.ended = true;
     await core.stop();
@@ -1147,7 +1387,7 @@ function signedIn(dataDir, server) {
   fs.writeFileSync(path.join(dataDir, "accounts"), JSON.stringify([{ sub: "u-live", email: "lin@example.com", name: "Lin", picture: "", access, refresh, access_expires: 1900000000, session: "01ARZ3NDEKTSV4RRFFQ69G5FAV" }]));
 }
 
-/// A device storage record (`storage.set`'s file under the data directory, `client/shell/src/fs_ops.rs` `storage_path`).
+/// A device storage record (`storage.set`'s file under the data directory, `client/shell/src/storage.rs` `storage_path`).
 function keepStorage(dataDir, key, value) {
   const name = [...Buffer.from(key)].map((b) => /[A-Za-z0-9_-]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : "%" + b.toString(16).toUpperCase().padStart(2, "0")).join("");
   fs.writeFileSync(path.join(dataDir, name), JSON.stringify(value));
@@ -1276,6 +1516,81 @@ test("live contract: telemetry splits UTF-8 request bodies before the Cloud limi
   }
 });
 
+test("live contract: attachment revisions update an open chat and its letters", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  station.cloudDown = true;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-revisions-"));
+  signedIn(dir, station);
+  const thread = { id: 1, last: 1, read: 1, unread: 0, letters: 1, lettersLast: 1, sessions: [{ thread: 1, session: "s-1", connect: "ember", joinedAt: 1 }] };
+  const entry = { thread: 1, n: 1, kind: "message", ts: "1.0", authorKind: "agent", author: "s-1", text: "[report](a.html)", at: 1 };
+  const letter = { ...entry, ts: "l1", letter: { way: "out", title: "Notes", link: null }, text: "Notes\n\nSee attached" };
+  const page = (log, version) => {
+    const file = log === "entries" ? { name: "a.html", inlinePreview: version } : { name: "note.txt" };
+    const attachments = [{ ...file, path: "/" + version + "/" + file.name, size: 3 }];
+    return { last: 1, [log]: [{ ...(log === "entries" ? entry : letter), attachments }] };
+  };
+  station.revisions = { thread, page };
+  let core = new Core(dir, "");
+  const requests = () => station.seen.filter((e) => e.path.startsWith("/threads")).map((e) => e.path + e.url.search);
+  const state = { step: "connect", dump: () => JSON.stringify(requests()) };
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, stations: [{ id: STATION_ID }] }));
+    } finally { db.close(); }
+    core = new Core(dir, station.origin);
+    onAbort(t, core, station, state);
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok(!(await core.call(1, "client.device", { app: "desktop", build: BUILD })).error);
+    const { ok } = await core.call(2, "station.connect", { station: STATION_ID });
+    assert.equal(ok?.connecting, true);
+    assert.equal(ok.station, `${WS}/${STATION_ID}`);
+    await station.heard((e) => e.path === "/events");
+    await station.heard((e) => e.path === "/threads");
+    for (const [id, topic] of [[10, "chat"], [11, "chatLetters"]]) {
+      core.send({ id, subscribe: { topic, station: ok.station, thread: 1 } });
+    }
+    const shown = async (version) => {
+      for (const [id, name] of [[10, "a.html"], [11, "note.txt"]]) {
+        state.step = version + " " + name;
+        const path = "/" + version + "/" + name;
+        const message = () => {
+          const v = viewOf(core, id);
+          return id === 10 ? v?.messages?.[0] : v?.chats?.[0]?.letters?.[0];
+        };
+        const frame = await core.waitFor((m) => m.id === id && (m.error || message()?.attachments?.[0]?.path === path), state.step);
+        assert.ok(!frame.error, JSON.stringify(frame));
+        assert.equal(message().seq, 1);
+        assert.ok(!message().said);
+        if (id === 11) assert.equal(message().attachments[0].pv, undefined);
+        if (id === 10 && version === "new") {
+          const pv = createHash("sha256").update(version).digest().subarray(0, 8).toString("base64").replace(/=$/, "");
+          assert.equal(message().attachments[0].pv, pv);
+        }
+      }
+    };
+    await shown("old");
+    assert.ok(!requests().some((p) => p.includes("revisedAfter")));
+    Object.assign(thread, { entryRevision: 11, letterRevision: 19 });
+    station.pushSse("chat-changed", { thread: 1 }, "abc.1");
+    await shown("new");
+    assert.deepEqual(requests().filter((p) => p.includes("revisedAfter")).sort(), [
+      "/threads/1/entries?revisedAfter=0&limit=8", "/threads/1/letters?revisedAfter=0&limit=8",
+    ]);
+    assert.ok(!station.seen.some((e) => /\/(files|parts|peek|open)$/.test(e.path)));
+    assert.deepEqual(station.broken, []);
+  } finally {
+    console.log("revision requests", requests());
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("live contract: a station's stream, chats, lock and a message sent, each saying the build both ways", { timeout: 60_000 }, async (t) => {
   const station = await new Loopback().listen();
   station.cloudDown = true;
@@ -1296,6 +1611,14 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     await station.heard((e) => e.method === "GET" && e.path === "/chats" && e.url?.search === "?shared=1");
     const lock = await station.heard((e) => e.method === "GET" && e.path === "/lock");
     assert.equal(lock.url.searchParams.get("after"), "-1");
+    for (const [id, action] of [[71, "pause"], [72, "resume"]]) {
+      const result = await core.call(id, "move." + action, { station: STATION_ID });
+      assert.ok(!result.error, JSON.stringify(result));
+      await station.heard((e) => e.method === "POST" && e.path === "/move/" + action);
+    }
+    const compact = await core.call(11, "copies.compact", { station: STATION_ID });
+    assert.deepEqual(compact.ok, { accepted: true }, JSON.stringify(compact));
+    await station.heard((e) => e.method === "POST" && e.path === "/copies/compact");
     // a message to the chat the station listed (once the core holds its list: `chats` subscription), posted once, as
     // the station takes it
     core.send({ id: 10, subscribe: { topic: "chats", scope: "" } });
@@ -1311,6 +1634,7 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     // every station request said this core's build (`stillfail-build`), and none was under OLDEST_CORE
     await station.heard((e) => e.path === "/moved");
     await station.heard((e) => e.path === "/station-marks");
+    await station.heard((e) => e.path === "/ws-records");
     const file = String.raw`C:\work\报告.md`;
     station.fileFixture = { path: file };
     const params = { station: STATION_ID, key: "s-1", path: file };
@@ -1337,9 +1661,10 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     }
     const eventsAsk = stationAsks.find((e) => e.path === "/events");
     assert.ok(eventsAsk, "the stream opened");
-    for (const flag of ["running", "views", "rows", "shared", "overviewPatch"]) {
+    for (const flag of ["running", "overviewPatch", "profilePatch"]) {
       assert.equal(eventsAsk.url.searchParams.get(flag), "1", `/events carried ${flag}=1`);
     }
+    for (const flag of ["views", "rows", "shared"]) assert.equal(eventsAsk.url.searchParams.get(flag), null, `/events no longer carries ${flag}`);
     assert.ok(stationAsks.some((e) => e.method === "POST"), "the stream, reads and a write each said it");
     assert.deepEqual(station.broken, [], "every request is one still.fail cloud and the station take");
   } finally {
@@ -1390,6 +1715,92 @@ test("live contract: the workspace's scheduling policy read and what it would de
     // (what it would decide is asked as a read: a read-only member may ask it, and a sleeping station is never woken)
     assert.equal(asks[1].headers[STATION.readsHeader], "1");
     assert.equal(asks[1].headers["stillfail-wake"], undefined);
+    assert.deepEqual(station.broken, [], "every request is one the station takes");
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: a one-step tidy's plan, its folders made only where there are none (by POST, refused by a station from before), its moves in one batch and a folder let go of only when empty", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  station.projectChats = new Map();
+  station.cloudDown = true;
+  station.projectFolders = { Ops: { note: "Deploy with care." } };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-tidy-"));
+  signedIn(dir, station);
+  let core = new Core(dir, "");
+  const state = { step: "keep the roster" };
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, role: "owner", stations: [{ id: STATION_ID, name: "Contract Station", online: true }] }));
+    } finally {
+      db.close();
+    }
+    core = new Core(dir, station.origin);
+    onAbort(t, core, station, state);
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    await core.call(1, "client.device", { app: "desktop", build: BUILD });
+    const { ok } = await core.call(2, "station.connect", { station: STATION_ID });
+    assert.equal(ok?.station, `${WS}/${STATION_ID}`);
+    state.step = "the station's chats";
+    await station.heard((e) => e.method === "GET" && e.path === "/chats" && e.url?.search === "?shared=1");
+    core.send({ id: 3, subscribe: { topic: "chats", scope: WS } });
+    await core.waitFor((m) => m.id === 3 && JSON.stringify(m).includes("交付排期"), "the station's chats held");
+    // (its overview read, saying it keeps folders: what a workspace's folders are asked of)
+    await station.heard((e) => e.method === "GET" && e.path === "/overview");
+    core.send({ id: 34, subscribe: { topic: "stations", scope: WS } });
+    await core.waitFor((m) => m.id === 34 && JSON.stringify(m).includes("\"features\":[\"projects\"]"), "the station's overview held");
+    state.step = "projects.organizePlan";
+    const plan = await core.call(4, "projects.organizePlan", { scope: WS });
+    assert.deepEqual(plan.ok, { newFolders: [{ name: "Billing", note: "Money." }], moves: [{ station: ok.station, thread: 1, project: "Ops", title: "交付排期" }] }, JSON.stringify(plan));
+    const asked = JSON.parse(station.seen.find((e) => e.method === "POST" && e.path === "/projects/organize-plan").raw);
+    assert.deepEqual(asked.chats.map((c) => [c.station, c.thread]), [[STATION_ID, 1]]);
+    state.step = "projects.organizeApply";
+    const applied = await core.call(5, "projects.organizeApply", { scope: WS, newFolders: [{ name: "Ops", note: "something else" }, ...plan.ok.newFolders], moves: [{ ...plan.ok.moves[0], locked: false }] });
+    const madeAt = station.projectFolders.Billing.updatedAt;
+    assert.deepEqual(applied.ok, { applied: 1, failed: 0, appliedMoves: [{ station: ok.station, thread: 1, project: "Ops", locked: false, prevProject: "", prevLocked: false }], createdFolders: ["Billing"], createdFolderVersions: { Billing: madeAt }, failedFolders: [], errors: [] }, JSON.stringify(applied));
+    assert.deepEqual(station.projectFolders.Ops, { note: "Deploy with care." }, "a folder there already keeps its prompt");
+    const made = station.seen.filter((e) => e.path === "/projects/info" && e.method !== "GET").map((e) => [e.method, JSON.parse(e.raw)]);
+    assert.deepEqual(made, [["POST", { name: "Ops", note: "something else" }], ["POST", { name: "Billing", note: "Money." }]]);
+    const batch = JSON.parse(station.seen.find((e) => e.method === "POST" && e.path === "/threads/batch-classify").raw);
+    assert.deepEqual(batch, { items: [{ thread: 1, project: "Ops", locked: false }] });
+    assert.equal(station.projectChats.get(1).project, "Ops");
+    state.step = "project.updateInfo createOnly";
+    const again = await core.call(6, "project.updateInfo", { scope: WS, name: "Billing", note: "x", createOnly: true });
+    assert.equal(again.error?.code, "project_already_exists", JSON.stringify(again));
+    assert.deepEqual(station.projectFolders.Billing, { note: "Money.", updatedAt: madeAt });
+    state.step = "project.delete onlyIfEmpty";
+    const full = await core.call(7, "project.delete", { scope: WS, name: "Ops", onlyIfEmpty: true });
+    assert.deepEqual(full.ok, { ok: false, notEmpty: true }, JSON.stringify(full));
+    // (edited since the tidy made it, as by another device: kept as edited)
+    station.projectFolders.Billing = { note: "Edited by another.", updatedAt: madeAt + 100 };
+    const edited = await core.call(10, "project.delete", { scope: WS, name: "Billing", onlyIfEmpty: true, ifUpdatedAt: madeAt });
+    assert.deepEqual(edited.ok, { ok: false, notEmpty: false, modified: true }, JSON.stringify(edited));
+    assert.equal(station.projectFolders.Billing.note, "Edited by another.");
+    const gone = await core.call(8, "project.delete", { scope: WS, name: "Billing", onlyIfEmpty: true, ifUpdatedAt: madeAt + 100 });
+    assert.ok(!gone.error, JSON.stringify(gone));
+    assert.ok(!("Billing" in station.projectFolders) && "Ops" in station.projectFolders);
+    const deletes = station.seen.filter((e) => e.method === "DELETE").map((e) => `${e.path}${e.url?.search ?? ""}`);
+    assert.deepEqual(deletes, ["/projects/Ops?onlyIfEmpty=true", `/projects/Billing?onlyIfEmpty=true&ifUpdatedAt=${madeAt}`, `/projects/Billing?onlyIfEmpty=true&ifUpdatedAt=${madeAt + 100}`]);
+    assert.ok(!station.seen.some((e) => e.path === "/projects/merge"), "a folder let go of only when empty moves no chat");
+    // (a station from before: a folder asked made is refused, never asked by PUT, and its prompt kept)
+    state.step = "a station from before";
+    station.projectsOld = true;
+    station.projectFolders.Docs = { note: "Keep this." };
+    const old = await core.call(9, "projects.organizeApply", { scope: WS, newFolders: [{ name: "Docs" }], moves: [{ station: ok.station, thread: 1, project: "Docs" }] });
+    assert.equal(old.ok?.applied, 0, JSON.stringify(old));
+    assert.deepEqual(old.ok?.createdFolders, []);
+    assert.deepEqual(old.ok?.failedFolders, ["Docs"]);
+    assert.deepEqual(station.projectFolders.Docs, { note: "Keep this." }, "its prompt kept");
+    assert.ok(!station.seen.some((e) => e.method === "PUT" && e.path === "/projects/info"), "never asked by PUT");
+    assert.equal(station.seen.filter((e) => e.method === "POST" && e.path === "/threads/batch-classify").length, 1, "its move never sent");
     assert.deepEqual(station.broken, [], "every request is one the station takes");
   } finally {
     state.ended = true;
@@ -1548,13 +1959,14 @@ test("live contract: station runtime-compat headers keep agy/hermes chats and se
     assert.equal(peek.ok?.kind, "text", JSON.stringify(peek));
     const peekAsk = station.seen.find((e) => e.path === "/sessions/s-1/peek");
     assert.equal(peekAsk?.headers[STATION.langHeader], "en", "prefs.set updates outgoing stillfail-lang");
-    await core.stop();
+    await core.close();
     readAccountDb(dataDir, (db) => {
       const kept = db.prepare("SELECT id FROM chat WHERE archived = 0 ORDER BY id").all().map((r) => r.id);
       assert.ok(kept.includes("chat-agy") && kept.includes("chat-hermes"), `SQLite kept agy/hermes chats: ${JSON.stringify(kept)}`);
-      const ov = db.prepare("SELECT json FROM station WHERE address = ? AND kind = 'overview'").get(STATION_ID);
-      assert.ok(ov?.json && JSON.parse(ov.json).profiles?.some((p) => p.id === "p-svc"), `service profile survived overview: ${ov?.json}`);
-      assert.ok(ov?.json && JSON.parse(ov.json).profiles?.some((p) => p.id === "p-agy"), `agy profile survived overview: ${ov?.json}`);
+      const ov = db.prepare("SELECT s.json, CASE WHEN s.made IN (2,-2) THEN coalesce((SELECT '[' || group_concat(json, ',') || ']' FROM (SELECT p.json FROM station_profile p WHERE p.address=s.address ORDER BY p.ord)),'[]') END AS profiles FROM station s WHERE s.address = ? AND s.kind = 'overview'").get(STATION_ID);
+      const profiles = ov?.profiles == null ? JSON.parse(ov.json).profiles : JSON.parse(ov.profiles);
+      assert.ok(ov?.json && profiles?.some((p) => p.id === "p-svc"), `service profile survived overview: ${ov?.json}`);
+      assert.ok(ov?.json && profiles?.some((p) => p.id === "p-agy"), `agy profile survived overview: ${ov?.json}`);
     });
     assert.deepEqual(station.broken, []);
   } finally {
@@ -1581,6 +1993,9 @@ function viewOf(core, id) {
         if ("set" in op) {
           if (op.path.length === 0) view = structuredClone(op.set);
           else at[last] = structuredClone(op.set);
+        } else if ("append" in op && typeof op.append === "string") {
+          if (op.path.length === 0) view += op.append;
+          else at[last] += op.append;
         } else if ("append" in op) (op.path.length === 0 ? view : at[last]).push(...structuredClone(op.append));
         else if (op.remove) delete at[last];
         else throw new Error(`a change not read here: ${JSON.stringify(op)}`);
@@ -1661,7 +2076,7 @@ for (const kept of [true, false]) {
         assert.equal(e.headers[STATION.runtimesHeader], STATION.runtimeKinds.join(","), `${e.method} ${e.path} advertised every station runtime`);
         assert.equal(e.headers[STATION.langHeader], "en", `${e.method} ${e.path} said the device's language`);
       }
-      await core.stop();
+      await core.close();
       // each account's workspaces kept in its own database alone
       const dbs = fs.readdirSync(dataDir, { recursive: true });
       {
@@ -1737,7 +2152,7 @@ test("live contract: the personal account in view, the company's composer, draft
     await core.waitFor((m) => m.id === 14 && Array.isArray(viewOf(core, 14)) && viewOf(core, 14).length === 1 && viewOf(core, 14)[0].account?.sub === "u-company" && viewOf(core, 14)[0].loaded, "the company's workspaces said on");
     core.send({ id: 15, subscribe: { topic: "workspace", workspace: WS_COMPANY } });
     await core.waitFor((m) => m.id === 15 && viewOf(core, 15)?.name === "Company Workspace", "the company's page read on");
-    await core.stop();
+    await core.close();
     // the company's draft kept in its own database alone, never the personal one's
     const files = fs.readdirSync(dataDir, { recursive: true }).map(String);
     const bytesOf = (base) => files.filter((n) => path.basename(n).startsWith(base)).map((n) => fs.readFileSync(path.join(dataDir, n))).reduce((a, b) => Buffer.concat([a, b]), Buffer.alloc(0));
@@ -1758,6 +2173,75 @@ function readAccountDb(dir, read) {
   const db = new DatabaseSync(path.join(dir, file), { readOnly: true });
   try { return read(db); } finally { db.close(); }
 }
+
+test("live contract: POST /changed/threads sends the held digests and applies only the changed rows after missed events", { timeout: 20_000 }, async t => {
+  const station = await new Loopback().listen();
+  station.cloudDown = true;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-threads-"));
+  signedIn(dir, station);
+  let core = new Core(dir, "");
+  const state = { step: "keep the roster" };
+  try {
+    await core.waitFor(m => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, stations: [{ id: STATION_ID }] }));
+    } finally {
+      db.close();
+    }
+    const first = [1, 2, 3].map(id => ({ id, title: `讨论 ${id}`, last: 1, sortAt: 1700000000000 + id }));
+    station.history = {
+      threads: first,
+      answer(gets) {
+        const answers = gets.map(get => {
+          const thread = Number(/^\/threads\/(\d+)\/entries/.exec(get)?.[1]);
+          assert.ok(thread > 0, get);
+          return { status: 200, body: { last: 1, entries: [{ thread, n: 1, kind: "message", text: "Hello" }] } };
+        });
+        return { headers: { "content-type": "application/json" }, body: JSON.stringify({ answers }) };
+      },
+    };
+    core = new Core(dir, station.origin);
+    onAbort(t, core, station, state);
+    await core.waitFor(m => m.id === 0 && m.auth);
+    await core.call(1, "client.device", { app: "desktop", build: BUILD });
+    const { ok } = await core.call(2, "station.connect", { station: STATION_ID });
+    assert.equal(ok?.station, `${WS}/${STATION_ID}`);
+    state.step = "the first list was committed and its history requested";
+    const list = e => e.path === "/threads" || e.path === "/changed/threads";
+    const initial = await station.heard(list);
+    assert.equal(`${initial.method} ${initial.path}`, "GET /threads");
+    assert.equal(initial.url.search, "?archived=0&page=", "the live chats' threads first, a page at a time");
+    await station.heard(e => e.path === "/batch");
+    state.step = "read changed threads after a gap";
+    station.history.threads = [{ id: 4, title: "New", last: 1 }, { ...first[1], title: "Updated" }, first[0]];
+    station.pushSse("missed", {});
+    const ask = await station.heard(e => list(e) && e !== initial);
+    assert.equal(`${ask.method} ${ask.path}`, "POST /changed/threads");
+    assert.equal(ask.url.search, "?archived=0", "what changed of the live chats' threads");
+    assert.equal(ask.headers[STATION.readsHeader], "1");
+    assert.equal(ask.headers["content-type"], "application/json");
+    assert.equal(ask.headers["idempotency-key"], undefined);
+    assert.deepEqual(JSON.parse(ask.raw), { held: Object.fromEntries(first.map(row => [row.id, rowDigest(row)])) });
+    // Only the committed delta can start a history read for thread 4.
+    state.step = "the new thread is listed";
+    await station.heard(e => e.path === "/batch" && JSON.parse(e.raw).gets.some(g => g.startsWith("/threads/4/entries")));
+    core.proc.stdin.end();
+    await core.exited;
+    assert.deepEqual(station.seen.filter(list), [initial, ask]);
+    assert.deepEqual(readAccountDb(dir, db => db.prepare("SELECT id, listed, json FROM thread WHERE station=? ORDER BY id")
+      .all(ok.station).map(row => [row.id, row.listed, JSON.parse(row.json).title])),
+      [[1, 1, "讨论 1"], [2, 1, "Updated"], [3, 0, "讨论 3"], [4, 1, "New"]]);
+    assert.deepEqual(station.broken, []);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 for (const scenario of ["shared", "marks", "stream", "retell"]) {
   const testName = scenario === "stream" ? "shared SSE rewords an already saved chat as the language changes"
@@ -1825,7 +2309,12 @@ for (const scenario of ["shared", "marks", "stream", "retell"]) {
         const language = await core.call(14, "prefs.set", { language: "en" });
         assert.ok(!language.error, JSON.stringify(language));
       }
-      await core.stop();
+      // (an unnamed chat is kept titled "", and called a new chat, in the device's language, only as it is shown)
+      const untitledShown = scenario === "stream" ? "New chat" : "新对话";
+      core.send({ id: 15, subscribe: { topic: "chatRow", station: STATION_ID, session: "s-hidden" } });
+      const hiddenRow = await core.waitFor((m) => m.id === 15 && m.value?.title === untitledShown, "an unnamed chat's row shown as a new chat");
+      assert.equal(hiddenRow.value.untitled, true);
+      await core.close();
       readAccountDb(dataDir, (db) => {
         const saved = row(db, "chat-1");
         assert.equal(saved.title, named.thread.title);
@@ -1838,8 +2327,8 @@ for (const scenario of ["shared", "marks", "stream", "retell"]) {
         assert.equal(projected.muted, true);
         assert.equal(projected.archiveReminderDismissed, true);
         assert.equal(projected.need.dismissed, true);
-        assert.deepEqual(projected.answered, [{ seq: 4, answer: "Yes" }]);
-        for (const field of ["mineOf", "said", "answeredBy", "ws", "named", "digest"]) assert.ok(!(field in projected), field);
+        // No client reads answered, so omit it from persisted chat.json to avoid rewrites when answeredBy changes.
+        for (const field of ["mineOf", "said", "answeredBy", "answered", "ws", "named", "digest"]) assert.ok(!(field in projected), field);
         assert.ok(!("quotedOnly" in projected.last));
         assert.match(projected.last.text, scenario === "stream" ? /quot/i : /引用/);
         assert.match(projected.last.authorName, scenario === "stream" ? /admin/i : /管理员/);
@@ -1848,7 +2337,8 @@ for (const scenario of ["shared", "marks", "stream", "retell"]) {
         assert.equal(JSON.parse(hidden.json).hidden, true);
         assert.equal(db.prepare("SELECT v FROM shared_mark WHERE kind = 'hidden' AND k = '2'").get()?.v, "1");
         assert.equal(hidden.unread, 1);
-        assert.equal(hidden.title, scenario === "stream" ? "New chat" : "新对话");
+        assert.equal(hidden.title, "", "no new chat's words are kept: the chat is called one only as it is shown");
+        assert.equal(JSON.parse(hidden.json).title, "");
         const sidecar = db.prepare("SELECT digest, named, quoted_only, local_admin FROM shared_sidecar WHERE id = 'chat-1'").get();
         assert.ok(sidecar.digest);
         assert.deepEqual(JSON.parse(sidecar.named), named);
@@ -2147,7 +2637,7 @@ test("a new directory owner signs the same account in again after a refused seco
   assert.ok((await restarted.waitFor(m => m.auth || m.fatal)).auth);
   // (its own start reads /v1/me too: one answered after this call's makes this one's stale, so wait it out first)
   await settle(restarted, cloud);
-  const result = await restarted.call(3, "cloud.sync");
+  const result = await syncFresh(restarted, cloud);
   assert.equal(result.ok?.email, account.email, JSON.stringify(result));
   assert.equal(saved().session, later.session);
 });
@@ -2255,16 +2745,17 @@ for (const refused of [false, true]) {
     external.exec("BEGIN EXCLUSIVE");
     const temporary = await boot(cloud.origin);
     await settle(temporary, cloud);
-    const synced = await temporary.call(1, "cloud.sync");
+    const synced = await syncFresh(temporary, cloud);
     assert.equal(synced.ok?.email, "lin@example.com", JSON.stringify(synced));
     assert.equal(choice().pendingMe["u-live"].workspaces[0].id, WS);
     if (refused) {
-      cloud.meError = { status: 403, code: "not_beta" };
+      cloud.meError = { status: 403, code: "not_beta", sub: "candidate" };
       const candidate = jwtLike("candidate");
       cloud.sessions.set(candidate, { sub: "candidate", sid: "other", kind: "access" });
       const before = choice();
       assert.ok((await temporary.call(4, "cloud.sync", {token:candidate})).error);
       assert.deepEqual(choice(),before);
+      cloud.meError = { status: 403, code: "not_beta" };
       assert.ok((await temporary.call(2, "cloud.sync")).error);
       assert.equal(choice().pendingMe["u-live"], null);
       cloud.meError = { status: 503, code: "temporarily_unavailable" };
@@ -2288,8 +2779,9 @@ for (const refused of [false, true]) {
   });
 }
 
-registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, untilFile, WS, STATION_ID, BUILD });
+registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, viewOf, untilFile, WS, STATION_ID, BUILD });
 registerBatchTest({ Loopback, Core, signedIn, onAbort, readAccountDb, STATION_ID, WS, BUILD });
-registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION_ID, WS, BUILD });
+registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION_ID, WS, BUILD, viewOf });
 registerMultiAccountTests({ Loopback, Core, signedIn, signedInToo, keepStorage, viewOf, onAbort, readAccountDb, settle, WS, WS_COMPANY, STATION_ID, BUILD });
 registerHubTests({ Core, viewOf, WS, BUILD });
+});

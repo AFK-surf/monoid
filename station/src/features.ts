@@ -3,7 +3,7 @@
 // (`features`), which is all a device goes by, whatever the device's own channel. What a feature's code runs on the
 // station decides by `stationFeature`, so a stable station runs none of it, however it is asked (a device, an agent).
 import { Effect, Layer } from "effect";
-import { FEATURES, type FeatureId, type FeatureSpec, stationFeatureIds } from "../../client/core-ts/src/features.ts";
+import { FEATURES, type FeatureId, type FeatureSpec, stationFeatureIds } from "../../shared/features.ts";
 import { Parts, Paths, StationConfig } from "./services.ts";
 import { channelOf } from "./updates/versions.ts";
 
@@ -23,7 +23,8 @@ export function stationFeature(id: FeatureId, raw: unknown, app: string, registr
 /// - `terminal`, `projects`: on every channel since 2026-12-04 (removable along with client `stationHasCapability` /
 ///   `station_capability` checks once `OLDEST_STATION` passes this graduation release)
 /// - `stationMove`: on every channel since 2026-11-21
-export const GRADUATED_SAID = ["terminal", "projects", "stationMove"] as const;
+/// - `memberMentions`: on every channel since 2026-12-17
+export const GRADUATED_SAID = ["terminal", "projects", "folders", "stationMove", "memberMentions"] as const;
 
 /// Those on here, as the overview's `features` says them.
 export function stationFeatures(raw: unknown, app: string, registry: Record<string, FeatureSpec> = FEATURES): string[] {

@@ -29,6 +29,8 @@ enum InPlace {
   SignIn
   Password
   Plugin
+  Enroll
+  FolderOrganize
 }
 
 ///|
@@ -42,6 +44,8 @@ fn in_place_of(m : sfbase::Message) -> InPlace {
     Option::Some(at3) if (match at3.password { Some(_) => true, _ => false }) => .Password
     // (an agent's ask to install a plugin: its card only while 实验性功能 › 插件 is on, else the post's words as before)
     Option::Some(at4) if (match at4.plugin { Some(_) => true, _ => false }) && sfbase::plugins_feature.get() => .Plugin
+    Option::Some(at5) if (match at5.enroll { Some(_) => true, _ => false }) => .Enroll
+    Option::Some(at6) if (match at6.folder_organize { Some(_) => true, _ => false }) => .FolderOrganize
     _ => InPlace::Words
   }
 }
@@ -53,7 +57,9 @@ fn in_place_of(m : sfbase::Message) -> InPlace {
 // mbt-attr: #warnings("-unused_value")
 
 fn message_card_node(v : view::View, here : MessageNodeHere, core : Option[settings::Core], m : () -> sfbase::Message) -> Unit {
-  v.pick(fn() { in_place_of(m()) }, fn(p, k) {
+  v.pick(fn() { (in_place_of(m()), here_moving(here)) }, fn(p, state) {
+    let (k, locked) = state
+    let core = if locked { Option::None } else { core }
     match k {
       InPlace::Phone => phone_ask_node(p, here, core, m)
       .Rig => rig_ask_node(p, here, core, m)
@@ -61,6 +67,8 @@ fn message_card_node(v : view::View, here : MessageNodeHere, core : Option[setti
       InPlace::SignIn => signin_ask_node(p, here, core, m)
       .Password => password_ask_node(p, here, core, m)
       .Plugin => plugin_ask_node(p, here, core, m)
+      .Enroll => enroll_ask_node(p, here, core, m)
+      .FolderOrganize => folder_organize_ask_node(p, here, core, m)
       InPlace::Words => ()
     }
   }, loc="src/sfpages/message_cards_node.pion@stillfail")
@@ -195,13 +203,10 @@ fn rig_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::
       }
     }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
     settings::rig_card_node(r, core, here.station, fn() { card.get() }, lock=fn() {
-      // (in safe mode its approval is 设置 › 安全's, to people the one safe mode there is, FB-45; else 共享调试's)
-      let locked = match core {
-        Some(c) =>
-        signals::untracked(fn() { settings::flag((c.topic)("rigs", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(settings::workspace_of(here.station)))]; collections::ordered_map_from_array(pairs) })).get().value, "locked") })
-        Option::None => false
+      match core {
+        Some(c) => security_from_card(c, here, "rig", ask().request, ask().name)
+        None => ()
       }
-      sfbase::open_page(if locked { .Setting(settings::Route::Security) } else { .Setting(settings::Route::AdbShare(here.station)) })
     })
   }, fn(p) {
     settings::rig_outcome_node(p, fn() { ask().status }, fn() { ask().why }, fn() { ask().delivered }, fn() { (ask().granted_kind, ask().granted_seconds) }, fn() { message_inline(here) }, history=card_history_in(here, fn(from) {
@@ -250,7 +255,10 @@ fn phone_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
       }
     }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
     settings::phone_card_node(r, core, here.station, fn() { card.get() }, how=fn() {
-      sfbase::open_page(.Setting(settings::Route::AdbShare(here.station)))
+      match core {
+        Some(c) => security_from_card(c, here, "phone", ask().request, sf::t("android-misc.adb.title"))
+        None => ()
+      }
     })
   }, fn(p) {
     // (on the phone, granted to the viewer: what is left to do on it, as its host and the core say it now)
@@ -350,7 +358,10 @@ fn vault_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
   let asked = fn() { asked_now.get() }
   ask_in_place_node(v, fn() { ask().status != "" }, m, fn(open_m) {
     let a = ask_of(open_m())
-    let room = if a.typed && a.save_kind == "file" {
+    // (Comma's look: as wide as the post's words may be)
+    let room = if sf::comma_look_now() {
+      ui::css("w=Full min_w=Within(320)")
+    } else if a.typed && a.save_kind == "file" {
       sf::ask_card_room_most
     } else if a.describe {
       sf::ask_card_room
@@ -369,7 +380,9 @@ fn vault_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
       settings::vault_card_node(r, core, fn() { settings::workspace_of(here.station) }, fn() { collections::opt_map(card(), fn(c) { c.vault }).unwrap_or("") }, asked, fn() {
         let c = card()
         settings::card_answer(ask().answer, ask().lasts, mine_to_node(here, collections::opt_map(c, fn(c) { c.assignee }).unwrap_or("")), who=collections::opt_bind(c, fn(c) { c.assignee_text }))
-      }, fn() { if ask().status != "" { Some((ask().status, ask().scope_)) } else { Option::None } }, bitwarden_enabled=fn() { ui::platform() != 4 && (sfbase::passwords_plugin_enabled.v)() })
+      }, fn() { if ask().status != "" { Some((ask().status, ask().scope_)) } else { Option::None } }, on_trust=fn() {
+        security_from_card(core, here, "vault", collections::opt_map(card(), fn(c) { c.vault }).unwrap_or(""), asked().name)
+      }, bitwarden_enabled=fn() { ui::platform() != 4 && (sfbase::passwords_plugin_enabled.v)() })
       Option::None => settings::vault_ask_words_node(r, asked)
     }
   }, fn(p) {
@@ -477,4 +490,131 @@ fn plugin_ask_node(v : view::View, here : MessageNodeHere, core : Option[setting
       card_history_node(from, fn(b) { settings::plugin_ask_details_node(b, ask) })
     }))
   })
+}
+
+///|
+/// Post `m`'s ask to enroll a new station in place of its words in `v` (settings' enroll_card_node): its card while
+/// waiting (answered with `station.decideEnroll`), then a line saying how it ended, pressed for what was asked.
+fn enroll_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::Core], m : () -> sfbase::Message) -> Unit {
+  let ask_of = fn(m : sfbase::Message) -> settings::EnrollCard {
+    let a = match m.card {
+      Option::Some(c) => c.enroll
+      Option::None => Option::None
+    }
+    let assignee = collections::opt_map(m.card, fn(c) { c.assignee }).unwrap_or("")
+    let who = collections::opt_bind(m.card, fn(c) { c.assignee_text })
+    match a {
+      Some(a) => settings::EnrollCard::{
+        request: a.request,
+        ws: if a.ws != "" { a.ws } else { settings::workspace_of(here.station) },
+        name: a.name,
+        mode: if a.mode == "tasks" { "tasks" } else { "full" },
+        reason: a.reason,
+        mine: mine_to_node(here, assignee),
+        who,
+        status: a.status,
+        by: a.by,
+        session: here.session,
+      }
+      Option::None => settings::EnrollCard::{
+        request: "",
+        ws: "",
+        name: "",
+        mode: "full",
+        reason: "",
+        mine: false,
+        who: Option::None,
+        status: "",
+        by: "",
+        session: here.session,
+      }
+    }
+  }
+  let asking = signals::computed(fn(_) { ask_of(m()) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
+  let ask = fn() { asking.get() }
+  ask_in_place_node(v, fn() { ask().status != "" }, m, ask_room_under, fn(r, open_m) {
+    let open_asking = signals::computed(fn(_) { ask_of(open_m()) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
+    settings::enroll_card_node(r, core, here.station, fn() { open_asking.get() }, lock=fn() {
+      match core {
+        Some(c) => security_from_card(c, here, "enroll", open_asking.get().request, open_asking.get().name)
+        Option::None => ()
+      }
+    })
+  }, fn(p) {
+    settings::enroll_outcome_node(p, fn() { ask().status }, fn() { ask().name }, fn() { ask().by }, fn() { message_inline(here) }, history=card_history_in(here, fn(from) {
+      card_history_node(from, fn(b) { settings::enroll_ask_details_node(b, ask) })
+    }))
+  })
+}
+
+///|
+/// Post `m`'s proposal to organize personal folders in place of its words in `v` (settings' folder_organize_card_node):
+/// its card while waiting (answered with `folders.decideOrganize`), then a compact outcome line pressed for details.
+fn folder_organize_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::Core], m : () -> sfbase::Message) -> Unit {
+  let ask_of = fn(m : sfbase::Message) -> settings::FolderOrganizeCard {
+    let a = match m.card {
+      Option::Some(c) => c.folder_organize
+      Option::None => Option::None
+    }
+    let assignee = collections::opt_map(m.card, fn(c) { c.assignee }).unwrap_or("")
+    let who = collections::opt_bind(m.card, fn(c) { c.assignee_text })
+    match a {
+      Some(a) => settings::FolderOrganizeCard::{
+        request: a.request,
+        ws: if a.ws != "" { a.ws } else { settings::workspace_of(here.station) },
+        reason: a.reason,
+        create_count: a.create_count,
+        update_count: a.update_count,
+        delete_count: a.delete_count,
+        move_count: a.move_count,
+        creates: a.creates,
+        updates: a.updates,
+        deletes: a.deletes,
+        moves: a.moves,
+        mine: mine_to_node(here, assignee),
+        who,
+        status: a.status,
+        by: a.by,
+        session: here.session,
+      }
+      Option::None => settings::FolderOrganizeCard::{
+        request: "",
+        ws: "",
+        reason: "",
+        create_count: 0,
+        update_count: 0,
+        delete_count: 0,
+        move_count: 0,
+        creates: [],
+        updates: [],
+        deletes: [],
+        moves: [],
+        mine: false,
+        who: Option::None,
+        status: "",
+        by: "",
+        session: here.session,
+      }
+    }
+  }
+  let asking = signals::computed(fn(_) { ask_of(m()) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
+  let ask = fn() { asking.get() }
+  ask_in_place_node(v, fn() { ask().status != "" }, m, ask_room_under, fn(r, open_m) {
+    let open_asking = signals::computed(fn(_) { ask_of(open_m()) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
+    settings::folder_organize_card_node(r, core, here.station, fn() { open_asking.get() })
+  }, fn(p) {
+    settings::folder_organize_outcome_node(p, fn() { ask().status }, fn() { ask().by }, fn() { message_inline(here) }, history=card_history_in(here, fn(from) {
+      card_history_node(from, fn(b) { settings::folder_organize_ask_details_node(b, ask) })
+    }))
+  })
+}
+
+fn security_from_card(core : settings::Core, here : MessageNodeHere, kind : String, request : String, title : String) -> Unit {
+  let ws = settings::workspace_of(here.station)
+  let account = signals::untracked(fn() { settings::here_of(core, ws, "") })
+  let chat = sfbase::ChatRef::{ station: here.station, session: here.session, title: signals::untracked(here.view).title, station_name: "" }
+  sfbase::security_return.set(Some(sfbase::SecurityReturn::{
+    kind, chat, request, title: if title == "" { chat.title } else { title }, station: here.station, ws, sub: account.sub,
+  }))
+  sfbase::open_page(.Setting(.Security))
 }

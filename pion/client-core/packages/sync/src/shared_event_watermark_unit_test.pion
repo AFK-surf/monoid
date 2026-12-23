@@ -1,0 +1,75 @@
+// Unit cases of the shared list's event head (station_shared_watermark.pion): what is kept of it, how it moves and what
+// lets go of it, an answer staged for marks; shared_event_watermark_test.pion has the stations' cases.
+
+import "base_codec"
+import "effect"
+import "outbox"
+import "sql"
+
+test "shared watermark: missed and a reset let go of the head kept" {
+  let (rt, _, st, core) = sew_settled("reset")
+  sew_must(core.events.woke.shared_watermark is Some(("abcdef.100", _)), "the settled list's head kept")
+  core.events.woke.shared_watermark = Some(("abcdef.100", core.events.shared_epoch))
+  core.events.clear_shared_reconciliation()
+  sew_must(core.events.woke.shared_watermark.is_none(), "a reset lets go of the head")
+  core.events.woke.shared_watermark = Some(("abcdef.100", core.events.shared_epoch))
+  st.holds.set("GET /chats?shared=1&check=1", true)
+  st.tell(rt, "event: missed\ndata: {}\n\n")
+  sew_must(core.events.woke.shared_watermark.is_none(), "missed lets go of the head")
+  core.stop()
+  let _ = rt.run_ready()
+}
+
+fn sew_events(hdb : S1aDbHarness) -> StationEvents {
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+  }
+  StationEvents::new("ws", "ws/st-wm", hdb.db, ob, tr)
+}
+
+test "shared watermark: an answer staged for marks keeps its ETag across a covered event; one let go of keeps the event" {
+  let rt = effect::Runtime::new()
+  let hdb = S1aDbHarness::new(rt, "wm-staged")
+  let ev = sew_events(hdb)
+  ev.viewer_email = "lin@example.com"
+  ev.marks_pending = true
+  ev.shared_list_read = true
+  ev.hold_shared_event("k1", Some(sew_row("k1", 10, "V1")), Some("abcdef.99"))
+  ev.shared_list_read = false
+  let marks = match base_codec::json_parse("{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[\"U1\"]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("marks")
+  }
+  let listing = base_codec::json_arr([sew_row("k1", 10, "V1"), sew_row("k2", 11, "B")])
+  let tag = Some(("\"t-wm\"", "scope"))
+  let staged = ev.apply_snapshot(listing, shared_fence=Some("f1"), shared_tag=tag, shared_wm=SharedWm::all(Some("abcdef.100")))
+  sew_must(staged is sql::SqlResult::Ok(_) && ev.staged_shared.is_some(), "staged for marks")
+  // (marks under another fence: the staged answer let go of, the event it covered kept to tell)
+  let _ = ev.apply_marks_to_db(marks, true, shared_fence="f2", pending_auth_confirm=false)
+  sew_must(ev.shared_events.contains("k1"), "event kept when the staged answer is let go of")
+  sew_must(ev.woke.shared_watermark.is_none(), "no head kept")
+  // (staged again and its marks under its fence: written with its ETag, the head kept)
+  ev.marks_pending = true
+  let _ = ev.apply_snapshot(listing, shared_fence=Some("f1"), shared_tag=tag, shared_wm=SharedWm::all(Some("abcdef.100")))
+  let _ = ev.apply_marks_to_db(marks, true, shared_fence="f1", pending_auth_confirm=false)
+  sew_must(ev.read_sync_tag("shared") == tag, "ETag written with the staged answer")
+  sew_must(ev.woke.shared_watermark is Some(("abcdef.100", _)) && ev.shared_events.length() == 0, "head kept, events let go of")
+}
+
+test "shared watermark: a run's head never goes back; another run's takes its place" {
+  let rt = effect::Runtime::new()
+  let hdb = S1aDbHarness::new(rt, "wm-advance")
+  let ev = sew_events(hdb)
+  ev.advance_shared_watermark(Some("abcdef.100"))
+  ev.advance_shared_watermark(Some("abcdef.90"))
+  sew_must(ev.woke.shared_watermark is Some(("abcdef.100", _)), "kept the later")
+  ev.advance_shared_watermark(Some("beef.3"))
+  sew_must(ev.woke.shared_watermark is Some(("beef.3", _)), "another run's")
+  ev.advance_shared_watermark(None)
+  sew_must(ev.woke.shared_watermark is Some(("beef.3", _)), "none moves nothing")
+  sew_must(shared_event_covered(Some("beef.2"), Some("beef.3")) && !shared_event_covered(Some("abcdef.2"), Some("beef.3")), "covered in one run")
+  sew_must(!shared_event_covered(None, Some("beef.3")) && !shared_event_covered(Some("beef.2"), None), "none covers nothing")
+  sew_must(later_shared_head(Some("beef.2"), Some("beef.5")) == Some("beef.5") && later_shared_head(Some("beef.2"), Some("abcd.9")).is_none() && later_shared_head(None, Some("beef.1")).is_none(), "dirty heads merge")
+}

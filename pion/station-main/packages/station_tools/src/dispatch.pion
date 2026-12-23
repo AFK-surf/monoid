@@ -13,7 +13,6 @@ pub enum ToolDomain {
   Device
   Screen
   Browser
-  Project
   Search
   ManagedMcp
   System
@@ -24,13 +23,13 @@ pub fn classify_tool_domain(name : String) -> ToolDomain {
   if name == "chat_post" || name == "chat_state" || name == "chat_leave" ||
   name == "chat_history" || name == "chat_list" || name == "chat_read" ||
   name == "session_send" || name == "chat_create" || name == "chat_archive" ||
-  name == "chat_configure" || name == "session_history" || name == "session_usage" || name == "slack_api" ||
+  name == "chat_configure" || name == "folders_organize" || name == "session_history" || name == "session_usage" || name == "slack_api" ||
   name == "feishu_api" {
     ToolDomain::Chat
   } else if name == "job_start" || name == "job_list" || name == "job_log" || name == "job_stop" {
     ToolDomain::Job
   } else if name == "station_list" || name == "station_task" || name == "station_file" ||
-  name == "station_rescue" || name == "station_use" || name == "peer_forward" || name == "workspace_limit" {
+  name == "station_rescue" || name == "station_use" || name == "station_enroll" || name == "peer_forward" || name == "workspace_limit" {
     ToolDomain::Remote
   } else if name == "secret_list" || name == "secret_use" || name == "secret_run" ||
   name == "secret_save" || name == "secret_describe" || name == "secret_delete" ||
@@ -45,8 +44,6 @@ pub fn classify_tool_domain(name : String) -> ToolDomain {
     ToolDomain::Screen
   } else if name == "browser" {
     ToolDomain::Browser
-  } else if name == "project_manage" {
-    ToolDomain::Project
   } else if name == "search" || name == "skill_read" {
     ToolDomain::Search
   } else if name == "mcp_servers" || name.contains("__") {
@@ -78,7 +75,6 @@ pub struct DomainHandlers {
   pub device : (String, String, base_codec::Json) -> ToolReply
   pub screen : (String, String, base_codec::Json) -> ToolReply
   pub browser : (String, String, base_codec::Json) -> ToolReply
-  pub project : (String, String, base_codec::Json) -> ToolReply
   pub search : (String, String, base_codec::Json) -> ToolReply
   pub managed_mcp : (String, String, base_codec::Json) -> ToolReply
   pub system : (String, String, base_codec::Json) -> ToolReply
@@ -187,7 +183,6 @@ pub fn dispatch_tool(
     ToolDomain::Device => (handlers.device)(session, tool, args)
     ToolDomain::Screen => (handlers.screen)(session, tool, args)
     ToolDomain::Browser => (handlers.browser)(session, tool, args)
-    ToolDomain::Project => (handlers.project)(session, tool, args)
     ToolDomain::Search => (handlers.search)(session, tool, args)
     ToolDomain::ManagedMcp => (handlers.managed_mcp)(session, tool, args)
     ToolDomain::System => (handlers.system)(session, tool, args)

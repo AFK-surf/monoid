@@ -8,12 +8,8 @@ inputs:
     description: Targets to restore from R2 manifests ('host' for current OS/arch + wasm32, 'all', or comma-separated targets)
     required: false
     default: host
-  harness:
-    description: Include the tests' harness archive, pion-harness ('true' for check-station, check-core, and side workflows; 'false' skips it)
-    required: false
-    default: 'false'
   exclude-parts:
-    description: Comma-separated native part names to skip restoring from R2 manifests (in addition to the harness when harness != 'true')
+    description: Comma-separated native part names to skip restoring from R2 manifests
     required: false
     default: ''
   pattern:
@@ -34,7 +30,6 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         TARGETS: ${{ inputs.targets }}
-        HARNESS: ${{ inputs.harness }}
         PATTERN: ${{ inputs.pattern }}
         MANIFESTS: ${{ inputs.manifests }}
       run: |
@@ -82,9 +77,6 @@ runs:
               case "$target" in
                 linux-x64)
                   patterns+=("natives-linux-x64-$GITHUB_SHA" "natives-linux-x64-*-$GITHUB_SHA")
-                  if [ "${HARNESS:-false}" = true ]; then
-                    patterns+=("natives-harness-$GITHUB_SHA")
-                  fi
                   ;;
                 linux-arm64)
                   patterns+=("natives-linux-arm64-$GITHUB_SHA" "natives-linux-arm64-*-$GITHUB_SHA")
@@ -140,13 +132,9 @@ runs:
       shell: bash
       env:
         TARGETS: ${{ inputs.targets }}
-        HARNESS: ${{ inputs.harness }}
         EXCLUDE_PARTS: ${{ inputs.exclude-parts }}
       run: |
         excluded="${EXCLUDE_PARTS:-}"
-        if [ "$HARNESS" != true ]; then
-          excluded="${excluded:+${excluded},}pion-harness"
-        fi
         extra=()
         if [ -n "$excluded" ]; then extra=(--exclude-parts "$excluded"); fi
         node scripts/native-handoff.mjs get "$RUNNER_TEMP/natives" "$GITHUB_SHA" --targets "$TARGETS" ${extra[@]+"${extra[@]}"}

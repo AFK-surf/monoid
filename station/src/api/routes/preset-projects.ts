@@ -12,7 +12,7 @@ import {
   canonical,
   mergePresetProjects,
   presetProjectsOf,
-} from "../../../../client/core-ts/src/preset-records.ts";
+} from "../../../../shared/preset-records.ts";
 
 export type ProjectRenameEvent = { seq: number; from: string; to: string; renamedAt: number; wallAt?: number; originSeq?: number };
 
@@ -145,7 +145,7 @@ export function migratePresetProjectsByRenames(
             : wm;
     if (finalWm !== undefined) nextMeta[pid] = finalWm;
     if (moved || bumpedRen) {
-      out[pid] = curRen !== undefined ? { project: cur, rev: entry.rev, at: entry.at, ren: curRen } : { project: cur, rev: entry.rev, at: entry.at };
+      out[pid] = { ...entry, project: cur, ...(curRen === undefined ? {} : { ren: curRen }) };
       changed = true;
     } else {
       out[pid] = entry;
@@ -161,8 +161,8 @@ export type PresetProjectsDeps = {
   homeWorkspace?: () => string | null;
 };
 
-/// A PUT /preset-projects body is at most 256 KiB (matching stars.ts).
-const BODY_MOST = 256 * 1024;
+/// A PUT /preset-projects body is at most 1 MiB (matching stars.ts).
+const BODY_MOST = 1024 * 1024;
 
 export function routes({ kept, told, agentHome, homeWorkspace }: PresetProjectsDeps): Route[] {
   // Always read directly from the single-PK `preset_projects(workspace, sub)` table so background rewrites
@@ -213,7 +213,12 @@ export function routes({ kept, told, agentHome, homeWorkspace }: PresetProjectsD
         if (ah !== null && ah !== "") {
           const preRenames = kept.listProjectRenameEvents?.(ws) ?? [];
           if (preRenames.length > 0) {
-            const preMerged = mergePresetProjects(readWithMeta(ws, sub).map, given);
+            let preMerged: PresetProjects;
+            try {
+              preMerged = mergePresetProjects(readWithMeta(ws, sub).map, given);
+            } catch (e) {
+              return e instanceof RecordRefusal ? error(400, e.message) : error(500, (e as Error)?.message ?? String(e));
+            }
             let needInfo = false;
             for (const pid of Object.keys(preMerged)) {
               if (!Object.hasOwn(preMerged, pid)) continue;
@@ -249,7 +254,12 @@ export function routes({ kept, told, agentHome, homeWorkspace }: PresetProjectsD
         }
         // Re-read latest DB state AFTER any async I/O so read -> merge -> migrate -> put runs in ONE synchronous tick!
         const { map: was, meta: wasMeta, metaRaw: wasMetaRaw } = readWithMeta(ws, sub);
-        const merged = mergePresetProjects(was, given);
+        let merged: PresetProjects;
+        try {
+          merged = mergePresetProjects(was, given);
+        } catch (e) {
+          return e instanceof RecordRefusal ? error(400, e.message) : error(500, (e as Error)?.message ?? String(e));
+        }
         const mergedMeta: PresetProjectsMeta = Object.create(null);
         for (const pid of Object.keys(merged)) {
           if (!Object.hasOwn(merged, pid)) continue;
@@ -257,7 +267,7 @@ export function routes({ kept, told, agentHome, homeWorkspace }: PresetProjectsD
           const w = Object.hasOwn(was, pid) ? was[pid] : undefined;
           if (w !== undefined && Object.hasOwn(wasMeta, pid)) {
             const wm = wasMeta[pid]!;
-            const keptWas = w.project === m.project && w.rev === m.rev && w.at === m.at && (w.ren ?? 0) === (m.ren ?? 0);
+            const keptWas = w.folder === m.folder && w.project === m.project && w.rev === m.rev && w.at === m.at && (w.ren ?? 0) === (m.ren ?? 0);
             // Inherit watermark when client explicitly edited to a higher rev at wall-clock >= watermark wallAt
             // (entry.at is immutable, so no separate chosenAt is needed).
             const explicitNewerChoice = m.rev > w.rev && m.at >= (wm.wallAt ?? wm.at);

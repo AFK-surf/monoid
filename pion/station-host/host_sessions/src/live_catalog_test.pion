@@ -44,7 +44,8 @@ test "a profile never checked, or naming no model with no check, runs as config.
   lc_must(k_live.models.join(",") == "claude-opus-5-5" && k_live.disabled_models.length() == 0, "as named: " + k_live.models.join(",") + " off " + k_live.disabled_models.join(","))
 }
 
-test "a new chat asking a model goes to the account running it, unwell, before a well one that does not run it" {
+test "a new chat asking a model goes to the account running it, unwell, before a well one that does not run it" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("lc-serving")
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -98,7 +99,8 @@ test "a new chat asking a model goes to the account running it, unwell, before a
 }
 
 // The session's pool (`resolve_pool_scope`, `pool.ts` `fitsModel` over `poolFor`) reads each account as the pick does.
-test "a session bound to a subscription its check no longer runs its model on borrows one whose check does" {
+test "a session bound to a subscription its check no longer runs its model on borrows one whose check does" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("lc-pool")
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -128,7 +130,8 @@ test "a session bound to a subscription its check no longer runs its model on bo
   lc_must(!profile_needs_preturn_failover_with_config(db, owner, alone, now, "claude", "p", opus, among=among_alone), "none runs it: it stays")
 }
 
-test "a model only a check found keeps the failover strict, never moving to an account that does not run it" {
+test "a model only a check found keeps the failover strict, never moving to an account that does not run it" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("lc-strict")
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -151,7 +154,8 @@ test "a model only a check found keeps the failover strict, never moving to an a
   }
 }
 
-test "an account whose check found models, every one turned off, is said to run none" {
+test "an account whose check found models, every one turned off, is said to run none" (w : World) {
+  station_sys::set_world(w)
   let cfg = lc_json("{\"profiles\":[{\"id\":\"acct-a\",\"runtime\":\"claude\",\"home\":\"homes/acct-a\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8,\"disabledModels\":[\"claude-opus-5-5\"]}]}")
   let (db, owner) = summary_station("lc-summary-off", cfg)
   lc_must(db.run("INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at) VALUES('acct-a',?1,1)", [base_codec::json_str("{\"state\":\"ok\",\"models\":[\"claude-opus-5-5\"],\"checkedAt\":1}")]).is_ok(), "status")

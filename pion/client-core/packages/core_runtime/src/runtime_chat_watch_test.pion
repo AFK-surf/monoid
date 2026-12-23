@@ -9,8 +9,8 @@ fn watch_topic(station : String) -> String {
   "{\"topic\":\"chatWatch\",\"station\":\"" + station + "\",\"session\":\"k1\"}"
 }
 
-fn watch_set_row(h : Harness, station : String, agents : String) -> Unit {
-  let row = "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"title\":\"Deploy\",\"lastActiveAt\":1000,\"agents\":" + agents + "}"
+fn watch_set_row(h : Harness, station : String, agents : String, extra : String = "") -> Unit {
+  let row = "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"title\":\"Deploy\",\"lastActiveAt\":1000,\"agents\":" + agents + extra + "}"
   h.canned.set(store::sql_chat_by_key(), [base_codec::json_arr([
     base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("k1"), base_codec::json_str(row),
   ])])
@@ -61,6 +61,8 @@ test "runtime: chatWatch follows running agents while hidden and releases their 
   watch_expect_fields(81L, [
     ("exists", base_codec::json_bool(true)), ("authorized", base_codec::json_bool(true)),
     ("preview", base_codec::json_bool(true)), ("title", base_codec::json_str("Deploy")),
+    ("station", base_codec::json_str(station)), ("session", base_codec::json_str("k1")),
+    ("requestKind", base_codec::json_str("")),
   ])
   send(h, sess, "{\"id\":82,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}")
   watch_set_row(h, station, "[{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"running\",\"lastTurn\":{\"startedAt\":4567}}]")
@@ -284,4 +286,34 @@ test "runtime: chatWatch reports a failed local chat gone when its last message 
   rgn_must(match box.pending_discard(key, id) { Ok(true) => true; _ => false }, "the failed chat was discarded")
   let _ = drain_and_emit(sess)
   watch_expect_fields(81L, [("exists", base_codec::json_bool(false))], previous=before)
+}
+
+test "runtime: chatWatch orders pending cards by request time without disclosing the prompt" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st = IT_WS1 + "/" + IT_ST1
+  sess.core.attach_station_transport(st, rlh_station().transport(), workspace=IT_WS1)
+  h.canned.set("SELECT 1 FROM list WHERE station = ? AND list = 'chats'", [base_codec::json_arr([base_codec::json_int(1)])])
+  let agents = "[{\"key\":\"k1\",\"process\":\"cold\",\"lastTurn\":{\"endedAt\":1080,\"outcome\":\"ok\",\"ending\":\"need_help\"}}]"
+  let request = fn(who : String) {
+    ",\"mine\":true,\"card\":{\"seq\":5,\"card\":{\"type\":\"options\",\"move\":{},\"assignee\":\"" + who +
+    "\"},\"message\":{\"seq\":5,\"text\":\"private prompt\",\"createdAt\":975}}"
+  }
+  watch_set_row(h, st, agents, extra=request("alice@example.com"))
+  send(h, sess, "{\"id\":87,\"call\":\"notify.set\",\"params\":{\"preview\":false}}")
+  send(h, sess, "{\"id\":88,\"subscribe\":" + watch_topic(st) + "}")
+  watch_expect_fields(88L, [
+    ("requestKind", base_codec::json_str("approval")), ("requestAt", base_codec::json_int(975)),
+    ("stateText", base_codec::json_str("")), ("title", base_codec::json_str("")),
+  ])
+  let before = emitted_view(88L)
+  watch_set_row(h, st, agents, extra=request("another@example.com"))
+  sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(st, ["k1"]))
+  rgn_settle(h, sess)
+  watch_expect_fields(88L, [
+    ("requestKind", base_codec::json_str("")), ("requestAt", base_codec::json_int(0)),
+  ], previous=before)
 }

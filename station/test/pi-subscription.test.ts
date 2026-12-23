@@ -4,14 +4,15 @@
 // it follows the plan's table (accounts/ultra.ts), another harness's entry being all another needs.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type LoginJob, LoginManager, parse } from "../src/accounts/login.ts";
 import { checkConfig } from "../src/accounts/check.ts";
-import { ULTRA, ULTRA_PLAN, type UltraHarness, ultraModel } from "../src/accounts/ultra.ts";
+import { ULTRA, ULTRA_PLAN, ULTRA_REAUTH_MS, type UltraHarness, noteUltraAccount, readUltraAccount, ultraAccountFile, ultraModel } from "../src/accounts/ultra.ts";
 import { overview } from "../src/api/overview.ts";
-import { Accounts, isDefaultSubscriptionName } from "../src/accounts/index.ts";
-import { accessKinds, checkProfile, loginCommand, runtimesOf } from "../src/accounts/profiles.ts";
+import { Accounts, accountEmailSoon, isDefaultSubscriptionName } from "../src/accounts/index.ts";
+import { accessKinds, checkProfile, loginCommand, runtimesOf, URLS } from "../src/accounts/profiles.ts";
 import { checkQuota } from "../src/accounts/quota.ts";
 import { piHome } from "../src/agents/pi.ts";
 import { profileRuntimes } from "../src/agents/profiles.ts";
@@ -134,7 +135,7 @@ test("Pi's check says ready with the plan's models, signed out or invalid as a s
 test("its allowance has nothing to read; it is never shared; its plan's sign-in running out asks to sign in again", async () => {
   const profile = { id: "p", runtime: "pi", home: "/h", access: { kind: "subscription" } } as never;
   const q = await checkQuota(profile, {}, undefined, undefined, "en");
-  assert.deepEqual([q.state, q.detail], ["unsupported", tr("en", "station.quota.ultraUnsupported")]);
+  assert.deepEqual([q.state, q.detail], ["unsupported", null]);
   assert.equal(shareRefusal({ id: "p", runtime: "pi", access: { kind: "subscription" } }), "a Google AI Ultra sign-in cannot be shared with other stations yet");
   assert.equal(shareRefusal({ id: "p", runtime: "pi", access: { kind: "opencode-go", key: "k" } }), null, "a key's is as before");
   assert.equal(failureOf("Your Google AI Ultra plan sign-in is no longer valid. Run /login to sign in again."), "auth");
@@ -242,14 +243,14 @@ test("a Pi subscription naming no plan (one made before `plan`) is the plan's: c
     assert.equal(c.state, "ok");
     assert.equal((await checkQuota(profile, {}, undefined, undefined, "en")).state, "unsupported");
     assert.equal(shareRefusal({ runtime: "pi", access }), "a Google AI Ultra sign-in cannot be shared with other stations yet");
-    assert.deepEqual(signInFiles({ runtime: "pi", access }), ["pi/auth.json"]);
+    assert.deepEqual(signInFiles({ runtime: "pi", access }), ["pi/auth.json", "pi/account.json"]);
     assert.equal(loginCommand("pi", "/h", false, undefined, (access as { plan?: string }).plan), `PI_CODING_AGENT_DIR=${piHome("/h")} pi auth login google-ai-ultra`);
   }
   // Another plan is no such sign-in, and config.json refuses it, as it refuses the plan on a runtime without one.
   const profile = { id: "p", runtime: "pi", home, access: { kind: "subscription", plan: "chatgpt" } } as never;
   assert.deepEqual(signInFiles({ runtime: "pi", access: { kind: "subscription", plan: "chatgpt" } }), []);
   assert.deepEqual(signInFiles({ runtime: "pi", access: { kind: "env" } }), []);
-  assert.equal((await checkQuota(profile, {}, undefined, undefined, "en")).detail === tr("en", "station.quota.ultraUnsupported"), false);
+  assert.equal((await checkQuota(profile, {}, undefined, undefined, "en")).state, "unsupported");
   assert.throws(() => checkConfig({ profiles: [{ id: "p", home: "h", runtime: "pi", access: { kind: "subscription", plan: "chatgpt" } }] }, "/x"), /pi cannot use plan "chatgpt"/);
   assert.throws(() => checkConfig({ profiles: [{ id: "p", home: "h", runtime: "claude", access: { kind: "subscription", plan: ULTRA_PLAN } }] }, "/x"), /claude cannot use plan "google-ai-ultra"/);
   checkConfig({ profiles: [{ id: "p", home: "h", runtime: "pi", access: { kind: "subscription", plan: ULTRA_PLAN } }, { id: "q", home: "h2", runtime: "pi", access: { kind: "subscription" } }] }, "/x");
@@ -301,8 +302,92 @@ test("the plan's table drives it all: another harness's entry gives its runtime 
     writeFileSync(join(home, "hermes-ultra", "state"), "old");
     const old = await checkProfile({ runtime: "hermes", kind: "subscription", key: "", via: {}, profile, home, env: m.env, machine: false, lang: "en" });
     assert.equal(old.detail, tr("en", "station.login.ultraTooOld", { runtime: "Hermes Agent", version: "9.9.9" }));
-    assert.equal((await checkQuota(profile, {}, undefined, undefined, "en")).detail, tr("en", "station.quota.ultraUnsupported"));
+    assert.deepEqual([
+      (await checkQuota(profile, {}, undefined, undefined, "en")).state,
+      (await checkQuota(profile, {}, undefined, undefined, "en")).detail,
+    ], ["unsupported", null]);
   } finally {
     delete ULTRA.hermes;
+  }
+});
+
+test("Pi check fetches Google account email via userinfo, persists account.json, seeds signedInAt, and reports 7-day reauthAt", async () => {
+  const m = machine({ pi: FAKE_PI });
+  const home = join(m.home, "profile");
+  mkdirSync(piHome(home), { recursive: true });
+  writeFileSync(join(piHome(home), "state"), "ready");
+  writeFileSync(join(piHome(home), "auth.json"), JSON.stringify({ "google-ai-ultra": { type: "oauth", access: "tok-123", refresh: "ref-1", expires: 9999999999999 } }));
+  let authHeader = "";
+  let failUserinfo = false;
+  const server = createServer((req, res) => {
+    authHeader = String(req.headers.authorization ?? "");
+    if (failUserinfo) {
+      res.writeHead(503);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ email: "user@example.com" }));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const addr = server.address() as { port: number };
+  const googleUserinfo = `http://127.0.0.1:${addr.port}/userinfo`;
+  try {
+    const first = await checkProfile({
+      runtime: "pi",
+      kind: "subscription",
+      key: "",
+      via: {},
+      home,
+      env: m.env,
+      machine: false,
+      lang: "en",
+      urls: { ...URLS, googleUserinfo },
+    });
+    assert.equal(authHeader, "Bearer tok-123");
+    assert.equal(first.state, "ok");
+    assert.equal(first.detail, `${tr("en", "station.profile.signedIn")}${tr("en", "station.list.comma")}user@example.com`);
+    assert.equal(typeof first.reauthAt, "number");
+    const saved = await readUltraAccount(ULTRA.pi!, home);
+    assert.equal(saved.email, "user@example.com");
+    assert.equal(typeof saved.signedInAt, "number");
+    assert.equal(first.reauthAt, saved.signedInAt! + ULTRA_REAUTH_MS);
+    assert.equal(await accountEmailSoon("pi", home), "user@example.com");
+    assert.equal(readFileSync(ultraAccountFile(ULTRA.pi!, home), "utf8").includes("user@example.com"), true);
+
+    // Offline userinfo keeps cached email and signedInAt across subsequent checks.
+    failUserinfo = true;
+    const second = await checkProfile({
+      runtime: "pi",
+      kind: "subscription",
+      key: "",
+      via: {},
+      home,
+      env: m.env,
+      machine: false,
+      lang: "en",
+      urls: { ...URLS, googleUserinfo },
+    });
+    assert.equal(second.state, "ok");
+    assert.equal(second.detail, `${tr("en", "station.profile.signedIn")}${tr("en", "station.list.comma")}user@example.com`);
+    assert.equal(second.reauthAt, first.reauthAt);
+
+    // Explicit re-sign-in timestamp updates reauthAt by 7 days.
+    const renewedAt = 1_800_000_000_000;
+    await noteUltraAccount(ULTRA.pi!, home, { signedInAt: renewedAt });
+    const third = await checkProfile({
+      runtime: "pi",
+      kind: "subscription",
+      key: "",
+      via: {},
+      home,
+      env: m.env,
+      machine: false,
+      lang: "en",
+      urls: { ...URLS, googleUserinfo },
+    });
+    assert.equal(third.reauthAt, renewedAt + ULTRA_REAUTH_MS);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
   }
 });

@@ -8,7 +8,7 @@ import "view"
 // - Reuses `anchored_popover_bridge` + `anchored_popover_shell`:
 //   * Anchored inside `bar_pill_group_node`: full 1:1 iOS 26/27 `LiquidMorphPhysics` liquid-droplet expand/recoil.
 //   * Anchored to any other button: clean single-layer `liquid_panel_glass` card beside trigger (zero double glass).
-//   * Under `MBUI_GLASS=solid`: automatic opaque surface + hairline border fallback.
+//   * Under `INVAR_GLASS=solid`: automatic opaque surface + hairline border fallback.
 // - Optional `title` (600 semibold) and `message` (12pt muted, omitted when empty), single 0.5pt hairline divider
 //   only when both header and actions are present (zero dangling dividers), 38pt concentric action rows with optional
 //   leading icon and red danger emphasis (`theme().p.red`), roving keyboard focus (Up/Down/Home/End/Enter/Space),

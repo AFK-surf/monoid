@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
-for (const scenario of ["public", "api", "api-anonymous", "api-redirect", "invalid-token", "broken-body", "wrong-digest", "json-body", "missing", "public-404", "public-404-ci-inbox", "rate-limited"] as const) test(`a native release download handles ${scenario}`, (t) => {
+for (const scenario of ["public", "runner-arm64", "launcher-arm64", "api", "api-anonymous", "api-redirect", "invalid-token", "broken-body", "wrong-digest", "json-body", "missing", "public-404", "public-404-ci-inbox", "rate-limited"] as const) test(`a native release download handles ${scenario}`, (t) => {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), "native-release-fallback-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -16,8 +16,12 @@ for (const scenario of ["public", "api", "api-anonymous", "api-redirect", "inval
   // A stable key and a real tarball: the command must unpack the requested files into its normal cache.
   writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 0\n");
   chmodSync(join(bin, "git"), 0o755);
-  writeFileSync(join(files, "libstillfail_shell.a"), "archive");
-  writeFileSync(join(files, "libstillfail_shell.libs"), "libs");
+  const runner = scenario === "runner-arm64";
+  const launcher = scenario === "launcher-arm64";
+  const main = runner ? "stillfail-runner.exe" : launcher ? "stillfail-station.exe" : "libstillfail_shell.a";
+  const companion = runner ? "ghostty-vt.dll" : launcher ? "stillfail-station-w.exe" : "libstillfail_shell.libs";
+  writeFileSync(join(files, main), "archive");
+  writeFileSync(join(files, companion), "libs");
   const packed = spawnSync("tar", ["-czf", archive, "-C", files, "."], { encoding: "utf8" });
   assert.equal(packed.status, 0, packed.stderr);
   const preload = join(dir, "preload.mjs");
@@ -31,7 +35,7 @@ for (const scenario of ["public", "api", "api-anonymous", "api-redirect", "inval
       if (url.hostname === 'app.still.fail') return new Response('', { status: 404 });
       if (url.hostname === 'github.com') {
         name = url.pathname.split('/').at(-1);
-        if (scenario === 'public') return new Response(readFileSync(process.env.NATIVE_TEST_ARCHIVE));
+        if (scenario === 'public' || scenario === 'runner-arm64' || scenario === 'launcher-arm64') return new Response(readFileSync(process.env.NATIVE_TEST_ARCHIVE));
         if (scenario === 'public-404' || scenario === 'public-404-ci-inbox') return new Response('', { status: 404 });
         if (scenario === 'broken-body') return new Response(new ReadableStream({ start(c) { c.error(new Error('cut short')); } }));
         return new Response('', { status: 504 });
@@ -67,7 +71,7 @@ for (const scenario of ["public", "api", "api-anonymous", "api-redirect", "inval
       throw new Error('unexpected native request');
     };
   `);
-  const run = spawnSync(process.execPath, ["--import", preload, join(root, "scripts/native.ts"), "fetch", "shell-apple", "darwin-arm64"], {
+  const run = spawnSync(process.execPath, ["--import", preload, join(root, "scripts/native.ts"), "fetch", runner ? "runner" : launcher ? "launcher" : "shell-apple", runner || launcher ? "win32-arm64" : "darwin-arm64"], {
     cwd: root, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, NATIVE_TEST_ARCHIVE: archive,
       STILLFAIL_NATIVE_CACHE: cache, STILLFAIL_NATIVE: "", STILLFAIL_NATIVE_INBOX: scenario === "public-404-ci-inbox" ? inbox : "", STILLFAIL_DIRECT_DNS: "",
       STILLFAIL_NATIVE_STORE: "https://app.still.fail/releases/natives", STILLFAIL_NATIVE_REPO: "AFK-surf/monoid", STILLFAIL_NATIVE_RETRY_MS: "0",
@@ -76,10 +80,11 @@ for (const scenario of ["public", "api", "api-anonymous", "api-redirect", "inval
   });
   // (public-404-ci-inbox: a CI consumer job, its inbox empty, the download endpoint's edge still answering 404 for a
   // part just published: the API gives it; public-404 elsewhere asks no API and fails)
-  if (["public", "api", "api-anonymous", "api-redirect", "invalid-token", "broken-body", "public-404-ci-inbox"].includes(scenario)) {
+  if (["public", "runner-arm64", "launcher-arm64", "api", "api-anonymous", "api-redirect", "invalid-token", "broken-body", "public-404-ci-inbox"].includes(scenario)) {
     assert.equal(run.status, 0, run.stderr);
     const cached = run.stdout.trim();
-    assert.equal(readFileSync(join(cached, "libstillfail_shell.a"), "utf8"), "archive");
+    assert.equal(readFileSync(join(cached, main), "utf8"), "archive");
+    if (runner || launcher) assert.equal(readFileSync(join(cached, companion), "utf8"), "libs");
     assert.equal(existsSync(join(cached, "manifest.json")), true);
   } else {
     assert.notEqual(run.status, 0, "a missing or corrupt artifact cannot become a cache entry");

@@ -215,6 +215,16 @@ pub fn vault_ask_of(lang : String, raw : base_codec::Json) -> Option[base_codec:
   Some(base_codec::json_obj(out))
 }
 
+/// Marks only need the request ID. Leave the localized ask to the chat.
+fn card_vault_request_id(card : base_codec::Json) -> Option[String] {
+  let vault = base_codec::json_get(card, "vault")
+  match vault {
+    Some(base_codec::Json::Str(_)) => vc_trimmed(vault)
+    Some(raw) => vc_trimmed(base_codec::json_get(raw, "request"))
+    None => None
+  }
+}
+
 /// A card's vault request (`cardShown`'s `vault` and `vaultAsk`): of the station's own card, its `vault` object's
 /// request id and what it asks (`vault_ask_of`); of a card already shown so, its `vault` id and its `vaultAsk` with what
 /// `VaultAsk` names alone.

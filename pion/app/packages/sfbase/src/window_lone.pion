@@ -1,0 +1,119 @@
+import "codec"
+import "collections"
+import "settings"
+import "signals"
+import "ui"
+import "utf16"
+
+// monoid-process-global: Notification windows belong to the process window registry.
+// Each window opened by a notice, in opening order: whether the next notice's chat may take it (window_chat.pion's
+// notice_window_free); false once the person chose its level.
+let windows_here_notice : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+
+// monoid-process-global: Only the first shell restores the device's windows.
+let lone_windows_restored : signals::Signal[Bool] = signals::signal(false)
+
+// monoid-process-global: The process host keeps one snapshot across shell changes.
+let lone_windows_kept : signals::Ref[Array[codec::Json]] = signals::ref_new([])
+
+///|
+/// Only pages the workspace can supply again. Open web addresses stay in memory.
+fn lone_station(p : Page) -> Option[String] {
+  match p {
+    .Service(station, _) | .PreviewFile(station, _, _, _) => Some(station)
+    .Chat(r) => Some(r.station)
+    .SideTab(f) if f.tab.starts_with("service:") || f.tab.starts_with("file:") || f.tab.starts_with("view:") => Some(f.chat.station)
+    .DriveRead(at) | .DrivePlay(at) => Some(at.station)
+    _ => None
+  }
+}
+
+///|
+fn lone_workspace(station : String, shell : Int) -> String {
+  if utf16::find(station, "/") is Some(i) {
+    return utf16::exact_view(station, end=i)
+  }
+  if shell != 0 {
+    for ws in workspace_windows_now() {
+      if workspace_window_of(ws) == Some(shell) { return ws }
+    }
+  }
+  main_workspace.get()
+}
+
+///|
+/// Keep the first 16 distinct windows in opening order.
+pub fn lone_windows_now() -> Option[Array[codec::Json]] {
+  guard lone_windows_restored.get() else { return None }
+  windows_here_version.get() |> ignore
+  workspace_owners_version.get() |> ignore
+  let out : Array[codec::Json] = []
+  let keys : Array[String] = []
+  let it = collections::ordered_map_iter_lazy(windows_here_show)
+  while out.length() < 16 {
+    guard (it.next)() is Some((wid, p)) else { break }
+    guard !windows_here_notice.contains(wid) && lone_station(p) is Some(station) else { continue }
+    let ws = lone_workspace(station, window_shell_of(wid))
+    guard ws != "" else { continue }
+    guard workspace_explicit_owner_of(ws) is Some(owner) && owner != "" && account_in_view(owner) else { continue }
+    guard window_key_for_owner(p, owner) is Some(key) && !keys.contains(key) && window_text(p) is Some(what) else { continue }
+    keys.push(key)
+    out.push(settings::obj([("workspace", settings::str(ws)), ("owner", settings::str(owner)), ("what", settings::str(what))]))
+  }
+  Some(out)
+}
+
+///|
+pub fn lone_windows_said(src : Source, snapshot : Option[Array[codec::Json]]) -> Unit {
+  guard snapshot is Some(now) && lone_windows_restored.untracked() && !src.read_only && lone_windows_kept.v != now else { return }
+  lone_windows_kept.v = now
+  (src.call)("prefs.set", settings::obj([("loneWindows", codec::Json::Array(now))]), answer_unread)
+}
+
+///|
+/// Wait for the signed-in account snapshot and for each restored shell to have its own navigation state.
+pub fn lone_windows_restore(src : Source) -> Bool {
+  if lone_windows_restored.untracked() { return true }
+  guard ws_windows_restored.v && ui::windows_here() && ui::window_opens() else { return false }
+  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+  let accounts = src.topic("workspaces", collections::ordered_map_new()).get().value
+  guard prefs is Some(_) && workspaces_settled(accounts) is Some(all) else { return false }
+  workspace_owners_version.get() |> ignore
+  guard workspace_owners_synced() else { return false }
+  shells_open_version.get() |> ignore
+  for ws in workspace_windows_now() {
+    if workspace_window_of(ws) is Some(wid) && !shells_open.contains(wid) { return false }
+  }
+  let kept = settings::items(prefs, "loneWindows")
+  lone_windows_kept.v = kept
+  let keys : Array[String] = []
+  for entry in kept {
+    if keys.length() >= 16 { break }
+    let ws = settings::text(Some(entry), "workspace")
+    guard ws != "" && collections::arr_iter(all).any(fn(w) { w.id == ws }) else { continue }
+    guard settings::field(Some(entry), "owner") is Some(.String(owner)) else { continue }
+    guard owner != "" && workspace_explicit_owner_of(ws) == Some(owner) && account_in_view(owner) else { continue }
+    guard codec::parse_json(settings::text(Some(entry), "what")) is Ok(v) else { continue }
+    guard settings::text(Some(v), "role") != "chat-notice" && !settings::flag(Some(v), "notice") else { continue }
+    guard window_page_read(v, false) is Some(p) && lone_station(p) is Some(station) else { continue }
+    if station.contains("/") && lone_workspace(station, 0) != ws { continue }
+    guard window_key_for_owner(p, owner) is Some(key) && !keys.contains(key) && !signals::untracked(fn() { window_shows(p) }) else { continue }
+    keys.push(key)
+    let shell = workspace_window_of(ws).unwrap_or(0)
+    ui::as_window(shell, fn() {
+      in_shell(shell, fn() {
+        if p is .Chat(r) {
+          chat_window_open(src, r) |> ignore
+          return
+        }
+        // The live viewer registry uses the same key as open_window, even for a secondary account.
+        let viewer = p is .SideTab(_) && settings::flag(settings::field(Some(v), "sideTab"), "viewer")
+        let live_key = window_key(p).unwrap_or(key)
+        if viewer { tab_windows_viewing.set(live_key, true) }
+        if !open_window(p) && viewer { tab_windows_viewing.remove(live_key) }
+      })
+    })
+  }
+  lone_windows_restored.set(true)
+  true
+}

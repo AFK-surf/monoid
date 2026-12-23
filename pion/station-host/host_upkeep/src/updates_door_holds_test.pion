@@ -1,26 +1,30 @@
 import "host_runtime"
 
-test "UpdatesDoor hold-cleared callback uses non-blocking try_send when queue is full" {
+test "UpdatesDoor hold-cleared wake never blocks when the door's queue is full, and is said once after its asks" {
   let door = UpdatesDoor::new()
   // Fill all 64 slots of UpdatesDoor::input without a consumer.
   for _ in 0..<64 {
-    door.wake()
+    door.hup()
   }
   let base = host_runtime::update_holds_count()
   let hold = host_runtime::UpdateHold::acquire()
   debug_assert(host_runtime::update_holds_count() == base + 1, "hold acquired")
-  // Releasing the last hold invokes the registered UpdatesDoor callback on this thread.
-  // Because it uses non-blocking try_send, it must return immediately without blocking even though input is full.
+  // Releasing the last hold rings the door's wake on this thread: it must return at once though input is full.
   hold.release()
   debug_assert(host_runtime::update_holds_count() == base, "hold released")
-  // Drain all 64 queued Woken messages.
+  // The 64 queued asks first, then the hold's wake once.
   for _ in 0..<64 {
     match door.recv(100L) {
-      Ok(Some(UpdatesAsk::Woken)) => ()
-      _ => panic("expected queued Woken")
+      Ok(Some(UpdatesAsk::Hup)) => ()
+      _ => panic("expected queued Hup")
     }
   }
-  // With space available again, a subsequent hold release delivers Woken, and hup/release_out deliver reliably.
+  match door.recv(100L) {
+    Ok(Some(UpdatesAsk::Woken)) => ()
+    _ => panic("expected Woken after the asks")
+  }
+  debug_assert(door.recv(0L) is Err(_), "woken once")
+  // A subsequent hold release delivers Woken, and hup/release_out deliver reliably.
   let hold2 = host_runtime::UpdateHold::acquire()
   hold2.release()
   match door.recv(100L) {

@@ -69,7 +69,8 @@ fn rescue_parity_mode(path : String) -> Int {
   }
 }
 
-test "parity(rescue-trust): rescue_binding symlink rejection, write_rescue_trust 0700/0600 rotation, and rescue_heard peers.json disk reload" {
+test "parity(rescue-trust): rescue_binding symlink rejection, write_rescue_trust 0700/0600 rotation, and rescue_heard peers.json disk reload" (w : World) {
+  station_sys::set_world(w)
   let data_dir = rescue_parity_tmp("trust")
 
   let self_key = rescue_parity_key(0x11)
@@ -202,7 +203,8 @@ test "parity(rescue-trust): rescue_binding symlink rejection, write_rescue_trust
   rescue_parity_cleanup(data_dir)
 }
 
-test "parity(rescue-client): rescue_target workspace/self/rig/ambiguous/Ed25519 cache and validate_direct_dial_candidates SSRF matrix" {
+test "parity(rescue-client): rescue_target workspace/self/rig/ambiguous/Ed25519 cache and validate_direct_dial_candidates SSRF matrix" (w : World) {
+  station_sys::set_world(w)
   let data_dir = rescue_parity_tmp("client")
 
   let self_key = rescue_parity_key(0x31)

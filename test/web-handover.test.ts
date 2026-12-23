@@ -8,7 +8,7 @@ class Storage {
   removeItem(k: string) { this.#m.delete(k); }
 }
 (globalThis as unknown as { localStorage?: Storage }).localStorage = new Storage();
-const { Handover, HANDOVER } = await import("../web/src/mbui/handover.ts");
+const { Handover, HANDOVER } = await import("../web/src/app/handover.ts");
 const { handedOn } = await import("../web/src/login/handed.ts");
 
 const lin = { sub: "s1", email: "lin@example.com", name: "Lin", picture: "", access: "a1", refresh: "r1", accessExpires: 1 };
@@ -87,7 +87,7 @@ test("a successful handover ends the wait even if clearing its storage is refuse
   put([]);
 });
 
-const { CoreWorker } = await import("../web/src/mbui/core-worker.ts");
+const { CoreWorker } = await import("../web/src/app/core-worker.ts");
 
 class FakeWorker {
   posted: unknown[] = [];
@@ -172,3 +172,82 @@ test("a worker that ends before the host is there is let go of: the next start m
   cores.stop();
   put([]);
 });
+
+test("a suspended worker keeps the same handover and ignores old replies across replacements", async () => {
+  put([lin]);
+  const cores = new CoreWorker<FakeWorker>();
+  const made: FakeWorker[] = [];
+  const make = () => { const w = new FakeWorker(); made.push(w); return w; };
+  const first = cores.start(make)!;
+  const wait = cores.handOver;
+  let done = false;
+  void wait.then(() => { done = true; });
+  first.postMessage({ id: 4, call: "send" });
+  cores.suspend();
+  assert.equal(first.terminated, true);
+  assert.equal(cores.current, null);
+  assert.equal(cores.start(make), null);
+  assert.equal(made.length, 1);
+  assert.ok(cores.heard({ id: HANDOVER }, first));
+  put([lin, alice]);
+  const order: string[] = [];
+  let rejoinId = "";
+  cores.resume((id) => {
+    rejoinId = id;
+    order.push("rejoin");
+    assert.deepEqual(made[1]!.posted, []);
+  });
+  const second = made[1]!;
+  cores.resume(() => order.push("duplicate"));
+  assert.deepEqual(order, ["rejoin"]);
+  assert.equal(made.length, 2);
+  assert.equal(cores.handOver, wait);
+  assert.ok(rejoinId);
+  assert.deepEqual(second.posted, [{ join: true, rejoinId }, { id: HANDOVER, call: "migrate", params: { accounts: [lin] } }]);
+  for (const stale of [{ id: HANDOVER }, { fatal: "old" }, { rejoin: true }, { id: 4, ok: true }]) {
+    assert.equal(cores.heard(stale, first), true);
+  }
+  cores.ended(first);
+  await Promise.resolve();
+  assert.equal(done, false);
+  assert.equal(cores.current, second);
+  assert.deepEqual(handedOn(), [lin, alice]);
+  cores.heard({ id: HANDOVER }, second);
+  await wait;
+  assert.deepEqual(handedOn(), [alice]);
+  cores.suspend();
+  let next = "";
+  cores.resume((id) => { next = id });
+  assert.ok(next && next !== rejoinId);
+  assert.deepEqual(made[2]!.posted, [{ join: true, rejoinId: next }]);
+  assert.equal(cores.handOver, wait);
+  cores.stop();
+  put([]);
+});
+
+for (const reason of ["never started", "failed", "stopped", "constructor threw"]) {
+  test(`resume leaves no worker running (${reason})`, async () => {
+    put([lin]);
+    const cores = new CoreWorker<FakeWorker>();
+    let calls = 0;
+    const make = () => {
+      if (++calls > 1) throw new Error("cannot construct worker");
+      return new FakeWorker();
+    };
+    if (reason !== "never started") cores.start(make);
+    const wait = cores.handOver;
+    if (reason === "failed") cores.ended(cores.current!);
+    cores.suspend();
+    if (reason === "stopped") cores.stop();
+    const resume = () => cores.resume(() => assert.fail("no worker to join"));
+    if (reason === "constructor threw") assert.throws(resume, /cannot construct/);
+    resume();
+    await wait;
+    assert.equal(cores.current, null);
+    assert.equal(calls, reason === "never started" ? 0 : reason === "constructor threw" ? 2 : 1);
+    assert.deepEqual(handedOn(), [lin]);
+    assert.ok(cores.start(() => new FakeWorker()));
+    cores.stop();
+    put([]);
+  });
+}

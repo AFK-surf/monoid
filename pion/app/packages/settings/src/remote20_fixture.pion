@@ -1,0 +1,188 @@
+import "codec"
+import "collections"
+
+// 远程 at real size (place-remote-20, place-remote-20-folders): twenty machines online, all made up, each with what can
+// be opened on it (its display, its browser, a terminal) and what runs on it; four Linux machines say how they are
+// at the length a station's long CPU and kernel make it (80 and more characters). studio-east-0 and office-north-1 are
+// ws1/st1 and ws1/st2, so what 远程's modes give Willow and Maple (an agent driving a tab, the person's own tab, a
+// terminal) runs on them; dev-box-1 has one terminal of the person's own, us-west-build-2 and eu-fra-gpu-1 one each
+// of someone else's.
+
+///|
+/// Whether the fixture's `mode` is 远程 at real size.
+pub fn remote20_mode(mode : String) -> Bool {
+  mode.starts_with("place-remote-20")
+}
+
+///|
+/// One made-up machine: its id (ws1/<id>), name, how it is, what can be opened on it, and a terminal running on it
+/// (its folder, "" none) and whether the person opened it; its own mark (a glyph, or an emoji), as the stations' list
+/// says it.
+struct Remote20 {
+  id : String
+  name : String
+  summary : String
+  desktop : Bool
+  browser : Bool
+  term : Bool
+  cwd : String
+  mine : Bool
+  icon : String
+  emoji : String
+}
+
+///|
+/// The mark made-up machine `name` is shown by: its system's, a GPU's rocket, an edge's leaf (backup-nas-0 an emoji).
+fn remote20_icon(name : String) -> String {
+  match name {
+    "studio-east-0" => "glyph:macos"
+    "office-north-1" => "glyph:windows:blue"
+    "office-north-2" => "glyph:windows:blue"
+    "us-west-build-1" => "glyph:linux"
+    "us-west-build-2" => "glyph:linux"
+    "eu-fra-gpu-0" => "glyph:rocket:orange"
+    "eu-fra-gpu-1" => "glyph:rocket:orange"
+    "sg-edge-0" => "glyph:leaf"
+    "sg-edge-1" => "glyph:leaf"
+    "lab-mac-mini-1" => "glyph:mini:green"
+    "lab-mac-mini-2" => "glyph:mini:green"
+    "lab-linux-a" => "glyph:desktop"
+    "lab-linux-b" => "glyph:desktop"
+    "ci-arm64-0" => "glyph:rocket:teal"
+    "ci-arm64-1" => "glyph:rocket:teal"
+    "ci-x64-0" => "glyph:rocket:blue"
+    "ci-x64-1" => "glyph:rocket:blue"
+    "dev-box-1" => "glyph:laptop:teal"
+    "dev-box-2" => "glyph:laptop"
+    _ => ""
+  }
+}
+
+///|
+/// The twenty, in the order they joined.
+fn remote20_list() -> Array[Remote20] {
+  let m = fn(id : String, name : String, summary : String, desktop : Bool, browser : Bool, term : Bool, cwd : String, mine : Bool) -> Remote20 {
+    Remote20::{ id, name, summary, desktop, browser, term, cwd, mine, icon: remote20_icon(name), emoji: if name == "backup-nas-0" { "📦" } else { "" } }
+  }
+  [
+    m("st1", "studio-east-0", "Apple M5 Max · 空闲", true, true, true, "", false),
+    m("st2", "office-north-1", "Ryzen 7 · 忙碌", true, true, true, "", false),
+    m("r3", "office-north-2", "Ryzen 7 · 空闲", true, true, true, "", false),
+    m("r4", "us-west-build-1", "8 个 agent 正在运行 · AMD Ryzen 7 PRO 8845HS w/ Radeon 780M Graphics · 21 GB · Linux 6.12.121+deb13-amd64", false, false, true, "", false),
+    m("r5", "us-west-build-2", "6 个 agent 正在运行 · INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.30GHz · 26 GB · Linux 6.12.121+deb13-cloud-amd64", false, false, true, "~/build/release", false),
+    m("r6", "eu-fra-gpu-0", "NVIDIA L40S · 空闲", true, false, true, "", false),
+    m("r7", "eu-fra-gpu-1", "NVIDIA L40S · 忙碌", true, false, true, "~/train/run-42", false),
+    m("r8", "sg-edge-0", "ARM64 · 空闲", false, false, true, "", false),
+    m("r9", "sg-edge-1", "ARM64 · 空闲", false, false, true, "", false),
+    m("r10", "lab-mac-mini-1", "Apple M4 · 空闲", true, true, true, "", false),
+    m("r11", "lab-mac-mini-2", "Apple M4 · 空闲", true, true, true, "", false),
+    m("r12", "lab-linux-a", "空闲 · AMD Ryzen 7 7700 8-Core Processor · 62 GB · Linux 6.12.94+deb13-amd64", true, false, true, "", false),
+    m("r13", "lab-linux-b", "Ubuntu 24.04 · 空闲", true, false, true, "", false),
+    m("r14", "ci-arm64-0", "ARM64 CI · 忙碌", false, false, true, "", false),
+    m("r15", "ci-arm64-1", "ARM64 CI · 空闲", false, false, true, "", false),
+    m("r16", "ci-x64-0", "5 个 agent 正在运行 · Intel(R) Xeon(R) Platinum 8481C CPU @ 2.70GHz · 8 GB · Linux 6.8.0-1019-gcp", false, false, true, "", false),
+    m("r17", "ci-x64-1", "x64 CI · 空闲", false, false, true, "", false),
+    m("r18", "dev-box-1", "Intel i9 · 空闲", true, true, true, "~/work/api", true),
+    m("r19", "dev-box-2", "Intel i9 · 空闲", true, true, true, "", false),
+    m("r20", "backup-nas-0", "NAS · 空闲", false, false, true, "", false),
+  ]
+}
+
+///|
+/// The made-up machine at `station` (ws1/<id>).
+fn remote20_of(station : String) -> Option[Remote20] {
+  collections::arr_find_first(remote20_list(), fn(r) { "ws1/" + r.id == station })
+}
+
+///|
+/// The workspace's `stations` as the core lists them: the twenty, online, whole.
+pub fn remote20_stations_topic() -> codec::Json {
+  codec::Json::Array(collections::arr_map(remote20_list(), fn(r) {
+    obj([("station", str("ws1/" + r.id)), ("id", str(r.id)), ("name", str(r.name)), ("icon", str(r.icon)), ("emoji", str(r.emoji)), ("summary", str(r.summary)), ("online", codec::Json::True), ("mode", str("full")), ("problems", codec::Json::Array([]))])
+  }))
+}
+
+///|
+/// Station `station`'s `screens` where it is one of the twenty but studio-east-0 and office-north-1 (远程's own
+/// modes give theirs): its display where it has one, its browser to make a tab of where it has one.
+pub fn remote20_screens(station : String, mode? : String) -> Option[codec::Json] {
+  guard station != "ws1/st1" && station != "ws1/st2" else { return Option::None }
+  guard remote20_of(station) is Some(r) else { return Option::None }
+  let screens : Array[codec::Json] = if r.desktop {
+    [obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str(r.name + " 的屏幕")), ("width", codec::Json::Number(2560.0, Option::None)), ("height", codec::Json::Number(1440.0, Option::None)), ("line", str("2560 × 1440 · 无人在看")), ("link", str(""))])]
+  } else {
+    []
+  }
+  if mode.unwrap_or("") == "place-remote-20-peek" {
+    screens.extend(remote20_peeks(station))
+  }
+  let b = if r.browser { codec::Json::True } else { codec::Json::False }
+  Some(obj([("screens", codec::Json::Array(screens)), ("browser", b), ("control", b), ("outdated", codec::Json::False), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
+}
+
+///|
+/// What place-remote-20-peek (远程 at real size with five of 已打开's cards, three and two, each previewed live, as a
+/// desktop showed them) has open besides on `station` (studio-east-0's whole, in place of Willow's: remote20_peek_st1):
+/// office-north-2's browser a page with a site.
+fn remote20_peeks(station : String) -> Array[codec::Json] {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  match station {
+    "ws1/r3" => [obj([("id", str("browser:u_ddg")), ("kind", str("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("peek", codec::Json::True), ("site", str("duckduckgo.com")), ("title", str("DuckDuckGo")), ("width", n(1280.0)), ("height", n(720.0)), ("line", str("duckduckgo.com · 1280 × 720")), ("link", str(""))])]
+    _ => []
+  }
+}
+
+///|
+/// studio-east-0's `screens` in place-remote-20-peek: its display, a simulator of the person's own and two tabs of its
+/// browser with no site, each said as a station says them (its size and that no one watches it): 已打开's first line
+/// three cards whose words run past a card, as a desktop showed them.
+pub fn remote20_peek_st1() -> codec::Json {
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let tab = fn(id : String, title : String) {
+    obj([("id", str(id)), ("kind", str("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("peek", codec::Json::True), ("title", str(title)), ("width", n(1280.0)), ("height", n(720.0)), ("line", str("浏览器标签页 · 1280 × 720 · 无人在看")), ("link", str(""))])
+  }
+  let screens = [
+    obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("studio-east-0 的屏幕")), ("width", n(3024.0)), ("height", n(1964.0)), ("line", str("3024 × 1964 · 无人在看")), ("link", str(""))]),
+    obj([("id", str("sim:iphone18")), ("kind", str("simulator")), ("mine", codec::Json::True), ("peek", codec::Json::True), ("title", str("iPhone 18 Pro · iOS 27.0")), ("width", n(1206.0)), ("height", n(2622.0)), ("line", str("iOS 模拟器 · 1206 × 2622 · 无人在看")), ("link", str(""))]),
+    tab("browser:u_new", "New Tab"),
+    tab("browser:u_blank", "about:blank"),
+  ]
+  obj([("screens", codec::Json::Array(screens)), ("browser", codec::Json::True), ("control", codec::Json::True), ("outdated", codec::Json::False), ("known", codec::Json::True), ("confirmed", codec::Json::True)])
+}
+
+///|
+/// Station `station`'s terminals where it is one of the twenty but studio-east-0 and office-north-1: whether one
+/// can be opened on it, and the one running there (its folder, whether the person opened it), if any.
+pub fn remote20_terminals(station : String) -> Option[(Bool, String, Bool)] {
+  guard station != "ws1/st1" && station != "ws1/st2" else { return Option::None }
+  match remote20_of(station) {
+    Some(r) => Some((r.term, r.cwd, r.mine))
+    Option::None => Option::None
+  }
+}
+
+///|
+/// 远程 at real size with much open (place-remote-20-many, opened alone: no screen sweep's): six more of the person's own
+/// terminals, one on each of six machines, so 已打开 holds eight, past two lines of cards. Their folder ("" none).
+pub fn remote20_many_cwd(mode : String, station : String) -> String {
+  guard mode.starts_with("place-remote-20-many") else { return "" }
+  match station {
+    "ws1/r3" => "~/work/web"
+    "ws1/r4" => "~/build/nightly"
+    "ws1/r6" => "~/train/run-7"
+    "ws1/r8" => "~/edge/agent"
+    "ws1/r9" => "~/edge/proxy"
+    "ws1/r10" => "~/apps/ios"
+    _ => ""
+  }
+}
+
+///|
+/// The name of the made-up machine at `station` in 远程 at real size, `fallback` elsewhere.
+pub fn remote20_name(mode : String, station : String, fallback : String) -> String {
+  guard remote20_mode(mode) else { return fallback }
+  match remote20_of(station) {
+    Some(r) => r.name
+    Option::None => fallback
+  }
+}

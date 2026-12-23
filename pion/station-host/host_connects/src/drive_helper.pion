@@ -31,6 +31,11 @@ struct HelperPlace {
   found : String
   entry : String
   root_scope : String
+  // The data directory, and whether a chat's working folder in it may be reached (`is_protected_for`).
+  data : String
+  allow_ws : Bool
+  // The data directory as found, looked for once (`drive_data_real`).
+  data_real : String
 }
 
 let HELPER_MAX_READ : Int64 = 8388608L
@@ -49,7 +54,8 @@ fn helper_place_for(
   let trimmed = root.trim()
   if trimmed == "" { return Err(d_err(400, "invalid_request", "root is required")) }
   let clean_rel = validate_rel_http(rel)?
-  let eff_anywhere = anywhere && viewer.home && viewer.allow_anywhere
+  let eff_anywhere = anywhere && viewer.allow_anywhere
+  let allow_ws = eff_anywhere && viewer.home
   if !eff_anywhere {
     let configured = read_configured_roots_in_data(data, viewer)
     let mut matched = false
@@ -89,7 +95,7 @@ fn helper_place_for(
     None => top_in
   }
   let asked = if clean_rel == "" { top_real } else { drive_join(top_real, clean_rel) }
-  if is_protected_candidate(asked, prot) {
+  if is_protected_for(asked, data, prot, allow_ws) {
     return Err(d_err(403, "protected", "station data directory is protected"))
   }
   let found = if hf.protected_top_soon(asked, mounts).is_some() {
@@ -100,7 +106,7 @@ fn helper_place_for(
   if !eff_anywhere && !path_within(found, top_real) {
     return Err(d_err(403, "path_escape", "path escapes root via symlink"))
   }
-  if is_protected_candidate(found, prot) {
+  if is_protected_for(found, data, prot, allow_ws) {
     return Err(d_err(403, "protected", "station data directory is protected"))
   }
   let entry = if clean_rel == "" {
@@ -114,7 +120,7 @@ fn helper_place_for(
     }
     drive_join(par_real, drive_base_name(asked))
   }
-  Ok(Some(HelperPlace::{ top_real, clean_rel, asked, found, entry, root_scope }))
+  Ok(Some(HelperPlace::{ top_real, clean_rel, asked, found, entry, root_scope, data, allow_ws: allow_ws, data_real: drive_data_real(data) }))
 }
 
 /// Resolves a non-protected path as a `HelperPlace` when the other end of a `rename` is protected.
@@ -135,7 +141,7 @@ fn local_place_as_helper(
     let par = drive_parent_dir(full)
     drive_join(path_realpath_opt(par).unwrap_or(par), drive_base_name(full))
   }
-  Ok(HelperPlace::{ top_real: root_real, clean_rel, asked: full, found, entry, root_scope: root_real })
+  Ok(HelperPlace::{ top_real: root_real, clean_rel, asked: full, found, entry, root_scope: root_real, data, allow_ws: anywhere && viewer.home && viewer.allow_anywhere, data_real: drive_data_real(data) })
 }
 
 /// Routes a rename through Helper whenever EITHER `from` OR `to` is in a protected folder (passing both scopes).
@@ -183,7 +189,7 @@ fn helper_drive_list(
     if name.starts_with(".stillfail-up-") { continue }
     let st = match st_opt { Some(s) => s; None => continue }
     let child_asked = drive_join(place.found, name)
-    if is_protected_candidate(child_asked, prot) || is_protected_candidate(real, prot) { continue }
+    if is_protected_for(child_asked, place.data, prot, place.allow_ws, data_real=place.data_real) || is_protected_for(real, place.data, prot, place.allow_ws, data_real=place.data_real) { continue }
     if !eff_anywhere && !path_within(real, place.top_real) { continue }
     let child_rel = if place.clean_rel == "" { name } else { place.clean_rel + "/" + name }
     rows.push((st.is_dir, name, child_rel, st))
@@ -317,11 +323,11 @@ fn helper_drive_rename(
   if src.clean_rel == "" || dst.clean_rel == "" {
     return Err(d_err(400, "invalid_request", "the root itself is not renamed"))
   }
-  if is_protected_or_ancestor(src.found, prot) || is_protected_or_ancestor(src.entry, prot) || is_protected_or_ancestor(dst.found, prot) || is_protected_or_ancestor(dst.entry, prot) {
+  if is_protected_or_ancestor_for(src.found, src.data, prot, src.allow_ws) || is_protected_or_ancestor_for(src.entry, src.data, prot, src.allow_ws) || is_protected_or_ancestor_for(dst.found, dst.data, prot, dst.allow_ws) || is_protected_or_ancestor_for(dst.entry, dst.data, prot, dst.allow_ws) {
     return Err(d_err(403, "protected", "cannot rename protected station directory or its ancestor"))
   }
   if path_within(dst.entry, src.entry) && http::ascii_lower(dst.entry) != http::ascii_lower(src.entry) {
-    return Err(d_err(400, "invalid_request", "a folder cannot go into itself"))
+    return Err(d_err_coded(400, "invalid_request", "a folder cannot go into itself", "station.refused.drive.intoItself"))
   }
   let roots : Array[String] = [src.root_scope]
   if !roots.contains(dst.root_scope) { roots.push(dst.root_scope) }
@@ -344,7 +350,7 @@ fn helper_drive_remove(
   words : host_upkeep::Words,
 ) -> Result[base_codec::Json, DriveErr] {
   if place.clean_rel == "" { return Err(d_err(400, "invalid_request", "the root itself is not removed")) }
-  if is_protected_or_ancestor(place.found, prot) || is_protected_or_ancestor(place.entry, prot) {
+  if is_protected_or_ancestor_for(place.found, place.data, prot, place.allow_ws) || is_protected_or_ancestor_for(place.entry, place.data, prot, place.allow_ws) {
     return Err(d_err(403, "protected", "cannot remove protected station directory or its ancestor"))
   }
   let roots = [place.root_scope]
@@ -372,6 +378,9 @@ fn plan_zip_files_helper(
   budget : ZipBudget = ZipBudget::{ read: 0L },
   depth : Int = 0,
   most : Int64 = ZIP_MOST,
+  data : String = "",
+  allow_session_ws : Bool = false,
+  data_real : String = "",
 ) -> Result[Unit, DriveErr] {
   let cancelled_fn = backend.is_cancelled
   if cancelled_fn() { return Err(d_err(500, "io", "station stopping")) }
@@ -380,7 +389,7 @@ fn plan_zip_files_helper(
     return Err(d_err(403, "path_escape", "symlinks are not permitted inside zip archives"))
   }
   let real = hf.fs_real(backend, full, roots, prot, words)?
-  if is_protected_candidate(real, prot) || is_protected_candidate(full, prot) {
+  if is_protected_for(real, data, prot, allow_session_ws, data_real=data_real) || is_protected_for(full, data, prot, allow_session_ws, data_real=data_real) {
     return Err(d_err(403, "protected", "station data directory is protected"))
   }
   if !path_within(real, root_real) {
@@ -393,7 +402,7 @@ fn plan_zip_files_helper(
     for name in zip_sorted(xs) {
       if cancelled_fn() { return Err(d_err(500, "io", "station stopping")) }
       if name.starts_with(".stillfail-up-") { continue }
-      plan_zip_files_helper(backend, hf, full + "/" + name, prefix + "/" + name, root_real, roots, prot, words, out, budget=budget, depth=depth + 1, most=most)?
+      plan_zip_files_helper(backend, hf, full + "/" + name, prefix + "/" + name, root_real, roots, prot, words, out, budget=budget, depth=depth + 1, most=most, data=data, allow_session_ws=allow_session_ws, data_real=data_real)?
     }
   } else {
     if budget.read + lst.size > most { return Err(zip_too_big()) }
@@ -501,7 +510,7 @@ fn helper_drive_zip(
   let zips = tmp + "/stillfail-zips-" + hc_euid().to_string()
   zips_sweep(zips, now)
   let plan : Array[ZipPlanEntry] = []
-  plan_zip_files_helper(backend, hf, place.found, drive_base_name(place.found), place.top_real, roots, prot, words, plan)?
+  plan_zip_files_helper(backend, hf, place.found, drive_base_name(place.found), place.top_real, roots, prot, words, plan, data=place.data, allow_session_ws=place.allow_ws, data_real=place.data_real)?
   if !zips_private(zips) { return Err(d_err(500, "io", "the temporary files' zips folder is not this station's own")) }
   let dir = zips + "/" + random_hex_str(16)
   if hc_path_mkdir(dir.as_cstr(), 448) != 0 { return Err(d_err(500, "io", "cannot make a folder for the zip")) }
@@ -538,7 +547,7 @@ fn helper_drive_stage(
   let base = drive_base_name(place.found)
   if st.is_dir {
     let plan : Array[ZipPlanEntry] = []
-    plan_zip_files_helper(backend, hf, place.found, base, place.top_real, roots, prot, words, plan)?
+    plan_zip_files_helper(backend, hf, place.found, base, place.top_real, roots, prot, words, plan, data=place.data, allow_session_ws=place.allow_ws, data_real=place.data_real)?
     let (shown, dest) = match into(base + ".zip") { Ok(p) => p; Err(e) => return Err(d_err(500, "io", e)) }
     let total_sz = write_zip_plan_helper(backend, hf, plan, dest, roots, prot, words)?
     return Ok(base_codec::json_obj([

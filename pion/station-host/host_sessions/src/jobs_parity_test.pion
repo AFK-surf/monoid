@@ -21,7 +21,7 @@ fn jp_jobs_must(cond : Bool, msg : String) -> Unit {
 }
 
 fn jp_jobs_make_schedule() -> JobSchedule {
-  JobSchedule::{ adopted: Map::new(), stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks: None }
+  JobSchedule::new()
 }
 
 fn jp_jobs_extract_text(res : Option[base_codec::Json]) -> (String, Bool) {
@@ -56,7 +56,8 @@ fn jp_jobs_extract_text(res : Option[base_codec::Json]) -> (String, Bool) {
   }
 }
 
-test "parity(jobs): live job_start entrypoint enforces bounded JOB_AT_PORT and 20-job running limit" {
+test "parity(jobs): live job_start entrypoint enforces bounded JOB_AT_PORT and 20-job running limit" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("jobs-start-bounds")
   let work = dir + "/work"
   jp_jobs_must(station_sys::mkdir_p(work), "mkdir work")
@@ -262,7 +263,8 @@ fn jp_jobs_pump_until(jobs : station_jobs::JobManager, pred : () -> Bool, deadli
   pred()
 }
 
-test "parity(jobs): stillfail-job screen and show coordinate via POSIX gate and loopback /jobs/screen" {
+test "parity(jobs): stillfail-job screen and show coordinate via POSIX gate and loopback /jobs/screen" (w : World) {
+  host_shim::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = scratch("jobs-screen-fifo")
   let work = dir + "/work"
@@ -421,7 +423,8 @@ test "parity(jobs): stillfail-job screen and show coordinate via POSIX gate and 
   jno_rm_dir(dir)
 }
 
-test "parity(jobs): workspace-leave stop_all_live_jobs stops services & earlier-station jobs and appends reason" {
+test "parity(jobs): workspace-leave stop_all_live_jobs stops services & earlier-station jobs and appends reason" (w : World) {
+  host_shim::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = scratch("jobs-stop-all")
   let work = dir + "/work"

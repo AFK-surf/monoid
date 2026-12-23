@@ -14,7 +14,7 @@ fn MoveHandle::waits_there(self : MoveHandle, w : World, data : String, plane : 
   let (here,_) = here_of(plane)
   let lang = host_upkeep::config_lang(w,data)
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
-  let need = host_upkeep::chat_need_there(w,data,db,here,home,ws,key,fn(req : base_codec::Json) -> Result[base_codec::Json,String] { ask_station(lang,plane,ws,to,req,None) })
+  let need = host_upkeep::chat_need_there(w,data,db,here,home,ws,key,fn(req : base_codec::Json) -> Result[base_codec::Json,String] { ask_station(lang,plane,ws,to,req,None) },lang=Some(lang))
   db.close()
   match need? {
     None => Ok("")

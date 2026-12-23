@@ -2,6 +2,7 @@ import "cellbuf"
 import "input"
 import "codec"
 import "richtext"
+import "tui_words"
 import "widgets"
 
 fn Workbench::update_chat(self : Workbench, value : codec::Json) -> Array[Action] {
@@ -149,15 +150,15 @@ fn Workbench::rebuild_transcript(self : Workbench, width : Int) -> Unit {
     let resolution = words(field(message, "decision"), "text")
     if resolution != "" { self.push_line("✓  " + resolution, muted, i) }
     else if message_kind == "options" {
-      let ink = widgets::style(theme.need_human_amber, -1, 0)
-      self.push_line("!  待处理", ink, i)
+      let ink = widgets::style(theme.warning_amber, -1, 0)
+      self.push_line("!  " + tui_words::tr("tui.ui.common.pending"), ink, i)
       let options = options_of(message)
       for j in 0..<options.length() {
         self.push_wrapped(option_label(j, options[j]), ink, i, width)
         let detail = words(options[j], "detail")
         if detail != "" { self.push_wrapped("   " + detail, muted, i, width) }
       }
-    } else if message_kind != "" { self.push_line(if message_kind == "login" { "↗  登录卡片 · Enter 打开" } else { "!  输入卡片 · Enter 回复" }, widgets::style(theme.need_human_amber, -1, 0), i) }
+    } else if message_kind != "" { self.push_line(if message_kind == "login" { "↗  " + tui_words::tr("tui.ui.chat.loginCardHint") } else { "!  " + tui_words::tr("tui.ui.chat.inputCardHint") }, widgets::style(theme.warning_amber, -1, 0), i) }
     self.push_line("", text_ink, i)
   }
   let outbox = list(self.chat, "outbox")
@@ -166,14 +167,14 @@ fn Workbench::rebuild_transcript(self : Workbench, width : Int) -> Unit {
     let row = messages.length() + 1 + i
     self.push_wrapped(words(entry, "text"), text_ink, row, width)
     let failed = words(entry, "state") == "failed"
-    let hint = if failed { first(words(entry, "error"), "未发送") + "  ·  r 重试" } else {
-      first(words(entry, "waits"), if words(entry, "state") == "sent" { "已发送" } else { "正在发送" })
+    let hint = if failed { first(words(entry, "error"), tui_words::tr("tui.ui.chat.notSent")) + "  ·  " + tui_words::tr("tui.ui.chat.hintRetry") } else {
+      first(words(entry, "waits"), if words(entry, "state") == "sent" { tui_words::tr("tui.ui.chat.sent") } else { tui_words::tr("tui.ui.chat.sending") })
     }
-    self.push_line(hint + (if flag(entry, "held") || (failed && !flag(entry, "unsure")) { "  ·  x 取消" } else { "" }), widgets::style(if failed { theme.error_red } else { theme.muted }, -1, 0), row)
+    self.push_line(hint + (if flag(entry, "held") || (failed && !flag(entry, "unsure")) { "  ·  " + tui_words::tr("tui.ui.chat.hintCancel") } else { "" }), widgets::style(if failed { theme.error_red } else { theme.muted }, -1, 0), row)
   }
   for entry in self.pending {
     self.push_wrapped(entry.text, text_ink, -1, width)
-    self.push_line(if entry.failed == "" { "正在发送" } else { entry.failed + "  ·  r 重试 · x 取消" }, if entry.failed == "" { muted } else { widgets::style(theme.error_red, -1, 0) }, -1)
+    self.push_line(if entry.failed == "" { tui_words::tr("tui.ui.chat.sending") } else { tui_words::fill("tui.ui.chat.failedHint", [("error", entry.failed)]) }, if entry.failed == "" { muted } else { widgets::style(theme.error_red, -1, 0) }, -1)
   }
   if anchor >= 0 && width != 0 && self.scroll.offset >= self.transcript.length() {
     self.scroll.offset = widgets::clamp(self.scroll.offset, 0, self.transcript.length())
@@ -186,12 +187,12 @@ fn Workbench::draw_chat(self : Workbench, screen : cellbuf::ScreenBuf, area : ce
   let title = words(self.chat, "title")
   let inner = area.inset(if area.w > 10 { 2 } else { 0 }, 0)
   if !(self.target is Some(_)) {
-    widgets::label(screen, inner, 2, "选择对话", widgets::style(theme.text, theme.background, 1))
-    widgets::label(screen, inner, 4, "Ctrl+X b  对话列表   Ctrl+X n  新建对话", widgets::style(theme.muted, theme.background, 0))
+    widgets::label(screen, inner, 2, tui_words::tr("tui.ui.chat.pickChat"), widgets::style(theme.text, theme.background, 1))
+    widgets::label(screen, inner, 4, tui_words::tr("tui.ui.chat.pickChatHint"), widgets::style(theme.muted, theme.background, 0))
     return
   }
   let (header, content) = inner.split_v(3)
-  widgets::label(screen, header, 1, first(title, "正在读取对话…"), widgets::style(theme.text, theme.background, 1))
+  widgets::label(screen, header, 1, first(title, tui_words::tr("tui.ui.chat.loading")), widgets::style(theme.text, theme.background, 1))
   let compose_rows = if inline { widgets::clamp(content.h / 3, 1, 5) } else { widgets::clamp(content.h / 5, 1, 5) }
   let (messages, box) = content.split_v(content.h - compose_rows)
   self.visible_height = messages.h
@@ -221,12 +222,12 @@ fn Workbench::draw_chat(self : Workbench, screen : cellbuf::ScreenBuf, area : ce
     }
   }
   if stop == start && title != "" {
-    widgets::label(screen, messages, 0, "发送一条消息开始对话。", widgets::style(theme.muted, theme.background, 0))
+    widgets::label(screen, messages, 0, tui_words::tr("tui.ui.chat.empty"), widgets::style(theme.muted, theme.background, 0))
   }
-  if !inline { self.scroll.hint(screen, messages, theme) }
+  if !inline { self.scroll.hint(screen, messages, theme, text=tui_words::tr_count("tui.ui.chat.newBelow", self.scroll.unseen, [])) }
   self.composer.draw(screen, box, theme, self.chat_focus)
   if self.chat_focus && self.composer.text() == "" && self.composer.quote == "" {
-    let _ = screen.draw(box.x + 3, box.y, box.right(), "发消息给代理…", widgets::style(theme.muted, theme.panel, 0))
+    let _ = screen.draw(box.x + 3, box.y, box.right(), tui_words::tr("tui.ui.chat.composerPlaceholder"), widgets::style(theme.muted, theme.panel, 0))
   }
   let completions = self.composer.matches()
   if self.chat_focus && completions.length() > 0 && messages.h > 0 {

@@ -1,0 +1,49 @@
+import "sfbase"
+
+///|
+fn archive_ref() -> sfbase::ChatRef {
+  sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "First", station_name: "A" }
+}
+
+///|
+test "archive returns to the page below a renamed chat, including an empty inbox" {
+  wide_reset()
+  for below in [sfbase::Page::NewChat, .Place("attention")] {
+    apv_done()
+    let s = apv_source([])
+    let r = archive_ref()
+    sfbase::app.nav.replace(below)
+    sfbase::app.nav.push(.Chat(r))
+    archive_asked(s.src, apv_ws(), sfbase::ChatRef::{ ..r, title: "Renamed" }, sfbase::chat_view_made(apv_obj([])), None)
+    if sfbase::app.nav.pages() != [below] { panic("did not return to the page under the chat") }
+  }
+  wide_reset()
+  apv_done()
+}
+
+///|
+test "archive leaves a root chat even when the workspace still remembers it" {
+  apv_done()
+  let s = apv_source([])
+  let r = archive_ref()
+  s.marks.set(apv_obj([("workspaces", apv_obj([("ws1", apv_obj([("chat", apv_obj([("station", apv_s(r.station)), ("key", apv_s(r.session))]))]))]))]))
+  sfbase::app.nav.replace(.Chat(r))
+  archive_asked(s.src, apv_ws(), r, sfbase::chat_view_made(apv_obj([])), None)
+  if sfbase::app.nav.pages() != [.Home] { panic("the archived chat remained at the root") }
+  land(s.src, apv_ws())
+  if sfbase::app.nav.top() != .NewChat { panic("the old workspace mark reopened the chat") }
+  wide_reset()
+  apv_done()
+}
+
+///|
+test "archive falls back when the attention sidebar no longer owns the stack" {
+  apv_done()
+  let s = apv_source([])
+  let r = archive_ref()
+  sfbase::app.nav.push(.Chat(r))
+  leave_archived_chat(s.src, apv_ws(), r, true)
+  if sfbase::app.nav.pages() != [.Home] { panic("attention did not release the archived chat") }
+  wide_reset()
+  apv_done()
+}

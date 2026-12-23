@@ -29,7 +29,25 @@ fn ucp_strip_compact(db : sql_db::Db) -> Unit {
   )
 }
 
+let UCP_MEM_TPL : Mutex[TestDbTplCell] = Mutex::new(TestDbTplCell::{ tpl: None })
+
 fn ucp_open(path : String) -> sql_db::Db {
+  if path == ":memory:" {
+    let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+    UCP_MEM_TPL.with_lock(fn(cell : TestDbTplCell) -> Unit {
+      match cell.tpl {
+        Some(tpl) => debug_assert(db.backup_from_template(tpl).is_ok(), "backup ucp_open")
+        None => {
+          let src = uc_open(":memory:")
+          debug_assert(counter_schema(src, 1L).is_ok(), "counter_schema")
+          let tpl = match src.into_backup_template() { Some(t) => t; None => panic("ucp_open template") }
+          debug_assert(db.backup_from_template(tpl).is_ok(), "backup ucp_open init")
+          cell.tpl = Some(tpl)
+        }
+      }
+    })
+    return db
+  }
   let db = uc_open(path)
   debug_assert(counter_schema(db, 1L).is_ok(), "counter_schema")
   db
@@ -132,7 +150,8 @@ fn ucp_ctx_models(db : sql_db::Db, session : String, limit : Int) -> String {
   out
 }
 
-test "usage-compact-write: keeping main call recent context adds zero WAL pages and follows model changes with positional trigger adaptation" {
+test "usage-compact-write: keeping main call recent context adds zero WAL pages and follows model changes with positional trigger adaptation" (w : World) {
+  station_sys::set_world(w)
   // 1. WAL size equality between 100 main calls and 100 subagent calls
   let measure_wal = fn(subagent : Bool) -> Int64 {
     let dir = uc_tmp_dir(if subagent { "compact-wal-sub" } else { "compact-wal-main" })
@@ -194,7 +213,8 @@ test "usage-compact-write: keeping main call recent context adds zero WAL pages 
   uc_rm_rf(dir2)
 }
 
-test "usage-compact-write: incremental old totals, edited context recovery, and saved context tie/late-call invariants" {
+test "usage-compact-write: incremental old totals, edited context recovery, and saved context tie/late-call invariants" (w : World) {
+  station_sys::set_world(w)
   // 1. Incremental old total with positional aggregate_add trigger retains context across grow
   let dir = uc_tmp_dir("compact-inc")
   let path = dir + "/station.db"
@@ -391,10 +411,16 @@ test "usage-compactions-index: old calls fill in bounded batches, converge with 
   add(db3, "first", 1, Some(120000), "a", 0)
   add(db3, "next", 3, Some(20000), "a", 0)
   let _ = db3.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 0..<2000 {
-      let _ = t.run("INSERT INTO usage(id,session,at,profile,model,context,subagent) VALUES(?1,'a',2,'cc','m',NULL,1)", [base_codec::json_str("sub" + n.to_string())])?
-      let _ = t.run("INSERT INTO usage(id,session,at,profile,model,context,subagent) VALUES(?1,'other',?2,'cc','m',1,0)", [base_codec::json_str("other" + n.to_string()), base_codec::json_int(n)])?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n + 1 < 2000) " +
+      "INSERT INTO usage(id,session,at,profile,model,context,subagent) SELECT 'sub' || n,'a',2,'cc','m',NULL,1 FROM seq",
+      [],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n + 1 < 2000) " +
+      "INSERT INTO usage(id,session,at,profile,model,context,subagent) SELECT 'other' || n,'other',n,'cc','m',1,0 FROM seq",
+      [],
+    )?
     Ok(())
   })
   let plan = uc_plan(
@@ -522,7 +548,8 @@ test "transcript cache TTL ends on a model, profile or runtime switch even at th
   }
 }
 
-test "cold delivery restores old AGY identity and rechecks the latest committed call under the write lock" {
+test "cold delivery restores old AGY identity and rechecks the latest committed call under the write lock" (w : World) {
+  station_sys::set_world(w)
   let dir = uc_tmp_dir("cold-atomic")
   let path = dir + "/station.db"
   let db = ucp_open(path)

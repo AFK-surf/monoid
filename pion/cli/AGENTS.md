@@ -31,6 +31,9 @@ command (`packages/job_cli`), and behind `bin/stillfail`, `bin/stillfail.cmd` an
 - `bin/stillfail` stays a script `sh` runs, in a release too: the released desktop apps read it as text for
   `stillfail move <folder>` and run it with `sh`. It keeps `start` (systemd's `KillMode=process` needs the service's main
   process to be `stillfail-station`) and what moves or removes the release; no other command has a line there.
+- On Windows, the installer places a standalone copy of `stillfail-cli.exe` at `~/.local/bin/<product>.exe` (with a
+  UTF-8 `<product>.app` sidecar only for custom `-Data` paths) so `stillfail` runs directly without `cmd.exe`, avoiding
+  Windows Defender ASR (`C1DB55AB`) blocks and never locking `<app>` during `update`, `replace`, or `uninstall`.
 - `bin/stillfail.cmd uninstall` goes straight to `stillfail.ps1`, whose `function Uninstall` is
   `pion/app/native/station_uninstall.h`'s byte for byte: an uninstall must work with no `stillfail-cli.exe`. Read `%~2`
   only after a `goto` on `%~1`: cmd expands it into the line whatever the `if` before it says.

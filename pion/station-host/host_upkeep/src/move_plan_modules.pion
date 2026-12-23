@@ -7,18 +7,71 @@ import "station_sys"
 // linked git worktrees (`repos`), routed/non-routed connects (`connects`), running/kept/moved jobs (`jobs`),
 // vault owners (`vault`), and station settings (`settings`).
 
+fn win_drive_root_len(p : String) -> Int {
+  if p.length() >= 3 && p.code_unit_at(1) == 58 {
+    let c = p.code_unit_at(0)
+    let s = p.code_unit_at(2)
+    if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) && (s == 47 || s == 92) {
+      return 3
+    }
+  }
+  0
+}
+
+fn path_trim_end_seps(p : String) -> String {
+  let root_len = win_drive_root_len(p)
+  let win = root_len > 0 || p.contains("\\")
+  let min_len = if root_len > 0 { 3 } else { 1 }
+  let mut n = p.length()
+  while n > min_len {
+    let c = p.code_unit_at(n - 1)
+    if c == 47 || (win && c == 92) { n -= 1 } else { break }
+  }
+  if n == p.length() { p } else { p.slice(0, n) }
+}
+
 fn path_parent(p : String) -> String {
-  let trimmed = if p.length() > 1 && p.ends_with("/") { p.slice(0, p.length() - 1) } else { p }
+  let trimmed = path_trim_end_seps(p)
+  let root_len = win_drive_root_len(trimmed)
+  let win = root_len > 0 || trimmed.contains("\\")
+  if root_len > 0 && trimmed.length() <= root_len { return trimmed }
   let mut idx = -1
-  for i in 0..<trimmed.length() { if trimmed.code_unit_at(i) == 47 { idx = i } }
+  for i in 0..<trimmed.length() {
+    let c = trimmed.code_unit_at(i)
+    if c == 47 || (win && c == 92) { idx = i }
+  }
+  if root_len > 0 {
+    if idx < root_len { return trimmed.slice(0, root_len) }
+    return trimmed.slice(0, idx)
+  }
   if idx <= 0 { "/" } else { trimmed.slice(0, idx) }
 }
 
 fn path_base(p : String) -> String {
-  let trimmed = if p.length() > 1 && p.ends_with("/") { p.slice(0, p.length() - 1) } else { p }
+  let trimmed = path_trim_end_seps(p)
+  let root_len = win_drive_root_len(trimmed)
+  let win = root_len > 0 || trimmed.contains("\\")
+  if root_len > 0 && trimmed.length() <= root_len { return "" }
+  if trimmed == "/" { return "" }
   let mut idx = -1
-  for i in 0..<trimmed.length() { if trimmed.code_unit_at(i) == 47 { idx = i } }
+  for i in 0..<trimmed.length() {
+    let c = trimmed.code_unit_at(i)
+    if c == 47 || (win && c == 92) { idx = i }
+  }
   if idx < 0 { trimmed } else { trimmed.slice(idx + 1, trimmed.length()) }
+}
+
+fn path_join_child(dir : String, name : String) -> String {
+  let d = path_trim_end_seps(dir)
+  if d == "" { return name }
+  let win = win_drive_root_len(d) > 0 || d.contains("\\")
+  let sep = if win { "\\" } else { "/" }
+  let last = d.code_unit_at(d.length() - 1)
+  if last == 47 || (win && last == 92) { d + name } else { d + sep + name }
+}
+
+fn room_of_workspace(wd : String) -> String {
+  if path_base(wd) == "workspace" { path_parent(wd) } else { path_trim_end_seps(wd) }
 }
 
 // Parses `[remote "origin"] ... url = ...` from a git config file (Node `repos.ts:79-81`).
@@ -40,9 +93,45 @@ fn parse_origin_url(config : String) -> String {
   ""
 }
 
-// The remote of the canonical clone a linked worktree at `dir` hangs on (its `.git` a file naming `gitdir: ...`,
-// Node `repos.ts:72-82`). Returns `Some((canonical_repo_dir, url))` or `None`.
-fn worktree_remote(dir : String) -> Option[(String, String)] {
+fn is_abs_path(p : String) -> Bool {
+  p.starts_with("/") || (p.length() >= 3 && p.code_unit_at(1) == 58)
+}
+
+fn strict_within_room(path : String, room : String) -> Bool {
+  let is_win_drive = fn(s : String) -> Bool {
+    if s.length() < 3 || s.code_unit_at(1) != 58 { return false }
+    let c = s.code_unit_at(0)
+    let s2 = s.code_unit_at(2)
+    ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) && (s2 == 47 || s2 == 92)
+  }
+  let win = is_win_drive(path) || is_win_drive(room) || path.contains("\\") || room.contains("\\")
+  let is_sep = fn(c : Int) -> Bool { c == 47 || (win && c == 92) }
+  let norm = fn(s : String) -> String {
+    let sb = StringBuilder()
+    for i in 0..<s.length() {
+      let c = s.code_unit_at(i)
+      if is_sep(c) {
+        sb.write_byte(47 as Byte)
+      } else if win && c >= 65 && c <= 90 {
+        sb.write_byte((c + 32) as Byte)
+      } else {
+        sb.write_char(c.unsafe_to_char())
+      }
+    }
+    let raw = sb.to_string()
+    let min_len = if win && is_win_drive(raw) { 3 } else { 1 }
+    let mut n = raw.length()
+    while n > min_len && raw.code_unit_at(n - 1) == 47 { n -= 1 }
+    if n == raw.length() { raw } else { raw.slice(0, n) }
+  }
+  let p = norm(path)
+  let r = norm(room)
+  let is_root = r == "" || r == "/" || (win && is_win_drive(r) && r.length() == 3)
+  !is_root && p != r && p.starts_with(r + "/")
+}
+
+// Resolves a linked git worktree at `dir` to `(canonical_repo_dir, origin_url, real_gitdir, real_common)`.
+fn worktree_info(dir : String) -> Option[(String, String, String, String)] {
   let git_file = dir + "/.git"
   match station_sys::lstat_raw(git_file) {
     Some(st) if !st.starts_with("dir|") => ()
@@ -51,17 +140,43 @@ fn worktree_remote(dir : String) -> Option[(String, String)] {
   let said = match station_sys::read_file_strict(git_file) { Ok(b) => b.to_string(); Err(_) => return None }
   if !said.starts_with("gitdir:") { return None }
   let gitdir = said.slice(7, said.length()).trim()
-  if gitdir == "" || (!gitdir.starts_with("/") && !(gitdir.length() >= 3 && gitdir.code_unit_at(1) == 58)) { return None }
-  match station_sys::lstat_raw(gitdir) {
+  if gitdir == "" || !is_abs_path(gitdir) { return None }
+  let real_gitdir = match station_sys::realpath(gitdir) { Some(r) => r; None => return None }
+  match station_sys::lstat_raw(real_gitdir) {
     Some(st) if st.starts_with("dir|") => ()
     _ => return None
   }
-  let common = path_parent(path_parent(gitdir))
-  let config = match station_sys::read_file_strict(common + "/config") { Ok(b) => b.to_string(); Err(_) => "" }
+  let cd_path = real_gitdir + "/commondir"
+  let raw_cd = match station_sys::lstat_raw(cd_path) {
+    Some(st) if st.starts_with("file|") => match station_sys::read_file_strict(cd_path) { Ok(b) => b.to_string().trim(); Err(_) => "" }
+    _ => ""
+  }
+  let common = if raw_cd != "" {
+    if is_abs_path(raw_cd) { raw_cd } else { real_gitdir + "/" + raw_cd }
+  } else {
+    let is_wt_admin = path_base(path_parent(real_gitdir)) == "worktrees"
+    let has_gitdir_file = match station_sys::lstat_raw(real_gitdir + "/gitdir") {
+      Some(st) if st.starts_with("file|") => true
+      _ => false
+    }
+    if !is_wt_admin || !has_gitdir_file { return None }
+    path_parent(path_parent(real_gitdir))
+  }
+  let real_common = match station_sys::realpath(common) { Some(r) => r; None => return None }
+  let config = match station_sys::read_file_strict(real_common + "/config") { Ok(b) => b.to_string(); Err(_) => "" }
   let url = parse_origin_url(config)
   if url == "" { return None }
-  let repo = if path_base(common) == ".git" { path_parent(common) } else { common }
-  Some((repo, url))
+  let repo = if path_base(real_common) == ".git" { path_parent(real_common) } else { real_common }
+  Some((repo, url, real_gitdir, real_common))
+}
+
+// The remote of the canonical clone a linked worktree at `dir` hangs on (its `.git` a file naming `gitdir: ...`,
+// Node `repos.ts:72-82`). Returns `Some((canonical_repo_dir, url))` or `None`.
+fn worktree_remote(dir : String) -> Option[(String, String)] {
+  match worktree_info(dir) {
+    Some((repo, url, _, _)) => Some((repo, url))
+    None => None
+  }
 }
 
 // Linked worktree `(item_id, canonical_repo_dir, label)` entries under workspace `wd` (root + immediate subdirs).
@@ -73,9 +188,14 @@ fn workspace_repo_entries(wd : String) -> Array[(String, String, String)] {
     Some(st) if st.starts_with("dir|") => ()
     _ => return out
   }
+  let room = room_of_workspace(wd)
+  let room_real = station_sys::realpath(room).unwrap_or(room)
   let add = fn(dir : String) -> Unit {
-    match worktree_remote(dir) {
-      Some((repo, url)) => {
+    match worktree_info(dir) {
+      Some((repo, url, real_gitdir, real_common)) => {
+        if strict_within_room(real_gitdir, room_real) && strict_within_room(real_common, room_real) {
+          return
+        }
         let id = "repo:" + url
         if !seen.contains(id) {
           seen.push(id)
@@ -88,7 +208,7 @@ fn workspace_repo_entries(wd : String) -> Array[(String, String, String)] {
   add(wd)
   for e in station_sys::read_dir(wd).unwrap_or([]) {
     if e == "" || e.starts_with(".") { continue }
-    let sub = wd + "/" + e
+    let sub = path_join_child(wd, e)
     match station_sys::lstat_raw(sub) {
       Some(st) if st.starts_with("dir|") => add(sub)
       _ => ()
@@ -286,9 +406,16 @@ fn connect_items_of(
   last : base_codec::Json,
   connects : Array[base_codec::Json],
   chats_by_connect : Map[String, Array[String]] = Map::new(),
+  lang : Option[Words] = None,
+  peer_accounts : Option[base_codec::Json] = None,
+  peer_accounts_err : String = "",
 ) -> Result[Array[base_codec::Json], String] {
   let out : Array[base_codec::Json] = []
   let seen : Array[String] = []
+  let peer_console_only = match peer_accounts {
+    Some(ans) => jget(ans, "consoleOnly") is Bool(true)
+    None => false
+  }
   for c in connects {
     let id = jstr(c, "id")
     let item = if id.contains("@") { id } else { id + "@" + here }
@@ -296,6 +423,7 @@ fn connect_items_of(
     // Only routed connects (Slack/Feishu non-single-session) depend on their chats; non-routed connects go first
     // and would stop their live chats here if moved alone (Node `connects.ts` + `scheduler.ts:363-367`).
     let routed = match jget(c, "routed") { Bool(b) => b; _ => false }
+    let bound = match jget(c, "bound") { Bool(b) => b; _ => false }
     let needs = if routed { connect_chat_needs(db, home, ws, id)? } else { [] }
     let fields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(item)),
@@ -303,6 +431,19 @@ fn connect_items_of(
       ("state", base_codec::json_str("here")),
       ("needs", base_codec::json_arr(needs)),
     ]
+    if to != "" && bound {
+      match lang {
+        Some(l) => {
+          if peer_accounts_err != "" {
+            fields.push(("cannot", base_codec::json_str(l.tr("station.move.sched.unanswered", []))))
+            fields.push(("again", base_codec::json_bool(true)))
+          } else if peer_console_only {
+            fields.push(("cannot", base_codec::json_str(l.tr("station.refused.profile.consoleManaged", []))))
+          }
+        }
+        None => ()
+      }
+    }
     if !routed {
       let dep = chats_by_connect.get(item).unwrap_or([])
       if dep.length() > 0 {
@@ -354,7 +495,7 @@ fn job_items(
   let mut after = ""
   while true {
     let rows = match db.all(
-      "SELECT j.id, j.session_key, j.name, j.command FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id>?1 AND j.state IN ('running','starting') AND s.archived_at IS NULL AND (s.ws=?2 OR (?2=?3 AND s.ws IS NULL)) ORDER BY j.id LIMIT 200",
+      "SELECT j.id, j.session_key, j.name, j.command, COALESCE(j.kind, '') AS kind FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id>?1 AND (j.state IN ('running','starting') OR (j.state = 'paused' AND j.kind = 'schedule')) AND s.archived_at IS NULL AND (s.ws=?2 OR (?2=?3 AND COALESCE(s.ws,'')='')) ORDER BY j.id LIMIT 200",
       [base_codec::json_str(after), base_codec::json_str(ws), base_codec::json_str(home)],
     ) {
       Ok(r) => r
@@ -366,7 +507,8 @@ fn job_items(
       let skey = match sql_db::row_val(r, "session_key") { Str(s) => s; _ => "" }
       let nm = match sql_db::row_val(r, "name") { Str(s) if s != "" => s; _ => jid }
       let cmd = match sql_db::row_val(r, "command") { Str(s) => s; _ => "" }
-      let item_id = skey + "#" + nm
+      // (a schedule's item with its id after, as move/jobs.ts `jobItemId` says it)
+      let item_id = skey + "#" + nm + (match sql_db::row_val(r, "kind") { Str("schedule") => "#" + jid; _ => "" })
       if skey == "" || seen.contains(item_id) { continue }
       seen.push(item_id)
       let chat_id = primary_by_session.get(skey).unwrap_or(skey)

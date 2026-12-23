@@ -1,4 +1,6 @@
 import "codec"
+import "parity_manifest"
+import "tui_words"
 import "cellbuf"
 import "input"
 
@@ -8,8 +10,7 @@ pub enum Route {
   Me
   Appearance
   Experimental
-  Projects
-  Project(String)
+  Tags
   Fonts
   Workspace
   Security
@@ -41,11 +42,10 @@ pub enum Route {
   ProfileAccount(String)
   VaultItems
   VaultItem(String, String)
-  AutoDecisions
+  VaultGrants
   Progress
-  AutoCompletion
-  AutoPolicy(String)
   BarSettings
+  Classic
   KeptFiles
   KeptChat(String, Int)
   Changelog
@@ -64,6 +64,7 @@ pub enum Route {
   UsagePrices(Int)
   Jobs
   Presets
+  Skydive
 }
 
 pub fn Route::name(self : Route) -> String {
@@ -72,8 +73,7 @@ pub fn Route::name(self : Route) -> String {
     Route::Me => "Me"
     Route::Appearance => "Appearance"
     Route::Experimental => "Experimental"
-    Route::Projects => "Projects"
-    Route::Project(_) => "Project"
+    Route::Tags => "Tags"
     Route::Fonts => "Fonts"
     Route::Workspace => "Workspace"
     Route::Security => "Security"
@@ -104,11 +104,10 @@ pub fn Route::name(self : Route) -> String {
     Route::ProfileAccount(_) => "ProfileAccount"
     Route::VaultItems => "VaultItems"
     Route::VaultItem(_, _) => "VaultItem"
-    Route::AutoDecisions => "AutoDecisions"
+    Route::VaultGrants => "VaultGrants"
     Route::Progress => "Progress"
-    Route::AutoCompletion => "AutoCompletion"
-    Route::AutoPolicy(_) => "AutoPolicy"
     Route::BarSettings => "BarSettings"
+    Route::Classic => "Classic"
     Route::KeptFiles => "KeptFiles"
     Route::KeptChat(_, _) => "KeptChat"
     Route::Changelog => "Changelog"
@@ -127,6 +126,7 @@ pub fn Route::name(self : Route) -> String {
     Route::UsagePrices(_) => "UsagePrices"
     Route::Jobs => "Jobs"
     Route::Presets => "Presets"
+    Route::Skydive => "Skydive"
   }
 }
 
@@ -142,83 +142,23 @@ pub struct SettingsContext {
 enum SettingsPrototype { List; Form; Doc }
 
 pub fn Route::title(self : Route) -> String {
-  match self {
-    Route::Home => "Settings"
-    Route::Me => "Account"
-    Route::Appearance => "Terminal appearance"
-    Route::Experimental => "Experimental features"
-    Route::Projects => "Projects"
-    Route::Project(_) => "Project"
-    Route::Fonts => "Terminal fonts"
-    Route::Workspace => "Workspace"
-    Route::Security => "Safe mode and trusted devices"
-    Route::SecurityOpen => "Set up safe mode"
-    Route::Vault => "Vault"
-    Route::Stations => "Stations"
-    Route::StationsOverview => "Station fleet"
-    Route::Hub => "Monoid Hub"
-    Route::Scheduling => "Scheduling policy"
-    Route::Station(_) => "Station"
-    Route::Profiles(_) => "Model accounts"
-    Route::ProfilesOverview => "Account pools"
-    Route::ProfilesManage(_) => "Manage profiles"
-    Route::Profile(_, _) => "Model profile"
-    Route::Connects(_) => "Connects"
-    Route::Connect(_, _) => "Connect"
-    Route::Memories => "Station memory"
-    Route::McpServers => "MCP servers"
-    Route::Memory(_) => "Memory and skills"
-    Route::MemoryDoc(_, _, _) => "Memory document"
-    Route::Usage => "Workspace usage"
-    Route::Archive => "Archived chats"
-    Route::AdbShare(_) => "Share device debugging"
-    Route::Plugins => "Plugins"
-    Route::Plugin(_) => "Plugin"
-    Route::WorkspacePluginView(_, _) => "Plugin view"
-    Route::NewProfile(_) => "Add a model account"
-    Route::ProfileAccount(_) => "Account across stations"
-    Route::VaultItems => "Vault items"
-    Route::VaultItem(_, _) => "Vault item"
-    Route::AutoDecisions => "Automatic decisions"
-    Route::Progress => "Progress reminders"
-    Route::AutoCompletion => "Automatic completion"
-    Route::AutoPolicy(_) => "Archive policy"
-    Route::BarSettings => "Graphical navigation bars"
-    Route::KeptFiles => "Files on this device"
-    Route::KeptChat(_, _) => "Kept chat"
-    Route::Changelog => "Changelog"
-    Route::About => "About Monoid"
-    Route::Shortcuts => "Terminal shortcuts"
-    Route::LocalStation => "Local station"
-    Route::General => "General"
-    Route::Network => "Network"
-    Route::Notifications => "Terminal notifications"
-    Route::Permissions => "Operating system permissions"
-    Route::Archiving => "Archiving"
-    Route::StationArchiving(_) => "Station archiving"
-    Route::Backup => "Backups"
-    Route::StationBackup(_) => "Station backups"
-    Route::StationMove(_) => "Move station data"
-    Route::UsagePrices(_) => "Model prices"
-    Route::Jobs => "Background jobs"
-    Route::Presets => "Presets"
-  }
+  tui_words::tr(parity_manifest::title_key(parity_manifest::Surface::Route, self.name()))
 }
 
 fn Route::prototype(self : Route) -> SettingsPrototype {
   match self {
-    Route::Me | Route::Appearance | Route::Experimental | Route::Project(_) | Route::Workspace |
-    Route::SecurityOpen | Route::NewProfile(_) | Route::Progress | Route::AutoPolicy(_) |
-    Route::AutoCompletion | Route::Shortcuts | Route::Notifications |
+    Route::Me | Route::Appearance | Route::Experimental | Route::Workspace |
+    Route::SecurityOpen | Route::NewProfile(_) | Route::Progress |
+    Route::Shortcuts | Route::Notifications |
     Route::StationArchiving(_) | Route::StationBackup(_) | Route::StationMove(_) => SettingsPrototype::Form
     Route::Connect(_, id) if id == "" => SettingsPrototype::Form
     Route::MemoryDoc(_, _, _) | Route::KeptChat(_, _) | Route::Changelog | Route::About |
-    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General => SettingsPrototype::Doc
-    Route::Home | Route::Projects | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview | Route::Hub | Route::Scheduling |
+    Route::Fonts | Route::BarSettings | Route::Classic | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General | Route::VaultGrants | Route::Skydive => SettingsPrototype::Doc
+    Route::Home | Route::Tags | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview | Route::Hub | Route::Scheduling |
     Route::Station(_) | Route::Profiles(_) | Route::ProfilesOverview | Route::ProfilesManage(_) |
     Route::Profile(_, _) | Route::Connects(_) | Route::Connect(_, _) | Route::Memories | Route::McpServers |
     Route::Memory(_) | Route::Usage | Route::Archive | Route::Plugins | Route::Plugin(_) |
-    Route::ProfileAccount(_) | Route::VaultItems | Route::VaultItem(_, _) | Route::AutoDecisions |
+    Route::ProfileAccount(_) | Route::VaultItems | Route::VaultItem(_, _) |
     Route::KeptFiles | Route::LocalStation | Route::Network | Route::Archiving | Route::Backup |
     Route::UsagePrices(_) | Route::Jobs | Route::Presets => SettingsPrototype::List
   }
@@ -271,8 +211,6 @@ fn Route::flow(self : Route, ctx : SettingsContext) -> Option[(String, String, S
   match self {
     Route::NewProfile(station) => Some(("profileFlow", "profile.flow.", "submit", fallback_station(station, ctx)))
     Route::Connect(station, "") => Some(("connectFlow", "connect.flow.", "create", fallback_station(station, ctx)))
-    Route::AutoCompletion if ctx.station != "" => Some(("decisionForm", "automaticDecisions.form.", "save", ctx.station))
-    Route::AutoPolicy(station) => Some(("policyForm", "automaticDecisions.policy.", "save", fallback_station(station, ctx)))
     _ => None
   }
 }
@@ -285,8 +223,7 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
     Route::Home => [area_topic("settings", ws)]
     Route::Me => [topic("accounts", []), topic("loginSessions", [("account", str(ctx.account))])]
     Route::Appearance | Route::Shortcuts | Route::Notifications | Route::Experimental => [topic("prefs", [])]
-    Route::Projects => [area_topic("projects", ws)]
-    Route::Project(name) => [topic("project", [("scope", str(ws)), ("name", str(name))])]
+    Route::Tags => [area_topic("tags", ws)]
     Route::Workspace => [workspace_topic("workspace", ws), workspace_topic("workspaceWays", ws)]
     // (each page deciding of the lock says so, `lockLive`: what its stations keep is read while it shows; `lock` and
     // `vaults` alone read none of it behind a Hub)
@@ -328,10 +265,8 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
     Route::Jobs => [topic("longJobs", [("scope", str(ws)), ("every", yes(true))])]
     Route::Presets => [area_topic("newChat", ws)]
     Route::Plugins | Route::Plugin(_) => [workspace_topic("passwords", ws)]
-    Route::AutoDecisions => [area_topic("settings", ws), area_topic("stations", ws)]
     Route::Progress => [area_topic("settings", ws)]
-    Route::AutoCompletion => if st == "" { [area_topic("stations", ws)] } else { [station_part(ctx, st, "automaticDecisions")] }
-    Route::AutoPolicy(_) | Route::NewProfile(_) => []
+    Route::NewProfile(_) => []
     Route::KeptFiles => [topic("downloads", [])]
     Route::KeptChat(station, thread) => [topic("chat", [("station", str(station)), ("thread", num(thread))])]
     Route::Changelog | Route::About => [topic("changelog", [("limit", num(80))])]
@@ -346,7 +281,7 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
       topic("stationMove", [("station", str(station)), ("to", str("")), ("module", str(""))]),
       area_topic("stations", ws),
     ]
-    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General => []
+    Route::Fonts | Route::BarSettings | Route::Classic | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General | Route::VaultGrants | Route::Skydive => []
   }
 }
 
@@ -487,6 +422,9 @@ pub fn Settings::answered(self : Settings, call : String, value : codec::Json, f
 }
 
 fn Settings::rebuild(self : Settings) -> Unit {
+  // the titles are words too: a language change runs this, so say them again
+  self.doc.title = self.route.title()
+  self.form.title = if self.agent_env { tui_words::tr("tui.ui.settings.router.agentEnvironment") } else { self.route.title() }
   if self.agent_env { self.rebuild_form(); return }
   match self.prototype {
     SettingsPrototype::List => self.rebuild_list()
@@ -573,7 +511,7 @@ pub fn Settings::handle(self : Settings, event : input::Event, cols : Int, rows 
   if self.route is Route::Station(_) && self.list.current() is Some(choice) && choice.id == "agent-env" &&
   (code == 13) && mod == 0 {
     self.agent_env = true
-    self.form.title = "Agent environment"
+    self.form.title = tui_words::tr("tui.ui.settings.router.agentEnvironment")
     self.rebuild_form()
     return self.open()
   }
@@ -644,7 +582,8 @@ pub fn Settings::editor_saved(self : Settings, token : String, edited : String) 
 pub fn Settings::render(self : Settings, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false) -> Unit {
   if self.route is Route::Security {
     if self.remove_device != "" && self.list.current() is Some(item) {
-      let body = panel(buf, area, "Remove a trusted device", "y remove   any other key cancel", light=light)
+      let help = footer([tui_words::tr("tui.ui.hint.settingsRemove"), tui_words::tr("tui.ui.hint.settingsCancelAny")], area.w)
+      let body = panel(buf, area, tui_words::tr("tui.ui.settings.router.removeDevice"), help, light=light)
       row(buf, body, 0, item.label, danger, light=light)
       return
     }
@@ -652,9 +591,10 @@ pub fn Settings::render(self : Settings, buf : cellbuf::ScreenBuf, area : cellbu
     let state = field(pair, "state")
     if state == "code" || state == "wrong" || state == "finding" || state == "checking" {
       let typing = state == "code" || state == "wrong"
-      let body = panel(buf, area, "Pair a trusted device", if typing { "Enter approve   Esc cancel" } else { "Esc cancel" }, light=light)
-      let message = if typing { "Type the six-digit code shown on a trusted device." }
-      else if state == "finding" { "Looking for your trusted devices…" }
+      let help = footer(if typing { [tui_words::tr("tui.ui.hint.settingsApprove"), tui_words::tr("tui.ui.hint.cancel")] } else { [tui_words::tr("tui.ui.hint.cancel")] }, area.w)
+      let body = panel(buf, area, tui_words::tr("tui.ui.settings.router.pairDevice"), help, light=light)
+      let message = if typing { tui_words::tr("tui.ui.settings.router.typeCode") }
+      else if state == "finding" { tui_words::tr("tui.ui.settings.router.findingDevices") }
       else { first(pair, ["checkingText", "state"]) }
       row(buf, body, 0, message, heading, light=light)
       row(buf, body, 1, first(pair, ["error", "untilText"]), muted, light=light)
@@ -662,10 +602,15 @@ pub fn Settings::render(self : Settings, buf : cellbuf::ScreenBuf, area : cellbu
       return
     }
   }
-  if self.agent_env { self.form.render(buf, area, light=light); return }
+  if self.agent_env {
+    self.form.title = tui_words::tr("tui.ui.settings.router.agentEnvironment")
+    self.form.render(buf, area, light=light)
+    return
+  }
   if self.route is Route::VaultItem(_, _) && (self.plain_pending || !(self.plain is codec::Json::Null)) {
-    let body = panel(buf, area, self.route.title(), "↑↓ field   y copy and close   Esc close", light=light)
-    if self.plain_pending { row(buf, body, 0, "Waiting for approval…", muted, light=light); return }
+    let help = footer([tui_words::tr("tui.ui.hint.settingsField"), tui_words::tr("tui.ui.hint.settingsCopyClose"), tui_words::tr("tui.ui.hint.close")], area.w)
+    let body = panel(buf, area, self.route.title(), help, light=light)
+    if self.plain_pending { row(buf, body, 0, tui_words::tr("tui.ui.settings.router.waitingApproval"), muted, light=light); return }
     let cells = array(self.plain)
     for i in 0..<min(body.h, cells.length()) {
       let value = field(cells[i], "value")
@@ -675,17 +620,19 @@ pub fn Settings::render(self : Settings, buf : cellbuf::ScreenBuf, area : cellbu
   }
   match self.prototype {
     SettingsPrototype::List => self.list.render(
-      buf, area, self.route.title(), if self.route is Route::VaultItem(_, _) { "o authorize item access   Esc back" }
+      buf, area, self.route.title(), if self.route is Route::VaultItem(_, _) {
+        footer([tui_words::tr("tui.ui.hint.settingsAuthorize"), tui_words::tr("tui.ui.hint.back")], area.w)
+      }
       else if self.failure != "" { self.failure }
       else if self.route is Route::Security && self.list.current() is Some(item) && self.removable_device(item.id) != "" {
-        "↑↓ select   x remove device   Esc back"
-      } else { "↑↓ select   Enter open   Esc back" }, "Waiting for data", light=light,
+        footer([tui_words::tr("tui.ui.hint.settingsSelect"), tui_words::tr("tui.ui.hint.settingsRemoveDevice"), tui_words::tr("tui.ui.hint.back")], area.w)
+      } else { footer([tui_words::tr("tui.ui.hint.settingsSelect"), tui_words::tr("tui.ui.hint.open"), tui_words::tr("tui.ui.hint.back")], area.w) }, tui_words::tr("tui.ui.settings.router.waitingData"), light=light,
     )
     SettingsPrototype::Form => self.form.render(buf, area, light=light)
     SettingsPrototype::Doc => self.doc.render(buf, area, self.route is Route::MemoryDoc(_, _, _),
       if self.route is Route::MemoryDoc(_, _, _) && self.edit_version != "" && !self.ctx.read_only {
-        "↑↓ scroll   / search   Ctrl+E edit   Esc back"
-      } else { "↑↓ scroll   / search   Esc back" }, light=light)
+        footer([tui_words::tr("tui.ui.hint.settingsScroll"), tui_words::tr("tui.ui.hint.search"), tui_words::tr("tui.ui.hint.settingsEdit"), tui_words::tr("tui.ui.hint.back")], area.w)
+      } else { footer([tui_words::tr("tui.ui.hint.settingsScroll"), tui_words::tr("tui.ui.hint.search"), tui_words::tr("tui.ui.hint.back")], area.w) }, light=light)
   }
 }
 
@@ -698,9 +645,9 @@ pub fn route_from_params(params : codec::Json) -> Option[Route] {
     "Me" => Some(Route::Me)
     "Appearance" => Some(Route::Appearance)
     "Experimental" => Some(Route::Experimental)
-    "Projects" => Some(Route::Projects)
-    "Project" => Some(Route::Project(field(params, "name")))
+    "Tags" => Some(Route::Tags)
     "Fonts" => Some(Route::Fonts)
+    "VaultGrants" => Some(Route::VaultGrants)
     "Workspace" => Some(Route::Workspace)
     "Security" => Some(Route::Security)
     "SecurityOpen" => Some(Route::SecurityOpen)
@@ -730,11 +677,9 @@ pub fn route_from_params(params : codec::Json) -> Option[Route] {
     "ProfileAccount" => Some(Route::ProfileAccount(id))
     "VaultItems" => Some(Route::VaultItems)
     "VaultItem" => Some(Route::VaultItem(field(params, "vault"), field(params, "item")))
-    "AutoDecisions" => Some(Route::AutoDecisions)
     "Progress" => Some(Route::Progress)
-    "AutoCompletion" => Some(Route::AutoCompletion)
-    "AutoPolicy" => Some(Route::AutoPolicy(station))
     "BarSettings" => Some(Route::BarSettings)
+    "Classic" => Some(Route::Classic)
     "KeptFiles" => Some(Route::KeptFiles)
     "KeptChat" => Some(Route::KeptChat(station, integer(get(params, "thread"), 0)))
     "Changelog" => Some(Route::Changelog)
@@ -753,6 +698,7 @@ pub fn route_from_params(params : codec::Json) -> Option[Route] {
     "UsagePrices" => Some(Route::UsagePrices(integer(get(params, "days"), 7)))
     "Jobs" => Some(Route::Jobs)
     "Presets" => Some(Route::Presets)
+    "Skydive" => Some(Route::Skydive)
     _ => None
   }
 }

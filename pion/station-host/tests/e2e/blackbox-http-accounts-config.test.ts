@@ -169,7 +169,6 @@ test("blackbox HTTP: config.json is checked as accounts/check.ts checks it (refu
       [{ profiles: [{ id: "p", home: "h", access: { kind: "api-provider", provider: "nope", key: "k" } }] }, "profile p: api-provider needs a known provider"],
       [{ profiles: [{ id: "p", home: "h", access: { kind: "api-provider", provider: "azure-openai", key: "k" } }] }, "profile p: Azure OpenAI needs an endpoint address"],
       [{ connects: [{ id: "c", bind: { runtime: "nope" } }] }, /unknown variant `nope`/],
-      [{ automaticDecisions: { completion: { enabled: true, model: "m", extra: 1 } } }, /unknown field `extra`/],
     ];
     for (const [cfg, words] of refused) {
       const got = await put(cfg);
@@ -179,13 +178,14 @@ test("blackbox HTTP: config.json is checked as accounts/check.ts checks it (refu
     }
 
     // 2. What passes: an Anthropic key whatever runtime it names, codex's own effort levels, agy's thinking levels, the
-    //    cloudflare access setting of before and what the station does not know (kept as written), a maxConcurrentTurns
-    //    left in it, nothing at all.
+    //    cloudflare access setting of before and the archive review's, gone with it, what the station does not know (kept
+    //    as written), a maxConcurrentTurns left in it, nothing at all.
     for (const cfg of [
       { profiles: [{ id: "a", home: "h", runtime: "codex", access: { kind: "anthropic-api", key: "k" } }] },
       { connects: [{ id: "c", bind: { runtime: "codex", effort: "ultra" } }] },
       { connects: [{ id: "c", bind: { runtime: "agy", effort: "high" } }] },
       { admin: { access: { teamDomain: "afk", aud: "a" } }, connects: [], future: { x: 1 } },
+      { automaticDecisions: { completion: { enabled: true, model: "m", extra: 1 } }, autoArchiveReviewed: true },
       { maxConcurrentTurns: 1 },
       {},
     ]) {

@@ -128,7 +128,7 @@ fn ClientCore::own_locks_now(self : ClientCore) -> Option[Array[OwnLock]] {
   let sub = self.membership.effective_sub()
   let out : Array[OwnLock] = []
   let at = (self.rt.now().to_double() / 1000.0).floor()
-  let c = native_lock_crypto()
+  let c = self.verified_lock_crypto()
   let wss = self.personal_owned_workspaces()
   for i in 0..<wss.length() {
     let entries = self.lock_kept_entries_for(wss[i])
@@ -156,7 +156,7 @@ fn ClientCore::own_locks_now(self : ClientCore) -> Option[Array[OwnLock]] {
       ws: wss[i],
       hash: lock_entry_hash(entries[entries.length() - 1], c),
       binds: f.persons.get(sub).is_some(),
-      own: own_standings_of(entries, sub, at),
+      own: own_standings_of(entries, sub, at, c=c),
       seen: self.own_seen_now(wss[i]),
     })
   }

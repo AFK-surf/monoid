@@ -1,0 +1,114 @@
+import "ui"
+
+// The sound of snow swept off a ledge or frost wiped off a card (`winter_snow.pion`): made as it is wanted, never a
+// file: soft filtered noise (a hush that follows the hand's speed) with a sparse crunch of tiny grains in it, 20 ms
+// PCM16 packets at 48 kHz stereo fed to a `ui::Stream` as the frames are drawn, as `recap_audio` feeds its tracks.
+// Where the host plays no sound it makes nothing.
+
+///| One packet: 960 samples (20 ms) of interleaved s16le stereo.
+let wss_packet : Int = 960
+
+let wss_rate : Double = 48000.0
+
+///| Packets queued at the start of a stroke (the host wants a little ahead), and the most one frame queues.
+let wss_prime : Int = 3
+
+let wss_per_frame : Int = 5
+
+///| Loudness at its fullest (of 32767): quiet, a brush of snow and not an alert.
+let wss_gain : Double = 5200.0
+
+struct WsSound {
+  stream : ui::Stream
+  rng : WsRng
+  mut level : Double
+  mut lp : Double
+  mut lp2 : Double
+  mut owed : Double
+  mut live : Bool
+  mut closed : Bool
+}
+
+fn WsSound::new() -> WsSound {
+  WsSound::{
+    stream: ui::Stream::new(shown=fn(_) { }, broken=fn() { }),
+    rng: WsRng::{ s: 31337 },
+    level: 0.0,
+    lp: 0.0,
+    lp2: 0.0,
+    owed: 0.0,
+    live: false,
+    closed: false,
+  }
+}
+
+///| One packet at `target` loudness (0..1, how fast and how much is being swept) with the noise `bright` (0..1, more
+///| of the high hiss the faster it goes); the loudness eased sample by sample so no packet starts with a click.
+fn WsSound::packet(self : WsSound, target : Double, bright : Double) -> Bytes {
+  let pkt = Bytes::new(wss_packet * 4)
+  let a1 = 0.08 + 0.30 * bright
+  let a2 = 0.05 + 0.18 * bright
+  for i in 0..<wss_packet {
+    self.level = self.level + (target - self.level) * 0.0016
+    let white = self.rng.next(lo=-1.0, hi=1.0)
+    self.lp = self.lp + (white - self.lp) * a1
+    self.lp2 = self.lp2 + (self.lp - self.lp2) * a2
+    // (the hush: the band between the two smoothings, its low rumble taken out)
+    let hush = (self.lp - self.lp2) * 3.4
+    // (the crunch: a tiny grain now and then, more of them the harder it is swept)
+    let grain = if self.rng.next() < 0.0009 + 0.0035 * target { self.rng.next(lo=-1.0, hi=1.0) * 0.9 } else { 0.0 }
+    let v = (hush * 0.8 + grain) * self.level * wss_gain
+    let v = if v > 30000.0 { 30000.0 } else if v < -30000.0 { -30000.0 } else { v }
+    let n = v.to_int()
+    let lo = (n & 255).to_byte()
+    let hi = ((n >> 8) & 255).to_byte()
+    pkt[i * 4] = lo
+    pkt[i * 4 + 1] = hi
+    pkt[i * 4 + 2] = lo
+    pkt[i * 4 + 3] = hi
+  }
+  pkt
+}
+
+///| One drawn frame of `dt` s: `speed` (pt/s of the hand sweeping, 0 where none is) makes the sound, none lets it fade
+///| out and stop.
+fn WsSound::tick(self : WsSound, dt : Double, speed : Double) -> Unit {
+  if self.closed || !ui::stream_audio_here() {
+    return
+  }
+  let target = ws_clamp(speed / 900.0, 0.0, 1.0)
+  if target <= 0.0 && self.level < 0.004 {
+    if self.live {
+      self.live = false
+      self.owed = 0.0
+      self.stream.audio(Bytes::new(0))
+    }
+    return
+  }
+  let mut n = 0
+  if !self.live {
+    self.live = true
+    n = wss_prime
+    self.owed = 0.0
+  } else {
+    self.owed = self.owed + dt * wss_rate
+    while self.owed >= wss_packet.to_double() && n < wss_per_frame {
+      self.owed = self.owed - wss_packet.to_double()
+      n += 1
+    }
+    if self.owed > wss_packet.to_double() * 2.0 {
+      self.owed = 0.0
+    }
+  }
+  for _k in 0..<n {
+    self.stream.audio(self.packet(target, target))
+  }
+}
+
+fn WsSound::close(self : WsSound) -> Unit {
+  if !self.closed {
+    self.closed = true
+    self.stream.audio(Bytes::new(0))
+    self.stream.close()
+  }
+}

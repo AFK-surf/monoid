@@ -1,0 +1,224 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+import "sf"
+import "signals"
+
+// A single ActivityKit group belongs to the process's iPhone, never to a window. Its membership
+// lives in the app host. These readers never focus the chat, mark it read or keep a page alive.
+struct ActivityBridge {
+  items : signals::Signal[Option[codec::Json]]
+  tap : signals::Signal[Option[codec::Json]]
+  mut src : Option[Source]
+}
+
+pub fn activity_supported() -> Bool {
+  hostapi::app_said("chatActivity.scheme") != ""
+}
+
+pub fn activity_send(command : String) -> Unit {
+  if command != "" { hostapi::app_tell("chatActivity", command) }
+}
+
+fn activity_send_url(url : String) -> Bool {
+  let scheme = hostapi::app_said("chatActivity.scheme")
+  if scheme == "" || !url.starts_with(scheme + "://follow/") { return false }
+  activity_send(settings::obj([("action", settings::str("open")), ("url", settings::str(url))]).stringify())
+  true
+}
+
+pub fn activity_scope(src : Source, signed_in : Bool) -> String {
+  if signed_in {
+    let (here, _, ready, _) = workspace_in_view(src)
+    if here is Some(w) {
+      let owner = account_of(src, w.id)
+      if owner != "" {
+        let sandbox = if (notice_host.v.service)() == "apns-sandbox" { codec::Json::True } else { codec::Json::False }
+        return settings::obj([
+          ("action", settings::str("scope")), ("account", settings::str(owner)), ("workspace", settings::str(w.id)),
+          ("sandbox", sandbox),
+        ]).stringify()
+      }
+    }
+    if !ready || !src.topic("prefs", collections::ordered_map_new()).get().is_confirmed() { return "" }
+  }
+  settings::obj([("action", settings::str("scope"))]).stringify()
+}
+
+pub fn activity_install(src : Source, message : String) -> Unit {
+  activity_bridge.src = Some(src)
+  activity_send(message)
+}
+
+fn activity_phase(watch : Option[codec::Json]) -> String {
+  let tone = settings::text(watch, "tone")
+  let state = settings::text(watch, "state")
+  if settings::text(watch, "offline") != "" || settings::text(watch, "reconnecting") != "" { return "unavailable" }
+  if tone == "wait" {
+    return match settings::text(watch, "requestKind") {
+      "approval" => "approval"
+      "reply" => "reply"
+      _ => "attention"
+    }
+  }
+  if state == "block" && tone != "busy" { return "attention" }
+  if state == "failed" || tone == "alert" { return "failed" }
+  if state == "run" || tone == "busy" { return "running" }
+  "done"
+}
+
+// Explicit allowlist for the host. In particular, do not send stateText, activity or lastText.
+fn activity_reading(item : Option[codec::Json], watch : TopicState) -> Option[codec::Json] {
+  if watch.waiting || !watch.is_confirmed() || watch.error.is_some() { return None }
+  let v = watch.value
+  let row : Array[(String, codec::Json)] = [("id", settings::str(settings::text(item, "id")))]
+  if settings::flag(v, "authorized") && settings::flag(v, "exists") {
+    let phase = activity_phase(v)
+    row.push(("phase", settings::str(phase)))
+    if settings::field(v, "agents") is Some(agents) { row.push(("agents", agents)) }
+    row.push(("station", settings::str(settings::text(v, "station"))))
+    row.push(("session", settings::str(settings::text(v, "session"))))
+    let clock = if phase == "running" { "since" } else { "requestAt" }
+    row.push(("since", codec::Json::number(settings::number(v, clock))))
+    if settings::flag(item, "titles") && settings::flag(v, "preview") && phase != "unavailable" {
+      row.push(("title", settings::str(settings::text(v, "title"))))
+    }
+  }
+  Some(settings::obj(row))
+}
+
+fn activity_watch(src : Source, item : Option[codec::Json]) -> TopicState {
+  let r = chat_ref(settings::text(item, "station"), settings::text(item, "session"))
+  src.topic("chatWatch", chat_params(r)).get()
+}
+
+pub fn activity_snapshot(src : Source) -> String {
+  let selection = activity_bridge.items.get()
+  let group = settings::text(selection, "group")
+  if group == "" { return "" }
+  let rows : Array[codec::Json] = []
+  for item in settings::items(selection, "items") {
+    if activity_reading(Some(item), activity_watch(src, Some(item))) is Some(row) { rows.push(row) }
+  }
+  settings::obj([("action", settings::str("update")), ("group", settings::str(group)), ("rows", codec::Json::Array(rows))]).stringify()
+}
+
+// A tap is a fresh authorized watch even when the activity just ended or the app had to cold start.
+// chatWatch resolves the full move chain, so only the destination is ever pushed on the stack.
+pub fn activity_destination(src : Source) -> Option[(String, String)] {
+  let tap = activity_bridge.tap.get()
+  if tap is None { return None }
+  let ws = settings::text(tap, "workspace")
+  let (here, _, ready, _) = workspace_in_view(src)
+  if !ready && here is None { return None }
+  if (match here { Some(w) => w.id, None => "" }) != ws || account_of(src, ws) != settings::text(tap, "account") {
+    return Some(("", ""))
+  }
+  let watch = activity_watch(src, tap)
+  if watch.error.is_some() { return Some(("", "")) }
+  if watch.waiting || !watch.is_confirmed() { return None }
+  let st = settings::text(watch.value, "station")
+  let session = settings::text(watch.value, "session")
+  if !settings::flag(watch.value, "authorized") || !settings::flag(watch.value, "exists") || settings::workspace_of(st) != ws {
+    return Some(("", ""))
+  }
+  Some((st, session))
+}
+
+pub fn activity_open(src : Source, dest : Option[(String, String)]) -> Unit {
+  if dest is Some((station, session)) {
+    let id = settings::text(activity_bridge.tap.get(), "id")
+    activity_bridge.tap.set(None)
+    if station == "" || session == "" { return toast_later(sf::t("web-main.island.gone")) }
+    let target = LinkTarget::{
+      opens: "chat", token: "", workspace: settings::workspace_of(station), station: settings::station_name(station),
+      chat: session, session: "", service: "", history: "", entry: None, message: None, screen: "", login: "", path: "",
+    }
+    if open_target(src, target, true, None, notice=true) {
+      activity_send(settings::obj([("action", settings::str("opened")), ("id", settings::str(id))]).stringify())
+    } else {
+      toast_later(sf::t("web-main.island.gone"))
+    }
+  }
+}
+
+// Use the scoped routes for the tapped card. Its active watchers have already stopped on completion.
+fn activity_list(selection : Option[codec::Json]) -> Unit {
+  if settings::text(selection, "group") == "" { return }
+  let items : Array[Option[sf::MenuItem]] = []
+  for item in settings::items(selection, "items") {
+    let n = settings::number(Some(item), "number").to_int().to_string()
+    let label = sf::t("web-main.island.chat", args=[("n", n)])
+    let title = match activity_bridge.src {
+      Some(src) => {
+        let watch = activity_watch(src, Some(item))
+        if watch.is_confirmed() && !watch.waiting && settings::flag(watch.value, "authorized") && settings::flag(watch.value, "preview") {
+          settings::text(watch.value, "title")
+        } else { "" }
+      }
+      None => ""
+    }
+    let text = if title == "" { label } else { label + " · " + title }
+    let id = settings::text(Some(item), "id")
+    items.push(Some(sf::menu_item_of(text, icon="chat", fn() {
+      activity_send_url(hostapi::app_said("chatActivity.scheme") + "://follow/" + id) |> ignore
+    })))
+  }
+  if !items.is_empty() { sf::menu(items, from=sf::at_point(0.0, 0.0), title=sf::t("web-main.island.following")) }
+}
+
+fn activity_said(json : String) -> Unit {
+  let event = match codec::parse_json(json) { Ok(v) => Some(v), Err(_) => return }
+  match settings::text(event, "event") {
+    "selection" => {
+      activity_bridge.items.set(event)
+      match settings::text(event, "notice") {
+        "disabled" => toast_later(sf::t("web-main.island.disabled"))
+        "limit" => toast_later(sf::t("web-main.island.limit"))
+        "unavailable" => toast_later(sf::t("web-main.island.unavailable"))
+        "started" => toast_later(sf::t("web-main.island.started"))
+        _ => ()
+      }
+    }
+    "open" => activity_bridge.tap.set(event)
+    "list" => activity_list(event)
+    "register" => {
+      if activity_bridge.src is Some(src) && event is Some(e) {
+        let revision = settings::number(event, "revision")
+        (src.call)("push.register", e, fn(result) {
+          let ok = match result { Ok(_) => codec::Json::True, Err(_) => codec::Json::False }
+          activity_send(settings::obj([
+            ("action", settings::str("registered")), ("revision", codec::Json::number(revision)), ("ok", ok),
+          ]).stringify())
+        })
+      }
+    }
+    _ => ()
+  }
+}
+
+fn activity_toggle(src : Source, r : ChatRef, action : String) -> Unit {
+  let ws = settings::workspace_of(r.station)
+  if src.read_only { return }
+  let data = settings::obj([
+    ("action", settings::str(action)), ("account", settings::str(account_of(src, ws))),
+    ("workspace", settings::str(ws)), ("station", settings::str(r.station)), ("session", settings::str(r.session)),
+  ])
+  activity_send(data.stringify())
+}
+
+pub fn activity_menu(src : Source, item : ChatItem, r : ChatRef, items : Array[Option[sf::MenuItem]]) -> Unit {
+  if !activity_supported() || src.read_only || r.station == "" || r.session == "" { return }
+  for target in settings::items(activity_bridge.items.get(), "items") {
+    if settings::text(Some(target), "station") == r.station && settings::text(Some(target), "session") == r.session {
+      items.push(Some(sf::menu_item_of(sf::t("web-main.island.stop"), icon="watch", fn() { activity_toggle(src, r, "toggle") })))
+      let label = if settings::flag(Some(target), "titles") { "web-main.island.hide" } else { "web-main.island.show" }
+      items.push(Some(sf::menu_item_of(sf::t(label), icon="watch", fn() { activity_toggle(src, r, "titles") })))
+      return
+    }
+  }
+  if item.state == "run" || item.state == "block" || item.tone == "busy" || item.tone == "wait" {
+    items.push(Some(sf::menu_item_of(sf::t("web-main.island.start"), icon="watch", fn() { activity_toggle(src, r, "toggle") })))
+  }
+}

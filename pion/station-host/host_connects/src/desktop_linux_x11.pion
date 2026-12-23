@@ -167,22 +167,23 @@ fn LinuxX11InputState::new() -> LinuxX11InputState {
 }
 
 fn LinuxX11InputState::has_button(self : LinuxX11InputState, b : Int) -> Bool {
-  let m = self.held_buttons.lock()
-  let ok = m.contains(b)
-  self.held_buttons.unlock()
+  let ok = self.held_buttons.with_lock(fn(m) {
+    let ok = m.contains(b)
+    ok
+  })
   ok
 }
 
 fn LinuxX11InputState::set_button(self : LinuxX11InputState, b : Int, down : Bool) -> Unit {
-  let m = self.held_buttons.lock()
-  if down { m.set(b, true) } else { let _ = m.remove(b) }
-  self.held_buttons.unlock()
+  self.held_buttons.with_lock(fn(m) {
+    if down { m.set(b, true) } else { let _ = m.remove(b) }
+  })
 }
 
 fn LinuxX11InputState::set_key(self : LinuxX11InputState, k : Int, down : Bool) -> Unit {
-  let m = self.held_keys.lock()
-  if down { m.set(k, true) } else { let _ = m.remove(k) }
-  self.held_keys.unlock()
+  self.held_keys.with_lock(fn(m) {
+    if down { m.set(k, true) } else { let _ = m.remove(k) }
+  })
 }
 
 /// Releases one agent-held X11 button or key directly on the original handle's state,
@@ -196,10 +197,10 @@ fn LinuxX11Releaser::release(self : LinuxX11Releaser, w : World, linux_json : St
     }
   }
   let clear_btn = fn(b : Int) -> Unit {
-    let m = self.held_buttons.lock(); let _ = m.remove(b); self.held_buttons.unlock()
+    self.held_buttons.with_lock(fn(m) { let _ = m.remove(b) })
   }
   let clear_key = fn(k : Int) -> Unit {
-    let m = self.held_keys.lock(); let _ = m.remove(k); self.held_keys.unlock()
+    self.held_keys.with_lock(fn(m) { let _ = m.remove(k) })
   }
   let mut ev = match base_codec::json_parse(linux_json) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let op = station_common::json_str_field(ev, "op").unwrap_or("")
@@ -244,9 +245,9 @@ fn LinuxX11InputState::release_all(
   let cleanup_stop = host_runtime::CancelToken::new()
   let until = clock_monotonic_us() + 2000000L
   let btns : Array[Int] = []
-  let bm = self.held_buttons.lock()
-  for b in bm.keys() { btns.push(b) }
-  self.held_buttons.unlock()
+  self.held_buttons.with_lock(fn(bm) {
+    for b in bm.keys() { btns.push(b) }
+  })
   for b in btns {
     self.set_button(b, false)
     let left = ((until - clock_monotonic_us() + 999L) / 1000L).to_int()
@@ -254,9 +255,9 @@ fn LinuxX11InputState::release_all(
     let _ = linux_x11_run_xdotool(w, cleanup_stop, xdotool, env, ["mouseup", b.to_string()], timeout_ms=if left < 1000 { left } else { 1000 })
   }
   let keys : Array[Int] = []
-  let km = self.held_keys.lock()
-  for k in km.keys() { keys.push(k) }
-  self.held_keys.unlock()
+  self.held_keys.with_lock(fn(km) {
+    for k in km.keys() { keys.push(k) }
+  })
   for k in keys {
     self.set_key(k, false)
     let left = ((until - clock_monotonic_us() + 999L) / 1000L).to_int()

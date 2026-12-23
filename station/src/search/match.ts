@@ -233,8 +233,14 @@ class Pages {
       const lowerTitle = title.toLowerCase();
       titled = lowerTitle.includes(this.#words[0]!) || this.#subTokens.some((tok) => lowerTitle.includes(tok));
     } else {
-      if (!has(`${title}\n${body}`, this.#words)) return;
-      titled = title.toLowerCase().includes(this.#words[0]!);
+      // An empty title is the client's placeholder word, never text to match.
+      if (title === "") {
+        if (!has(body, this.#words)) return;
+        titled = false;
+      } else {
+        if (!has(`${title}\n${body}`, this.#words)) return;
+        titled = title.toLowerCase().includes(this.#words[0]!);
+      }
     }
     const list = this.#kinds.get(d.kind) ?? { heap: [], count: 0 };
     this.#kinds.set(d.kind, list);

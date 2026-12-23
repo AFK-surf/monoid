@@ -344,7 +344,7 @@ pub fn ClientCore::status_socket_down(
 /// Record that the account's `/v1/events` socket opened or is no longer wanted (`status.ts` `socketUp`).
 pub fn ClientCore::status_socket_up(self : ClientCore, sub : String = "") -> Unit {
   if sub.length() == 0 {
-    if self.status_downs.length() == 0 && self.status.downs_by_sub.keys().length() == 0 {
+    if self.status_downs.length() == 0 && self.status.downs_by_sub.length() == 0 {
       return
     }
     self.status.downs_by_sub.clear()
@@ -395,16 +395,12 @@ pub fn ClientCore::bind_cloud_sync_status(self : ClientCore, cs : CloudSync) -> 
 fn ClientCore::status_changed(self : ClientCore) -> Unit {
   self.device_touch("status")
   self.device_touch("connection")
-  let out = self.refresh_topic_wire("status")
-  for i in 0..<out.length() {
-    let (j, b) = out[i]
-    self.emit_wire_out(j, bytes=b)
-  }
+  self.push_topic_changes("status")
   self.pill_status_changed()
 }
 
 fn ClientCore::status_downs_for_workspace(self : ClientCore, ws : String) -> Array[views::StatusDownSocket] {
-  if self.status.downs_by_sub.keys().length() == 0 {
+  if self.status.downs_by_sub.length() == 0 {
     return self.status_downs
   }
   if ws.length() == 0 {

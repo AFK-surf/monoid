@@ -17,7 +17,7 @@ pub fn Slice1Router::take_unseen_shown(self : Slice1Router) -> Array[String] {
 
 /// The subscriptions to `topic_name` a hidden page left behind made again, as `set_in_view` makes them.
 pub fn Slice1Router::refresh_unseen_of(self : Slice1Router, topic_name : String, include : (Topic) -> Bool = fn(_topic) { true }) -> Array[(Topic, CoreEvent)] {
-  self.refresh_topics_matching(fn(t : Topic) -> Bool { t.name == topic_name && include(t) }, deferred_only=true)
+  self.refresh_candidates(self.subs.named(topic_name), include, None, true)
 }
 
 /// Once a page returns, compare each deferred topic with what its subscriber last received.
@@ -26,10 +26,12 @@ pub fn Slice1Router::set_in_view(self : Slice1Router, in_view : Bool) -> Array[(
   self.in_view = in_view
   if !in_view { return [] }
   if self.unseen_later {
-    for sid in self.sub_ids {
-      match self.subs.get(sid) {
-        Some(sub) if sub.unseen_change && !self.unseen_shown.contains(sub.topic.name) => self.unseen_shown.push(sub.topic.name)
-        _ => ()
+    let seen : Map[String, Bool] = Map::new()
+    for name in self.unseen_shown { seen.set(name, true) }
+    for sub in self.subs.all() {
+      if sub.unseen_change && !seen.contains(sub.topic.name) {
+        seen.set(sub.topic.name, true)
+        self.unseen_shown.push(sub.topic.name)
       }
     }
     return []

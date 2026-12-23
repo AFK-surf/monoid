@@ -726,6 +726,15 @@ fn ClientCore::picture_fetch(self : ClientCore, own : PictureEntry) -> Unit {
   })
 }
 
+/// Relay browser-blocked Slack avatar URLs through still.fail cloud (`picture-relay.ts`).
+pub fn picture_relay_for_origin(origin : String, url : String) -> String {
+  if origin.length() > 0 && present::relayed_picture(url) {
+    present::picture_relay(origin, url)
+  } else {
+    url
+  }
+}
+
 /// A header's value by its name, whatever its case (`header`).
 fn ask_header(headers : Array[(String, String)], name : String) -> Option[String] {
   let want = ascii_lower(name)

@@ -3,7 +3,6 @@ import "host_http"
 import "host_runtime"
 import "js_json"
 import "net"
-import "pieces"
 import "proc"
 import "station_drivers"
 
@@ -11,15 +10,30 @@ import "station_drivers"
 // `dsh`, `cursor`, `copilot` (`copilot->cursor` hosting), and `pi`.
 
 let BRIDGE_HANDSHAKE_TIMEOUT_US : Int64 = 30000000L
-let BRIDGE_MAX_FRAME_BYTES : Int = 1048576
-let BRIDGE_STDERR_TAIL_MAX : Int = 2048
+let BRIDGE_STDERR_TAIL_MAX : Int = 8192
+let BRIDGE_STDERR_FORMAT_MAX : Int = 1200
+
+// `s` cut to its last `max` UTF-8 characters, never starting inside a multi-byte sequence.
+fn tail_chars(s : String, max : Int) -> String {
+  if max <= 0 || s == "" { return "" }
+  let mut n = 0
+  let mut i = s.length()
+  while i > 0 {
+    i -= 1
+    if (s.code_unit_at(i) & 0xC0) == 0x80 { continue }
+    n += 1
+    if n == max { return s.slice(i, s.length()) }
+  }
+  s
+}
 
 struct StderrTail {
   mut buf : String
+  mut truncated : Bool
 }
 
 fn StderrTail::new() -> StderrTail {
-  StderrTail::{ buf: "" }
+  StderrTail::{ buf: "", truncated: false }
 }
 
 fn StderrTail::push(self : StderrTail, bytes : Bytes) -> Unit {
@@ -27,7 +41,12 @@ fn StderrTail::push(self : StderrTail, bytes : Bytes) -> Unit {
   if chunk == "" { return }
   let combined = self.buf + chunk
   if combined.length() > BRIDGE_STDERR_TAIL_MAX {
-    self.buf = combined.slice(combined.length() - BRIDGE_STDERR_TAIL_MAX, combined.length())
+    let mut start = combined.length() - BRIDGE_STDERR_TAIL_MAX
+    while start < combined.length() && (combined.code_unit_at(start) & 0xC0) == 0x80 {
+      start += 1
+    }
+    self.buf = combined.slice(start, combined.length())
+    self.truncated = true
   } else {
     self.buf = combined
   }
@@ -39,30 +58,32 @@ fn StderrTail::format(self : StderrTail, base : String, redact : Array[String]) 
   if tail == "" {
     clean_base
   } else {
-    clean_base + " (stderr: " + head_chars(tail, 512) + ")"
+    let shown = tail_chars(tail, BRIDGE_STDERR_FORMAT_MAX)
+    let prefix = if self.truncated || shown.length() < tail.length() { "…" } else { "" }
+    clean_base + " (stderr: " + prefix + shown + ")"
   }
 }
 
-// Cursor's, GitHub Copilot's or Pi's process as a session's turns go on it (own-process.ts `OwnProcessSession`): its
+// A bridge process as a session's turns go on it (own-process.ts `OwnProcessSession`): its
 // lines, what came of a line not whole yet, its session ("" until one is open on it: a turn then opens one, else it is
 // prompted at once), and the number its next request goes by. One taken up from the process before is open already, its
 // requests numbered apart from what that process sent it.
 struct BridgeProcess {
   io : AgentIo
-  parts : pieces::Pieces
+  scanner : BoundedLineScanner
   mut opened : Bool
   mut session : String
   mut seq : Int
   // Whether a turn is opening its session, its prompt not written yet: no next process could follow it.
   mut opening : Bool
   // Whole lines read after a turn's end in the chunk that ended it, not acknowledged yet: the next turn's first.
-  pending : Array[Bytes]
+  pending : Array[ScannedLine]
   // Whether a turn's prompt was given it and the turn has not ended (what a next station follows).
   mut busy : Bool
 }
 
 fn BridgeProcess::new(io : AgentIo, opened : Bool) -> BridgeProcess {
-  BridgeProcess::{ io: io, parts: pieces::Pieces::new(), opened: opened, session: "", opening: false, pending: [], busy: false, seq: if opened { (clock_monotonic_us() / 1000L % 1000000000L).to_int() } else { 0 } }
+  BridgeProcess::{ io: io, scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), opened: opened, session: "", opening: false, pending: [], busy: false, seq: if opened { (clock_monotonic_us() / 1000L % 1000000000L).to_int() } else { 0 } }
 }
 
 // Node's snapshot of the process on runner `runner` as it is left for the next station (cursor.ts, copilot.ts, pi.ts
@@ -87,9 +108,9 @@ fn BridgeProcess::snapshot(self : BridgeProcess, kind : station_drivers::Runtime
 }
 
 // What a turn reads next of its process: whole lines (with how many bytes they took, acknowledged once taken in), lines a
-// turn before left (none to acknowledge), stderr, its end, or nothing yet.
+// turn before left (still to acknowledge), stderr, its end, or nothing yet.
 enum BridgeRead {
-  BridgeLines(Array[Bytes], Int64)
+  BridgeLines(Array[ScannedLine], Int64)
   BridgeStderr(Bytes)
   BridgeGone
   BridgeNothing
@@ -97,28 +118,28 @@ enum BridgeRead {
 
 fn BridgeProcess::next(self : BridgeProcess) -> Result[BridgeRead, String] {
   if self.pending.length() > 0 {
-    let lines : Array[Bytes] = []
+    let lines : Array[ScannedLine] = []
     for l in self.pending { lines.push(l) }
     self.pending.clear()
     let mut taken = 0L
-    for l in lines { taken = taken + l.length().to_int64() + 1L }
+    for l in lines { taken = taken + l.wire_bytes() }
     return Ok(BridgeRead::BridgeLines(lines, taken))
   }
   match (self.io.read)()? {
-    Out(bytes) => { let (lines, taken) = whole_lines(self.parts, bytes); Ok(BridgeRead::BridgeLines(lines, taken)) }
+    Out(bytes) => { let (lines, taken) = self.scanner.push(bytes); Ok(BridgeRead::BridgeLines(lines, taken)) }
     ErrorStream(b) => Ok(BridgeRead::BridgeStderr(b))
-    Closed => Ok(BridgeRead::BridgeGone)
+    Exited(_) | Closed => Ok(BridgeRead::BridgeGone)
     Idle => Ok(BridgeRead::BridgeNothing)
   }
 }
 
 // The turn ended on `lines[at]`: the lines up to it acknowledged (`taken`: what the whole of `lines` took), those after
 // it kept for the next turn, not acknowledged until taken in, so a station taking the process up meanwhile reads them.
-fn BridgeProcess::ended_at(self : BridgeProcess, lines : Array[Bytes], at : Int, taken : Int64) -> Unit {
+fn BridgeProcess::ended_at(self : BridgeProcess, lines : Array[ScannedLine], at : Int, taken : Int64) -> Unit {
   let mut rest = 0L
   for i in (at + 1)..<lines.length() {
     self.pending.push(lines[i])
-    rest = rest + lines[i].length().to_int64() + 1L
+    rest = rest + lines[i].wire_bytes()
   }
   self.busy = false
   if taken - rest > 0L { (self.io.consumed)(taken - rest) }
@@ -136,7 +157,7 @@ fn bridge_exchange(p : BridgeProcess, spec : station_drivers::DriverLaunchSpec, 
 }
 
 fn is_bridge_wire_runtime(rt : String) -> Bool {
-  rt == "dsh" || rt == "cursor" || rt == "copilot" || rt == "pi"
+  rt == "dsh" || rt == "cursor" || rt == "copilot" || rt == "pi" || rt == "mar"
 }
 
 fn is_valid_bridge_session_id(id : String) -> Bool {
@@ -185,17 +206,15 @@ fn bridge_redact_str(s : String, tokens : Array[String]) -> String {
   out
 }
 
-fn bridge_emit_live(input : RunnerInput, event_json : String, redact_tokens : Array[String]) -> Result[Unit, String] {
+fn bridge_emit_live(input : RunnerInput, event_json : String, redact_tokens : Array[String]) -> Unit {
   let _ = slide_mid_turn_wait_by_data(input.data, input.key)
   let event = bridge_redact_str(event_json, redact_tokens)
   let key_json = base_codec::json_stringify(base_codec::json_str(input.key))
   let payload = "{\"session\":" + key_json + ",\"event\":" + event + "}"
   let step = "{\"type\":\"step\",\"event\":" + event + ",\"key\":" + key_json + "}"
   let _ = input.report(Request::LiveEvent(own_str(input.key), own_str(step)))
-  if !input.events.send(host_http::Publication::{ name: "live", data: payload }) {
-    return Err("station stopped")
-  }
-  Ok(())
+  // Sessions has the step. The local HTTP stream can close before the runner is handed over.
+  let _ = input.events.try_send(host_http::Publication::{ name: "live", data: payload })
 }
 
 enum BridgeTurnOutcome {
@@ -222,7 +241,7 @@ fn bridge_emit_events(
     let kind = jval_str_field(ev, "type")
     if kind == "live" {
       match ev.get("event") {
-        Some(inner) => bridge_emit_live(input, js_json::stringify(inner), redact_tokens)?
+        Some(inner) => bridge_emit_live(input, js_json::stringify(inner), redact_tokens)
         None => ()
       }
     } else if kind == "compacted" {

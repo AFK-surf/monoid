@@ -1,0 +1,285 @@
+// What pages and opened lists let go of as a station's chats are written (`forget_drawn_chats_pages`, `NamedFacts`):
+// found by the ids and sessions written, never every key; the sessions taken of the rows told (`ToldSessions`), read
+// (`CHAT_SESSIONS_OF_IDS`) only where a write was not told; and a frame's second look skipped where no page was told
+// it names a chat since (`event_chat_scope`, `NamedSeq`). Each held to what every key looked at once let go of.
+
+import "base_codec"
+import "store"
+
+fn fdi_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("forget_drawn_indexed: " + what)
+  }
+}
+
+fn fdi_named(id : String, archived : Bool) -> store::ChatNamed {
+  store::ChatNamed::{ id, marked: false, json: None, title: Some("t-" + id), thread: None, archived, mine: false, creator: None }
+}
+
+// (what each key looked at once let go of, as `forget_drawn_chats_pages` did before `NamedFacts`)
+fn fdi_reference(
+  m : Map[String, Option[store::ChatNamed]],
+  prefix : String,
+  changed : Map[String, Bool],
+  sessions : Map[String, Bool],
+) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for key in m.keys() {
+    if !key.starts_with(prefix) { continue }
+    let asked = key.slice(prefix.length(), key.length())
+    let hit = m.get(key).unwrap_or(None)
+    if changed.contains(asked) || (match hit { Some(v) => changed.contains(v.id); None => false }) {
+      out.set(key, true)
+      continue
+    }
+    match hit { Some(v) if !v.archived && v.id == asked => continue; _ => () }
+    if sessions.contains(asked) { out.set(key, true) }
+  }
+  out
+}
+
+// (case `n`'s keys: of two stations, each asked chat found none, itself listed or archived, or another chat)
+fn fdi_case(n : Int) -> Map[String, Option[store::ChatNamed]] {
+  let m : Map[String, Option[store::ChatNamed]] = Map::new()
+  for st in ["ws/a", "ws/b"] {
+    for i in 0..<8 {
+      let asked = "c" + i.to_string()
+      let kind = (n / (i + 1) + i * 3) % 5
+      let v = match kind {
+        0 => None
+        1 => Some(fdi_named(asked, false))
+        2 => Some(fdi_named(asked, true))
+        3 => Some(fdi_named("c" + ((i + n) % 8).to_string(), false))
+        _ => Some(fdi_named("c" + ((i * 5 + n) % 8).to_string(), true))
+      }
+      m.set(st + "\u{1}" + asked, v)
+    }
+  }
+  m
+}
+
+fn fdi_pick(n : Int, salt : Int) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for i in 0..<8 {
+    if ((n * 7 + salt) >> i) % 3 == 0 { out.set("c" + i.to_string(), true) }
+  }
+  out
+}
+
+fn fdi_keys(m : Map[String, Bool]) -> String {
+  let ks = m.keys()
+  ks.sort()
+  ks.join(",")
+}
+
+fn fdi_page_with(core : ClientCore, key : String, facts : Map[String, Option[store::ChatNamed]]) -> ChatPage {
+  let p = ChatPage::new(false)
+  for k in facts.keys() {
+    p.draw.opened.set(core.drawn_named_seq, k, facts.get(k).unwrap_or(None))
+    p.draw.linked.set(core.drawn_named_seq, k, facts.get(k).unwrap_or(None))
+  }
+  core.chat_pages.set(key, p)
+  p
+}
+
+// (the one commit an apply told, as the frame takes it)
+fn fdi_commit(core : ClientCore) -> (CoreEvent, String, Array[String], ChatsChangedScope) {
+  let found : Array[(CoreEvent, String, Array[String], ChatsChangedScope)] = []
+  for ev in core.outbox.take() {
+    match ev {
+      CoreEvent::RowsCommitted(st, ids, commit) => match commit.changed {
+        Some(sc) => found.push((ev, st, ids, sc))
+        None => panic("forget_drawn_indexed: no scope")
+      }
+      _ => ()
+    }
+  }
+  fdi_must(found.length() == 1, "one commit, got " + found.length().to_string())
+  found[0]
+}
+
+fn fdi_count(sim : SimAccountDb, from : Int, stmt : String) -> Int {
+  let mut n = 0
+  for i in from..<sim.ran.length() {
+    if sim.ran[i] == stmt { n += 1 }
+  }
+  n
+}
+
+fn fdi_sub2(now : Int64, title : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str("sub-2")),
+    ("session", base_codec::json_str("sub-2")),
+    ("thread", base_codec::json_int(102)),
+    ("title", base_codec::json_str(title)),
+    ("lastActiveAt", base_codec::json_int64(now + 5_000L)),
+    ("agents", base_codec::json_arr([com_agent("sub-2", true)])),
+  ])
+}
+
+test "forget drawn indexed: every key, station, id and session written lets go of what a look at every key did" {
+  let (_, _, core, _, _) = com_setup()
+  core.chat_pages.clear()
+  for n in 0..<96 {
+    let facts = fdi_case(n)
+    let changed = fdi_pick(n, 1)
+    let sessions = fdi_pick(n, 5)
+    let ids = changed.keys()
+    if ids.length() == 0 { continue }
+    let page = fdi_page_with(core, "p" + n.to_string(), facts)
+    let want = fdi_reference(facts, "ws/a\u{1}", changed, sessions)
+    let _ = core.forget_drawn_chats_pages("ws/a", ids, known_sessions=Some(sessions))
+    for got in [page.draw.opened, page.draw.linked] {
+      let gone : Map[String, Bool] = Map::new()
+      for k in facts.keys() {
+        if !got.holds(k) { gone.set(k, true) }
+      }
+      fdi_must(fdi_keys(gone) == fdi_keys(want), "case " + n.to_string() + ": " + fdi_keys(gone) + " want " + fdi_keys(want))
+    }
+    // (what an opened list holds marks the same keys)
+    let nf = NamedFacts::new()
+    for k in facts.keys() { nf.set(NamedSeq::new(), k, facts.get(k).unwrap_or(None)) }
+    let marked : Map[String, Bool] = Map::new()
+    for k in nf.named_by("ws/a\u{1}", changed) { marked.set(k, true) }
+    for k in nf.loose_asking("ws/a\u{1}", sessions) { marked.set(k, true) }
+    fdi_must(fdi_keys(marked) == fdi_keys(want), "opened list case " + n.to_string())
+    core.chat_pages.remove("p" + n.to_string())
+  }
+}
+
+test "forget drawn indexed: a key found anew, let go of or asked again is found by what it is now" {
+  let seq = NamedSeq::new()
+  let nf = NamedFacts::new()
+  let ids : Map[String, Bool] = Map::new()
+  ids.set("x", true)
+  nf.set(seq, "ws/a\u{1}s1", Some(fdi_named("x", false)))
+  fdi_must(nf.named_by("ws/a\u{1}", ids) == ["ws/a\u{1}s1"], "an alias by its chat")
+  nf.set(seq, "ws/a\u{1}s1", Some(fdi_named("y", false)))
+  fdi_must(nf.named_by("ws/a\u{1}", ids).length() == 0, "found another since")
+  nf.set(seq, "ws/a\u{1}x", Some(fdi_named("x", false)))
+  fdi_must(nf.loose_of("ws/a\u{1}", Map::new()), "s1 an alias still")
+  nf.remove("ws/a\u{1}s1")
+  fdi_must(!nf.loose_of("ws/a\u{1}", Map::new()), "a listed chat asked by its id is none a session names")
+  fdi_must(nf.named_by("ws/b\u{1}", ids).length() == 0, "another station's prefix")
+  fdi_must(seq.n == 3L, "each set told")
+}
+
+test "forget drawn indexed: a chat written by its stream reads no sessions, its frame's second look skipped" {
+  let (_, sim, core, _, _) = com_setup()
+  core.frame_driven = Some(fn() -> Bool { true })
+  let st = "ws/a"
+  let now = 1_790_000_000_000L
+  let _ = com_answer_chat(core, st, "zh")
+  let pk = chat_page_key(st, 7)
+  let page = match core.chat_pages.get(pk) { Some(p) => p; None => panic("forget_drawn_indexed: no page") }
+  fdi_must(page.draw.opened.holds("ws/a\u{1}sub-2") && page.draw.opened.holds("ws/a\u{1}sub-30"), "drawn")
+  // (archived ones drawn: keys a session may name anew, which read the sessions before)
+  fdi_must(page.draw.opened.loose_of("ws/a\u{1}", Map::new()), "archived keys held")
+  let _ = core.outbox.take()
+  let from = sim.ran.length()
+  let _ = core.events.apply_snapshot(base_codec::json_arr([fdi_sub2(now, "renamed sub-2")]))
+  let (ev, est, ids, sc) = fdi_commit(core)
+  fdi_must(sc.known_sessions is Some(_), "sessions of the rows told")
+  fdi_must(sc.drawn_seq == core.drawn_named_seq.n, "nothing drawn since")
+  let after = core.event_chat_scope(ev, est, ids)
+  fdi_must(fdi_count(sim, from, CHAT_SESSIONS_OF_IDS) == 0, "no sessions read, got " + fdi_count(sim, from, CHAT_SESSIONS_OF_IDS).to_string())
+  fdi_must(!page.draw.opened.holds("ws/a\u{1}sub-2"), "sub-2 let go of")
+  fdi_must(page.draw.opened.holds("ws/a\u{1}sub-1") && page.draw.opened.holds("ws/a\u{1}sub-30"), "the rest kept")
+  fdi_must(after.drawn_pages.contains(pk), "the page told")
+  // (a key held past what is told, as nothing but a page told it names a chat could put it)
+  page.draw.linked.m.set("ws/a\u{1}sub-2", None)
+  let _ = core.events.apply_snapshot(base_codec::json_arr([fdi_sub2(now, "again")]))
+  let (ev2, est2, ids2, _) = fdi_commit(core)
+  page.draw.linked.m.set("ws/a\u{1}sub-2", None)
+  let _ = core.event_chat_scope(ev2, est2, ids2)
+  fdi_must(page.draw.linked.holds("ws/a\u{1}sub-2"), "second look skipped where nothing was told since")
+}
+
+test "forget drawn indexed: a page drawn between the commit and its frame lets go of its late reference" {
+  let (_, sim, core, _, _) = com_setup()
+  core.frame_driven = Some(fn() -> Bool { true })
+  let st = "ws/a"
+  let now = 1_790_000_000_000L
+  let _ = com_answer_chat(core, st, "zh")
+  let page = match core.chat_pages.get(chat_page_key(st, 7)) { Some(p) => p; None => panic("forget_drawn_indexed: no page") }
+  let _ = core.outbox.take()
+  let _ = core.events.apply_snapshot(base_codec::json_arr([fdi_sub2(now, "late")]))
+  let (ev, est, ids, sc) = fdi_commit(core)
+  // (drawn after the commit: an alias of sub-2 and a miss asked by its session)
+  page.draw.linked.set(core.drawn_named_seq, "ws/a\u{1}alias", Some(fdi_named("sub-2", false)))
+  page.draw.lineage.set(core.drawn_named_seq, "ws/a\u{1}sub-2", None)
+  page.draw.lineage.set(core.drawn_named_seq, "ws/a\u{1}sub-3", None)
+  fdi_must(core.drawn_named_seq.n != sc.drawn_seq, "drawn since")
+  let from = sim.ran.length()
+  let after = core.event_chat_scope(ev, est, ids)
+  fdi_must(!page.draw.linked.holds("ws/a\u{1}alias") && !page.draw.lineage.holds("ws/a\u{1}sub-2"), "late references let go of")
+  fdi_must(page.draw.lineage.holds("ws/a\u{1}sub-3"), "another kept")
+  fdi_must(fdi_count(sim, from, CHAT_SESSIONS_OF_IDS) == 0, "sessions as told")
+  fdi_must(after.drawn_pages.contains(chat_page_key(st, 7)), "the page told")
+}
+
+test "forget drawn indexed: writes no row told names read the sessions kept" {
+  let (_, sim, core, _, _) = com_setup()
+  let st = "ws/a"
+  let _ = com_answer_chat(core, st, "zh")
+  let page = match core.chat_pages.get(chat_page_key(st, 7)) { Some(p) => p; None => panic("forget_drawn_indexed: no page") }
+  // (sub-25 archived: kept as found, its session read of the table)
+  page.draw.lineage.set(core.drawn_named_seq, "ws/a\u{1}sub-25", None)
+  let from = sim.ran.length()
+  core.forget_drawn_chats(st, ["sub-25"])
+  fdi_must(fdi_count(sim, from, CHAT_SESSIONS_OF_IDS) == 1, "read once")
+  fdi_must(!page.draw.lineage.holds("ws/a\u{1}sub-25") && !page.draw.opened.holds("ws/a\u{1}sub-25"), "let go of")
+  // (rows told name only some, or a write untold or archived came between: none known)
+  let told = ToldSessions::new()
+  let row = RowTold::{ opened: None, id: "a", before: Some(base_codec::json_obj([("session", base_codec::json_str("s-old"))])), after: Some(base_codec::json_obj([("session", base_codec::json_str("s-new"))])), counts: None }
+  told.note(row)
+  fdi_must(told.take(["a", "b"]).is_none(), "b not told")
+  told.note(row)
+  told.unsure = true
+  fdi_must(told.take(["a"]).is_none(), "unsure")
+  fdi_must(told.take(["a"]).is_none(), "what was told let go of")
+  told.note(row)
+  match told.take(["a"]) {
+    Some(s) => fdi_must(fdi_keys(s) == "s-new,s-old", "before and after: " + fdi_keys(s))
+    None => panic("forget_drawn_indexed: known")
+  }
+  fdi_must(told.take([]).is_none(), "none for every chat")
+  // (every chat of the station: every key of it)
+  core.forget_drawn_chats(st, [])
+  fdi_must(page.draw.opened.keys().length() == 0, "all let go of")
+}
+
+test "forget drawn indexed: one of 500 sub-chats written marks only it dirty" {
+  let (_, sim, core, _, _) = com_setup()
+  let st = "ws/a"
+  let now = 1_790_000_000_000L
+  let opened : Array[base_codec::Json] = []
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<500 {
+    opened.push(base_codec::json_obj([("station", base_codec::json_str("a")), ("session", base_codec::json_str("sub-" + i.to_string())), ("title", base_codec::json_str("s" + i.to_string()))]))
+    if i >= 60 { rows.push(com_sub_row(i, "子会话 " + i.to_string(), now, i % 4 == 0)) }
+  }
+  let _ = core.events.apply_snapshot(base_codec::json_arr(rows))
+  let parent = com_parent_row(opened, 1, "m", now)
+  let draw = DrawReads::new()
+  fdi_must(core.chat_opened(st, parent, "zh", draw=Some(draw)).length() == 500, "500 opened")
+  let from = sim.ran.length()
+  let _ = core.events.apply_snapshot(base_codec::json_arr([com_sub_row(377, "改名", now + 9_000L, false)]))
+  let mut entries = 0
+  for okey in core.opened_kept.entries.keys() {
+    match core.opened_kept.entries.get(okey) {
+      Some(e) if e.dep_targets.holds("ws/a\u{1}sub-377") => {
+        entries += 1
+        fdi_must(e.dirty_targets.length() == 1 && e.dirty_targets.contains("ws/a\u{1}sub-377"), "only sub-377 dirty: " + e.dirty_targets.length().to_string())
+      }
+      _ => ()
+    }
+  }
+  fdi_must(entries == 1, "the list held")
+  fdi_must(fdi_count(sim, from, CHAT_SESSIONS_OF_IDS) == 0, "no sessions read")
+  let again = core.chat_opened(st, parent, "zh", draw=Some(draw))
+  match com_opened_find(again, "sub-377") {
+    Some(x) => fdi_must(j_str(x, "title") == "改名", "patched")
+    None => panic("forget_drawn_indexed: sub-377")
+  }
+}

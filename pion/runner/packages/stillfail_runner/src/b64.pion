@@ -1,0 +1,123 @@
+let alphabet : Bytes = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".to_bytes()
+
+// Each 12-bit half of a 24-bit input word selects two ASCII bytes.
+// All runner targets are little endian. Keep the portable tail for the
+// last three bytes so the four-byte load never crosses the input.
+fn pair_table() -> FixedArray[Int] {
+  let table = FixedArray::make(4096, 0)
+  for i in 0..<4096 {
+    table[i] = alphabet[i >> 6].to_int() | (alphabet[i & 63].to_int() << 8)
+  }
+  table
+}
+
+let pairs : FixedArray[Int] = pair_table()
+
+fn encode_into(b : Bytes, n : Int, dst : Bytes, start : Int) -> Int {
+  let mut i = 0
+  let mut j = start
+  if n < 0 || n > b.length() || start < 0 || start > dst.length() ||
+  (n.to_int64() + 2L) / 3L * 4L > (dst.length() - start).to_int64() {
+    return -1
+  }
+  let table = pairs
+  let src = bytes_data_ptr(b)
+  let out = bytes_data_ptr(dst)
+  while i + 4 <= n {
+    let x = ptr_read_i32(src, i.to_int64())
+    let hi = ((x & 255) << 4) | ((x >> 12) & 15)
+    let lo = (x & 3840) | ((x >> 16) & 255)
+    ptr_write_i32(out, j.to_int64(), table[hi] | (table[lo] << 16))
+    i = i + 3
+    j = j + 4
+  }
+  if i + 3 <= n {
+    let x = (b[i].to_int() << 16) | (b[i + 1].to_int() << 8) | b[i + 2].to_int()
+    dst[j] = alphabet[x >> 18]
+    dst[j + 1] = alphabet[(x >> 12) & 63]
+    dst[j + 2] = alphabet[(x >> 6) & 63]
+    dst[j + 3] = alphabet[x & 63]
+    i = i + 3
+    j = j + 4
+  }
+  if i < n {
+    let x = (b[i].to_int() << 8) | (if i + 1 < n { b[i + 1].to_int() } else { 0 })
+    dst[j] = alphabet[x >> 10]
+    dst[j + 1] = alphabet[(x >> 4) & 63]
+    dst[j + 2] = if i + 1 < n { alphabet[(x << 2) & 63] } else { 61.to_byte() }
+    dst[j + 3] = 61.to_byte()
+    j = j + 4
+  }
+  j
+}
+
+fn digit(c : Int) -> Int {
+  if c >= 65 && c <= 90 { c - 65 } else if c >= 97 && c <= 122 { c - 71 } else if c >= 48 && c <= 57 { c + 4 } else if c == 43 { 62 } else if c == 47 { 63 } else { -1 }
+}
+
+fn decode(s : String) -> Option[Bytes] {
+  let b = s.to_bytes()
+  let n = b.length()
+  if n % 4 != 0 { return None }
+  let pad = if n > 0 && b[n - 1].to_int() == 61 { if b[n - 2].to_int() == 61 { 2 } else { 1 } } else { 0 }
+  let out = Bytes::new(n / 4 * 3 - pad)
+  let mut bits = 0
+  let mut v = 0
+  let mut j = 0
+  for i in 0..<(n - pad) {
+    let d = digit(b[i].to_int())
+    if d < 0 { return None }
+    v = (v << 6) | d
+    bits = bits + 6
+    if bits >= 8 {
+      bits = bits - 8
+      out[j] = (v >> bits).to_byte()
+      j = j + 1
+      v = v & ((1 << bits) - 1)
+    }
+  }
+  if v != 0 { None } else { Some(out) }
+}
+
+test "canonical padding" {
+  for s in ["", "Zg==", "Zm8=", "Zm9v", "//8="] {
+    let b = decode(s).unwrap_or(Bytes::new(0))
+    let d = Bytes::new(s.length())
+    debug_assert(encode_into(b, b.length(), d, 0) == s.length() && d.to_string() == s, "roundtrip")
+  }
+  for s in ["Zg", "Zg=", "Zh==", "Zm9=", "a===", "====", "_w==", "AA=A"] { debug_assert(decode(s).is_none(), "invalid") }
+}
+
+// Match base64 0.22's error categories without extra work for valid writes.
+fn decode_error(s : String) -> String {
+  let b = s.to_bytes()
+  let n = b.length()
+  let mut end = n
+  for i in 0..<n {
+    let c = b[i].to_int()
+    if c == 61 && i % 4 >= 2 && i >= n - 2 && (i + 1 == n || b[i + 1].to_int() == 61) {
+      end = i
+      break
+    }
+    if digit(c) < 0 { return "Invalid symbol " + c.to_string() + ", offset " + i.to_string() + "." }
+  }
+  if end % 4 == 1 { return "Invalid input length: " + end.to_string() }
+  if n % 4 != 0 || end == 0 { return "Invalid padding" }
+  "Invalid last symbol " + b[end - 1].to_int().to_string() + ", offset " + (end - 1).to_string() + "."
+}
+
+test "word encoder, every tail and unaligned offset" {
+  let b = Bytes::new(1024)
+  for i in 0..<b.length() { b[i] = ((i * 157 + 253) & 255).to_byte() }
+  for n in [0,1,2,3,4,5,6,7,8,1022,1023,1024] {
+    let end = 3 + (n + 2) / 3 * 4
+    let dst = Bytes::new(end + 1)
+    debug_assert(encode_into(b,n,dst,3) == end,"end")
+    debug_assert(dst[2].to_int() == 0 && dst[end].to_int() == 0,"canaries")
+    let text = dst.to_string().slice(3,end)
+    let decoded = decode(text).unwrap_or(Bytes::new(0))
+    debug_assert(decoded.length() == n,"size")
+    for k in 0..<n { debug_assert(decoded[k] == b[k],"round trip") }
+  }
+  debug_assert(encode_into(b,4,Bytes::new(7),0) == -1,"short output")
+}

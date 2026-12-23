@@ -1,3 +1,4 @@
+import "station_sys"
 // Regression tests for production `apply_slack_stop_in_db` (`host_sessions/src/slack_stop_live.pion`)
 // on real SQLite (`slack_stops` table): bot isolation, failed-interrupt unacked retry, and cross-turn dedup.
 
@@ -27,6 +28,8 @@ fn ssl_mk_running(turn : String, thread_id : Int64, trigger_ts : String) -> Runn
     thread_id,
     trigger_ts,
     opening: false,
+    direct_ack: 0,
+    compact: false,
   }
 }
 
@@ -173,7 +176,8 @@ test "parity(slack-stop): cross-station forward defers ACK to peer RPC and recei
   db.close()
 }
 
-test "parity(slack-stop): startup queued stop interrupts starting turn immediately and clock-ahead stop uses Slack clock" {
+test "parity(slack-stop): startup queued stop interrupts starting turn immediately and clock-ahead stop uses Slack clock" (w : World) {
+  station_sys::set_world(w)
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
   debug_assert(db.exec(
@@ -260,7 +264,7 @@ fn ssl_mk_runner_input(key : String, turn : String, inbox : host_runtime::Mailbo
     profile_home: "",
     model: "",
     effort: "",
-    instructions: "", skills_dir: None,
+    instructions: "", skills_dir: None, ws: "", share: None,
     data: "",
     key,
     turn,
@@ -300,7 +304,7 @@ test "parity(slack-stop): runner stream_turn_with delivers interrupt_request bef
         Ok(AgentOutput::Out("{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":false}\n".to_bytes()))
       }
     },
-    pieces::Pieces::new(),
+    BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
     fn(_n : Int64) -> Unit {},
   )
   debug_assert(res1.is_ok(), "stream_turn_with completes cleanly after interrupt")
@@ -338,7 +342,7 @@ test "parity(slack-stop): runner stream_turn_with delivers interrupt_request bef
         Ok(AgentOutput::Out("{\"type\":\"result\",\"subtype\":\"success\"}\n".to_bytes()))
       }
     },
-    pieces::Pieces::new(),
+    BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
     fn(_n : Int64) -> Unit {},
   )
   debug_assert(res2.is_ok(), "mid-turn steer then stop completes")
@@ -362,7 +366,7 @@ test "parity(slack-stop): runner stream_turn_with delivers interrupt_request bef
       if line.contains("\"subtype\":\"interrupt\"") { Err("interrupt pipe broken") } else { Ok(()) }
     },
     fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Out("".to_bytes())) },
-    pieces::Pieces::new(),
+    BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
     fn(_n : Int64) -> Unit {},
   )
   debug_assert(res3 == Err("interrupt pipe broken"), "failed interrupt write propagates Err")

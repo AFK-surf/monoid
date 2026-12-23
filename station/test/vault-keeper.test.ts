@@ -117,11 +117,11 @@ test("idle grants renew on use while fixed grants expire at the approved deadlin
   keeper.renew("s1", fixed.id);
   now = 4600;
   assert.equal(typeof keeper.usable("s1", idle.id), "object");
-  assert.match(keeper.usable("s1", fixed.id) as string, /ran out/);
+  assert.match(keeper.usable("s1", fixed.id) as string, /fixed 1h/);
   now = 7600;
   assert.match(keeper.usable("s1", idle.id) as string, /ran out/);
   keeper.renew("s1", idle.id);
-  assert.match(keeper.usable("s1", idle.id) as string, /no such grant/);
+  assert.match(keeper.usable("s1", idle.id) as string, /idle 1h/);
   const tooLong = requestOf("r_long", keeper.open("r_long"));
   assert.match(keeper.accept(w.state, w.vault, w.item, tooLong, grantOf(tooLong, w.alice, w.plain, {
     scope: "chat", at: now, exp: now + 30 * 86400 + 1, timeout: { kind: "idle", seconds: 30 * 86400 + 1 },
@@ -669,7 +669,7 @@ test("at a handover a vault's grants and the requests still waiting go over to t
     // The next process, before what the one before held comes: the waiting request is not let go meanwhile.
     coming = true;
     const after = make();
-    assert.match(after.keeper.usable("s1", first!.id) as string, /no such grant/);
+    assert.match(after.keeper.usable("s1", first!.id) as string, /ran out or ended/);
     assert.deepEqual(after.pending(w.state.ws, w.state, alice).map((r) => r.id), [second!.id]);
     after.carry(JSON.parse(carried));
     coming = false;

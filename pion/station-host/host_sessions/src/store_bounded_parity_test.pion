@@ -194,7 +194,8 @@ test "parity(inbound-existing-lookup): dedup, edited text preserved, non-message
   let _ = db.close()
 }
 
-test "parity(inbound-existing-lookup): Store::insert_message read-only fast path, exact ts, and explicit empty ts dedup" {
+test "parity(inbound-existing-lookup): Store::insert_message read-only fast path, exact ts, and explicit empty ts dedup" (w : World) {
+  host_shim::set_world(w)
   let path = station_sys::tmpdir() + "/sf-r4-dup-ro-" + host_shim::wall_ms().to_string() + ".sqlite"
   let store_a = match station_store::Store::open(path, wait_ms=0, now_ms=1L) {
     Ok(s) => s
@@ -250,7 +251,8 @@ test "parity(inbound-existing-lookup): Store::insert_message read-only fast path
   let _ = station_sys::unlink(path + "-shm")
 }
 
-test "parity(last-known-read-bounded): 40 viewers x 1000 threads, SQLite VM/fullscan step bound, and LAST_READ_N_SQL plan" {
+test "parity(last-known-read-bounded): 40 viewers x 1000 threads, SQLite VM/fullscan step bound, and LAST_READ_N_SQL plan" (w : World) {
+  host_shim::set_world(w)
   let path = station_sys::tmpdir() + "/sf-r4-bounded-" + host_shim::wall_ms().to_string() + ".sqlite"
   let db = match sql_db::Db::create(path) {
     Ok(d) => d
@@ -502,7 +504,8 @@ test "parity(left-behind-job-bounded): 5000ms boundary, PK seek plan, and non-bl
   let _ = db.close()
 }
 
-test "parity(kept-viewer-bounded): real readops_chats viewer_chat_list kept marks and covering index plan" {
+test "parity(kept-viewer-bounded): real readops_chats viewer_chat_list kept marks and covering index plan" (w : World) {
+  host_shim::set_world(w)
   let db = sbp_open_store()
   debug_assert(read_indexes(db).is_ok(), "read_indexes")
   for tid in 1..<4 {

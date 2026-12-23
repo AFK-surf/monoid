@@ -1,0 +1,288 @@
+import "codec"
+import "collections"
+import "sf"
+import "signals"
+import "ui"
+import "view"
+
+///|
+fn enroll_ask_test_words(key : String, args : Array[(String, String)]) -> String {
+  let arg = fn(k : String) {
+    for p in args {
+      if p.0 == k { return p.1 }
+    }
+    ""
+  }
+  match key {
+    "web-pages.stations.enrollAsk.title" => "Add station " + arg("name")
+    "web-pages.stations.enrollAsk.mode.full" => "Full station"
+    "web-pages.stations.enrollAsk.mode.tasks" => "Tasks only"
+    "web-pages.stations.enrollAsk.note" => "One-time token note"
+    "web-pages.stations.enrollAsk.managersOnly" => "Managers only"
+    "web-pages.stations.enrollAsk.viewersCannot" => "Viewers cannot"
+    "web-pages.stations.enrollAsk.allow" => "Approve & issue token"
+    "web-pages.stations.enrollAsk.approved" => "Approved " + arg("name")
+    "web-pages.stations.enrollAsk.approvedBy" => "Approved " + arg("name") + " by " + arg("by")
+    "web-pages.stations.enrollAsk.denied" => "Denied " + arg("name")
+    "web-pages.stations.enrollAsk.deniedBy" => "Denied " + arg("name") + " by " + arg("by")
+    "web-pages.stations.enrollAsk.expired" => "Expired " + arg("name")
+    "web-pages.stations.enrollAsk.withdrawn" => "Withdrawn " + arg("name")
+    "web-pages.stations.enrollAsk.nameEmpty" => "Enter a station name"
+    "web-pages.stations.enrollAsk.nameInvalid" => "Station name must be 1–64 characters with no control characters"
+    "android-settings.station.name" => "Name"
+    "android-settings.station.namePlaceholder" => "e.g. willow, cedar"
+    "web-pages.rigs.ask.appOnly" => "App only"
+    "android-misc.adb.lock.join" => "Join personal lock"
+    "android-settings.vault.act.deny" => "Deny"
+    _ => key
+  }
+}
+
+///|
+fn enroll_ask_test_core(
+  role : signals::Signal[String],
+  rigs : signals::Signal[codec::Json],
+  calls : Array[(String, codec::Json)],
+) -> Core {
+  Core::{
+    topic: fn(name, _params) {
+      if name == "workspace" {
+        signals::computed(fn(_) { Read::{ value: Some(obj([("role", str(role.get()))])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+      } else if name == "rigs" {
+        signals::computed(fn(_) { Read::{ value: Some(rigs.get()), error: Option::None, version: 1 } }, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+      } else {
+        signals::computed(fn(_) { Read::{ value: Option::None, error: Option::None, version: 0 } }, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+      }
+    },
+    generation: fn(_, _) { (1, true) },
+    call: fn(name, params, done) {
+      calls.push((name, params))
+      done(Ok(obj([])))
+    },
+    push: fn(_) { },
+    pop: fn() { },
+    in_place: fn(_) { },
+    home: fn() { },
+    open_chat: fn(_, _, _) { },
+    open_drive: fn(_) { },
+    open_folder: fn(_, _) { },
+    sign_in: fn() { },
+    say: fn(_) { },
+    picture: fn(_, _) { "" },
+    notify_ask: fn() { },
+    push_sync: fn(_) { },
+    under: fn() { "" },
+    version_now: fn() { VersionNow::{ newer: false, label: "", note: "", going: false, part: Option::None, ready: "", asks: false } },
+    version_tap: fn() { },
+    version_check: fn() { },
+    update_auto_on: fn() { },
+    local_install: fn(_) { },
+    open_link: fn(_) { },
+    vault_oauth: fn(_, _, _, _, _) { },
+    open_screen: fn(_, _) { },
+    pick_picture: fn(_) { false },
+    bars: fn() { ([], 0) },
+    set_bars: fn(_, _) { },
+    place_shown: fn(_) { true },
+    stations_own: fn() { true },
+    reporting: fn() { Option::None },
+    set_reporting: fn(_) { },
+    share_card: fn() { },
+    face_preview: fn(_, _, _) { 0 },
+    face_here: fn(_) { false },
+    face_failed: fn(_) { "" },
+    own_code_face: fn() { 0 },
+    own_ui_face: fn() { 0 },
+    now: fn() { 0.0 },
+    read_only: "",
+    devices_on: fn() { false },
+    move_on: fn() { false },
+    workspaces_on: fn() { false },
+    terminals_on: fn() { false },
+  }
+}
+
+///|
+test "enroll_viewer enforces full manager RBAC and tasks personal-lock gating" {
+  let role = signals::signal("owner")
+  let rigs = signals::signal(obj([("app", codec::Json::True), ("personal", str("ok"))]))
+  let calls : Array[(String, codec::Json)] = []
+  let core = enroll_ask_test_core(role, rigs, calls)
+  let base = EnrollCard::{ request: "e_1", ws: "ws1", name: "gpu-box", mode: "full", reason: "build", mine: true, who: Option::None, status: "", by: "", session: "s1" }
+
+  if enroll_viewer(core, "ws1/st1", base) != EnrollStanding::Approves { panic("owner should approve full") }
+  role.set("admin")
+  if enroll_viewer(core, "ws1/st1", base) != EnrollStanding::Approves { panic("admin should approve full") }
+  role.set("member")
+  if enroll_viewer(core, "ws1/st1", base) != EnrollStanding::ManagersOnly { panic("member should see ManagersOnly for full") }
+  role.set("viewer")
+  if enroll_viewer(core, "ws1/st1", base) != EnrollStanding::Viewer { panic("viewer should see Viewer for full") }
+
+  let tasks = EnrollCard::{ ..base, mode: "tasks" }
+  if enroll_viewer(core, "ws1/st1", tasks) != EnrollStanding::Viewer { panic("viewer should see Viewer for tasks") }
+  role.set("member")
+  if enroll_viewer(core, "ws1/st1", tasks) != EnrollStanding::Approves { panic("member should approve tasks with app+personal lock") }
+  rigs.set(obj([("app", codec::Json::False), ("personal", str("ok"))]))
+  if enroll_viewer(core, "ws1/st1", tasks) != EnrollStanding::AppOnly { panic("web page should see AppOnly for tasks") }
+  rigs.set(obj([("app", codec::Json::True), ("personal", str("outside"))]))
+  if enroll_viewer(core, "ws1/st1", tasks) != EnrollStanding::NeedLock { panic("unjoined device should see NeedLock for tasks") }
+
+  let other = EnrollCard::{ ..base, mine: false }
+  role.set("owner")
+  if enroll_viewer(core, "ws1/st1", other) != EnrollStanding::NotAssignee { panic("non-assignee should see NotAssignee") }
+}
+
+///|
+test "enroll_card_node dispatches station.decideEnroll on approve, gates non-managers, and passes look audit" {
+  sf::presenters_reset()
+  sf::set_words(enroll_ask_test_words)
+  vault_pending.remove("enroll/en_ui_1", loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+  let role = signals::signal("member")
+  let rigs = signals::signal(obj([("app", codec::Json::True), ("personal", str("ok"))]))
+  let calls : Array[(String, codec::Json)] = []
+  let core = enroll_ask_test_core(role, rigs, calls)
+  let card = EnrollCard::{ request: "en_ui_1", ws: "ws1", name: "mac-mini", mode: "full", reason: "run iOS tests", mine: true, who: Option::None, status: "", by: "", session: "sess-1" }
+
+  for comma in [false, true] {
+    vault_pending.remove("enroll/en_ui_1", loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+    vault_typed.remove("enroll/en_ui_1/name", loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+    calls.clear()
+    role.set("member")
+    let t = ui::Tester::new(fn(_c) { }, w=460.0, h=460.0, platform=0, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+    sf::set_comma_look(comma)
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.box(fn(b) {
+        b.padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail") |> ignore
+        enroll_card_node(b, Some(core), "ws1/st1", fn() { card })
+      }, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+      |> ignore
+    })
+    let managers_only = tr("web-pages.stations.enrollAsk.managersOnly")
+    let allow_btn = tr("web-pages.stations.enrollAsk.allow")
+    let name_label = tr("android-settings.station.name")
+    let name_empty = tr("web-pages.stations.enrollAsk.nameEmpty")
+    let name_invalid = tr("web-pages.stations.enrollAsk.nameInvalid")
+    t.draw()
+    let faults1 = t.audit()
+    if faults1 != [] { panic("audit member (comma=" + comma.to_string() + "): " + faults1.join("; ")) }
+    if !(t.rect_of(managers_only) is Some(_)) { panic("expected managersOnly note: " + managers_only) }
+    if !(t.rect_of(allow_btn) is Option::None) { panic("member must not see Approve button for full station") }
+    if !(t.rect_of(name_label) is Option::None) { panic("member must not see editable station name input") }
+
+    // Promote to admin: pre-filled name input + Approve button appear.
+    role.set("admin")
+    t.draw()
+    let faults2 = t.audit()
+    if faults2 != [] { panic("audit admin (comma=" + comma.to_string() + "): " + faults2.join("; ")) }
+    if !(t.rect_of(name_label) is Some(_)) { panic("admin must see station name label") }
+    if !(t.rect_of("mac-mini") is Some(_)) { panic("input should be pre-filled with proposed station name") }
+
+    // Empty name shows validation error and disables Approve.
+    let kept_field = ui::Field::new(text="   ")
+    vault_typed.put("enroll/en_ui_1/name", kept_field)
+    // Rebuild card with persisted edited field to exercise validation & edited approval.
+    let t2 = ui::Tester::new(fn(_c) { }, w=460.0, h=460.0, platform=0, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+    sf::set_comma_look(comma)
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.box(fn(b) {
+        b.padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail") |> ignore
+        enroll_card_node(b, Some(core), "ws1/st1", fn() { card })
+      }, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+      |> ignore
+    })
+    t2.draw()
+    let faults3 = t2.audit()
+    if faults3 != [] { panic("audit empty name (comma=" + comma.to_string() + "): " + faults3.join("; ")) }
+    if !(t2.rect_of(name_empty) is Some(_)) { panic("expected empty name validation message") }
+    let (ax, ay, aw, ah) = match t2.rect_of(allow_btn) {
+      Some(r) => r
+      Option::None => panic("missing allow_btn empty (comma=" + comma.to_string() + "): " + allow_btn)
+    }
+    t2.tap(ax + aw / 2.0, ay + ah / 2.0)
+    t2.draw()
+    if calls.length() != 0 { panic("Approve must be disabled when name is empty") }
+
+    // Denying still succeeds even when the edited name is empty, and does not send name.
+    if comma {
+      let deny_btn = tr("android-settings.vault.act.deny")
+      let (dx, dy, dw, dh) = match t2.rect_of(deny_btn) {
+        Some(r) => r
+        Option::None => panic("missing deny_btn (comma=" + comma.to_string() + "): " + deny_btn)
+      }
+      t2.tap(dx + dw / 2.0, dy + dh / 2.0)
+      t2.draw()
+    } else {
+      enroll_decide(core, "ws1/st1", fn() { card }, false)
+    }
+    if calls.length() != 1 || flag(Some(calls[0].1), "allow") { panic("Deny must remain enabled when name is empty") }
+    if text(Some(calls[0].1), "name") != "" { panic("Deny must not send name") }
+    calls.clear()
+    vault_pending.remove("enroll/en_ui_1", loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+    vault_typed.put("enroll/en_ui_1/name", kept_field)
+
+    // Control-char / >64-char name shows invalid message and disables Approve.
+    kept_field.set("bad\nname")
+    t2.draw()
+    if !(t2.rect_of(name_invalid) is Some(_)) { panic("expected invalid name validation message") }
+    t2.tap(ax + aw / 2.0, ay + ah / 2.0)
+    t2.draw()
+    if calls.length() != 0 { panic("Approve must be disabled when name has control chars") }
+
+    // Valid edited name enables Approve and dispatches trimmed edited name.
+    kept_field.set("  prod-gpu  ")
+    t2.draw()
+    t2.run_for(ui::move_most_ms)
+    t2.draw()
+    let faults4 = t2.audit()
+    if faults4 != [] { panic("audit edited name (comma=" + comma.to_string() + "): " + faults4.join("; ")) }
+    let (bx, by, bw, bh) = match t2.rect_of(allow_btn) {
+      Some(r) => r
+      Option::None => panic("missing allow_btn valid (comma=" + comma.to_string() + "): " + allow_btn)
+    }
+    t2.tap(bx + bw / 2.0, by + bh / 2.0)
+    t2.draw()
+    if calls.length() != 1 { panic("expected 1 call, got " + calls.length().to_string()) }
+    if calls[0].0 != "station.decideEnroll" { panic("wrong call: " + calls[0].0) }
+    if text(Some(calls[0].1), "station") != "ws1/st1" { panic("wrong station") }
+    if text(Some(calls[0].1), "request") != "en_ui_1" { panic("wrong request") }
+    if !flag(Some(calls[0].1), "allow") { panic("expected allow=true") }
+    if text(Some(calls[0].1), "mode") != "full" { panic("wrong mode") }
+    if text(Some(calls[0].1), "name") != "prod-gpu" { panic("expected trimmed edited name prod-gpu, got " + text(Some(calls[0].1), "name")) }
+    if text(Some(calls[0].1), "session") != "sess-1" { panic("wrong session") }
+  }
+  sf::set_comma_look(false)
+  vault_pending.remove("enroll/en_ui_1", loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+  vault_typed.remove("enroll/en_ui_1/name", loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+}
+
+///|
+test "enroll_card_node renders settled outcome even before workspace topic loads" {
+  sf::presenters_reset()
+  sf::set_words(enroll_ask_test_words)
+  let base = enroll_ask_test_core(signals::signal(""), signals::signal(obj([])), [])
+  let unloaded_core = Core::{
+    ..base,
+    topic: fn(_, _) {
+      signals::computed(fn(_) { Read::{ value: Option::None, error: Option::None, version: 0 } }, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+    },
+  }
+  let settled = EnrollCard::{ request: "en_done_1", ws: "ws1", name: "gpu-box", mode: "full", reason: "CUDA worker", mine: true, who: Option::None, status: "approved", by: "alice@example.com", session: "sess-1" }
+  if enroll_viewer(unloaded_core, "ws1/st1", settled) != EnrollStanding::Unknown { panic("expected Unknown standing before workspace loads") }
+  let t = ui::Tester::new(fn(_c) { }, w=460.0, h=360.0, platform=0, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail") |> ignore
+      enroll_card_node(b, Some(unloaded_core), "ws1/st1", fn() { settled })
+    }, loc="src/sfapp/settings/enroll_ask_node_wbtest_test.pion@stillfail")
+    |> ignore
+  })
+  t.draw()
+  let faults = t.audit()
+  if faults != [] { panic("settled audit failed: " + faults.join("; ")) }
+  let want = enroll_outcome_words("approved", "gpu-box", "alice@example.com")
+  if want == "" || want.contains("web-pages.stations.enrollAsk") { panic("unexpected outcome words: " + want) }
+  if !(t.rect_of(want) is Some(_)) { panic("settled outcome missing while workspace topic unloaded: " + want) }
+}

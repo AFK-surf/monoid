@@ -1,0 +1,174 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+// 待处理 on a phone with 收件箱 off (attention_page_node_legacy) a block a row, as its new page is: each chat's row
+// given to another as one goes and another comes, every part of it (its words, its press) the row it holds now; one
+// row changed tells that row alone, as many bindings at 40 rows as at 12; a row going keeps what it said while it goes.
+// (apv_*: attention_page_virtual_wbtest_test.pion's, 收件箱 on)
+
+///|
+/// What 待处理 reads with 收件箱 off (apv_source's, its prefs without the feature).
+fn alr_source(items : Array[codec::Json]) -> ApvSource {
+  let marks = signals::signal(apv_marks(items))
+  let notices = signals::signal(apv_obj([("items", codec::Json::Array([]))]))
+  let calls : Array[(String, codec::Json)] = []
+  let prefs = apv_obj([("workspace", apv_s("ws1"))])
+  let spaces = codec::Json::Array([apv_obj([("loaded", codec::Json::True), ("account", apv_obj([("email", apv_s("lin@example.com"))])), ("workspaces", codec::Json::Array([apv_obj([("id", apv_s("ws1")), ("name", apv_s("家"))])]))])])
+  let base = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "workspaceMarks" => Some(marks.get())
+      "prefs" => Some(prefs)
+      "notices" => Some(notices.get())
+      "workspaces" => Some(spaces)
+      _ => Option::None
+    }
+  }, call=fn(name, params, done) {
+    calls.push((name, params))
+    done(Ok(codec::Json::Null))
+  })
+  let src = sfbase::Source::{ ..base, now: fn() { ui::wall_ms() } }
+  ApvSource::{ marks, notices, calls, src }
+}
+
+///|
+/// What `n` rows of the page with 收件箱 off cost (apv_run's).
+fn alr_run(n : Int) -> ApvRun {
+  let s = alr_source(apv_items(n))
+  let t = apv_open(s)
+  if sfbase::inbox_on(s.src) { panic("收件箱 on: not the page with it off") }
+  if t.find(apv_title(0)) is Option::None { panic("\{n}: its first row not drawn") }
+  let open = apv_cost(t)
+  let held = apv_held()
+  let rows_open = apv_rows_held(t, n)
+  let (scroll, rows_most) = apv_scroll(t, n)
+  for _ in 0..<12 {
+    t.wheel(195.0, 422.0, -3000.0)
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  let one = apv_one(t, s, n)
+  ApvRun::{ open, held, rows_open, scroll, rows_most, one }
+}
+
+///|
+test "待处理 with 收件箱 off of 40 rows on a phone: scrolled, its rows' blocks given to those that come; one row changed wakes that row alone" {
+  let a = alr_run(12)
+  apv_done()
+  let b = alr_run(40)
+  let both = apv_run_line(12, a) + " / " + apv_run_line(40, b)
+  ui::log("attention legacy reuse: " + both)
+  // (the list a window: the screen's rows held, never the whole 40)
+  if !(b.rows_open <= 18 && b.rows_most <= 20) { panic("rows held: " + both) }
+  // (scrolled 60 frames over 40 rows: a row's block taken again for the next, never a row's whole made as it comes;
+  // measured 2026-12-18: made 84, at most 30 a frame, bindings 336; each row's block made anew as it came: 367, 41, 490)
+  if !(b.scroll.made_most <= 36 && b.scroll.made <= 150 && b.scroll.bindings <= 400) { panic("scrolling made rows anew: " + both) }
+  // (one row's title said anew: nothing made or laid out but that row, as many bindings at 40 as at 12; measured
+  // 2026-12-18: laid 6, bindings 5)
+  if !(b.one.made == 0 && a.one.made == 0) { panic("one row changed made nodes: " + both) }
+  if !(b.one.bindings == a.one.bindings && b.one.bindings <= 12) { panic("one row changed woke other rows: " + both) }
+  if !(b.one.laid <= 12) { panic("one row changed laid out more than its row: " + both) }
+  apv_done()
+}
+
+///|
+test "待处理 with 收件箱 off of 40: a row reached far down through blocks given to others opens its own chat" {
+  let s = alr_source(apv_items(40))
+  let t = apv_open(s)
+  // (far down, through blocks given on; back near the top; the list's last)
+  for case in [(34, "对话 035"), (2, "对话 003"), (39, "对话 040"), (20, "对话 021")] {
+    let (i, title) = case
+    apv_to(t, title)
+    t.tap_text(title)
+    t.run_for(ui::move_most_ms)
+    match sfbase::app.nav.top() {
+      .Chat(r) => if r.session != "s-\{i}" { panic(title + " pressed opened " + r.session) }
+      _ => panic(title + " pressed opened no chat")
+    }
+    sfbase::app.nav.pop()
+    t.frame()
+  }
+  let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
+  if !(faults.is_empty()) { panic(faults.join(" | ")) }
+  apv_done()
+}
+
+///|
+test "待处理 with 收件箱 off: a row going says what it said while it goes, never 新对话, and the row taking its place its own" {
+  let items = apv_items(40)
+  let s = alr_source(items)
+  let t = apv_open(s)
+  if apv_at(t, "对话 003") is Option::None { panic("对话 003 not shown") }
+  // (对话 003 let go by the core: its row goes, the rows under it come up)
+  let left : Array[codec::Json] = []
+  for k, it in items {
+    if k != 2 {
+      left.push(it)
+    }
+  }
+  s.marks.set(apv_marks(left))
+  t.frame()
+  if collections::arr_iter(t.words()).any(fn(x) { x.0 == "新对话" }) { panic("a row going said 新对话") }
+  // (its words held as it goes: the frame after it was let go, then on through its going)
+  if !(collections::arr_iter(t.words()).any(fn(x) { x.0 == "对话 003" })) { panic("the row going lost its words at once") }
+  // (each frame of its going: its own title and line, once, never 新对话, nothing or another's)
+  for k in 0..<6 {
+    t.frame_at(t.time() + 1000.0 / 120.0)
+    let ws = t.words()
+    if collections::arr_iter(ws).any(fn(x) { x.0 == "新对话" || x.0 == "" && x.5 > 0.5 }) { panic("frame \{k} of its going: a row said nothing or 新对话") }
+    let titles = collections::arr_filter(ws, fn(x) { x.0 == "对话 003" })
+    if titles.length() != 1 { panic("frame \{k} of its going: 对话 003 drawn \{titles.length()} times") }
+    if !(collections::arr_iter(ws).any(fn(x) { x.0 == "第 3 条要看的" })) { panic("frame \{k} of its going: its line lost") }
+  }
+  t.run_for(ui::move_most_ms)
+  if apv_at(t, "对话 003") is Some(_) { panic("对话 003 still shown once gone") }
+  // (the rows after it pressed: their own chats)
+  t.tap_text("对话 004")
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) => if r.session != "s-3" { panic("对话 004 pressed opened " + r.session) }
+    _ => panic("对话 004 pressed opened no chat")
+  }
+  apv_done()
+}
+
+///|
+test "待处理 with 收件箱 off: a login's minutes count down, one said in place on a row shown and one in a block given it far down" {
+  let s = alr_source(apv_items(40))
+  let t = apv_open(s)
+  let now = ui::wall_ms()
+  let items = apv_items(40)
+  // (对话 001 at the top as it comes to have a login; 对话 036 far down, its block one given on from a row with none:
+  // each's out in five and a half minutes)
+  items[0] = apv_item(0, apv_title(0), ends=now + 330000.0)
+  items[35] = apv_item(35, apv_title(35), ends=now + 330000.0)
+  s.marks.set(apv_marks(items))
+  t.run_for(ui::move_most_ms)
+  let six = sf::t("web-main.attention.loginLeft", args=[("minutes", "6")])
+  let five = sf::t("web-main.attention.loginLeft", args=[("minutes", "5")])
+  let four = sf::t("web-main.attention.loginLeft", args=[("minutes", "4")])
+  let eleven = sf::t("web-main.attention.loginLeft", args=[("minutes", "11")])
+  if !apv_says(t, "第 1 条", six) { panic("the row shown not said 6 minutes as its login came") }
+  t.run_for(60000.0)
+  if !apv_says(t, "第 1 条", five) { panic("the row shown not said 5 minutes a minute on") }
+  // (its login said anew, five more minutes: counted from its new end)
+  items[0] = apv_item(0, apv_title(0), ends=now + 60000.0 + 630000.0)
+  s.marks.set(apv_marks(items))
+  t.run_for(ui::move_most_ms)
+  if !apv_says(t, "第 1 条", eleven) { panic("its login said anew, not counted from its new end") }
+  apv_to(t, "对话 036")
+  if !apv_says(t, "第 36 条", five) { panic("far down, its login not said 5 minutes") }
+  t.run_for(60000.0)
+  if !apv_says(t, "第 36 条", four) { panic("far down, its login not said 4 minutes a minute on") }
+  // (its login gone: its line without it, and no minute said after)
+  items[35] = apv_item(35, apv_title(35))
+  s.marks.set(apv_marks(items))
+  t.run_for(ui::move_most_ms)
+  if apv_says(t, "第 36 条", four) || !apv_says(t, "第 36 条", "第 36 条要看的") { panic("its login gone, still said") }
+  t.run_for(60000.0)
+  if collections::arr_iter(t.words()).any(fn(x) { x.5 > 0.5 && x.0.contains("第 36 条") && x.0 != "第 36 条要看的" }) { panic("its login gone, a minute still said a minute on") }
+  apv_done()
+}

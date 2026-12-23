@@ -1,0 +1,1072 @@
+// Owning-station validation and non-blocking execution of `capAction` / `cap-action` events
+// from Feishu/Lark and Slack interactive buttons (1:1 aligned with `station/src/sessions/hub.ts` `handleCapAction`).
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+
+// Per-data-dir dirty flag & bounded next-retry timestamp for pending `hub_inbox_actions` rows.
+// Kept out of `TurnOwner` so out-of-scope test struct literals need zero changes.
+let HUB_ACTIONS_DIRTY : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+
+fn hub_actions_mark_dirty(data : String, next_retry_ms : Int64) -> Unit {
+  if data == "" { return }
+  HUB_ACTIONS_DIRTY.with_lock(fn(m : Map[String, Int64]) -> Unit {
+    m.set(data, next_retry_ms)
+  })
+}
+
+fn hub_actions_clear_dirty(data : String) -> Unit {
+  if data == "" { return }
+  HUB_ACTIONS_DIRTY.with_lock(fn(m : Map[String, Int64]) -> Unit {
+    let _ = m.remove(data)
+  })
+}
+
+fn hub_actions_next_retry_ms(data : String) -> Option[Int64] {
+  if data == "" { return None }
+  let mut out : Option[Int64] = None
+  HUB_ACTIONS_DIRTY.with_lock(fn(m : Map[String, Int64]) -> Unit {
+    out = m.get(data)
+  })
+  out
+}
+
+fn hub_actions_delay_ms(data : String, now_ms : Int64) -> Int64 {
+  match hub_actions_next_retry_ms(data) {
+    Some(due) => if due <= now_ms { 0L } else { due - now_ms }
+    None => -1L
+  }
+}
+
+enum CapActionValidate {
+  Ready(String, Map[String, base_codec::Json], Int64, Int64, String)
+  Stale
+  Busy(String)
+  DbErr(String)
+}
+
+// Resolves and validates the target session and latest `other: session_cap` turn for a cap-action click.
+// Checks permanent eligibility FIRST (returning `Stale` if permanently ineligible, `DbErr` on SQLite error),
+// and ONLY then checks transient busy guards (returning `Busy`).
+fn cap_action_validate(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  connect_id : String,
+  surface : String,
+  channel : String,
+  thread_ts : String,
+  session : String,
+  turn : String,
+  workspace~ : String = "",
+  home_ws~ : String = "",
+) -> CapActionValidate {
+  if connect_id == "" || channel == "" || thread_ts == "" { return CapActionValidate::Stale }
+  // 1. Verify thread belongs to (surface, channel, thread_ts) in the target workspace (including scoped surfaces
+  // `base_surface + "@" + ws + ":" + connect_id` / `base_surface + "@" + ws`) and session belongs to (thread, connect_id).
+  let eff_ws = if workspace != "" { workspace } else { home_ws }
+  let tid = match find_workspace_thread_in_tx(db, surface, channel, thread_ts, eff_ws, home_ws, connect_id) {
+    Ok((Some((id, _)), _)) => id
+    Ok((None, _)) => if eff_ws == "" {
+      match db.first(
+        "SELECT id FROM threads WHERE surface=?1 AND channel=?2 AND thread_ts=?3 ORDER BY id DESC LIMIT 1",
+        [base_codec::json_str(surface), base_codec::json_str(channel), base_codec::json_str(thread_ts)],
+      ) {
+        Ok(Some(r)) => int_column(r, "id")
+        Ok(None) => return CapActionValidate::Stale
+        Err(e) => return CapActionValidate::DbErr(e.message)
+      }
+    } else {
+      return CapActionValidate::Stale
+    }
+    Err(e) => return CapActionValidate::DbErr(e.message)
+  }
+  if tid <= 0L { return CapActionValidate::Stale }
+  let rows = match db.all(
+    "SELECT session FROM thread_sessions WHERE thread=?1 AND connect=?2 AND left_at IS NULL",
+    [sql_db::int64_to_json(tid), base_codec::json_str(connect_id)],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return CapActionValidate::DbErr(e.message)
+  }
+  let mut target_key = ""
+  if session != "" {
+    for r in rows {
+      if text_column(r, "session") == session { target_key = session; break }
+    }
+  } else if turn != "" {
+    for r in rows {
+      let cand = text_column(r, "session")
+      match db.first("SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(cand)]) {
+        Ok(Some(tr)) if text_column(tr, "id") == turn => { target_key = cand; break }
+        Ok(_) => ()
+        Err(e) => return CapActionValidate::DbErr(e.message)
+      }
+    }
+  }
+  if target_key == "" { return CapActionValidate::Stale }
+
+  // 2. Verify session is unarchived and latest turn is failed `other: session_cap`, matching `turn` and profile.
+  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(target_key)]) {
+    Ok(Some(r)) => r
+    Ok(None) => return CapActionValidate::Stale
+    Err(e) => return CapActionValidate::DbErr(e.message)
+  }
+  let last = match db.first(
+    "SELECT id, outcome, detail, about_thread, about_n, profile FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    [base_codec::json_str(target_key)],
+  ) {
+    Ok(Some(r)) => r
+    Ok(None) => return CapActionValidate::Stale
+    Err(e) => return CapActionValidate::DbErr(e.message)
+  }
+  let last_id = text_column(last, "id")
+  if text_column(last, "outcome") != "failed" || text_column(last, "detail") != "other: session_cap" { return CapActionValidate::Stale }
+  if turn != "" && last_id != turn { return CapActionValidate::Stale }
+  let about_thread = int_column(last, "about_thread")
+  let about_n = int_column(last, "about_n")
+  if about_thread <= 0L || about_n <= 0L { return CapActionValidate::Stale }
+  let turn_prof = text_column(last, "profile")
+  let row_prof = text_column(srow, "profile")
+  if turn_prof != "" && turn_prof != row_prof { return CapActionValidate::Stale }
+
+  // 3. Only after permanent eligibility passes, check transient busy guards.
+  if owner.active.contains(target_key) || owner.stopping.contains(target_key) || owner.rooms.held(target_key) || has_suspended_turn(owner, target_key) || owner.cmft.has_settling(target_key) {
+    return CapActionValidate::Busy("session temporarily busy")
+  }
+  CapActionValidate::Ready(target_key, srow, about_thread, about_n, last_id)
+}
+
+/// Derives the key used ONLY for `hub_inbox_actions` (never `hub_inbox_receipts` or `hub_inbox_pending`):
+/// prefers the local Hub mailbox scope, falling back to a namespaced relay scope when a relayed action
+/// arrives over direct mesh without a Hub frame.
+fn hub_action_scope_of(
+  hub_inbox_key : Option[station_store::HubInboxScope],
+  hub_relay_key : Option[station_store::HubRelayDedupKey],
+) -> Option[station_store::HubInboxScope] {
+  match hub_inbox_key {
+    Some(hk) => Some(hk)
+    None => match hub_relay_key {
+      Some(rk) => Some(station_store::HubInboxScope::{
+        hub_id: "relay:" + rk.source_peer,
+        station_id: rk.method + "\n" + rk.target,
+        workspace_id: rk.workspace_id,
+        seq: 0L,
+        msg_id: rk.relay_key,
+      })
+      None => None
+    }
+  }
+}
+
+fn session_has_left_runner(owner : TurnOwner, key : String) -> Bool {
+  for id in owner.left.keys() {
+    match owner.left.get(id) {
+      Some(l) if l.key == key => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+// Atomically commits a durable cap-action intent AND its Hub mailbox receipt / relay dedup in one SQLite transaction.
+// Returns `Ok(true)` if this intent+receipt was newly committed, `Ok(false)` if already deduplicated.
+fn cap_action_commit_intent_tx(
+  db : sql_db::Db,
+  hub_inbox_key : Option[station_store::HubInboxScope],
+  hub_relay_key : Option[station_store::HubRelayDedupKey],
+  action : String,
+  session_key : String,
+  about_thread : Int64,
+  about_n : Int64,
+  target_id : String,
+  now : Int64,
+  seq_idx~ : Int = 0,
+) -> Result[Bool, String] {
+  if hub_inbox_key.is_none() && hub_relay_key.is_none() { return Ok(true) }
+  let action_scope = hub_action_scope_of(hub_inbox_key, hub_relay_key)
+  if let Err(e) = station_store::hub_inbox_ensure(db) { return Err(e.message) }
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    if hub_inbox_check_dup_tx(t, hub_inbox_key, now, relay_key=hub_relay_key)? {
+      return Ok(false)
+    }
+    match action_scope {
+      Some(ak) => {
+        let _ = station_store::hub_inbox_put_action_tx(t, ak, action, session_key, about_thread, about_n, now, seq_idx~, target_id~)?
+      }
+      None => ()
+    }
+    hub_inbox_commit_tx(t, hub_inbox_key, now, relay_key=hub_relay_key)?
+    Ok(true)
+  }) {
+    Ok(committed) => Ok(committed)
+    Err(e) => Err(e.message)
+  }
+}
+
+enum CapActionLanded {
+  Landed
+  AlreadyDone
+  StillPending
+  LandedStale
+  LandedDbErr(String)
+}
+
+fn settle_unstarted_resume_cleanup_tx(
+  db : sql_db::Db,
+  key : String,
+  about_thread : Int64,
+  act_key : station_store::HubInboxScope,
+  seq_idx : Int,
+  result_turn_id : String,
+  fail_reason : String,
+  now : Int64,
+) -> Result[Unit, String] {
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if result_turn_id != "" {
+      let _ = t.run_outflow_session(
+        "DELETE FROM turns WHERE id=?1 AND session_key=?2 AND (ended_at IS NULL OR outcome='cut_off')",
+        [base_codec::json_str(result_turn_id), base_codec::json_str(key)],
+        key,
+      )?
+    }
+    let _ = t.run(
+      "UPDATE sessions SET running=0 WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NULL)",
+      [base_codec::json_str(key)],
+    )?
+    if fail_reason != "" {
+      post_retry_failure_notice_in_tx(t, key, about_thread, fail_reason, now)?
+    }
+    station_store::hub_inbox_mark_action_status_tx(t, act_key, "done", now, seq_idx~)?
+    Ok(())
+  }) {
+    Ok(()) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+fn cap_action_check_landed(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  action : String,
+  key : String,
+  about_thread : Int64,
+  about_n : Int64,
+  target_turn_id : String,
+  turn_prof : String,
+  action_status~ : String = "pending",
+  result_turn_id~ : String = "",
+  action_key~ : Option[(station_store::HubInboxScope, Int)] = None,
+) -> CapActionLanded {
+  if let Some((ak, sidx)) = action_key {
+    match station_store::hub_inbox_get_action(db, ak, seq_idx=sidx) {
+      Ok(Some(a)) if a.status == "done" => return CapActionLanded::AlreadyDone
+      Ok(Some(a)) if a.status == "stale" => return CapActionLanded::LandedStale
+      Err(e) => return CapActionLanded::LandedDbErr(e.message)
+      _ => ()
+    }
+  }
+  if action_status == "cleanup" {
+    return CapActionLanded::StillPending
+  }
+  let srow = match db.first(
+    "SELECT profile, archived_at, profile_pinned FROM sessions WHERE key=?1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => r
+    Ok(None) => return CapActionLanded::LandedStale
+    Err(e) => return CapActionLanded::LandedDbErr(e.message)
+  }
+  if !(sql_db::row_val(srow, "archived_at") is Null) {
+    return CapActionLanded::LandedStale
+  }
+  let row_prof = text_column(srow, "profile")
+  let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
+  let last = match db.first(
+    "SELECT id, profile, outcome, detail, about_thread, about_n, ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => r
+    Ok(None) => return CapActionLanded::LandedStale
+    Err(e) => return CapActionLanded::LandedDbErr(e.message)
+  }
+  let last_id = text_column(last, "id")
+  let last_prof = text_column(last, "profile")
+  let eff_turn_prof = if turn_prof != "" { turn_prof } else { last_prof }
+  if result_turn_id != "" {
+    let is_active = match owner.active.get(key) { Some(r) => r.turn == result_turn_id; None => false }
+    let is_left = session_has_left_runner(owner, key)
+    if last_id == result_turn_id {
+      if !(sql_db::row_val(last, "ended_at") is Null) || is_active || is_left {
+        return CapActionLanded::Landed
+      }
+      return CapActionLanded::StillPending
+    }
+    if action_status == "starting" {
+      match db.first(
+        "SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",
+        [base_codec::json_str(result_turn_id), base_codec::json_str(key)],
+      ) {
+        Ok(Some(_)) if !is_active && !is_left => return CapActionLanded::StillPending
+        Ok(_) => ()
+        Err(e) => return CapActionLanded::LandedDbErr(e.message)
+      }
+    }
+  }
+  if (target_turn_id != "" && last_id != target_turn_id) ||
+  (eff_turn_prof != "" && row_prof != "" && row_prof != eff_turn_prof) {
+    return CapActionLanded::Landed
+  }
+  let last_matches_cap = text_column(last, "outcome") == "failed" &&
+  text_column(last, "detail") == "other: session_cap" &&
+  int_column(last, "about_thread") == about_thread &&
+  int_column(last, "about_n") == about_n
+  if action == "reassign" {
+    let info_opt = owner.failover.cap_queue.get(key)
+    match info_opt {
+      Some(info) => match info.choice {
+        Some(c) if c.thread == about_thread && c.seq == about_n => return CapActionLanded::StillPending
+        _ => ()
+      }
+      None => ()
+    }
+    if pinned || !last_matches_cap { return CapActionLanded::LandedStale }
+    return CapActionLanded::StillPending
+  }
+  if action == "retry" {
+    return match station_store::has_pending_db(db, key) {
+      Ok(true) => match cap_admitted_checked(db, key) {
+        Ok(adm) => if eff_turn_prof != "" && adm == eff_turn_prof {
+          CapActionLanded::Landed
+        } else {
+          CapActionLanded::StillPending
+        }
+        Err(e) => CapActionLanded::LandedDbErr(e)
+      }
+      Ok(false) => if !last_matches_cap {
+        CapActionLanded::LandedStale
+      } else {
+        CapActionLanded::StillPending
+      }
+      Err(e) => CapActionLanded::LandedDbErr(e.message)
+    }
+  }
+  CapActionLanded::LandedStale
+}
+
+// Pure validation + `request_cap_choice_checked` core for unit tests without a running `SessionEngine`.
+fn cap_action_apply_core(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  connect_id : String,
+  surface : String,
+  channel : String,
+  thread_ts : String,
+  action : String,
+  session : String,
+  turn : String,
+  workspace~ : String = "",
+  home_ws~ : String = "",
+) -> String {
+  if action != "retry" && action != "reassign" { return "stale" }
+  let (key, srow, about_thread, about_n, _last_id) = match cap_action_validate(db, owner, connect_id, surface, channel, thread_ts, session, turn, workspace~, home_ws~) {
+    CapActionValidate::Ready(k, sr, at, an, lid) => (k, sr, at, an, lid)
+    CapActionValidate::Stale => return "stale"
+    CapActionValidate::Busy(_) | CapActionValidate::DbErr(_) => return "err"
+  }
+  if action == "reassign" {
+    return match request_cap_choice_checked(db, owner, srow, key, about_thread, about_n) {
+      CapChoiceRequestResult::Enqueued => "ok"
+      CapChoiceRequestResult::InFlight | CapChoiceRequestResult::Stale => "stale"
+      CapChoiceRequestResult::Busy => "err"
+      CapChoiceRequestResult::DbErr(_) => "err"
+    }
+  }
+  let raw_body = base_codec::json_stringify(base_codec::json_obj([
+    ("thread", sql_db::int64_to_json(about_thread)),
+    ("seq", sql_db::int64_to_json(about_n)),
+  ]))
+  match retry_failed_preflight(db, owner, key, raw_body) {
+    Ok(_) => "ok"
+    Err((409, _)) | Err((404, _)) | Err((400, _)) => "stale"
+    Err(_) => "err"
+  }
+}
+
+// Owning-station execution of a `cap-action` / `capAction` event. Returns `"ok"`, `"stale"`, or `"err"`.
+fn handle_cap_action(
+  w : World,
+  s : Scope,
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  connect_id : String,
+  surface : String,
+  channel : String,
+  thread_ts : String,
+  action : String,
+  session : String,
+  turn : String,
+  workspace~ : String = "",
+  home_ws~ : String = "",
+  hub_inbox_key : Option[station_store::HubInboxScope] = None,
+  hub_relay_key~ : Option[station_store::HubRelayDedupKey] = None,
+  hub_dup~ : Array[Bool] = [],
+) -> String {
+  let now = clock_now_ms(w)
+  match hub_inbox_precheck(db, hub_inbox_key, relay_key=hub_relay_key, now~) {
+    Ok(true) => {
+      hub_dup.push(true)
+      return "ok"
+    }
+    Ok(false) => ()
+    Err(e) => {
+      io_eprintln(w, "cap action hub inbox precheck failed: " + e)
+      return "err"
+    }
+  }
+  let has_dedup = hub_inbox_key.is_some() || hub_relay_key.is_some()
+  let action_scope = hub_action_scope_of(hub_inbox_key, hub_relay_key)
+  let finish = fn(status : String) -> String {
+    if has_dedup && (status == "ok" || status == "stale") {
+      match hub_inbox_commit_noop(db, hub_inbox_key, now, relay_key=hub_relay_key) {
+        Ok(dup) => hub_dup.push(dup)
+        Err(e) => {
+          io_eprintln(w, "cap action hub inbox receipt failed: " + e)
+          return "err"
+        }
+      }
+    }
+    status
+  }
+  if action != "retry" && action != "reassign" { return finish("stale") }
+  let (key, srow, about_thread, about_n, last_id) = match cap_action_validate(db, owner, connect_id, surface, channel, thread_ts, session, turn, workspace~, home_ws~) {
+    CapActionValidate::Ready(k, sr, at, an, lid) => (k, sr, at, an, lid)
+    CapActionValidate::Stale => return finish("stale")
+    CapActionValidate::Busy(msg) => {
+      if has_dedup {
+        io_eprintln(w, "cap action temporarily busy: " + msg)
+        return "err"
+      }
+      return "stale"
+    }
+    CapActionValidate::DbErr(e) => {
+      io_eprintln(w, "cap action validate failed: " + e)
+      return "err"
+    }
+  }
+  if action == "reassign" {
+    if has_dedup {
+      let choice = CapChoice::{ thread: about_thread, seq: about_n, target: "", account: "", failed: Map::new(), silent_unavailable: false, hub_actions: [] }
+      match cap_choice_current_checked(db, owner, srow, key, owner.failover.cap_queue.get(key), choice) {
+        CapChoiceCurrentResult::Current(_) => ()
+        CapChoiceCurrentResult::ChoiceStale => return finish("stale")
+        CapChoiceCurrentResult::ChoiceBusy => {
+          io_eprintln(w, "cap reassign temporarily busy")
+          return "err"
+        }
+        CapChoiceCurrentResult::ChoiceDbErr(e) => {
+          io_eprintln(w, "cap reassign current check failed: " + e)
+          return "err"
+        }
+      }
+      match cap_action_commit_intent_tx(db, hub_inbox_key, hub_relay_key, "reassign", key, about_thread, about_n, last_id, now) {
+        Ok(false) => { hub_dup.push(true); return "ok" }
+        Ok(true) => hub_dup.push(false)
+        Err(e) => {
+          io_eprintln(w, "cap reassign intent tx failed: " + e)
+          return "err"
+        }
+      }
+      match request_cap_choice_checked(db, owner, srow, key, about_thread, about_n, hub_action=match action_scope { Some(ak) => Some((ak, 0)); None => None }) {
+        CapChoiceRequestResult::Enqueued | CapChoiceRequestResult::InFlight => {
+          match deliver_pending(w, s, engine, db, owner) {
+            Ok(_) => {
+              match action_scope {
+                Some(ak) => match cap_action_check_landed(db, owner, "reassign", key, about_thread, about_n, last_id, "", action_key=Some((ak, 0))) {
+                  CapActionLanded::Landed => if station_store::hub_inbox_mark_action_done(db, ak, now).is_err() {
+                    hub_actions_mark_dirty(owner.data, now + 500L)
+                  }
+                  CapActionLanded::AlreadyDone => ()
+                  CapActionLanded::LandedStale => {
+                    let _ = station_store::hub_inbox_mark_action_status(db, ak, "stale", now)
+                  }
+                  CapActionLanded::StillPending => {
+                    hub_actions_mark_dirty(owner.data, now + 500L)
+                  }
+                  CapActionLanded::LandedDbErr(e) => {
+                    io_eprintln(w, "cap reassign landed check failed: " + e)
+                    hub_actions_mark_dirty(owner.data, now + 500L)
+                  }
+                }
+                None => ()
+              }
+            }
+            Err(e) => {
+              io_eprintln(w, "cap reassign deliver_pending: " + e)
+              hub_actions_mark_dirty(owner.data, now + 500L)
+            }
+          }
+        }
+        CapChoiceRequestResult::Stale => {
+          match action_scope {
+            Some(ak) => { let _ = station_store::hub_inbox_mark_action_status(db, ak, "stale", now) }
+            None => ()
+          }
+        }
+        CapChoiceRequestResult::Busy => {
+          hub_actions_mark_dirty(owner.data, now + 500L)
+        }
+        CapChoiceRequestResult::DbErr(e) => {
+          io_eprintln(w, "cap reassign post-commit db err: " + e)
+          hub_actions_mark_dirty(owner.data, now + 500L)
+        }
+      }
+      return "ok"
+    }
+    return match request_cap_choice_checked(db, owner, srow, key, about_thread, about_n) {
+      CapChoiceRequestResult::Enqueued => {
+        match deliver_pending(w, s, engine, db, owner) {
+          Ok(_) => ()
+          Err(e) => io_eprintln(w, "cap reassign deliver_pending: " + e)
+        }
+        "ok"
+      }
+      CapChoiceRequestResult::InFlight | CapChoiceRequestResult::Stale => "stale"
+      CapChoiceRequestResult::Busy | CapChoiceRequestResult::DbErr(_) => "err"
+    }
+  }
+  let raw_body = base_codec::json_stringify(base_codec::json_obj([
+    ("thread", sql_db::int64_to_json(about_thread)),
+    ("seq", sql_db::int64_to_json(about_n)),
+  ]))
+  if has_dedup {
+    match retry_failed_preflight_checked(db, owner, key, raw_body) {
+      Ok(_) => ()
+      Err(RetryFailedErr::RetryStale(_, _)) => return finish("stale")
+      Err(RetryFailedErr::RetryBusy(code, msg)) => {
+        io_eprintln(w, "cap retry preflight busy (" + code.to_string() + "): " + msg)
+        return "err"
+      }
+      Err(RetryFailedErr::RetryTransient(code, msg)) => {
+        io_eprintln(w, "cap retry preflight failed (" + code.to_string() + "): " + msg)
+        return "err"
+      }
+    }
+    match cap_action_commit_intent_tx(db, hub_inbox_key, hub_relay_key, "retry", key, about_thread, about_n, last_id, now) {
+      Ok(false) => { hub_dup.push(true); return "ok" }
+      Ok(true) => hub_dup.push(false)
+      Err(e) => {
+        io_eprintln(w, "cap retry intent tx failed: " + e)
+        return "err"
+      }
+    }
+    let action_key = match action_scope { Some(ak) => Some((ak, 0, last_id)); None => None }
+    match retry_failed_checked(w, s, engine, db, owner, key, raw_body, hub_action_key=action_key) {
+      Ok(RetryFailedOutcome::Started) => {
+        match action_scope {
+          Some(ak) => {
+            if station_store::hub_inbox_mark_action_done(db, ak, now).is_err() {
+              hub_actions_mark_dirty(owner.data, now + 500L)
+            }
+          }
+          None => ()
+        }
+      }
+      Ok(RetryFailedOutcome::TerminalNotice) => ()
+      Ok(RetryFailedOutcome::ViaDeliverPending) => {
+        match action_scope {
+          Some(ak) => {
+            match cap_action_check_landed(db, owner, "retry", key, about_thread, about_n, last_id, "", action_key=Some((ak, 0))) {
+              CapActionLanded::Landed => if station_store::hub_inbox_mark_action_done(db, ak, now).is_err() {
+                hub_actions_mark_dirty(owner.data, now + 500L)
+              }
+              CapActionLanded::AlreadyDone => ()
+              CapActionLanded::LandedStale => {
+                let _ = station_store::hub_inbox_mark_action_status(db, ak, "stale", now)
+              }
+              CapActionLanded::StillPending => {
+                hub_actions_mark_dirty(owner.data, now + 500L)
+              }
+              CapActionLanded::LandedDbErr(e) => {
+                io_eprintln(w, "cap retry landed check failed: " + e)
+                hub_actions_mark_dirty(owner.data, now + 500L)
+              }
+            }
+          }
+          None => ()
+        }
+      }
+      Ok(RetryFailedOutcome::Waiting) => {
+        hub_actions_mark_dirty(owner.data, now + 500L)
+      }
+      Err(RetryFailedErr::RetryStale(_, _)) => {
+        match action_scope {
+          Some(ak) => { let _ = station_store::hub_inbox_mark_action_status(db, ak, "stale", now) }
+          None => ()
+        }
+      }
+      Err(RetryFailedErr::RetryBusy(code, msg)) | Err(RetryFailedErr::RetryTransient(code, msg)) => {
+        io_eprintln(w, "cap retry post-commit execution (" + code.to_string() + "): " + msg)
+        hub_actions_mark_dirty(owner.data, now + 500L)
+      }
+    }
+    return "ok"
+  }
+  match retry_failed_checked(w, s, engine, db, owner, key, raw_body) {
+    Ok(_) => "ok"
+    Err(RetryFailedErr::RetryStale(_, _)) => "stale"
+    Err(RetryFailedErr::RetryBusy(code, msg)) | Err(RetryFailedErr::RetryTransient(code, msg)) => {
+      io_eprintln(w, "cap retry failed (" + code.to_string() + "): " + msg)
+      "err"
+    }
+  }
+}
+
+// Forwards a `cap-action` event to the station owning `(connect_id, channel, thread_ts)` if routed remotely,
+// telling `on_status` "ok", "stale" or "err". Returns `true` if forwarded remotely (or failed to forward),
+// `false` if this station owns the thread locally.
+fn maybe_forward_cap_action(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  remoting : Remoting,
+  connects : Option[host_connects::ConnectsHandle],
+  plane : Option[host_mesh::PlaneInbox],
+  connect_pool : WaitPool,
+  waits : WaitPool,
+  stop : host_runtime::CancelToken,
+  ev : host_connects::ConnectInboundEvent,
+  on_status : ForwardDone,
+) -> Bool {
+  let here = field(remoting.cloud_state(), "station")
+  let target = match db.first(
+    "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
+    [base_codec::json_str(ev.connect_id), base_codec::json_str(ev.channel), base_codec::json_str(ev.thread_ts)],
+  ) {
+    Ok(Some(r)) => text_column(r, "station")
+    _ => ""
+  }
+  if target == "" || target == here { return false }
+  let p = match plane {
+    Some(pl) => pl
+    None => { on_status.status("err"); return true }
+  }
+  let ws = if ev.workspace != "" { ev.workspace } else { home_workspace(w, data).unwrap_or("") }
+  let entry = match local_connect_entry(data, ev.connect_id) {
+    Some(e) => e
+    None => { on_status.status("stale"); return true }
+  }
+  let _ = connects
+  let req = build_forward_connect_event(here, ws, entry, "", ev)
+  let job = Job::PeerConnectForward(PeerConnectForward::{
+    plane: p,
+    stop,
+    workspace: ws,
+    target,
+    request: base_codec::json_stringify(req),
+    on_done: None,
+    on_status: Some(on_status),
+  })
+  match submit_routed_forward(connect_pool, waits, job) {
+    ForwardFailed => on_status.status("err")
+    _ => ()
+  }
+  true
+}
+
+// Handles a local or remotely routed Feishu `cap-action` inbound event on the sessions actor.
+fn handle_feishu_cap_action_inbound(
+  w : World,
+  s : Scope,
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  remoting : Remoting,
+  connects : Option[host_connects::ConnectsHandle],
+  plane : Option[host_mesh::PlaneInbox],
+  connect_pool : WaitPool,
+  waits : WaitPool,
+  stop : host_runtime::CancelToken,
+  ev : host_connects::ConnectInboundEvent,
+) -> Unit {
+  let msg_ts = ev.message_ts
+  let done = ForwardDone::FeishuCap(msg_ts)
+  if maybe_forward_cap_action(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, done) {
+    return
+  }
+  let parsed = match base_codec::json_parse(ev.text) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+  let home_ws = home_workspace(w, owner.data).unwrap_or("")
+  let status = handle_cap_action(
+    w, s, engine, db, owner,
+    ev.connect_id, ev.surface, ev.channel, ev.thread_ts,
+    field(parsed, "action"), field(parsed, "session"), field(parsed, "turn"),
+    workspace=ev.workspace, home_ws~,
+  )
+  host_connects::feishu_cap_action_done(msg_ts, status)
+}
+
+// Replays committed-but-unfinished `hub_inbox_actions` rows (`status = 'pending'`) on actor startup
+// and on actor re-drive ticks. Marks an action `'done'` only when truly executed, or `'stale'` when
+// confirmed expired. DB/transient errors, busy sessions, and `ParkedHubRetry` leave the row `'pending'`.
+fn replay_pending_hub_inbox_actions(
+  w : World,
+  s : Scope,
+  engine : SessionEngine,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  owner : TurnOwner,
+) -> Unit {
+  match db.has_schema("table", "hub_inbox_actions") {
+    Ok(false) => {
+      hub_actions_clear_dirty(owner.data)
+      return
+    }
+    Ok(true) => ()
+    Err(e) => {
+      io_eprintln(w, "hub inbox actions schema check failed: " + e.message)
+      hub_actions_mark_dirty(owner.data, clock_now_ms(w) + 500L)
+      return
+    }
+  }
+  let actions = match station_store::hub_inbox_load_pending_actions(db) {
+    Ok(rows) => rows
+    Err(e) => {
+      io_eprintln(w, "hub inbox actions load failed: " + e.message)
+      hub_actions_mark_dirty(owner.data, clock_now_ms(w) + 500L)
+      return
+    }
+  }
+  let now = clock_now_ms(w)
+  let mut left_pending = false
+  for act in actions {
+    if act.action == "stop_job" {
+      if act.target_id == "" {
+        let _ = station_store::hub_inbox_mark_action_status(db, act.key, "stale", now, seq_idx=act.seq_idx)
+        continue
+      }
+      match is_schedule_job(db, act.target_id) {
+        Ok(true) => {
+          let was_running = job_store_state(db, act.target_id) == "running"
+          match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { job_runs::schedule_stop_in_tx(t, act.target_id, now) }) {
+            Ok(stopped) => {
+              jobs.end_once(act.target_id, now)
+              if stopped { note_job_committed(jobs, act.target_id, prev_running=Some(was_running)) }
+              if station_store::hub_inbox_mark_action_done(db, act.key, now, seq_idx=act.seq_idx).is_err() {
+                left_pending = true
+              }
+            }
+            Err(e) => {
+              io_eprintln(w, "hub inbox action replay stop_job schedule failed: " + e.message)
+              left_pending = true
+            }
+          }
+        }
+        Ok(false) => {
+          match jobs.stop(act.target_id, now) {
+            Ok(_) => {
+              if station_store::hub_inbox_mark_action_done(db, act.key, now, seq_idx=act.seq_idx).is_err() {
+                left_pending = true
+              }
+            }
+            Err(e) if e.starts_with("unknown job:") => {
+              if station_store::hub_inbox_mark_action_done(db, act.key, now, seq_idx=act.seq_idx).is_err() {
+                left_pending = true
+              }
+            }
+            Err(e) => {
+              io_eprintln(w, "hub inbox action replay stop_job failed: " + e)
+              left_pending = true
+            }
+          }
+        }
+        Err(e) => {
+          io_eprintln(w, "hub inbox action replay is_schedule_job failed: " + e)
+          left_pending = true
+        }
+      }
+      continue
+    }
+    if act.action == "stop_turn" {
+      if act.target_id == "" {
+        let _ = station_store::hub_inbox_mark_action_status(db, act.key, "stale", now, seq_idx=act.seq_idx)
+        continue
+      }
+      // Strictly locked to `act.target_id`: NEVER stop a newer turn!
+      match owner.active.get(act.session_key) {
+        Some(run) if run.turn == act.target_id => {
+          owner.stopping.set(act.session_key, run.turn)
+          host_runtime::cancel(run.stop)
+          if run.opening { match owner.warm.get(act.session_key) { Some(r) => host_runtime::cancel(r.stop); None => () } }
+          // Keep `stop_turn` pending until the runner exits and writes `ended_at`.
+          left_pending = true
+        }
+        _ => if session_has_left_runner(owner, act.session_key) {
+          // Do not prematurely abort `turns` in SQLite before `adopt_left_turns` adopts/stops the surviving runner.
+          left_pending = true
+        } else {
+          match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+            match t.first(
+              "SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",
+              [base_codec::json_str(act.target_id), base_codec::json_str(act.session_key)],
+            )? {
+              Some(_) => {
+                let _ = t.run_outflow_session(
+                  "UPDATE turns SET ended_at=?1, outcome='aborted', detail='other: stopped' WHERE id=?2 AND session_key=?3 AND ended_at IS NULL",
+                  [sql_db::int64_to_json(now), base_codec::json_str(act.target_id), base_codec::json_str(act.session_key)],
+                  act.session_key,
+                )?
+                let _ = t.run(
+                  "UPDATE sessions SET running=0 WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NULL)",
+                  [base_codec::json_str(act.session_key)],
+                )?
+              }
+              None => ()
+            }
+            station_store::hub_inbox_mark_action_status_tx(t, act.key, "done", now, seq_idx=act.seq_idx)?
+            Ok(())
+          }) {
+            Ok(()) => ()
+            Err(e) => {
+              io_eprintln(w, "hub inbox action replay stop_turn failed: " + e.message)
+              left_pending = true
+            }
+          }
+        }
+      }
+      continue
+    }
+    if act.action != "retry" && act.action != "reassign" {
+      let _ = station_store::hub_inbox_mark_action_status(db, act.key, "stale", now, seq_idx=act.seq_idx)
+      continue
+    }
+    if act.action == "retry" && act.status == "cleanup" {
+      if !owner.active.contains(act.session_key) {
+        let _ = engine.store("setRunning", [base_codec::json_str(act.session_key), base_codec::json_bool(false)])
+      }
+      if let Err(e) = settle_unstarted_resume_cleanup_tx(
+        db,
+        act.session_key,
+        act.about_thread,
+        act.key,
+        act.seq_idx,
+        act.result_turn_id,
+        act.fail_reason,
+        now,
+      ) {
+        io_eprintln(w, "hub inbox action replay cleanup failed: " + e)
+        left_pending = true
+      }
+      continue
+    }
+    let mut eff_status = act.status
+    let mut eff_result_turn_id = act.result_turn_id
+    if act.action == "retry" && eff_status == "starting" && eff_result_turn_id != "" {
+      match cap_action_check_landed(db, owner, act.action, act.session_key, act.about_thread, act.about_n, act.target_id, "", action_status=eff_status, result_turn_id=eff_result_turn_id, action_key=Some((act.key, act.seq_idx))) {
+        CapActionLanded::Landed => {
+          if station_store::hub_inbox_mark_action_done(db, act.key, now, seq_idx=act.seq_idx).is_err() {
+            left_pending = true
+          }
+          continue
+        }
+        CapActionLanded::AlreadyDone => continue
+        CapActionLanded::LandedStale => {
+          let _ = station_store::hub_inbox_mark_action_status(db, act.key, "stale", now, seq_idx=act.seq_idx)
+          continue
+        }
+        CapActionLanded::LandedDbErr(e) => {
+          io_eprintln(w, "hub inbox action replay starting landed check failed: " + e)
+          left_pending = true
+          continue
+        }
+        CapActionLanded::StillPending => {
+          if owner.active.contains(act.session_key) || owner.stopping.contains(act.session_key) || owner.rooms.held(act.session_key) || has_suspended_turn(owner, act.session_key) || owner.cmft.has_settling(act.session_key) || session_has_left_runner(owner, act.session_key) {
+            left_pending = true
+            continue
+          }
+          match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+            let _ = t.run_outflow_session(
+              "DELETE FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",
+              [base_codec::json_str(eff_result_turn_id), base_codec::json_str(act.session_key)],
+              act.session_key,
+            )?
+            let _ = t.run(
+              "UPDATE sessions SET running=0 WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NULL)",
+              [base_codec::json_str(act.session_key)],
+            )?
+            station_store::hub_inbox_reset_action_pending_tx(t, act.key, now, seq_idx=act.seq_idx)?
+            Ok(())
+          }) {
+            Ok(()) => {
+              let _ = engine.store("setRunning", [base_codec::json_str(act.session_key), base_codec::json_bool(false)])
+              eff_status = "pending"
+              eff_result_turn_id = ""
+            }
+            Err(e) => {
+              io_eprintln(w, "hub inbox action replay reset starting failed: " + e.message)
+              left_pending = true
+              continue
+            }
+          }
+        }
+      }
+    }
+    match cap_action_check_landed(db, owner, act.action, act.session_key, act.about_thread, act.about_n, act.target_id, "", action_status=eff_status, result_turn_id=eff_result_turn_id, action_key=Some((act.key, act.seq_idx))) {
+      CapActionLanded::Landed => {
+        if station_store::hub_inbox_mark_action_done(db, act.key, now, seq_idx=act.seq_idx).is_err() {
+          left_pending = true
+        }
+        continue
+      }
+      CapActionLanded::AlreadyDone => continue
+      CapActionLanded::LandedStale => {
+        let _ = station_store::hub_inbox_mark_action_status(db, act.key, "stale", now, seq_idx=act.seq_idx)
+        continue
+      }
+      CapActionLanded::LandedDbErr(e) => {
+        io_eprintln(w, "hub inbox action replay landed check failed: " + e)
+        left_pending = true
+        continue
+      }
+      CapActionLanded::StillPending => ()
+    }
+    let srow = match db.first(
+      "SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL",
+      [base_codec::json_str(act.session_key)],
+    ) {
+      Ok(Some(r)) => r
+      Ok(None) => {
+        let _ = station_store::hub_inbox_mark_action_status(db, act.key, "stale", now, seq_idx=act.seq_idx)
+        continue
+      }
+      Err(e) => {
+        io_eprintln(w, "hub inbox action replay session query failed: " + e.message)
+        left_pending = true
+        continue
+      }
+    }
+    if owner.active.contains(act.session_key) || owner.stopping.contains(act.session_key) || owner.rooms.held(act.session_key) || has_suspended_turn(owner, act.session_key) || owner.cmft.has_settling(act.session_key) {
+      left_pending = true
+      continue
+    }
+    let last = match db.first(
+      "SELECT id, outcome, detail, about_thread, about_n, profile FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+      [base_codec::json_str(act.session_key)],
+    ) {
+      Ok(Some(r)) => r
+      Ok(None) => {
+        let _ = station_store::hub_inbox_mark_action_status(db, act.key, "stale", now, seq_idx=act.seq_idx)
+        continue
+      }
+      Err(e) => {
+        io_eprintln(w, "hub inbox action replay turn query failed: " + e.message)
+        left_pending = true
+        continue
+      }
+    }
+    let turn_prof = text_column(last, "profile")
+    let row_prof = text_column(srow, "profile")
+    let last_id = text_column(last, "id")
+    if (act.target_id != "" && last_id != act.target_id) ||
+    text_column(last, "outcome") != "failed" ||
+    text_column(last, "detail") != "other: session_cap" ||
+    int_column(last, "about_thread") != act.about_thread ||
+    int_column(last, "about_n") != act.about_n ||
+    (turn_prof != "" && turn_prof != row_prof) {
+      let _ = station_store::hub_inbox_mark_action_status(db, act.key, "stale", now, seq_idx=act.seq_idx)
+      continue
+    }
+    if act.action == "reassign" {
+      match request_cap_choice_checked(db, owner, srow, act.session_key, act.about_thread, act.about_n, hub_action=Some((act.key, act.seq_idx))) {
+        CapChoiceRequestResult::Enqueued | CapChoiceRequestResult::InFlight => {
+          match deliver_pending(w, s, engine, db, owner) {
+            Ok(_) => {
+              match cap_action_check_landed(db, owner, "reassign", act.session_key, act.about_thread, act.about_n, act.target_id, turn_prof, action_key=Some((act.key, act.seq_idx))) {
+                CapActionLanded::Landed => {
+                  if station_store::hub_inbox_mark_action_done(db, act.key, now, seq_idx=act.seq_idx).is_err() {
+                    left_pending = true
+                  }
+                }
+                CapActionLanded::AlreadyDone => ()
+                CapActionLanded::LandedStale => {
+                  let _ = station_store::hub_inbox_mark_action_status(db, act.key, "stale", now, seq_idx=act.seq_idx)
+                }
+                CapActionLanded::StillPending => {
+                  left_pending = true
+                }
+                CapActionLanded::LandedDbErr(e) => {
+                  io_eprintln(w, "hub inbox action replay reassign landed check failed: " + e)
+                  left_pending = true
+                }
+              }
+            }
+            Err(e) => {
+              io_eprintln(w, "hub inbox action replay reassign deliver_pending failed: " + e)
+              left_pending = true
+            }
+          }
+        }
+        CapChoiceRequestResult::Stale => {
+          let _ = station_store::hub_inbox_mark_action_status(db, act.key, "stale", now, seq_idx=act.seq_idx)
+        }
+        CapChoiceRequestResult::Busy => {
+          left_pending = true
+        }
+        CapChoiceRequestResult::DbErr(e) => {
+          io_eprintln(w, "hub inbox action replay reassign db err: " + e)
+          left_pending = true
+        }
+      }
+      continue
+    }
+    let raw_body = base_codec::json_stringify(base_codec::json_obj([
+      ("thread", sql_db::int64_to_json(act.about_thread)),
+      ("seq", sql_db::int64_to_json(act.about_n)),
+    ]))
+    match retry_failed_checked(w, s, engine, db, owner, act.session_key, raw_body, hub_action_key=Some((act.key, act.seq_idx, act.target_id))) {
+      Ok(RetryFailedOutcome::Started) => {
+        if station_store::hub_inbox_mark_action_done(db, act.key, now, seq_idx=act.seq_idx).is_err() {
+          left_pending = true
+        }
+      }
+      Ok(RetryFailedOutcome::TerminalNotice) => ()
+      Ok(RetryFailedOutcome::ViaDeliverPending) => {
+        match cap_action_check_landed(db, owner, "retry", act.session_key, act.about_thread, act.about_n, act.target_id, turn_prof, action_key=Some((act.key, act.seq_idx))) {
+          CapActionLanded::Landed => {
+            if station_store::hub_inbox_mark_action_done(db, act.key, now, seq_idx=act.seq_idx).is_err() {
+              left_pending = true
+            }
+          }
+          CapActionLanded::AlreadyDone => ()
+          CapActionLanded::LandedStale => {
+            let _ = station_store::hub_inbox_mark_action_status(db, act.key, "stale", now, seq_idx=act.seq_idx)
+          }
+          CapActionLanded::StillPending => {
+            left_pending = true
+          }
+          CapActionLanded::LandedDbErr(e) => {
+            io_eprintln(w, "hub inbox action replay retry landed check failed: " + e)
+            left_pending = true
+          }
+        }
+      }
+      Ok(RetryFailedOutcome::Waiting) => {
+        left_pending = true
+      }
+      Err(RetryFailedErr::RetryStale(_, _)) => {
+        let _ = station_store::hub_inbox_mark_action_status(db, act.key, "stale", now, seq_idx=act.seq_idx)
+      }
+      Err(RetryFailedErr::RetryBusy(code, msg)) | Err(RetryFailedErr::RetryTransient(code, msg)) => {
+        io_eprintln(w, "hub inbox action replay retry failed (" + code.to_string() + "): " + msg)
+        left_pending = true
+      }
+    }
+  }
+  if left_pending {
+    hub_actions_mark_dirty(owner.data, now + 500L)
+  } else {
+    hub_actions_clear_dirty(owner.data)
+  }
+}

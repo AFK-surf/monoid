@@ -1,0 +1,162 @@
+// A chat's page read ahead of its view (`store::read_chat_entries`) reads the `md_kept` rows of exactly the words the
+// view draws as Markdown (`project_chat`): none of a letter, a tool row, a delete, a person's words, a draft an edit
+// replaced, an edit whose message is not shown, nor empty words; and the view reads `md_kept` no more.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn mp_entry(n : Int, kind : String, author_kind : String, text : Option[String], extra : Array[(String, base_codec::Json)]) -> (Int, base_codec::Json) {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("n", base_codec::json_int(n)),
+    ("thread", base_codec::json_int(7)),
+    ("ts", base_codec::json_str("9." + n.to_string())),
+    ("kind", base_codec::json_str(kind)),
+    ("authorKind", base_codec::json_str(author_kind)),
+    ("author", base_codec::json_str(if author_kind == "person" { "lin@example.com" } else { "a1" })),
+    ("at", base_codec::json_int64(1000L + n.to_int64())),
+  ]
+  match text { Some(t) => fields.push(("text", base_codec::json_str(t))); None => () }
+  for f in extra { fields.push(f) }
+  (n, base_codec::json_obj(fields))
+}
+
+/// A page of every kind a chat holds, numbered in order: what it is, and every text any of it says.
+struct MpPage {
+  rows : Array[(Int, base_codec::Json)]
+  texts : Array[String]
+}
+
+fn MpPage::add(self : MpPage, kind : String, author_kind : String, text : Option[String], extra : Array[(String, base_codec::Json)] = []) -> Int {
+  let n = self.rows.length() + 1
+  self.rows.push(mp_entry(n, kind, author_kind, text, extra))
+  match text { Some(t) => if !self.texts.contains(t) { self.texts.push(t) }; None => () }
+  n
+}
+
+fn mp_edit(p : MpPage, target : Int, text : Option[String], extra : Array[(String, base_codec::Json)] = []) -> Int {
+  let fields = [("target", base_codec::json_int(target))]
+  for f in extra { fields.push(f) }
+  p.add("edit", "agent", text, extra=fields)
+}
+
+fn mp_long() -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<200 { sb.write_string("x") }
+  sb.to_string()
+}
+
+fn mp_page() -> MpPage {
+  let p = MpPage::{ rows: [], texts: [] }
+  let letter = [("letter", base_codec::json_obj([("from", base_codec::json_str("CHAT/1"))]))]
+  let agents : Array[Int] = []
+  let tools : Array[Int] = []
+  let people : Array[Int] = []
+  let letters : Array[Int] = []
+  for i in 0..<40 {
+    if i < 15 { agents.push(p.add("message", "agent", Some("**Agent** reply " + i.to_string() + "\n\n- one\n- two"))) }
+    letters.push(p.add("message", "agent", Some("Letter body " + i.to_string() + " " + mp_long()), extra=letter))
+    if i < 10 { tools.push(p.add(if i % 2 == 0 { "tool_call" } else { "tool_result" }, "agent", Some("tool output " + i.to_string()))) }
+    if i < 5 { people.push(p.add("message", "person", Some("a person's **words** " + i.to_string()))) }
+  }
+  let _ = p.add("message", "system", Some("The station restarted"))
+  let _ = p.add("message", "station", Some("Updated to the latest build"))
+  let _ = p.add("message", "ember", Some("A notice from still.fail"))
+  // (streamed: three drafts and a final reply of each of two messages, a draft for another later deleted)
+  for k in 0..<4 {
+    let _ = mp_edit(p, agents[0], Some("streamed draft " + k.to_string() + " of 0"))
+    let _ = mp_edit(p, agents[1], Some("streamed draft " + k.to_string() + " of 1"))
+  }
+  let _ = mp_edit(p, agents[0], Some("**Final** reply of 0"))
+  let _ = mp_edit(p, agents[4], Some("a draft of a message deleted"))
+  // (a card answered with the same words, and a card with none: the words stand)
+  let _ = mp_edit(p, agents[2], Some("**Agent** reply 2\n\n- one\n- two"), extra=[("card", base_codec::json_obj([("kind", base_codec::json_str("options"))]))])
+  let _ = mp_edit(p, agents[3], None, extra=[("card", base_codec::json_obj([("kind", base_codec::json_str("text"))]))])
+  // (edits of rows never drawn as Markdown: a tool row, a person's message, a letter; one of no row at all)
+  let _ = mp_edit(p, tools[0], Some("edited tool output"))
+  let _ = mp_edit(p, people[0], Some("a person's words edited"))
+  let _ = mp_edit(p, letters[0], Some("a letter edited"))
+  let _ = mp_edit(p, 100000, Some("an edit of a later number"))
+  // (an agent's words emptied: nothing drawn)
+  let _ = mp_edit(p, agents[5], Some(""))
+  let _ = p.add("message", "agent", Some(""))
+  for t in [agents[4], agents[6], letters[1], people[1], tools[1]] {
+    let _ = p.add("delete", "agent", None, extra=[("target", base_codec::json_int(t))])
+  }
+  for i in 0..<3 { let _ = p.add("message", "agent", Some("**Later** reply " + i.to_string())) }
+  p
+}
+
+fn mp_md_reads(ran : Array[String], from : Int) -> Int {
+  let mut n = 0
+  for i in from..<ran.length() {
+    let q = ran[i]
+    if q == store::sql_md_one() || q == store::sql_md_many() || q == store::sql_md_reading_prefixes() { n += 1 }
+  }
+  n
+}
+
+/// What the view drew as Markdown: each message's words with a tree, each notice's.
+fn mp_drawn(v : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for m in j_arr(v, "messages") {
+    match base_codec::json_get(m, "md") {
+      Some(base_codec::Json::Null) | None => ()
+      Some(_) => if !out.contains(j_str(m, "text")) { out.push(j_str(m, "text")) }
+    }
+    match base_codec::json_get(m, "notice") {
+      Some(base_codec::Json::Obj(fs)) => {
+        let w = j_str(base_codec::json_obj(fs), "words")
+        if !out.contains(w) { out.push(w) }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+test "a chat's page reads ahead the Markdown its view draws, no more, and the view reads none again" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("md-preload")
+  let db = cab_ok(store::open_account_db(s.sh, "md-preload")).db
+  let _ = cab_ok(store::ensure_md_kept_counted(db))
+  let st = "ws/a"
+  let page = mp_page()
+  for r in page.rows {
+    let _ = cab_ok(db.run("INSERT INTO entry (station, thread, n, json) VALUES (?, 7, ?, ?)", params=[base_codec::json_str(st), base_codec::json_int(r.0), base_codec::json_str(base_codec::json_stringify(r.1))]))
+  }
+  // (every text of the page kept, as a device that drew them all before keeps them)
+  let seed = store::MdStore::new(db, st)
+  for t in page.texts { seed.put_prepared(store::md_key(t), base_codec::json_stringify(parse_md_ast(t)), "t:7", 1000L) }
+  let _ = cab_ok(seed.flush_turn())
+  let md = store::MdStore::new(db, st)
+  let before = s.ran.length()
+  let raw = cab_ok(store::read_chat_entries(md, 7, 2000L, rows=200, weighted=false))
+  cab_must(raw.length() == page.rows.length(), "the page whole: " + raw.length().to_string())
+  cab_must(mp_md_reads(s.ran, before) == 1, "one md_kept statement reading ahead: " + mp_md_reads(s.ran, before).to_string())
+  let read : Array[String] = []
+  for t in page.texts { if md.key_preloaded(t, false) { read.push(t) } }
+  let mark = s.ran.length()
+  let v = cab_ok(project_chat(db, md, st, 7, "lin@example.com", 2000L, page_entries=Some(raw)))
+  cab_must(mp_md_reads(s.ran, mark) == 0, "the view reads md_kept no more: " + mp_md_reads(s.ran, mark).to_string())
+  let drawn = mp_drawn(v)
+  // (15 agents' replies but two deleted and one emptied; 3 later ones; 3 notices)
+  cab_must(drawn.length() == 15 - 3 + 3 + 3, "drawn: " + drawn.length().to_string() + " " + drawn.join(" | "))
+  cab_must(drawn.contains("**Final** reply of 0") && drawn.contains("streamed draft 3 of 1") && drawn.contains("The station restarted"), "drawn as merged")
+  for t in drawn { cab_must(read.contains(t), "drawn but not read ahead: " + t) }
+  for t in read { cab_must(drawn.contains(t), "read ahead but not drawn: " + t) }
+  // (an opening reads every text's tree, as ever: each message's, letter's, tool row's and edit's words)
+  let whole = store::MdStore::new(db, st)
+  let opened = cab_ok(store::open_chat(whole, 7, 2000L, rows=200))
+  let want : Array[String] = []
+  for e in opened.entries {
+    match e.md_words() {
+      Some(t) => if !want.contains(store::md_key(t)) { want.push(store::md_key(t)) }
+      None => ()
+    }
+  }
+  cab_must(opened.tree_keys == want && want.length() > read.length() * 3, "an opening's keys: " + want.length().to_string())
+  s.dispose()
+}

@@ -1,7 +1,9 @@
+import "station_sys"
 // Domain 4 parity tests (Part 2): card-edits-bounded, card-outbox, card-outbox-store,
 // card-ends, normal-login-cards-bounded, card-post-index.
 
-test "domain(card-edits-bounded): 40 vs 400 edits VM/fullscan step invariance and unprepared/ready event parity" {
+test "domain(card-edits-bounded): 40 vs 400 edits VM/fullscan step invariance and unprepared/ready event parity" (w : World) {
+  station_sys::set_world(w)
   for col in ["card", "options"] {
     let (dir, path, db) = d4_open_temp_db("ceb-" + col)
     let payload = if col == "card" { "{\"type\":\"text\"}" } else { "[\"yes\"]" }
@@ -94,7 +96,8 @@ test "domain(card-edits-bounded): 40 vs 400 edits VM/fullscan step invariance an
   }
 }
 
-test "domain(card-outbox): file-backed close/reopen persistence and two-connection WAL contention" {
+test "domain(card-outbox): file-backed close/reopen persistence and two-connection WAL contention" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, db1) = d4_open_temp_db("co-persist")
   debug_assert(station_store::install_card_outbox(db1).is_ok(), "install outbox")
   let id_res = db1.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
@@ -145,7 +148,8 @@ test "domain(card-outbox): file-backed close/reopen persistence and two-connecti
   d4_cleanup_dir(dir2, path2)
 }
 
-test "domain(card-outbox-store): outer-tx refusal, close=false/true restate, late-appearing post, two-conn single consume, edit rollback, deleted discard" {
+test "domain(card-outbox-store): outer-tx refusal, close=false/true restate, late-appearing post, two-conn single consume, edit rollback, deleted discard" (w : World) {
+  station_sys::set_world(w)
   // 1. Outer transaction refusal.
   let (dir1, path1, db1) = d4_open_temp_db("cos-outer")
   debug_assert(db1.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','c',1)", []).is_ok(), "thread")
@@ -226,7 +230,8 @@ test "domain(card-outbox-store): outer-tx refusal, close=false/true restate, lat
   d4_cleanup_dir(dir3, path3)
 }
 
-test "domain(card-ends): Slack surface card_ended fires on delivery (prepared & unprepared), suppresses chat/ember and system cards" {
+test "domain(card-ends): Slack surface card_ended fires on delivery (prepared & unprepared), suppresses chat/ember and system cards" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, store) = d4_open_temp_store("ce-slack")
   let db = store.db
   let _ = d4_setup_session(store, "a")
@@ -279,7 +284,8 @@ test "domain(card-ends): Slack surface card_ended fires on delivery (prepared & 
   d4_cleanup_dir(dir, path)
 }
 
-test "domain(normal-login-cards-bounded): 40 vs 400 login cards EQP, close_login_cards, and dropped index fallback" {
+test "domain(normal-login-cards-bounded): 40 vs 400 login cards EQP, close_login_cards, and dropped index fallback" (w : World) {
+  station_sys::set_world(w)
   for count in [40, 400] {
     let (dir, path, store) = d4_open_temp_store("nlc-" + count.to_string())
     let db = store.db
@@ -315,7 +321,8 @@ test "domain(normal-login-cards-bounded): 40 vs 400 login cards EQP, close_login
   }
 }
 
-test "domain(card-post-index): 150-step PRNG interleaved write/edit/delete fuzz and zero staging on ready thread" {
+test "domain(card-post-index): 150-step PRNG interleaved write/edit/delete fuzz and zero staging on ready thread" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, db) = d4_open_temp_db("cpi-fuzz")
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','fz',1)", []).is_ok(), "thread")
   let mut seed = 0x51a71L

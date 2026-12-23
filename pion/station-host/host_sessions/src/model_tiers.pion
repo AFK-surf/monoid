@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_connects"
 import "host_runtime"
+import "host_upkeep"
 import "js_json"
 import "sql_db"
 import "station_drivers"
@@ -19,7 +20,7 @@ let TIER_DECISION_MS : Int = 4000
 // How much of the first message the decision is shown, in UTF-16 units: the rest said cut (`cut: true`).
 let TIER_EVIDENCE_UNITS : Int = 16000
 let TIER_QUESTION : String = "tier"
-let TIERS : Array[String] = ["low", "medium", "high"]
+let TIERS : ImmArray[String] = ["low", "medium", "high"]
 
 fn tier_question() -> ChoiceQuestion {
   ChoiceQuestion::{
@@ -104,7 +105,7 @@ fn choose_new_with(config : Option[DecisionConfig], text : String, tier : Bool, 
       let hidden = listed && (match answers.get(LISTED_QUESTION) { Some(r) => r.selected == "hide"; None => false })
       if !tier { return ("medium", false, "not asked", hidden) }
       match answers.get(TIER_QUESTION) {
-        Some(r) if TIERS.contains(r.selected) => (r.selected, true, "", hidden)
+        Some(r) if base_codec::string_in(TIERS, r.selected) => (r.selected, true, "", hidden)
         _ => ("medium", false, "no tier answered", hidden)
       }
     }
@@ -162,27 +163,94 @@ struct InboundRun {
   effort : base_codec::Json
 }
 
+/// Keep only non-ACP profile IDs that exist in `cfg`, are enabled, serve `(ws, home)` (including copy share scope),
+/// and satisfy `console_only`.
+fn filter_connect_bound_profiles_in(
+  cfg : base_codec::Json,
+  listed : Array[String],
+  ws : Option[String] = None,
+  home : Option[String] = None,
+  console_only : Bool = false,
+) -> Array[String] {
+  let kept : Array[String] = []
+  if listed.length() == 0 { return kept }
+  let ps = match base_codec::json_get(cfg, "profiles") {
+    Some(Arr(xs)) => xs
+    _ => return kept
+  }
+  for id in listed {
+    for p in ps {
+      if field(p, "id") != id { continue }
+      if prop(p, "enabled") is Bool(false) { break }
+      if field(p, "runtime") == "acp" { break }
+      if (ws.is_some() || home.is_some()) && (!profile_serves_ws(p, ws, home) || !copy_serves(p, ws, home)) { break }
+      if console_only && !is_pool_borrowed_profile(p) { break }
+      if !kept.contains(id) { kept.push(id) }
+      break
+    }
+  }
+  kept
+}
+
+/// Keep only non-ACP profile IDs that exist in `config.json`, are enabled, serve `(ws, home)` (including copy share
+/// scope), and satisfy `console_only`.
+fn filter_connect_bound_profiles(
+  data : String,
+  listed : Array[String],
+  ws : Option[String] = None,
+  home : Option[String] = None,
+  console_only : Bool = false,
+) -> Array[String] {
+  filter_connect_bound_profiles_in(config_json_from_snapshot(data), listed, ws=ws, home=home, console_only=console_only)
+}
+
 /// The account its connect keeps to, else one of its runtime; an automatic run's `medium` where it has one (`picked`:
 /// the actor's pick of it, `tier_pick`, made before the store's transaction).
-fn inbound_run(data : String, ev : host_connects::ConnectInboundEvent, hub_bind : base_codec::Json, auto : Option[AutoRun], picked : Option[InboundRun] = None) -> InboundRun {
+fn inbound_run(
+  data : String,
+  ev : host_connects::ConnectInboundEvent,
+  hub_bind : base_codec::Json,
+  auto : Option[AutoRun],
+  picked : Option[InboundRun] = None,
+  ws : Option[String] = None,
+  home : Option[String] = None,
+  console_only : Bool = false,
+) -> InboundRun {
   match picked {
     Some(r) => return r
     None => ()
   }
   if ev.explicit_runtime != "" || ev.explicit_model != "" {
     let rt = if ev.explicit_runtime != "" { ev.explicit_runtime } else { ev.bind_runtime }
-    let (resolved_rt, prof, model_opt) = resolve_connect_profile(data, rt, "")
+    let (resolved_rt, prof, model_opt) = resolve_connect_profile(data, rt, "", ws=ws, home=home, console_only=console_only)
     let model = if ev.explicit_model != "" { Some(ev.explicit_model) } else { model_opt }
     return InboundRun::{ runtime: resolved_rt, profile: prof, profiles: base_codec::json_null(), pinned: false, model, effort: base_codec::json_null() }
   }
   match auto {
-    Some(a) => tier_run(data, a.tiers.get("medium").unwrap_or(base_codec::json_null()))
+    Some(a) => tier_run(data, a.tiers.get("medium").unwrap_or(base_codec::json_null()), ws=ws, home=home, console_only=console_only)
     None => {
       let listed = bound_of(hub_bind)
-      let want_prof = if ev.bind_profile != "" { ev.bind_profile } else if listed.length() > 0 { listed[0] } else { "" }
-      let (rt, prof, model_opt) = resolve_connect_profile(data, ev.bind_runtime, want_prof)
+      if ev.bind_runtime == "acp" {
+        let want_prof = if ev.bind_profile != "" { ev.bind_profile } else if listed.length() > 0 { listed[0] } else { "" }
+        let (rt, prof, model_opt) = resolve_connect_profile(data, ev.bind_runtime, want_prof, ws=ws, home=home, console_only=console_only)
+        let model = match optional(field(hub_bind, "model")) { Some(m) => Some(m); None => model_opt }
+        return InboundRun::{ runtime: rt, profile: prof, profiles: cmft_profiles_json(if listed.length() > 0 { Some(listed) } else { None }), pinned: listed.length() == 1, model, effort: prop(hub_bind, "effort") }
+      }
+      let kept = filter_connect_bound_profiles(data, listed, ws=ws, home=home, console_only=console_only)
+      let want_prof = if ev.bind_profile != "" {
+        if listed.length() > 0 && !kept.contains(ev.bind_profile) {
+          if kept.length() > 0 { kept[0] } else { "" }
+        } else {
+          ev.bind_profile
+        }
+      } else if kept.length() > 0 {
+        kept[0]
+      } else {
+        ""
+      }
+      let (rt, prof, model_opt) = resolve_connect_profile(data, ev.bind_runtime, want_prof, ws=ws, home=home, console_only=console_only)
       let model = match optional(field(hub_bind, "model")) { Some(m) => Some(m); None => model_opt }
-      InboundRun::{ runtime: rt, profile: prof, profiles: cmft_profiles_json(if listed.length() > 0 { Some(listed) } else { None }), pinned: listed.length() == 1, model, effort: prop(hub_bind, "effort") }
+      InboundRun::{ runtime: rt, profile: prof, profiles: cmft_profiles_json(if kept.length() > 0 { Some(kept) } else { None }), pinned: kept.length() == 1, model, effort: prop(hub_bind, "effort") }
     }
   }
 }
@@ -206,8 +274,8 @@ fn local_connect_bind(cfg : base_codec::Json, connect_id : String) -> Option[bas
 
 /// Pick the runtime, account, allowed subset (`savedProfiles`), and pin flag for an ordinary local connect bind
 /// (`station/src/sessions/hub.ts:3043-3056,3076`): honors the already-normalized `fallback_runtime` when `bind.runtime`
-/// is omitted, filters `boundIds` against enabled/allowed accounts for that runtime (`boundFits`), pins only when
-/// `boundFits.length() == 1`, and clears `profiles` when no bound account is currently enabled/usable.
+/// is omitted, keeps authorized bound accounts (`filter_connect_bound_profiles_in`) in `profiles`, pins only when
+/// `bound_kept.length() == 1`, and clears `profiles` when no bound account fits right now.
 fn local_bind_pick(
   w : Option[World],
   db : sql_db::Db,
@@ -217,6 +285,7 @@ fn local_bind_pick(
   home : Option[String],
   bind : base_codec::Json,
   fallback_runtime : String,
+  console_only : Bool = false,
 ) -> Option[InboundRun] {
   let bound_ids = bound_of(bind)
   let raw_rt = field(bind, "runtime")
@@ -229,10 +298,16 @@ fn local_bind_pick(
   }
   if runtime == "acp" { return acp_connect_run(db,cfg,owner.data,ws,home,bind) }
   let model = optional(field(bind, "model"))
+  let snap = ProfileStatusSnapshot::load(db)
   let fits : Array[CmftAccount] = []
   for raw in values(prop(cfg, "profiles")) {
     let id = field(raw, "id")
     if id == "" || prop(raw, "enabled") is Bool(false) || !profile_serves_ws(raw, ws, home) || !copy_serves(raw, ws, home) { continue }
+    if console_only && !is_pool_borrowed_profile(raw) { continue }
+    match snap.status(id).check {
+      Some(c) if c.state == "login" => continue
+      _ => ()
+    }
     let runtimes = string_items(prop(raw, "runtimes"))
     if runtimes.length() == 0 && field(raw, "runtime") != "" { runtimes.push(field(raw, "runtime")) }
     if !runtimes.contains(runtime) { continue }
@@ -241,7 +316,7 @@ fn local_bind_pick(
   if fits.length() == 0 { return None }
   let bound_fits : Array[String] = []
   for a in fits {
-    if bound_ids.contains(a.id) && cmft_serves(db, cfg, owner.data, a, runtime, model) {
+    if bound_ids.contains(a.id) && cmft_serves(snap, cfg, owner.data, a, runtime, model) {
       bound_fits.push(a.id)
     }
   }
@@ -256,16 +331,21 @@ fn local_bind_pick(
     bound_fits[0]
   } else {
     match w {
-      Some(world) => match select_profile(world, db, owner, runtime, model, ws, pool, [], false) { Ok(p) => p.id; Err(_) => pool[0] }
+      Some(world) => match select_profile(world, db, owner, runtime, model, ws, pool, [], false, new_chat=true) { Ok(p) => p.id; Err(_) => return None }
       None => pool[0]
     }
   }
-  let saved_profiles : Option[Array[String]] = if bound_fits.length() > 0 { Some(bound_fits) } else { None }
+  let bound_kept = if bound_fits.length() > 0 {
+    filter_connect_bound_profiles_in(cfg, bound_ids, ws=ws, home=home, console_only=console_only)
+  } else {
+    []
+  }
+  let saved_profiles : Option[Array[String]] = if bound_kept.length() > 0 { Some(bound_kept) } else { None }
   Some(InboundRun::{
     runtime,
     profile,
     profiles: cmft_profiles_json(saved_profiles),
-    pinned: bound_fits.length() == 1,
+    pinned: bound_kept.length() == 1,
     model,
     effort: prop(bind, "effort"),
   })
@@ -273,12 +353,23 @@ fn local_bind_pick(
 
 /// A tier's run with no pick of the actor's (a test's store, a pool unread): its accounts kept whole, the first of
 /// them run on until a turn picks among them (`select_profile`).
-fn tier_run(data : String, bind : base_codec::Json) -> InboundRun {
+fn tier_run(
+  data : String,
+  bind : base_codec::Json,
+  ws : Option[String] = None,
+  home : Option[String] = None,
+  console_only : Bool = false,
+) -> InboundRun {
   let listed = bound_of(bind)
-  let profile = if listed.length() > 0 { listed[0] } else { "" }
-  let (rt, prof, model_opt) = resolve_connect_profile(data, field(bind, "runtime"), profile)
+  let kept = if field(bind, "runtime") == "acp" {
+    listed
+  } else {
+    filter_connect_bound_profiles(data, listed, ws=ws, home=home, console_only=console_only)
+  }
+  let profile = if kept.length() > 0 { kept[0] } else { "" }
+  let (rt, prof, model_opt) = resolve_connect_profile(data, field(bind, "runtime"), profile, ws=ws, home=home, console_only=console_only)
   let model = match optional(field(bind, "model")) { Some(m) => Some(m); None => model_opt }
-  InboundRun::{ runtime: rt, profile: prof, profiles: cmft_profiles_json(if listed.length() > 0 { Some(listed) } else { None }), pinned: listed.length() == 1, model, effort: prop(bind, "effort") }
+  InboundRun::{ runtime: rt, profile: prof, profiles: cmft_profiles_json(if kept.length() > 0 { Some(kept) } else { None }), pinned: kept.length() == 1, model, effort: prop(bind, "effort") }
 }
 
 fn acp_connect_run(db : sql_db::Db, cfg : base_codec::Json, data : String, ws : Option[String], home : Option[String], bind : base_codec::Json) -> Option[InboundRun] {
@@ -320,12 +411,27 @@ fn bound_of(bind : base_codec::Json) -> Array[String] {
 /// A tier's run as the actor picks it (hub.ts `createSession`: the accounts it keeps to that run its model in the
 /// connect's workspace, one of them by load, `cmft_pick` as a dispatch's non-automatic target is picked; pinned
 /// where it keeps to one), its accounts kept whole; none of them usable here: the account a turn finds.
-fn tier_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], bind : base_codec::Json) -> Option[InboundRun] {
-  if field(bind,"runtime") == "acp" { return local_bind_pick(Some(w),db,owner,cfg,ws,home_workspace(w,owner.data),bind,"acp") }
+fn tier_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], bind : base_codec::Json, new_chat~ : Bool = false) -> Option[InboundRun] {
+  let home = home_workspace(w, owner.data)
+  if field(bind,"runtime") == "acp" { return local_bind_pick(Some(w),db,owner,cfg,ws,home,bind,"acp") }
+  let console_only = effective_console_only(owner.borrow.share, owner.data)
   let listed = bound_of(bind)
-  let accounts = cmft_accounts(w, owner.data, cfg, ws, home_workspace(w, owner.data))
+  let kept = filter_connect_bound_profiles_in(cfg, listed, ws=ws, home=home, console_only=console_only)
+  let raw_accounts = cmft_accounts(w, owner.data, cfg, ws, home)
+  let accounts : Array[CmftAccount] = []
+  for a in raw_accounts {
+    let mut allowed = false
+    for raw in values(prop(cfg, "profiles")) {
+      if field(raw, "id") != a.id { continue }
+      if (ws.is_some() || home.is_some()) && (!profile_serves_ws(raw, ws, home) || !copy_serves(raw, ws, home)) { break }
+      if console_only && !is_pool_borrowed_profile(raw) { break }
+      allowed = true
+      break
+    }
+    if allowed { accounts.push(a) }
+  }
   let model = optional(field(bind, "model"))
-  let p = match cmft_pick(w, db, owner, cfg, ws, accounts, field(bind, "runtime"), model, if listed.length() > 0 { Some(listed) } else { None }) { Ok(p) => p; Err(_) => return None }
+  let p = match cmft_pick(w, db, owner, cfg, ws, accounts, field(bind, "runtime"), model, if kept.length() > 0 { Some(kept) } else { None }, new_chat~) { Ok(p) => p; Err(_) => return None }
   Some(InboundRun::{ runtime: p.runtime, profile: p.profile, profiles: cmft_profiles_json(p.profiles), pinned: p.pinned, model: p.model, effort: prop(bind, "effort") })
 }
 
@@ -437,7 +543,7 @@ fn TierJob::run(self : TierJob, w : World) -> Unit {
 /// its message began; 0: it joined one already there, whose listing stays) kept out of the lists at once where `hide`.
 /// Asked of its automatic run's decision model, else the first one a profile chats of `ws` may use has verified
 /// (`dec_models_list`, by `decision_priority`), on such a profile; none usable now: `medium`, and shown.
-fn ask_new(w : World, db : sql_db::Db, owner : TurnOwner, kind : String, key : String, text : String, auto : Option[AutoRun], visibility : String, targets : Map[String, CmftTarget], ws : Option[String], thread : Int64) -> Unit {
+fn ask_new(w : World, db : sql_db::Db, owner : TurnOwner, kind : String, key : String, text : String, auto : Option[AutoRun], visibility : String, targets : Map[String, CmftTarget], ws : Option[String], thread : Int64, effort~ : String = "", remote~ : Bool = false) -> Unit {
   if visibility == "hide" { hide_new(db, owner, thread) }
   let listed = visibility == "auto" && thread != 0L
   let model = match auto {
@@ -445,10 +551,22 @@ fn ask_new(w : World, db : sql_db::Db, owner : TurnOwner, kind : String, key : S
     None if listed => first_decision_model(dec_models_list(w, db, owner.data, ws=Some(ws)))
     None => return
   }
-  let config = if model == "" { None } else {
+  let mut config = if model == "" { None } else {
     match dec_candidates(w, db, owner.data, model, ws=Some(ws)) {
       xs if xs.length() > 0 => Some(xs[0].1)
       _ => None
+    }
+  }
+  if config.is_none() && remote && auto.is_some() {
+    let fb = first_decision_model(dec_models_list(w, db, owner.data, ws=Some(ws)))
+    if fb != "" && fb != model {
+      match dec_candidates(w, db, owner.data, fb, ws=Some(ws)) {
+        xs if xs.length() > 0 => {
+          io_eprintln(w, "hub: remote decision model unavailable locally; using local verified decision model session=" + key + " requested=" + model + " fallback=" + fb)
+          config = Some(xs[0].1)
+        }
+        _ => ()
+      }
     }
   }
   if config.is_none() {
@@ -458,7 +576,7 @@ fn ask_new(w : World, db : sql_db::Db, owner : TurnOwner, kind : String, key : S
   let pool = match owner.tiers.pool { Some(p) => p; None => return }
   let now = owner.mono_ms()
   let held = auto.is_some()
-  let job = TierJob::{ key, kind, text, tier: held, listed, held, config, targets: cmft_targets_json(targets), thread, due_mono_ms: now + TIER_DECISION_MS.to_int64(), clock: match owner.hooks { Some(h) => h.clock; None => None }, stop: owner.stop, box: owner.box }
+  let job = TierJob::{ key, kind, text, tier: held, listed, held, config, targets: cmft_targets_json(targets, effort~), thread, due_mono_ms: now + TIER_DECISION_MS.to_int64(), clock: match owner.hooks { Some(h) => h.clock; None => None }, stop: owner.stop, box: owner.box }
   if pool.submit(Job::Tier(job)) { if held { let _ = owner.tiers.hold(key, now) } } else {
     io_eprintln(w, "hub: new session decided session=" + key + " tier=medium fallback=busy")
   }
@@ -507,13 +625,42 @@ fn tier_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : TierDecided) 
   let cfg = disk_json(w, owner.data + "/config.json").unwrap_or(base_codec::json_null())
   let ws = optional(text_column(row, "ws"))
   if d.kind == "cmft" {
-    let target = match cmft_target_of(prop(match base_codec::json_parse(d.targets) { Ok(j) => j; Err(_) => base_codec::json_null() }, d.tier)) { Some(t) => t; None => return }
+    let parsed_targets = match base_codec::json_parse(d.targets) { Ok(j) => j; Err(_) => base_codec::json_null() }
+    let parsed_map : Map[String, CmftTarget] = Map::new()
+    for t in TIERS {
+      match cmft_target_of(prop(parsed_targets, t)) { Some(x) => parsed_map.set(t, x); None => () }
+    }
+    let requested = match parsed_map.get(d.tier) { Some(t) => t; None => return }
+    let msg_effort = field(parsed_targets, "_effort")
+    let cid = match cmft_session_row(db, d.key) { Some(r) => text_column(r, "connect_id"); None => "" }
     let accounts = cmft_accounts(w, owner.data, cfg, ws, home_workspace(w, owner.data))
-    // (its tier kept only where its run is now that tier's, read back as a dispatch reads it: a model no account serves
-    // leaves it where it was, and the next dispatch puts it right, never a tier it does not run)
-    let _ = cmft_converge(w, db, owner, cfg, ws, accounts, d.key, row, target, owner.wall_ms(w))
-    if !cmft_tier_landed(db, d.key, target) { return }
-    let _ = db.run("UPDATE cloud_channel_sessions SET meta_json=json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END,'$._auto_tier',?1) WHERE chat_key=?2", [base_codec::json_str(d.tier), k])
+    let infer = fn(m : String, pref : String) -> String { cmft_infer_runtime(db, cfg, owner.data, accounts, m, pref) }
+    let snap = ProfileStatusSnapshot::load(db)
+    let (effective, next_sig, fb) = match cmft_resolve_auto_decision(snap, cfg, owner.data, accounts, cid, msg_effort, parsed_map, d.tier, infer) {
+      Some(r) => r
+      None => return
+    }
+    match fb {
+      Some((kind, unserved)) => {
+        host_upkeep::station_log_warn(w, "cmft", "auto tier model unserved, falling back", [
+          ("connect_id", base_codec::json_str(cid)),
+          ("tier", base_codec::json_str(d.tier)),
+          ("runtime", base_codec::json_str(requested.runtime)),
+          ("model", base_codec::json_str(unserved)),
+          ("fallback", base_codec::json_str(kind)),
+          ("fallback_runtime", base_codec::json_str(effective.runtime)),
+          ("fallback_model", opt_json(effective.model)),
+        ])
+      }
+      None => ()
+    }
+    let _ = cmft_converge(w, db, owner, cfg, ws, accounts, d.key, row, effective, owner.wall_ms(w))
+    let landed = cmft_tier_landed(db, d.key, effective)
+    let sig_to_store = if landed { next_sig } else { "" }
+    let _ = db.run(
+      "UPDATE cloud_channel_sessions SET meta_json=json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END,'$._auto_tier',?1,'$._applied_target_sig',?2) WHERE chat_key=?3",
+      [base_codec::json_str(d.tier), base_codec::json_str(sig_to_store), k],
+    )
     return
   }
   tier_decided_connect(Some(w), db, owner, cfg, row, ws, home_workspace(w, owner.data), d, owner.wall_ms(w))
@@ -521,13 +668,27 @@ fn tier_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : TierDecided) 
 
 fn delete_unstarted_acp_tier_session(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   let st = station_store::Store::{ db: db, path: owner.data + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: db.has_schema("index", "sessions_efforts").unwrap_or(false) }
-  let _ = st.delete_session(key)
+  let _ = st.delete_session(key, rollback=true)
 }
 
 fn tier_decided_connect(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, row : Map[String, base_codec::Json], ws : Option[String], home : Option[String], d : TierDecided, now_ms : Int64) -> Unit {
-  let auto = match connect_auto(cfg, text_column(row, "connect"), false) { Some(a) => a; None => return }
+  let cid = text_column(row, "connect")
+  let (auto, is_remote) = match connect_auto(cfg, cid, false) {
+    Some(a) => (a, false)
+    None => match remote_connect_of(owner.data, cid) {
+      Some((_, desc)) => match auto_run_of(prop(desc, "bind")) {
+        Some(a) => (a, true)
+        None => return
+      }
+      None => return
+    }
+  }
   let bind = match auto.tiers.get(d.tier) { Some(b) => b; None => return }
   let is_acp_tier = field(bind, "runtime") == "acp"
+  if is_remote && is_acp_tier {
+    match w { Some(world) => io_eprintln(world, "hub: remote automatic run selected ACP tier; failing open to medium session=" + d.key + " tier=" + d.tier); None => () }
+    return
+  }
   let picked = if is_acp_tier {
     local_bind_pick(w, db, owner, cfg, ws, home, bind, "acp")
   } else {
@@ -540,7 +701,7 @@ fn tier_decided_connect(w : Option[World], db : sql_db::Db, owner : TurnOwner, c
       match w { Some(world) => io_eprintln(world, "hub: automatic run's ACP tier has no available bound profile, deleting unstarted session=" + d.key + " tier=" + d.tier); None => () }
       return
     }
-    None => tier_run(owner.data, bind)
+    None => tier_run(owner.data, bind, ws=ws, home=home, console_only=effective_console_only(owner.borrow.share, owner.data))
   }
   // (a tier whose run the workspace's scheduling policy lets no account take leaves the session on the run it was
   // made with, which the policy picked: connect_account_sched.pion; for an ACP tier, delete unstarted session instead of falling back)
@@ -560,7 +721,7 @@ fn tier_decided_connect(w : Option[World], db : sql_db::Db, owner : TurnOwner, c
 /// Whether session `key` runs on `target` now (cmft_dispatch.pion's read back after converging).
 fn cmft_tier_landed(db : sql_db::Db, key : String, target : CmftTarget) -> Bool {
   match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => cmft_matches_target(r, target)
+    Ok(Some(r)) => cmft_row_landed(db, r, target)
     _ => false
   }
 }
@@ -591,16 +752,27 @@ fn cmft_auto_signature(targets : Map[String, CmftTarget]) -> String {
   base_codec::json_stringify(base_codec::json_arr(parts))
 }
 
+/// Signature when an automatic tier fell back to `effective` (`cmftAutoFallbackSignature`):
+/// stable while in the same fallback state (so manual model switches and `takeAcross` are never overwritten),
+/// and flips back to `auto_sig` automatically once the requested model becomes served again.
+fn cmft_auto_fallback_signature(auto_sig : String, effective : CmftTarget) -> String {
+  base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_str("auto_fb"),
+    base_codec::json_str(auto_sig),
+    base_codec::json_str(cmft_target_signature(effective)),
+  ]))
+}
+
 /// The tier kept for a CMFT session (`_auto_tier`).
 fn cmft_read_auto_tier(meta_json : String) -> Option[String] {
   match base_codec::json_parse(meta_json) {
-    Ok(j) => match prop(j, CMFT_AUTO_TIER_KEY) { Str(s) if TIERS.contains(s) => Some(s); _ => None }
+    Ok(j) => match prop(j, CMFT_AUTO_TIER_KEY) { Str(s) if base_codec::string_in(TIERS, s) => Some(s); _ => None }
     Err(_) => None
   }
 }
 
 /// Each tier's target as text, to cross to a wait pool thread and back.
-fn cmft_targets_json(targets : Map[String, CmftTarget]) -> String {
+fn cmft_targets_json(targets : Map[String, CmftTarget], effort~ : String = "") -> String {
   let fs : Array[(String, base_codec::Json)] = []
   for t in TIERS {
     match targets.get(t) {
@@ -614,6 +786,7 @@ fn cmft_targets_json(targets : Map[String, CmftTarget]) -> String {
       None => ()
     }
   }
+  if effort != "" { fs.push(("_effort", base_codec::json_str(effort))) }
   base_codec::json_stringify(base_codec::json_obj(fs))
 }
 

@@ -1,9 +1,9 @@
 # The pure-Pion UI's toolchain for a release job that builds an app with STILLFAIL_UI=pion (pipeline.yml's desktop-build,
-# desktop-win, desktop-win-arm64, mbui-testflight.yml's release, preview.yml's linux): pionc at pion/app/TOOLCHAIN
+# desktop-win, desktop-win-arm64, testflight.yml's release, preview.yml's linux): pionc at pion/app/TOOLCHAIN
 # (seeded when pion/app/TOOLCHAIN_SEED names the same commit), from the Actions cache pion-ui.yml's jobs keep (Linux's and Windows' their keys; the Mac's its own),
 # else built here by ci_build_pion_toolchain.sh (~30 s on an M-series Mac, ~70 s on GitHub's) and saved by main; then
 # pion.lock's git checkouts and the job's own CAS slot restored, so a push rebuilds only what changed. PIONC, PION_QBE,
-# PION_RT_LIB and PION_RT_SRC are set for the rest of the job (link-stillfail-ts.sh builds Pion's runtime for its
+# PION_RT_LIB and PION_RT_SRC are set for the rest of the job (link-stillfail.sh builds Pion's runtime for its
 # target from PION_RT_SRC itself, PION_RT_LIB left empty for it).
 #
 #   - id: pion-ui
@@ -16,7 +16,8 @@
 #     continue-on-error: true
 #     with: { mode: save, slot: …, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}" }
 #
-# Self-hosted runners keep ~/.cache on their disk: there the caches are still restored (a no-op when present).
+# Self-hosted runners keep ~/.cache on their disk: there the caches are still restored (a no-op when present), never
+# packed or saved.
 name: pion-ui
 description: The pure-Pion UI's pinned pionc, its pion.lock checkouts and the job's CAS slot, for STILLFAIL_UI=pion builds
 inputs:
@@ -48,9 +49,13 @@ inputs:
     required: false
     default: ''
   max-mb:
-    description: "save: PION_CACHE_MAX_MB cap passed to pionc cache prune before saving CAS"
+    description: "save: the CAS's size cap (MB) `pionc cache pack-ci --max-mb` trims it to before saving"
     required: false
     default: '400'
+  keep-testbin:
+    description: "save: true keeps the CAS's test binaries and their metadata (a job that runs `pionc test`), else dropped before saving"
+    required: false
+    default: 'false'
   partial:
     description: "save: true when the build was cut or failed; saves under <prefix>-<run_id>-<run_attempt> (same cache-prune kind as the 4h bucket key) so prefix restore-keys reuse warmed CAS without poisoning the immutable bucket key"
     required: false
@@ -67,7 +72,7 @@ outputs:
     value: ${{ steps.cas.outputs.cache-hit }}
   git-hit:
     description: Whether the lockfiles' git checkouts cache was restored exactly
-    value: ${{ runner.os == 'Windows' && steps.git-win.outputs.cache-hit || steps.git.outputs.cache-hit }}
+    value: ${{ ((runner.os == 'Windows' && steps.invar.outputs.cache-hit == 'true' && steps.git-win.outputs.cache-hit == 'true') || (runner.os != 'Windows' && steps.git.outputs.cache-hit == 'true')) && 'true' || '' }}
 runs:
   using: composite
   steps:
@@ -77,15 +82,18 @@ runs:
         SEED: ${{ inputs.seed }}
       run: |
         set -eu
+        if [ "$RUNNER_OS" = Windows ] && [ -f pion/app/scripts/win_git_cache.py ]; then
+          python pion/app/scripts/win_git_cache.py keys >> "$GITHUB_OUTPUT"
+        fi
         sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
         seed="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
         test "${#sha}" -eq 40
         # (Linux's and Windows' toolchains are pion-ui.yml's own, under its keys: one build of a pin serves both)
         case "$RUNNER_OS-$RUNNER_ARCH" in
-          Linux-X64) dir="pion-ui-toolchain/$sha" key="pion-ui-toolchain-linux-x64-v8-$sha" os=linux-x64 ;;
-          Windows-X64) dir="pion-ui-toolchain-win/$sha" key="pion-ui-toolchain-win-x64-v1-$sha" os=win-x64 ;;
-          Linux-ARM64) dir="pion-ui-toolchain-linux-arm64/$sha" key="pion-ui-toolchain-linux-arm64-v1-$sha" os=linux-arm64 ;;
-          macOS-ARM64) dir="pion-ui-toolchain-mac/$sha" key="pion-ui-toolchain-darwin-arm64-v1-$sha" os=darwin-arm64 ;;
+          Linux-X64) dir="pion-ui-toolchain/$sha" key="pion-ui-toolchain-linux-x64-v9-$sha" os=linux-x64 ;;
+          Windows-X64) dir="pion-ui-toolchain-win/$sha" key="pion-ui-toolchain-win-x64-v2-$sha" os=win-x64 ;;
+          Linux-ARM64) dir="pion-ui-toolchain-linux-arm64/$sha" key="pion-ui-toolchain-linux-arm64-v2-$sha" os=linux-arm64 ;;
+          macOS-ARM64) dir="pion-ui-toolchain-mac/$sha" key="pion-ui-toolchain-darwin-arm64-v2-$sha" os=darwin-arm64 ;;
           *) echo "::error::pion-ui: no pure-Pion UI toolchain for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
         esac
         if command -v sha256sum > /dev/null 2>&1; then sum="sha256sum"; else sum="shasum -a 256"; fi
@@ -109,40 +117,55 @@ runs:
         } >> "$GITHUB_OUTPUT"
     - id: toolchain
       if: inputs.mode == 'restore'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ~/.cache/${{ steps.pin.outputs.dir }}
         key: ${{ steps.pin.outputs.key }}
-    # On Windows, prefer pion-ui.yml's sparse v2 git checkout cache (~17 MiB vs ~89 MiB unsparsed v1) on exact
-    # lockfile match only (never prefix-fallback to an older sparse v2, which could omit a newly added subdir on an
-    # existing rev since pionc reuses checkouts/<rev> by directory presence); fall back to full v1 checkouts instead.
+    # Only use exact sparse trees. A different lock can require more packages at the same rev.
+    - id: invar
+      if: inputs.mode == 'restore' && runner.os == 'Windows' && steps.pin.outputs.invar != ''
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/pion/win-invar.tar
+        key: pion-ui-git-win-invar-v2-${{ steps.pin.outputs.invar }}
     - id: git-win
-      if: inputs.mode == 'restore' && runner.os == 'Windows'
-      uses: actions/cache/restore@v4
+      if: inputs.mode == 'restore' && runner.os == 'Windows' && steps.pin.outputs.deps != ''
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/pion/win-deps.tar
+        key: pion-ui-git-win-deps-v2-${{ steps.pin.outputs.deps }}
+    - if: inputs.mode == 'restore' && runner.os == 'Windows' && (steps.invar.outputs.cache-hit == 'true' || steps.git-win.outputs.cache-hit == 'true')
+      shell: bash
+      run: |
+        set -eu
+        targets=()
+        [ "${{ steps.invar.outputs.cache-hit }}" != true ] || targets+=(invar)
+        [ "${{ steps.git-win.outputs.cache-hit }}" != true ] || targets+=(deps)
+        python pion/app/scripts/win_git_cache.py unpack "${targets[@]}"
+        [ "${{ steps.invar.outputs.cache-hit }}" != true ] || python pion/app/scripts/win_git_cache.py publish
+    # Older releases and a completely cold pair can still use the previous full cache.
+    - if: inputs.mode == 'restore' && runner.os == 'Windows' && steps.invar.outputs.cache-hit != 'true' && steps.git-win.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@v6
       with:
         path: ~/.cache/pion/git
-        key: pion-ui-git-win-v2-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+        key: pion-ui-git-win-v3-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
         restore-keys: |
           pion-ui-git-${{ steps.pin.outputs.os }}-v1-${{ steps.pin.outputs.locks }}
           pion-ui-git-${{ steps.pin.outputs.os }}-v1-
-    # On non-Windows, share pion-ui.yml's pruned platform-independent pion-ui-git-v7 cache (~117 MB vs ~216-461 MB
-    # unpruned per-OS v1 caches with bare repos/ and historical revisions), falling back to legacy per-OS v1 keys only
-    # when v7 has not yet been populated.
+    # Linux and macOS share sparse checkouts. Older caches can replace them with full checkouts.
     - id: git
       if: inputs.mode == 'restore' && runner.os != 'Windows'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ~/.cache/pion/git
-        key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+        key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
         restore-keys: |
-          pion-ui-git-v7-
-          pion-ui-git-${{ steps.pin.outputs.os }}-v1-${{ steps.pin.outputs.locks }}
-          pion-ui-git-${{ steps.pin.outputs.os }}-v1-
+          pion-ui-git-v8-
     # Prefer the same-toolchain seed (pion-ui.yml's warm CAS for this exact pion_sha) before falling back to an older
     # toolchain's slot CAS (whose C/C++ stubs still help when no same-toolchain seed exists yet).
     - id: cas
       if: inputs.mode == 'restore'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ~/.cache/pion/cas
         key: ${{ steps.pin.outputs.cas_key }}
@@ -158,7 +181,7 @@ runs:
     # will read of it, LLVM, the CAS's headers and the libraries, read ahead in the background: .github/win-warm.py)
     - if: inputs.mode == 'restore' && runner.os == 'Windows'
       shell: bash
-      run: nohup python .github/win-warm.py build "${MBUI_WIN_ARCH:-x64}" "$(cygpath -w "$HOME/.cache/pion/cas")" "$RUNNER_TEMP/win-warm.log" > /dev/null 2>&1 &
+      run: nohup python .github/win-warm.py build "${STILLFAIL_WIN_ARCH:-x64}" "$(cygpath -w "$HOME/.cache/pion/cas")" "$RUNNER_TEMP/win-warm.log" > /dev/null 2>&1 &
     - id: build
       if: inputs.mode == 'restore'
       shell: bash
@@ -178,7 +201,7 @@ runs:
         exe=""
         [ "$RUNNER_OS" != Windows ] || exe=.exe
         built=false
-        if [ ! -x "$PREFIX/bin/pionc$exe" ]; then
+        if [ ! -x "$PREFIX/bin/pionc$exe" ] || [ ! -d "$PREFIX/share/pion/std/proc" ]; then
           PION_SRC="$RUNNER_TEMP/pion-src"
           rm -rf "$PION_SRC" && mkdir -p "$PION_SRC"
           git -C "$PION_SRC" init -q
@@ -229,6 +252,8 @@ runs:
         fi
         echo "pion-ui: pionc ${{ steps.pin.outputs.pion_sha }} ($([ "$built" = true ] && echo built || echo kept)) in $(( $(date +%s) - t0 )) s"
         : > "$RUNNER_TEMP/pion-ui-cas-start"
+        # (save's `pionc cache pack-ci --used-since`: the CAS rows a passing job used since here are what it keeps)
+        echo "PION_UI_CAS_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
     - name: Verify Windows unzip shim
       if: inputs.mode == 'restore' && runner.os == 'Windows' && (github.ref != 'refs/heads/main' || steps.build.outputs.unzip-shim == 'true')
       shell: bash
@@ -262,14 +287,17 @@ runs:
         echo "pion-ui: Windows unzip shim smoke ok"
     # (main only, and only a toolchain built here: a pin's first push runs this beside pion-ui.yml, whichever saves first kept)
     - if: inputs.mode == 'restore' && github.ref == 'refs/heads/main' && steps.build.outputs.built == 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       continue-on-error: true
       with:
         path: ~/.cache/${{ steps.pin.outputs.dir }}
         key: ${{ steps.pin.outputs.key }}
+    # (never on self-hosted runners, whose ~/.cache/pion/cas other jobs share: packing it would take what they use)
     - id: prune-cas
-      if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && inputs.key != '' && inputs.hit != 'true'
+      if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && inputs.key != '' && inputs.hit != 'true'
       shell: bash
+      env:
+        JOB_STATUS: ${{ job.status }}
       run: |
         if [ -n "${JOB_END:-}" ]; then
           left=$(( JOB_END - $(date +%s) ))
@@ -286,28 +314,50 @@ runs:
             exit 0
           fi
         fi
-        if [ -n "${PIONC:-}" ] && [ -d "$HOME/.cache/pion/cas" ]; then
-          max_mb="${{ inputs.max-mb }}"
-          rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
-          before="$(du -sh "$HOME/.cache/pion/cas" 2>/dev/null | awk '{print $1}')"
-          PION_CACHE_MAX_MB="$max_mb" "$PIONC" cache prune || true
-          after="$(du -sh "$HOME/.cache/pion/cas" 2>/dev/null | awk '{print $1}')"
-          echo "Pruned CAS: ${before:-?} -> ${after:-?} (cap ${max_mb} MB)"
+        # `pionc cache pack-ci`: drops ssa/ (its .syms sidecars stay), bin/, test binaries unless keep-testbin, killed
+        # runs' temporaries (pins/, ssa_tmp/, ws_stage/, *.tmp.*, adopting finished unindexed objects) and LRU rows past
+        # max-mb; never ~/.cache/pion/git (--git-dir names no directory). A job that passed keeps only the rows it used
+        # since restore; a failed or cut one keeps older rows too, which its next round still needs. Fails closed: a CAS
+        # that could not be packed is not saved.
+        # (cas_skip: no CAS save, the git checkouts' save left to its own step; skip: neither)
+        if [ -z "${PIONC:-}" ] || [ ! -d "$HOME/.cache/pion/cas" ]; then
+          echo "pion-ui: skipping CAS save (no pionc or no CAS to pack)"
+          echo "cas_skip=true" >> "$GITHUB_OUTPUT"
+          exit 0
         fi
+        max_mb="${{ inputs.max-mb }}"
+        no_git="$RUNNER_TEMP/pion-pack-ci-no-git"
+        [ "$RUNNER_OS" != Windows ] || no_git="$(cygpath -m "$no_git")"
+        args=(--drop-ssa --drop-bin)
+        [ "${{ inputs.keep-testbin }}" = "true" ] || args+=(--drop-testbin)
+        if [ "${{ inputs.partial }}" != "true" ] && [ "$JOB_STATUS" = success ] && [ -n "${PION_UI_CAS_START_EPOCH:-}" ]; then
+          args+=(--used-since "$PION_UI_CAS_START_EPOCH")
+        fi
+        before="$(du -sh "$HOME/.cache/pion/cas" 2>/dev/null | awk '{print $1}')"
+        # (pack-ci keeps staging dirs it cannot tell are dead, such as a cut build's fresh ssa_tmp/ and ws_stage/ entries:
+        # on this hosted runner, the job's builds ended, they are removed first)
+        rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
+        if ! "$PIONC" cache pack-ci "${args[@]}" --max-mb "$max_mb" --git-dir "$no_git"; then
+          echo "::warning title=pionc cache pack-ci failed::pion-ui: skipping the CAS save"
+          echo "cas_skip=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        after="$(du -sh "$HOME/.cache/pion/cas" 2>/dev/null | awk '{print $1}')"
+        echo "Packed CAS: ${before:-?} -> ${after:-?} (cap ${max_mb} MB)"
         if [ "${{ inputs.partial }}" = "true" ]; then
           save_key="pion-ui-cas-${{ inputs.slot }}-${{ steps.pin.outputs.os }}-v2-${{ steps.pin.outputs.pion_sha }}-${{ steps.pin.outputs.locks }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
         else
           save_key="${{ inputs.key }}"
         fi
         echo "save_key=$save_key" >> "$GITHUB_OUTPUT"
-    - if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && inputs.key != '' && inputs.hit != 'true' && steps.prune-cas.outputs.skip != 'true'
-      uses: actions/cache/save@v4
+    - if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && inputs.key != '' && inputs.hit != 'true' && steps.prune-cas.outputs.skip != 'true' && steps.prune-cas.outputs.cas_skip != 'true'
+      uses: actions/cache/save@v6
       continue-on-error: true
       with:
         path: ~/.cache/pion/cas
         key: ${{ steps.prune-cas.outputs.save_key }}
     # (pion.lock's checkouts kept beside the CAS, once a lockfile: platform-independent trees, no .git; on Windows,
-    # pion-ui.yml maintains the sparse v2 cache so release jobs do not spend time uploading an unsparsed v1 cache.
+    # pion-ui.yml maintains the split git caches so release jobs do not spend time uploading an unsparsed v1 cache.
     # Never prune or upload on self-hosted runners, where ~/.cache/pion/git is shared across repos/jobs and managed by upkeep.)
     - id: prune-git
       if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && runner.os != 'Windows' && runner.environment != 'self-hosted' && inputs.key != '' && inputs.git-hit != 'true' && steps.prune-cas.outputs.skip != 'true'
@@ -324,12 +374,12 @@ runs:
         if python3 pion/app/scripts/prune_pion_git_cache.py --cache-dir ~/.cache/pion/git pion/ui/pion.lock pion/app/pion.lock; then
           echo "ok=true" >> "$GITHUB_OUTPUT"
         else
-          echo "::warning title=pion-ui-git cache prune failed::skipping pion-ui-git-v7 cache save"
+          echo "::warning title=pion-ui-git cache prune failed::skipping pion-ui-git-v8 cache save"
           echo "ok=false" >> "$GITHUB_OUTPUT"
         fi
     - if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && runner.os != 'Windows' && runner.environment != 'self-hosted' && inputs.key != '' && inputs.git-hit != 'true' && steps.prune-cas.outputs.skip != 'true' && steps.prune-git.outputs.ok == 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       continue-on-error: true
       with:
         path: ~/.cache/pion/git
-        key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+        key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}

@@ -1,0 +1,330 @@
+name: pion-launcher
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "pion/launcher/**"
+      - "pion/cli/scripts/pe-imports.py"
+      - "station/native/launcher/tests/**"
+      - "pion/station/TOOLCHAIN"
+      - "pion/station/scripts/ensure-pionc.sh"
+      - ".github/workflows/pion-launcher.yml"
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "pion/launcher/**"
+      - "pion/cli/scripts/pe-imports.py"
+      - "station/native/launcher/tests/**"
+      - "pion/station/TOOLCHAIN"
+      - "pion/station/scripts/ensure-pionc.sh"
+      - ".github/workflows/pion-launcher.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('pion-launcher-pr-{0}', github.event.pull_request.number) || format('pion-launcher-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  linux-and-cross:
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/node
+            station/native/launcher
+            station/src/ops
+            pion/launcher
+            cloud/src
+            client/i18n
+            pion/cli/scripts
+            pion/station/scripts
+            pion/station/TOOLCHAIN
+      - uses: ./.github/actions/node
+      - name: Cache pinned Pion toolchain
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/pion-station-zig/0.16.0
+            ~/.cache/zig
+          key: pion-launcher-zig-0.16.0
+      - name: Restore shared Zig
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.tool_cache }}/zig-0.16.0
+          key: zig-linux-x64-0.16.0-zb-0.24.1
+
+      - name: Restore Pion git checkouts
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion/git
+          key: pion-launcher-git-v1-${{ hashFiles('pion/launcher/pion.lock') }}
+          restore-keys: |
+            pion-launcher-git-v1-
+            pion-station-git-v2-
+
+      - name: Configure git auth for private Pion packages
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+
+      - name: Verify the core and build all Linux and Windows targets
+        env:
+          CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          PION_REQUIRE_PINNED: "1"
+        run: |
+          set -euo pipefail
+          zig="$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig"
+          if [ -x "$zig" ]; then export ZIG_BIN="$zig"; fi
+          eval "$(sh pion/station/scripts/ensure-pionc.sh --print-env)"
+          p=pion/launcher
+          pionc fmt --check "$p"
+          pionc check --json "$p"
+          bash "$p/scripts/isolated.sh" pionc test --json "$p"
+          bash "$p/scripts/test-unix.sh"
+          out="$RUNNER_TEMP/launchers"
+          build="$p/scripts/build.sh"
+          jobs=()
+          for arch in x64 arm64; do
+            bash "$build" "win32-$arch" "$out/win32-$arch/stillfail-station.exe" & jobs+=("$!")
+          done
+          bash "$build" linux-arm64 "$out/linux-arm64" & jobs+=("$!")
+          bash "$build" linux-x64 "$out/linux-x64"
+          bash "$p/scripts/test-launcher.sh" "$out/linux-x64"
+          for job in "${jobs[@]}"; do wait "$job"; done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: launcher-win32-x64
+          path: ${{ runner.temp }}/launchers/win32-x64/*.exe
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: launcher-win32-arm64
+          path: ${{ runner.temp }}/launchers/win32-arm64/*.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-launcher linux-and-cross took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  macos:
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: macos-26
+    timeout-minutes: 3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/node
+            station/native/launcher
+            station/src/ops
+            cloud/src
+            client/i18n
+            pion/launcher
+            pion/cli/scripts
+            pion/station/scripts
+            pion/station/TOOLCHAIN
+      - uses: ./.github/actions/node
+      - name: Cache pinned Pion toolchain
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+
+      - name: Restore Pion git checkouts
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion/git
+          key: pion-launcher-git-v1-${{ hashFiles('pion/launcher/pion.lock') }}
+          restore-keys: |
+            pion-launcher-git-v1-
+            pion-station-git-v2-
+
+      - name: Configure git auth for private Pion packages
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+
+      - name: Check Mach-O dependencies and run the macOS handover tests
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          PION_REQUIRE_PINNED: "1"
+        run: |
+          bin="$RUNNER_TEMP/stillfail-station"
+          bash pion/launcher/scripts/build.sh darwin-arm64 "$bin"
+          otool -L "$bin"
+          bash pion/launcher/scripts/test-launcher.sh "$bin"
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-launcher macos took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  windows-x64:
+    needs: linux-and-cross
+    if: needs.linux-and-cross.result == 'success'
+    runs-on: windows-2025
+    timeout-minutes: 3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Record job start time and disable Defender real-time scan on GitHub-hosted Windows
+        shell: pwsh
+        run: |
+          Add-Content -Path $env:GITHUB_ENV -Value "JOB_START_EPOCH=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
+          if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            $t = Get-Date
+            $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", "$env:USERPROFILE\.cargo", $env:LOCALAPPDATA) | Where-Object { $_ }
+            if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
+            $ps = [powershell]::Create()
+            $null = $ps.AddScript({
+              param($p)
+              $rt = "exclusions-only"
+              try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop } catch { $rt = "unavailable" }
+              if ($rt -ne "unavailable") {
+                try {
+                  Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+                  if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+                } catch {}
+              }
+              $rt
+            }).AddArgument($paths)
+            $ar = $ps.BeginInvoke()
+            if ($ar.AsyncWaitHandle.WaitOne(12000)) {
+              $rt = ($ps.EndInvoke($ar) | Select-Object -Last 1)
+              "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+            } else {
+              $ps.BeginStop($null, $null) | Out-Null
+              "Defender real-time scan timed out after 12000 ms; continuing"
+            }
+          }
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/node
+            station/native/launcher
+            station/src/ops
+      - uses: ./.github/actions/node
+      - uses: actions/download-artifact@v8
+        with:
+          name: launcher-win32-x64
+          path: bin
+      - name: Cache Cargo dependencies and target
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            station/native/launcher/target
+          key: pion-launcher-win32-x64-v1-${{ hashFiles('station/native/launcher/Cargo.lock') }}
+      - name: Run Windows launcher and task wrapper tests
+        run: |
+          export STILLFAIL_NODE="$(cygpath -w "$(command -v node)")"
+          export STILLFAIL_LAUNCHER_TEST_BIN="$(cygpath -aw bin/stillfail-station.exe)"
+          export STILLFAIL_LAUNCHER_TEST_BIN_W="$(cygpath -aw bin/stillfail-station-w.exe)"
+          cargo test --manifest-path station/native/launcher/Cargo.toml --locked --test windows -- --test-threads=1
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-launcher windows-x64 took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  windows-arm64:
+    needs: linux-and-cross
+    if: needs.linux-and-cross.result == 'success'
+    runs-on: windows-11-arm
+    timeout-minutes: 3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Record job start time
+        run: |
+          echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/node
+            station/native/launcher
+            station/src/ops
+      - uses: ./.github/actions/node
+      - uses: actions/download-artifact@v8
+        with:
+          name: launcher-win32-arm64
+          path: bin
+      - name: Cache Cargo dependencies and target
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            station/native/launcher/target
+          key: pion-launcher-win32-arm64-v1-${{ hashFiles('station/native/launcher/Cargo.lock') }}
+      - name: Run Windows launcher and task wrapper tests
+        run: |
+          export STILLFAIL_NODE="$(cygpath -w "$(command -v node)")"
+          export STILLFAIL_LAUNCHER_TEST_BIN="$(cygpath -aw bin/stillfail-station.exe)"
+          export STILLFAIL_LAUNCHER_TEST_BIN_W="$(cygpath -aw bin/stillfail-station-w.exe)"
+          cargo test --manifest-path station/native/launcher/Cargo.toml --locked --test windows -- --test-threads=1
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-launcher windows-arm64 took ${ELAPSED}s (> 60s budget)"
+          fi

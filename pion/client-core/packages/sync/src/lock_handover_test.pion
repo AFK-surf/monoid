@@ -72,6 +72,13 @@ fn ho_auto_by_clock(rt : effect::Runtime) -> Unit {
   set_hand_over_by_tests(false)
 }
 
+/// Both test-host flags back to an app's own host's (off), as a test that turned either on ends: they are the
+/// process's, so one left on hands the next test's chains over by themselves wherever the runner batches it.
+fn ho_reset() -> Unit {
+  set_hand_over_auto(false)
+  set_hand_over_by_tests(false)
+}
+
 /// The clock moved on `secs` seconds, in steps an `Int` of milliseconds holds.
 fn ho_advance(rt : effect::Runtime, secs : Double) -> Unit {
   let mut left = (secs * 1000.0).to_int64()
@@ -113,7 +120,7 @@ test "handover: nothing before HO_LEGACY_FROM; the stations waited for; then mov
   ho_must(ho_state(core) == "{\"moving\":true}", "nothing holds it back: " + ho_state(core))
   core.moved_by_self(LW_WS)
   let _ = rt.run_ready()
-  ho_must(cloud.asked.length() == 1 && cloud.asked[0].1 == "POST" && cloud.asked[0].3.contains("\"cas\":true"), "committed to the cloud's CAS first")
+  ho_must(cloud.asked.length() == 1 && cloud.asked[0].1 == "POST" && !cloud.asked[0].3.contains("\"cas\""), "committed to the cloud's CAS first")
   let posted = lw_posted_entries(cloud.asked[0].3)
   ho_must(posted.length() == 1 && form_str(posted[0], "kind") == Some("moved"), "the moved entry")
   match form::json_field(form::json_field(Some(posted[0]), "body"), "root") {
@@ -130,6 +137,7 @@ test "handover: nothing before HO_LEGACY_FROM; the stations waited for; then mov
   let _ = rt.run_ready()
   ho_must(lw_err(lw_frame(lw_frames(core), 7)) != "lock_moved", "not refused for its move: " + lw_err(lw_frame(lw_frames(core), 7)))
   ho_must(core.adopt_was(LW_WS).is_some(), "the moved chain's root is one to replace")
+  ho_reset()
 }
 
 test "handover: another owner only fourteen days past the first one's start; a member never" {
@@ -158,6 +166,7 @@ test "handover: a member the chain binds to a log not held here holds it back, n
   core.moved_by_self(LW_WS)
   let _ = rt.run_ready()
   ho_must(cloud.asked.length() == 0, "nothing signed")
+  ho_reset()
 }
 
 test "handover: a moved signed by itself for an account let go of leaves the next account's own handing over alone" {
@@ -174,6 +183,7 @@ test "handover: a moved signed by itself for an account let go of leaves the nex
   cloud.reply(200, base_codec::json_obj([]))
   let _ = rt.run_ready()
   ho_must(core.lock_writes.moving.contains(LW_WS), "the next account's own handing over stays")
+  ho_reset()
 }
 
 test "handover: a hand over by itself set going for an account let go of in the same turn signs nothing" {
@@ -191,6 +201,7 @@ test "handover: a hand over by itself set going for an account let go of in the 
   rt.advance(1)
   let _ = rt.run_ready()
   ho_must(cloud.asked.length() == 1, "signed for the account mounted: " + cloud.asked.length().to_string())
+  ho_reset()
 }
 
 test "remove (6C R2): her phone taken off her own lock, the bound workspace's lock refusing to take it out too: the call fails, never said done" {
@@ -251,6 +262,7 @@ test "remove (6C R2): her phone taken off her own lock, the bound workspace's lo
     Some(s) => ho_must(s.devices.get(phone).is_none(), "out of the workspace's lock")
     None => panic("lock gone")
   }
+  ho_reset()
 }
 
 test "remove (6C R2): a cold start's lock.removeDevice of a bound device waits for what is kept beside her own lock, then takes it off there" {
@@ -365,6 +377,7 @@ test "remove (6C R4): the old key asked again after the phone was paired again u
     Some(s) => ho_must(s.devices.get(phone).is_some(), "still in the workspace's lock")
     None => panic("lock gone")
   }
+  ho_reset()
 }
 
 test "remove (6C R4): a device paired again while its vaults were read is taken out of no workspace's lock" {
@@ -379,6 +392,7 @@ test "remove (6C R4): a device paired again while its vaults were read is taken 
   ho_must(got == [true], "nothing failed: nothing to take out")
   ho_must(!ho_took_out_since(cloud, at, phone), "nothing takes it out")
   ho_must((match core.vault.out.get(LW_WS) { Some(o) => o.length(); None => 0 }) == outs, "noted taken out of no vault again")
+  ho_reset()
 }
 
 test "remove (6C R5): a device paired again while its removal waited for the workspace's turn is taken out of no workspace's lock" {
@@ -406,6 +420,7 @@ test "remove (6C R5): a device paired again while its removal waited for the wor
     None => panic("lock gone")
   }
   ho_must(core.personal_id_on_own("u-alice", phone), "let in by her lock under its new key")
+  ho_reset()
 }
 
 test "handover off: an app's own host, its clock in 2030, never hands over; lock.handOver no call; a test host's flags alone bring it back" {
@@ -438,4 +453,5 @@ test "handover off: an app's own host, its clock in 2030, never hands over; lock
   let _ = rt.run_ready()
   ho_must(lw_err(lw_frame(lw_frames(core), 72)) != "unknown_call", "offered by a test host")
   set_hand_over_by_tests(false)
+  ho_reset()
 }

@@ -1,0 +1,543 @@
+// A database on real SQLite (`b6d1b2a_harness_test.pion`) as the Pion core opens and writes it: an old Pion
+// database migrated once (columns added, rows derived, `chat_tag` filled) and the next open writing nothing; the indexes
+// left to after the first views kept and read through on a cold open, swapped after; a station burst a full disk
+// refuses, or whose derived cache write SQLite rolls back, rolled back whole, its trouble said and the local message
+// kept; and a station not linked yet kept apart from the one that is. The TypeScript core's schemas these start from
+// are `test/fixtures/ts-core-made.json`'s, written out at the end of this file (`B6S_TS_MIGRATED`, `B6S_TS_FULL`).
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "shell"
+import "sql"
+import "store"
+import "wire"
+
+/// The `meta` key a remake of `chat_agent` and `chat_tag` left to after the first views is marked by (schema.ts
+/// `CHAT_REMAKE`).
+let B6S_CHAT_REMAKE : String = "chat_tag_rebuild"
+
+fn b6s_lines(lines : Array[String]) -> String {
+  lines.join("\n")
+}
+
+/// A database with the account's schema, made by `store::open_account_db`.
+fn b6s_made(name : String) -> B6aDb {
+  let d = B6aDb::new(name)
+  let _ = d.open()
+  d
+}
+
+/// `q`, its spaces taken out.
+fn b6s_tight(q : String) -> String {
+  q.split(" ").join("").split("\n").join("").split("\t").join("")
+}
+
+test "an old Pion database migrates once: columns added, rows derived, chat_tag filled; the next open writes nothing" {
+  let d = B6aDb::new("old")
+  let sql = d.raw
+  // (what Pion made before: the first migration, the TypeScript core's `migrate`, `fixtures/ts-core-made.json`
+  // `migrated`, with `core_runtime`'s typed `hidden`, `led`, `watched`)
+  sql.exec(b6s_lines(B6S_TS_MIGRATED))
+  sql.exec("PRAGMA user_version = 1")
+  for col in ["hidden", "led", "watched"] {
+    sql.exec("ALTER TABLE chat ADD COLUMN " + col + " INTEGER NOT NULL DEFAULT 0")
+  }
+  d.put_chat("c1", b6a_q("{'tags':['red','blue','red','',7],'project':'Alpha','hidden':true}"))
+  d.put_chat("c2", b6a_q("{'tags':'red','project':3}"))
+  d.put_chat("c3", b6a_q("{'title':'T','archived':{'at':9},'agents':[{'key':'s-a'},{'key':'s-b'},{'key':4},'s-c']}"))
+  let opened = d.open()
+  // (`chat` holding rows: its indexes, `chat_agent` and `chat_tag` made after the first views, marked till then)
+  for q in opened {
+    for name in ["listed", "group", "project"] {
+      b6a_must(!b6a_has_word(q, "CREATE INDEX IF NOT EXISTS chat_" + name), "no index of chat made at the open (those of chat_tag, made empty now, are): " + q)
+    }
+    let t = q.trim()
+    for head in ["INSERT OR IGNORE INTO chat_agent", "INSERT OR IGNORE INTO chat_tag", "INSERT OR REPLACE INTO chat_agent", "INSERT OR REPLACE INTO chat_tag"] {
+      b6a_must(!t.starts_with(head), "chat_agent and chat_tag not made again at the open: " + q)
+    }
+  }
+  let remake = fn() -> String { b6a_json(base_codec::json_arr(sql.all("SELECT value FROM meta WHERE key = ?", params=[b6a_s(B6S_CHAT_REMAKE)]))) }
+  b6a_must(remake() == "[[\"1\"]]", "marked in its transaction: " + remake())
+  let agents = fn() -> String { b6a_json(base_codec::json_arr(sql.all("SELECT session, id FROM chat_agent ORDER BY session, id"))) }
+  // (the rows derived at the open, a page at most, keep their agents by `agents_json` as it is made: no table made)
+  let both = "[[\"s-a\",\"c3\"],[\"s-b\",\"c3\"]]"
+  b6a_must(agents() == both, "the agents derived at the open: " + agents())
+  let steps = d.deferred()
+  b6a_must(steps > 1, "the indexes and the remake made after: " + steps.to_string())
+  b6a_must(remake() == "[]", "the mark deleted with the remake")
+  b6a_must(agents() == both, "chat_agent of every agent's text key, once: " + agents())
+  let cols : Array[String] = []
+  for r in sql.all("PRAGMA table_info(chat)") {
+    cols.push(b6a_text(b6a_ix(r, 1)))
+  }
+  for col in ["state", "watched", "waiting", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project", "origin_thread", "tags_json", "agents_json", "creator", "created_at"] {
+    b6a_must(cols.contains(col), "chat." + col)
+  }
+  let mut hidden = 0
+  for col in cols {
+    if col == "hidden" {
+      hidden += 1
+    }
+  }
+  b6a_must(hidden == 1, "hidden kept, not added twice")
+  let rows = b6a_json(base_codec::json_arr(sql.all("SELECT id, project, hidden, title, archived_mark, archived_at, made FROM chat ORDER BY id")))
+  b6a_must(rows == "[[\"c1\",\"Alpha\",1,null,0,null,8],[\"c2\",null,0,null,0,null,8],[\"c3\",null,0,\"T\",1,9,8]]", "derived and marked current: " + rows)
+  let tags = b6a_json(base_codec::json_arr(sql.all("SELECT tag, station, id, project, hidden FROM chat_tag ORDER BY tag, id")))
+  b6a_must(tags == "[[\"blue\",\"ws/st\",\"c1\",\"Alpha\",1],[\"red\",\"ws/st\",\"c1\",\"Alpha\",1]]", "chat_tag of every text tag, once: " + tags)
+  // (the next open: no write at all)
+  let ran = d.open()
+  for w in b6a_writes(ran) {
+    let quiet = w.starts_with("BEGIN") || w.starts_with("COMMIT") || w.contains("IF NOT EXISTS") || w.starts_with("PRAGMA user_version")
+    b6a_must(quiet, "nothing written at the next open: " + w)
+  }
+  for q in ran {
+    let t = q.trim()
+    let touches = q.contains("chat_tag") || q.contains("chat_agent") || q.contains("ALTER TABLE")
+    b6a_must(!touches || t.starts_with("SELECT") || q.starts_with("PRAGMA"), "chat_tag, chat_agent and chat as they were: " + q)
+  }
+  d.dispose()
+}
+
+let B6S_NAMED_MANY : String = "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.id <> c.session"
+let B6S_JOB_MANY : String = "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.id <> c.session"
+
+/// The indexes from before #12370, planted over the account's schema as the core makes it.
+let B6S_LEGACY_INDEXES : String = "DROP INDEX IF EXISTS chat_session; DROP INDEX IF EXISTS chat_session_order; DROP INDEX IF EXISTS chat_listed; DROP INDEX IF EXISTS chat_group; DROP INDEX IF EXISTS chat_thread; DROP INDEX IF EXISTS chat_recent; DROP INDEX IF EXISTS chat_archive; DROP INDEX IF EXISTS chat_tag_archive; DROP INDEX IF EXISTS chat_marks; DROP INDEX IF EXISTS chat_marked;\nCREATE INDEX chat_session ON chat (station, session, archived, id, title, thread, mine, archived_mark);\nCREATE INDEX chat_session_order ON chat (station, session, archived, ord, id);\nCREATE INDEX chat_listed ON chat (station, archived, state);\nCREATE INDEX chat_group ON chat (station, archived, project, last_active DESC) WHERE archived = 0 AND coalesce(led, 0) = 0;\nCREATE INDEX chat_thread ON chat (station, thread) WHERE thread IS NOT NULL;\nCREATE INDEX chat_recent ON chat (archived, last_active DESC, station, ord, id);\nCREATE INDEX chat_archive ON chat (archived, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1;\nCREATE INDEX chat_tag_archive ON chat_tag (station, archived, tag, ord, id) WHERE archived = 1;\nCREATE INDEX chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);\nCREATE INDEX chat_marked ON chat (station) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);"
+
+fn b6s_legacy(name : String, populate : Bool) -> B6aDb {
+  let d = b6s_made(name)
+  if populate {
+    d.put_chat("c1", b6a_q("{'tags':['red'],'project':'P','agents':[{'key':'s-1'}]}"))
+    d.put_chat("c2", b6a_q("{'tags':['blue'],'project':'Q'}"))
+  }
+  d.raw.exec(B6S_LEGACY_INDEXES)
+  d
+}
+
+fn b6s_indexes(d : B6aDb) -> Array[String] {
+  let out : Array[String] = []
+  for r in d.raw.all("SELECT name FROM sqlite_master WHERE type = 'index'") {
+    out.push(b6a_text(b6a_ix(r, 0)))
+  }
+  out
+}
+
+fn b6s_index_sql(d : B6aDb, name : String) -> String {
+  let rows = d.raw.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", params=[b6a_s(name)])
+  if rows.length() == 0 { "" } else { b6a_text(b6a_ix(rows[0], 0)) }
+}
+
+/// Whether index `chat_session` keeps `ord` before `id` (`\(station,\s*session,\s*archived,\s*ord,\s*id`).
+fn b6s_ord_first(d : B6aDb) -> Bool {
+  b6s_tight(b6s_index_sql(d, "chat_session")).contains("(station,session,archived,ord,id")
+}
+
+test "zero-gap deferred index upgrade: a populated database keeps its old indexes on a cold open, avoids chat_ord, and swaps them after" {
+  // 1. A populated database: its cold open drops no outdated or redundant index before the register runs.
+  let pn = b6s_legacy("zero-gap-pion", true)
+  let _ = pn.open()
+  let names = b6s_indexes(pn)
+  for keep in ["chat_session", "chat_session_order", "chat_listed", "chat_group", "chat_thread", "chat_recent", "chat_archive", "chat_tag_archive", "chat_marks", "chat_marked"] {
+    b6a_must(names.contains(keep), keep + " must remain on disk during cold open before idle maintenance")
+  }
+  // (both reads by session take chat_session on the session arm, never chat_ord or a scan of chat)
+  for one in [("named_many", B6S_NAMED_MANY), ("job_many", B6S_JOB_MANY)] {
+    let details : Array[String] = []
+    for r in pn.raw.all("EXPLAIN QUERY PLAN " + one.1, params=[b6a_s("[[\"ws/st\",\"s-1\"]]")]) {
+      details.push(b6a_text(b6a_ix(r, 3)))
+    }
+    let plan = details.join("\n")
+    b6a_must(plan.contains("SEARCH c USING INDEX chat_session") || plan.contains("SEARCH c USING COVERING INDEX chat_session"), one.0 + ": must use chat_session during deferred window\n" + plan)
+    b6a_must(!plan.contains("chat_ord") && !b6a_has_word(plan, "SCAN c") && !b6a_has_word(plan, "SCAN chat"), one.0 + ": must never fall back to chat_ord or SCAN chat\n" + plan)
+  }
+  // 2. The register's swap: the old ones retired, chat_session made with ord before id.
+  let _ = pn.deferred()
+  let swapped = b6s_indexes(pn)
+  b6a_must(!swapped.contains("chat_session_order"), "chat_session_order retired after chat_session swap")
+  b6a_must(!swapped.contains("chat_marked"), "chat_marked retired after chat_marks swap")
+  b6a_must(b6s_ord_first(pn), "chat_session upgraded with ord before id: " + b6s_index_sql(pn, "chat_session"))
+  // 3. The second cold open writes nothing.
+  b6a_must(b6a_writes(pn.open()).length() == 0, "second cold open performs 0 writes")
+  pn.dispose()
+  // 4. An empty database: its cold open upgrades the outdated indexes at once.
+  let empty = b6s_legacy("zero-gap-pion-empty", false)
+  let _ = empty.open()
+  b6a_must(!b6s_indexes(empty).contains("chat_session_order"), "empty DB drops chat_session_order immediately")
+  b6a_must(b6s_ord_first(empty), "empty DB's chat_session with ord before id: " + b6s_index_sql(empty, "chat_session"))
+  let _ = empty.deferred()
+  b6a_must(!b6s_indexes(empty).contains("chat_marked"), "empty DB retires chat_marked when chat_marks upgrades")
+  b6a_must(b6a_writes(empty.open()).length() == 0, "empty DB second cold open performs 0 writes")
+  empty.dispose()
+  // 5. A legacy chat_unmade predicate is dropped on the first cold open, so a second one before chat_unmade is made
+  //    again does not reset the chat.derive cursor (`meta['chat_made']`).
+  let udb = b6s_made("zero-gap-unmade")
+  udb.put_chat("c1", b6a_q("{'title':'one'}"))
+  udb.put_chat("c2", b6a_q("{'title':'two'}"))
+  udb.raw.exec("DROP INDEX IF EXISTS chat_unmade; CREATE INDEX chat_unmade ON chat (made) WHERE made IS NULL OR made != 4;")
+  let _ = udb.open()
+  b6a_must(!b6s_indexes(udb).contains("chat_unmade"), "legacy chat_unmade dropped once on first cold open")
+  // (a cursor mid-derive right after c1, which is left at made = 4; opened again before chat_unmade is made)
+  let cursor = "8:[\"ws/st\",0,\"c1\"]"
+  let _ = udb.raw.run("UPDATE chat SET made = 4 WHERE id = 'c1'")
+  let _ = udb.raw.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('chat_made', ?)", params=[b6a_s(cursor)])
+  let _ = udb.open()
+  b6a_must(udb.raw.col("SELECT made FROM chat WHERE id = 'c1'") == "[4]", "second cold open must not reset chat_made cursor and re-scan c1")
+  let after = udb.raw.all("SELECT value FROM meta WHERE key = 'chat_made'")
+  let value = if after.length() == 0 { "" } else { b6a_text(b6a_ix(after[0], 0)) }
+  b6a_must(value == cursor || value == "8", "second cold open must preserve or advance chat_made cursor (got " + value + ")")
+  udb.dispose()
+}
+
+/// A station's burst (an overview, a new shared chat) its commit fails, then a message kept here and the burst again
+/// (as the station's stream brings one): the status page as it began, as the commit failed, and once it went through.
+fn b6s_burst(d : B6aDb) -> (base_codec::Json, base_codec::Json, base_codec::Json) {
+  let rt = effect::Runtime::new()
+  let db = b6a_ok(store::open_account_db(d.shell(rt), "real", slack_read=Some(slack_read_item)), "open_account_db").db
+  let core = ClientCore::new("ws", "ws/st", rt, db, b6a_noop_transport(), fn() -> Unit { })
+  let status = fn(id : Int64) -> base_codec::Json {
+    let topic = protocol::Topic::{ name: "status", params: [] }
+    match core.router.handle(protocol::CoreRequest::Subscribe(id, topic, false, None, None, protocol::SubGen::none())) {
+      Some(protocol::CoreEvent::Value(_, value, _)) => value
+      _ => panic("b6d1b2a: status topic gave no value")
+    }
+  }
+  let batch = [wire::Event::{ id: None, name: "overview", data: "{}" }, wire::Event::{ id: None, name: "chat-shared", data: "{\"id\":\"new-row\"}" }]
+  let first = status(1L)
+  match core.events.apply_sse_batch(batch) {
+    sql::SqlResult::Ok(_) =>
+    match core.db.flush_soon() {
+      sql::SqlResult::Ok(_) => panic("b6d1b2a: station commit unexpectedly succeeded")
+      _ => ()
+    }
+    _ => ()
+  }
+  let failed = status(2L)
+  let _ = b6a_ok(core.local_outbox.send_message(rt, 7, "out-1", "member", "queued here", 10L), "send")
+  let _ = b6a_ok(core.events.apply_sse_batch(batch), "the burst again")
+  let _ = b6a_ok(core.db.flush_soon(), "its commit")
+  let recovered = status(3L)
+  core.stop()
+  db.close()
+  (first, failed, recovered)
+}
+
+fn b6s_troubles(status : base_codec::Json) -> Int {
+  let mut n = 0
+  for x in b6a_items(b6a_at(status, "items")) {
+    if b6a_text(b6a_at(x, "state")) == "trouble" {
+      n += 1
+    }
+  }
+  n
+}
+
+/// Whether `q` writes into `table` (`\bINTO <table>\s*\(`, any case).
+fn b6s_into(q : String, table : String) -> Bool {
+  let l = ascii_lower(q)
+  let w = "into " + table
+  let mut from = 0
+  while from < l.length() {
+    let k = l.slice(from, l.length()).index_of(w)
+    if k < 0 {
+      return false
+    }
+    let at = from + k
+    if b6a_has_word(l.slice(at, l.length()), w) && (at == 0 || !b6a_word_unit(l.code_unit_at(at - 1))) && l.slice(at + w.length(), l.length()).trim().starts_with("(") {
+      return true
+    }
+    from = at + 1
+  }
+  false
+}
+
+test "a full disk rolls back the station burst, reports its trouble and keeps the local message" {
+  let d = b6s_made("full-burst")
+  let writing = [false]
+  let refused = [false]
+  let after_rollback : Array[String] = []
+  d.set_hook(fn(op : String, args : base_codec::Json, db : B6aSql) -> shell::AskResult {
+    let q = b6a_text(b6a_at(args, "sql"))
+    if op == "sql.run" && b6s_into(q, "chat") {
+      writing[0] = true
+    }
+    if op == "sql.exec" && !refused[0] && writing[0] && q == "COMMIT" {
+      refused[0] = true
+      return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_FULL: database or disk is full" })
+    }
+    let answer = db.ask(op, args)
+    if op == "sql.exec" && q == "ROLLBACK" && refused[0] {
+      after_rollback.push(db.col("SELECT id FROM chat"))
+    }
+    answer
+  })
+  let (first, failed, recovered) = b6s_burst(d)
+  d.clear_hook()
+  b6a_must(refused[0], "the commit refused")
+  b6a_must(after_rollback.length() > 0 && after_rollback[0] == "[]", "the burst rolled back whole: " + after_rollback.join(" "))
+  b6a_must(b6s_troubles(failed) == 1, "its trouble said: " + b6a_json(failed))
+  b6a_must(b6a_eq(recovered, first), "recovered: " + b6a_json(recovered))
+  b6a_must(d.raw.col("SELECT id FROM chat") == "[\"new-row\"]", "the chat written once it went through")
+  let kept = d.raw.all("SELECT json FROM outbox WHERE station='ws/st' AND thread=7")
+  b6a_must(kept.length() > 0 && b6a_text(b6a_ix(kept[0], 0)).contains("queued here"), "the local message kept")
+  d.dispose()
+}
+
+test "SQLite rolling back a derived cache write aborts the whole station batch" {
+  let d = b6s_made("derived-full")
+  d.raw.exec("CREATE INDEX allocate_fit ON station_fit(zeroblob(4194304))")
+  let pages = b6a_num(b6a_ix(d.raw.all("PRAGMA page_count")[0], 0)).to_int()
+  d.raw.exec("PRAGMA max_page_count=" + (pages + 16).to_string())
+  let auto_rollback = [false]
+  let failed_batch = [false]
+  let full : Array[String] = []
+  let full_codes : Array[Int] = []
+  let full_sql : Array[String] = []
+  let writes_after_full : Array[String] = []
+  d.set_hook(fn(op : String, args : base_codec::Json, db : B6aSql) -> shell::AskResult {
+    let q = b6a_text(b6a_at(args, "sql"))
+    if op == "sql.run" {
+      if failed_batch[0] {
+        writes_after_full.push(q)
+      }
+      let answer = db.ask(op, args)
+      match answer {
+        shell::AskResult::Err(e) => {
+          full.push(e.message)
+          full_codes.push(db.inner.last_err_code)
+          full_sql.push(q)
+          auto_rollback[0] = !db.in_tx()
+          failed_batch[0] = true
+          db.exec("PRAGMA max_page_count=1073741823")
+          db.exec("DROP INDEX allocate_fit")
+        }
+        _ => ()
+      }
+      return answer
+    }
+    if op == "sql.exec" && q == "ROLLBACK" && failed_batch[0] {
+      failed_batch[0] = false
+    }
+    db.ask(op, args)
+  })
+  let (first, failed, recovered) = b6s_burst(d)
+  d.clear_hook()
+  b6a_must(full.length() == 1, "one write refused: " + full.join(" | "))
+  b6a_must(full_codes[0] == 13, "refused as SQLITE_FULL: " + full_codes[0].to_string() + " " + full[0])
+  b6a_must(full[0].contains("database or disk is full"), "refused as a full disk: " + full[0])
+  b6a_must(ascii_lower(full_sql[0]).contains("into station_fit"), "the derived cache's write refused: " + full_sql[0])
+  b6a_must(auto_rollback[0], "SQLite rolled the whole transaction back")
+  b6a_must(writes_after_full.length() == 0, "nothing written after the refusal: " + writes_after_full.join(" | "))
+  b6a_must(b6s_troubles(failed) == 1, "its trouble said: " + b6a_json(failed))
+  b6a_must(b6a_eq(recovered, first), "recovered: " + b6a_json(recovered))
+  b6a_must(d.raw.col("SELECT id FROM chat") == "[\"new-row\"]", "the chat written once it went through")
+  d.dispose()
+}
+
+test "an unregistered station B never leaks a request to the default station A, its message waits in B's outbox and goes to B once registered" {
+  let st_a = "ws-1/st-a"
+  let st_b = "ws-1/st-b"
+  // (a database as the TypeScript core made it, `fixtures/ts-core-made.json` `full`, holding station B's thread 1 and
+  // its session as a read of its threads keeps them: `thread`, `thread_member`)
+  let d = B6aDb::new("unregistered-b")
+  d.raw.exec(b6s_lines(B6S_TS_FULL))
+  let thread = "{\"id\":1,\"surface\":\"chat\",\"last\":5,\"read\":1,\"unread\":4,\"createdAt\":100,\"sessions\":[{\"session\":\"s-b\"}]}"
+  let _ = d.raw.run("INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 1, 1, 5, 1, 4, 100, 100, 'chat', 's-b', ?)", params=[b6a_s(st_b), b6a_s(thread)])
+  let _ = d.raw.run("INSERT INTO thread_member (station, session, thread) VALUES (?, 's-b', 1)", params=[b6a_s(st_b)])
+  let rt = effect::Runtime::new()
+  let db = b6a_ok(sql::Sql::open(d.shell(rt), "real"), "open")
+  let reqs_a : Array[(String, String, String)] = []
+  let reqs_b : Array[(String, String, String)] = []
+  let core = ClientCore::new("ws-1", st_a, rt, db, b6s_recording(reqs_a), fn() -> Unit { })
+  core.set_online(true)
+  let _ = core.handle_wire("{\"id\":1,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st_b + "\",\"thread\":1,\"idem\":\"idem-b-unreg\",\"text\":\"for B only\"}}")
+  let _ = core.handle_wire("{\"id\":2,\"call\":\"chat.read\",\"params\":{\"station\":\"" + st_b + "\",\"thread\":1,\"seq\":3,\"unread\":0}}")
+  let _ = core.handle_wire("{\"id\":3,\"call\":\"chat.rename\",\"params\":{\"station\":\"" + st_b + "\",\"thread\":1,\"session\":\"s-b\",\"title\":\"New B Title\"}}")
+  rt.advance(50)
+  b6a_must(reqs_a.length() == 0, "Station A MUST receive 0 HTTP requests when Station B is unregistered")
+  b6a_must(reqs_b.length() == 0, "Station B has 0 requests while unregistered")
+  b6a_must(core.local_outbox.pending_message_count() == 1, "Station B chat.send safely queued as unreached pending")
+  // (station B registered and the outbox flushed: the message and the overlay go to station B alone)
+  core.register_station_transport(st_b, b6s_recording(reqs_b))
+  core.local_outbox.flush_offline(rt)
+  rt.advance(50)
+  b6a_must(reqs_a.length() == 0, "Station A MUST STILL have 0 HTTP requests after Station B registers & flushes")
+  b6a_must(core.local_outbox.pending_message_count() == 0, "Station B outbox reconciled after registering B transport")
+  let mut sent = false
+  for r in reqs_b {
+    if r.0 == "POST" && r.1 == "/threads/1/messages" && r.2 == "idem-b-unreg" {
+      sent = true
+    }
+  }
+  b6a_must(sent, "Station B received queued chat.send after registering transport")
+  core.stop()
+  d.dispose()
+}
+
+/// A station's transport answering every request `{n: 88, clientKey}` and keeping it in `bag` (method, path,
+/// idempotency key).
+fn b6s_recording(bag : Array[(String, String, String)]) -> StationTransport {
+  StationTransport::{
+    request_k: fn(method : String, path : String, headers : Array[(String, String)], _body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      let mut idem = ""
+      for h in headers {
+        if h.0 == "idempotency-key" {
+          idem = h.1
+        }
+      }
+      bag.push((method, path, idem))
+      let ok = b6a_json(base_codec::json_obj([("n", b6a_i(88)), ("clientKey", b6a_s(idem))])).to_bytes()
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ok }))
+    },
+    stream_k: fn(_path : String, _headers : Array[(String, String)], _on : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+}
+
+// ── `test/fixtures/ts-core-made.json`'s `schemas.migrated` and `schemas.full`, a statement a line as it holds them ──
+
+let B6S_TS_MIGRATED : Array[String] = [
+  "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+  "CREATE TABLE IF NOT EXISTS account_doc (name TEXT PRIMARY KEY, json TEXT NOT NULL, confirmed INTEGER);",
+  "CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, json TEXT NOT NULL, confirmed INTEGER);",
+  "CREATE TABLE IF NOT EXISTS station (\n    address TEXT NOT NULL, kind TEXT NOT NULL, json TEXT NOT NULL, confirmed INTEGER,\n    PRIMARY KEY (address, kind)\n  );",
+  "CREATE TABLE IF NOT EXISTS slack_app (station TEXT NOT NULL, connect TEXT NOT NULL, json TEXT NOT NULL, confirmed INTEGER, PRIMARY KEY (station, connect));",
+  "CREATE TABLE IF NOT EXISTS list (station TEXT NOT NULL, list TEXT NOT NULL, confirmed INTEGER, rev INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, list));",
+  "CREATE TABLE IF NOT EXISTS chat (\n    station TEXT NOT NULL, id TEXT NOT NULL, archived INTEGER NOT NULL, ord REAL NOT NULL,\n    thread INTEGER, session TEXT, client_key TEXT,\n    last_active INTEGER NOT NULL DEFAULT 0, pinned_at INTEGER,\n    unread INTEGER, mine INTEGER NOT NULL DEFAULT 0, running INTEGER NOT NULL DEFAULT 0,\n    tone TEXT, asks INTEGER NOT NULL DEFAULT 0, desk INTEGER NOT NULL DEFAULT 0,\n    json TEXT NOT NULL,\n    PRIMARY KEY (station, archived, id)\n  );",
+  "CREATE TABLE IF NOT EXISTS session (\n    station TEXT NOT NULL, key TEXT NOT NULL, listed INTEGER NOT NULL DEFAULT 0, ord REAL NOT NULL DEFAULT 0,\n    last_active INTEGER, process TEXT, connect TEXT, archived_at INTEGER, turns INTEGER,\n    summary TEXT, detail TEXT,\n    PRIMARY KEY (station, key)\n  );",
+  "CREATE TABLE IF NOT EXISTS thread (\n    station TEXT NOT NULL, id INTEGER NOT NULL, listed INTEGER NOT NULL DEFAULT 0,\n    last INTEGER, read INTEGER, unread INTEGER,\n    sort_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0,\n    surface TEXT, first_member TEXT,\n    json TEXT NOT NULL,\n    PRIMARY KEY (station, id)\n  );",
+  "CREATE TABLE IF NOT EXISTS thread_member (station TEXT NOT NULL, session TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (station, session, thread));",
+  "CREATE TABLE IF NOT EXISTS entry (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID;",
+  "CREATE TABLE IF NOT EXISTS transcript (station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, session, i)) WITHOUT ROWID;",
+  "CREATE TABLE IF NOT EXISTS job (\n    station TEXT NOT NULL, id TEXT NOT NULL, session TEXT, open INTEGER NOT NULL DEFAULT 0, ord REAL NOT NULL DEFAULT 0,\n    chat TEXT, json TEXT NOT NULL,\n    PRIMARY KEY (station, id)\n  );",
+  "CREATE TABLE IF NOT EXISTS outbox (station TEXT NOT NULL, thread INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread));",
+  "CREATE TABLE IF NOT EXISTS pending (key TEXT PRIMARY KEY, station TEXT NOT NULL, json TEXT NOT NULL);",
+  "CREATE TABLE IF NOT EXISTS first (station TEXT NOT NULL, session TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, session));",
+  "CREATE TABLE IF NOT EXISTS changing (station TEXT NOT NULL, id INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, id));",
+  "CREATE TABLE IF NOT EXISTS draft (station TEXT NOT NULL, chat TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, chat));",
+  "CREATE TABLE IF NOT EXISTS workspace_pref (workspace TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (workspace, key));",
+  "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC);",
+  "CREATE INDEX IF NOT EXISTS chat_ord ON chat (station, archived, ord);",
+  "CREATE INDEX IF NOT EXISTS chat_thread ON chat (station, thread) WHERE thread IS NOT NULL;",
+  "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session);",
+  "CREATE INDEX IF NOT EXISTS chat_running ON chat (station) WHERE running = 1;",
+  "CREATE INDEX IF NOT EXISTS chat_marked ON chat (station) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);",
+  "CREATE INDEX IF NOT EXISTS chat_desk ON chat (station) WHERE archived = 0 AND desk = 1;",
+  "CREATE INDEX IF NOT EXISTS session_listed ON session (station, listed, ord);",
+  "CREATE INDEX IF NOT EXISTS thread_listed ON thread (station, listed, sort_at DESC, created_at DESC, id DESC);",
+  "CREATE INDEX IF NOT EXISTS thread_first ON thread (station, first_member);",
+  "CREATE INDEX IF NOT EXISTS thread_member_thread ON thread_member (station, thread);",
+  "CREATE INDEX IF NOT EXISTS job_open ON job (station, open, ord);",
+  "CREATE INDEX IF NOT EXISTS pending_station ON pending (station, key);",
+  "CREATE INDEX IF NOT EXISTS pending_unlisted ON pending (station, key) WHERE NOT (json_valid(json) AND json_type(json, '$.listed') IS 'true');",
+  "CREATE INDEX IF NOT EXISTS station_memory_kind_address ON station (kind, address) WHERE kind >= 'memory' AND kind < 'memorz';",
+  "PRAGMA user_version = 1;",
+]
+
+let B6S_TS_FULL : Array[String] = [
+  "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+  "CREATE TABLE IF NOT EXISTS account_doc (name TEXT PRIMARY KEY, json TEXT NOT NULL, confirmed INTEGER);",
+  "CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, json TEXT NOT NULL, confirmed INTEGER);",
+  "CREATE TABLE IF NOT EXISTS station (\n    address TEXT NOT NULL, kind TEXT NOT NULL, json TEXT NOT NULL, confirmed INTEGER,\n    PRIMARY KEY (address, kind)\n  );",
+  "CREATE TABLE IF NOT EXISTS slack_app (station TEXT NOT NULL, connect TEXT NOT NULL, json TEXT NOT NULL, confirmed INTEGER, PRIMARY KEY (station, connect));",
+  "CREATE TABLE IF NOT EXISTS list (station TEXT NOT NULL, list TEXT NOT NULL, confirmed INTEGER, rev INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, list));",
+  "CREATE TABLE IF NOT EXISTS chat (\n    station TEXT NOT NULL, id TEXT NOT NULL, archived INTEGER NOT NULL, ord REAL NOT NULL,\n    thread INTEGER, session TEXT, client_key TEXT,\n    last_active INTEGER NOT NULL DEFAULT 0, pinned_at INTEGER,\n    unread INTEGER, mine INTEGER NOT NULL DEFAULT 0, running INTEGER NOT NULL DEFAULT 0,\n    tone TEXT, asks INTEGER NOT NULL DEFAULT 0, desk INTEGER NOT NULL DEFAULT 0,\n    json TEXT NOT NULL, state, watched, waiting, made, hidden, led, title, archived_mark, archived_at, project, origin_thread,\n    PRIMARY KEY (station, archived, id)\n  );",
+  "CREATE TABLE IF NOT EXISTS session (\n    station TEXT NOT NULL, key TEXT NOT NULL, listed INTEGER NOT NULL DEFAULT 0, ord REAL NOT NULL DEFAULT 0,\n    last_active INTEGER, process TEXT, connect TEXT, archived_at INTEGER, turns INTEGER,\n    summary TEXT, detail TEXT,\n    PRIMARY KEY (station, key)\n  );",
+  "CREATE TABLE IF NOT EXISTS thread (\n    station TEXT NOT NULL, id INTEGER NOT NULL, listed INTEGER NOT NULL DEFAULT 0,\n    last INTEGER, read INTEGER, unread INTEGER,\n    sort_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0,\n    surface TEXT, first_member TEXT,\n    json TEXT NOT NULL,\n    PRIMARY KEY (station, id)\n  );",
+  "CREATE TABLE IF NOT EXISTS thread_member (station TEXT NOT NULL, session TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (station, session, thread));",
+  "CREATE TABLE IF NOT EXISTS entry (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID;",
+  "CREATE TABLE IF NOT EXISTS transcript (station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, session, i)) WITHOUT ROWID;",
+  "CREATE TABLE IF NOT EXISTS job (\n    station TEXT NOT NULL, id TEXT NOT NULL, session TEXT, open INTEGER NOT NULL DEFAULT 0, ord REAL NOT NULL DEFAULT 0,\n    chat TEXT, json TEXT NOT NULL,\n    PRIMARY KEY (station, id)\n  );",
+  "CREATE TABLE IF NOT EXISTS outbox (station TEXT NOT NULL, thread INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread));",
+  "CREATE TABLE IF NOT EXISTS pending (key TEXT PRIMARY KEY, station TEXT NOT NULL, json TEXT NOT NULL);",
+  "CREATE TABLE IF NOT EXISTS first (station TEXT NOT NULL, session TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, session));",
+  "CREATE TABLE IF NOT EXISTS changing (station TEXT NOT NULL, id INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, id));",
+  "CREATE TABLE IF NOT EXISTS draft (station TEXT NOT NULL, chat TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, chat));",
+  "CREATE TABLE IF NOT EXISTS workspace_pref (workspace TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (workspace, key));",
+  "CREATE TABLE IF NOT EXISTS chat_agent (station TEXT NOT NULL, session TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (station, session, archived, id)) WITHOUT ROWID;",
+  "CREATE TABLE IF NOT EXISTS chat_tag (\n        tag TEXT NOT NULL, pinned_at INTEGER, last_active INTEGER NOT NULL DEFAULT 0,\n        station TEXT NOT NULL, ord REAL NOT NULL DEFAULT 0, id TEXT NOT NULL, archived INTEGER NOT NULL,\n        mine INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0, led INTEGER NOT NULL DEFAULT 0, watched INTEGER NOT NULL DEFAULT 0,\n        thread INTEGER, session TEXT, project TEXT, state TEXT, tone TEXT, asks INTEGER NOT NULL DEFAULT 0, unread INTEGER,\n        archived_at INTEGER, archived_mark INTEGER NOT NULL DEFAULT 0,\n        PRIMARY KEY (tag, archived, station, id)\n      ) WITHOUT ROWID;",
+  "CREATE TABLE IF NOT EXISTS chat_counts (\n  station TEXT NOT NULL,\n  project TEXT NOT NULL,\n  project_null INTEGER NOT NULL,\n  mine INTEGER NOT NULL,\n  hidden INTEGER NOT NULL,\n  watched INTEGER NOT NULL,\n  unread INTEGER NOT NULL,\n  n INTEGER NOT NULL,\n  run INTEGER NOT NULL,\n  group_run INTEGER NOT NULL,\n  asks INTEGER NOT NULL,\n  done INTEGER NOT NULL,\n  alert INTEGER NOT NULL,\n  waiting INTEGER NOT NULL,\n  active INTEGER NOT NULL DEFAULT 0,\n  PRIMARY KEY (station, project, project_null, mine, hidden, watched, unread)\n) WITHOUT ROWID;",
+  "CREATE TABLE IF NOT EXISTS letter (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID;",
+  "CREATE TABLE IF NOT EXISTS moved (station TEXT NOT NULL, session TEXT NOT NULL, there_station TEXT NOT NULL, thread INTEGER, there INTEGER, at INTEGER, came INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, session)) WITHOUT ROWID;",
+  "CREATE TABLE IF NOT EXISTS log_use (kind TEXT NOT NULL, station TEXT NOT NULL, id TEXT NOT NULL, opened INTEGER, evicted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, station, id));",
+  "CREATE TABLE IF NOT EXISTS entry_preview (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID;",
+  "CREATE TABLE IF NOT EXISTS log_bytes (tbl TEXT NOT NULL, station TEXT NOT NULL, id NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (tbl, station, id)) WITHOUT ROWID;",
+  "CREATE TABLE IF NOT EXISTS log_bytes_done (tbl TEXT NOT NULL, station TEXT NOT NULL, PRIMARY KEY (tbl, station)) WITHOUT ROWID;",
+  "CREATE TABLE IF NOT EXISTS file_kept (\n    station TEXT NOT NULL, session TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, type TEXT NOT NULL,\n    size INTEGER NOT NULL, used INTEGER NOT NULL, bytes TEXT NOT NULL, PRIMARY KEY (station, session, name, kind)\n  );",
+  "CREATE TABLE IF NOT EXISTS md_kept (station TEXT NOT NULL, key TEXT NOT NULL, of TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, key));",
+  "CREATE TABLE IF NOT EXISTS slack_said (\n    station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT,\n    user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0,\n    refused INTEGER NOT NULL DEFAULT 0, agent_identity TEXT, bot INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, session, i, k)\n  );",
+  "CREATE TABLE IF NOT EXISTS slack_who (\n    station TEXT NOT NULL, user TEXT NOT NULL, first INTEGER NOT NULL, who TEXT NOT NULL, at INTEGER NOT NULL,\n    PRIMARY KEY (station, user)\n  ) WITHOUT ROWID;",
+  "INSERT OR IGNORE INTO \"meta\" VALUES ('chat_made', '5');",
+  "CREATE INDEX IF NOT EXISTS chat_ord ON chat (station, archived, ord);",
+  "CREATE INDEX IF NOT EXISTS session_listed ON session (station, listed, ord);",
+  "CREATE INDEX IF NOT EXISTS thread_listed ON thread (station, listed, sort_at DESC, created_at DESC, id DESC);",
+  "CREATE INDEX IF NOT EXISTS thread_first ON thread (station, first_member);",
+  "CREATE INDEX IF NOT EXISTS thread_member_thread ON thread_member (station, thread);",
+  "CREATE INDEX IF NOT EXISTS job_open ON job (station, open, ord);",
+  "CREATE INDEX IF NOT EXISTS pending_station ON pending (station, key);",
+  "CREATE INDEX IF NOT EXISTS pending_unlisted ON pending (station, key) WHERE NOT (json_valid(json) AND json_type(json, '$.listed') IS 'true');",
+  "CREATE INDEX IF NOT EXISTS station_memory_kind_address ON station (kind, address) WHERE kind >= 'memory' AND kind < 'memorz';",
+  "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;",
+  "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;",
+  "CREATE INDEX IF NOT EXISTS chat_project_active ON chat (archived, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1);",
+  "CREATE INDEX IF NOT EXISTS chat_mine ON chat (archived, mine, pinned_at DESC, last_active DESC, station, ord, id, hidden, led, watched, thread, session, project, state) WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0;",
+  "CREATE INDEX IF NOT EXISTS chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, waiting, tone, asks, unread, thread, session, led, pinned_at) WHERE archived = 0 AND coalesce(led, 0) = 0;",
+  "CREATE INDEX IF NOT EXISTS chat_visible ON chat (station, (mine = 1), pinned_at DESC, last_active DESC, ord, id, archived, mine, hidden, led, thread, session) WHERE archived = 0 AND coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0;",
+  "CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1;",
+  "CREATE INDEX IF NOT EXISTS chat_watched ON chat (archived, watched, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, thread, session, project, state) WHERE archived = 0 AND watched = 1;",
+  "CREATE INDEX IF NOT EXISTS chat_hidden ON chat (archived, hidden, pinned_at DESC, last_active DESC, station, ord, id, mine, led, watched, thread, session, project, state) WHERE archived = 0 AND hidden = 1;",
+  "CREATE INDEX IF NOT EXISTS chat_unmade ON chat (made) WHERE made IS NULL;",
+  "CREATE INDEX IF NOT EXISTS chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session) WHERE archived_mark = 1;",
+  "CREATE INDEX IF NOT EXISTS chat_archive ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1;",
+  "CREATE INDEX IF NOT EXISTS chat_station_archive ON chat (station, archived, archived_mark, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1 AND archived_mark = 1;",
+  "CREATE INDEX IF NOT EXISTS chat_station_archive_project ON chat (station, archived, archived_mark, coalesce(project, ''), coalesce(archived_at, 0) DESC, ord, id, thread, session, project) WHERE archived = 1 AND archived_mark = 1;",
+  "CREATE INDEX IF NOT EXISTS chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0;",
+  "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1);",
+  "CREATE INDEX IF NOT EXISTS chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL;",
+  "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark);",
+  "CREATE INDEX IF NOT EXISTS chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark);",
+  "CREATE INDEX IF NOT EXISTS chat_thread ON chat (station, thread, archived, ord, id) WHERE thread IS NOT NULL;",
+  "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL;",
+  "CREATE INDEX IF NOT EXISTS chat_agent_row ON chat_agent (station, archived, id);",
+  "CREATE INDEX IF NOT EXISTS chat_tag_window ON chat_tag (archived, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0;",
+  "CREATE INDEX IF NOT EXISTS chat_tag_active ON chat_tag (archived, tag, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1);",
+  "CREATE INDEX IF NOT EXISTS chat_tag_unread ON chat_tag (archived, unread, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1;",
+  "CREATE INDEX IF NOT EXISTS chat_tag_station ON chat_tag (station, archived, tag, hidden, led, mine, watched, thread, session, project, state, pinned_at, last_active, tone, asks, unread) WHERE archived = 0;",
+  "CREATE INDEX IF NOT EXISTS chat_tag_row ON chat_tag (station, archived, id);",
+  "CREATE INDEX IF NOT EXISTS chat_tag_archive ON chat_tag (station, archived, archived_mark, tag, coalesce(archived_at, 0) DESC, ord, id, project, thread, session) WHERE archived = 1;",
+  "CREATE TRIGGER IF NOT EXISTS chat_agent_put AFTER INSERT ON chat\n      BEGIN\n        DELETE FROM chat_agent WHERE station = new.station AND archived = new.archived AND id = new.id AND session NOT IN (SELECT json_extract(a.value, '$.key')\n        FROM json_each(CASE json_type(new.json, '$.agents') WHEN 'array' THEN new.json ELSE '{\"agents\":[]}' END, '$.agents') AS a\n        WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text');\n        INSERT INTO chat_agent (station, session, archived, id)\n        SELECT DISTINCT new.station, json_extract(a.value, '$.key'), new.archived, new.id\n        FROM json_each(CASE json_type(new.json, '$.agents') WHEN 'array' THEN new.json ELSE '{\"agents\":[]}' END, '$.agents') AS a\n        WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'\n          AND NOT EXISTS (SELECT 1 FROM chat_agent WHERE station = new.station AND session = json_extract(a.value, '$.key') AND archived = new.archived AND id = new.id);\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS chat_agent_set AFTER UPDATE OF station, archived, id, json ON chat\n      WHEN old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id OR (old.json -> '$.agents') IS NOT (new.json -> '$.agents')\n      BEGIN\n        DELETE FROM chat_agent WHERE station = old.station AND archived = old.archived AND id = old.id\n          AND (old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id OR session NOT IN (SELECT json_extract(a.value, '$.key')\n        FROM json_each(CASE json_type(new.json, '$.agents') WHEN 'array' THEN new.json ELSE '{\"agents\":[]}' END, '$.agents') AS a\n        WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'));\n        INSERT INTO chat_agent (station, session, archived, id)\n        SELECT DISTINCT new.station, json_extract(a.value, '$.key'), new.archived, new.id\n        FROM json_each(CASE json_type(new.json, '$.agents') WHEN 'array' THEN new.json ELSE '{\"agents\":[]}' END, '$.agents') AS a\n        WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'\n          AND NOT EXISTS (SELECT 1 FROM chat_agent WHERE station = new.station AND session = json_extract(a.value, '$.key') AND archived = new.archived AND id = new.id);\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS chat_agent_drop AFTER DELETE ON chat\n      BEGIN\n        DELETE FROM chat_agent WHERE station = old.station AND archived = old.archived AND id = old.id;\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS chat_tag_put AFTER INSERT ON chat\n      BEGIN\n        DELETE FROM chat_tag WHERE station = new.station AND archived = new.archived AND id = new.id;\n        INSERT OR REPLACE INTO chat_tag (tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark)\n        SELECT DISTINCT t.value, new.pinned_at, new.last_active, new.station, new.ord, new.id, new.archived, new.mine,\n          coalesce(new.hidden, 0), coalesce(new.led, 0), coalesce(new.watched, 0),\n          new.thread, new.session, new.project, new.state, new.tone, coalesce(new.asks, 0), new.unread,\n          new.archived_at, coalesce(new.archived_mark, 0)\n        FROM json_each(CASE json_type(new.json, '$.tags') WHEN 'array' THEN new.json ELSE '{\"tags\":[]}' END, '$.tags') AS t\n        WHERE t.type = 'text' AND t.value <> '';\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS chat_tag_set AFTER UPDATE OF station, archived, id, pinned_at, last_active, ord, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark, json ON chat\n      WHEN (old.made IS NOT new.made OR old.json IS new.json)\n        AND (old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id\n        OR old.pinned_at IS NOT new.pinned_at OR old.last_active IS NOT new.last_active OR old.ord IS NOT new.ord\n        OR old.mine IS NOT new.mine OR old.hidden IS NOT new.hidden OR old.led IS NOT new.led OR old.watched IS NOT new.watched\n        OR old.thread IS NOT new.thread OR old.session IS NOT new.session OR old.project IS NOT new.project OR old.state IS NOT new.state\n        OR old.tone IS NOT new.tone OR old.asks IS NOT new.asks OR old.unread IS NOT new.unread\n        OR old.archived_at IS NOT new.archived_at OR old.archived_mark IS NOT new.archived_mark\n        OR (old.json -> '$.tags') IS NOT (new.json -> '$.tags'))\n      BEGIN\n        DELETE FROM chat_tag WHERE station = old.station AND archived = old.archived AND id = old.id\n          AND (old.station IS NOT new.station OR old.archived IS NOT new.archived OR old.id IS NOT new.id OR tag NOT IN (SELECT t.value FROM json_each(CASE json_type(new.json, '$.tags') WHEN 'array' THEN new.json ELSE '{\"tags\":[]}' END, '$.tags') AS t\n          WHERE t.type = 'text' AND t.value <> ''));\n        UPDATE chat_tag SET pinned_at = new.pinned_at, last_active = new.last_active, ord = new.ord, mine = new.mine, hidden = coalesce(new.hidden, 0), led = coalesce(new.led, 0), watched = coalesce(new.watched, 0), thread = new.thread, session = new.session, project = new.project, state = new.state, tone = new.tone, asks = coalesce(new.asks, 0), unread = new.unread, archived_at = new.archived_at, archived_mark = coalesce(new.archived_mark, 0)\n          WHERE station = new.station AND archived = new.archived AND id = new.id\n          AND (pinned_at IS NOT new.pinned_at OR last_active IS NOT new.last_active OR ord IS NOT new.ord OR mine IS NOT new.mine OR hidden IS NOT coalesce(new.hidden, 0) OR led IS NOT coalesce(new.led, 0) OR watched IS NOT coalesce(new.watched, 0) OR thread IS NOT new.thread OR session IS NOT new.session OR project IS NOT new.project OR state IS NOT new.state OR tone IS NOT new.tone OR asks IS NOT coalesce(new.asks, 0) OR unread IS NOT new.unread OR archived_at IS NOT new.archived_at OR archived_mark IS NOT coalesce(new.archived_mark, 0))\n          AND tag IN (SELECT t.value FROM json_each(CASE json_type(new.json, '$.tags') WHEN 'array' THEN new.json ELSE '{\"tags\":[]}' END, '$.tags') AS t\n          WHERE t.type = 'text' AND t.value <> '');\n        INSERT OR REPLACE INTO chat_tag (tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark)\n        SELECT DISTINCT t.value, new.pinned_at, new.last_active, new.station, new.ord, new.id, new.archived, new.mine,\n          coalesce(new.hidden, 0), coalesce(new.led, 0), coalesce(new.watched, 0),\n          new.thread, new.session, new.project, new.state, new.tone, coalesce(new.asks, 0), new.unread,\n          new.archived_at, coalesce(new.archived_mark, 0)\n        FROM json_each(CASE json_type(new.json, '$.tags') WHEN 'array' THEN new.json ELSE '{\"tags\":[]}' END, '$.tags') AS t\n        WHERE t.type = 'text' AND t.value <> ''\n          AND NOT EXISTS (SELECT 1 FROM chat_tag AS h WHERE h.tag = t.value AND h.archived = new.archived AND h.station = new.station AND h.id = new.id);\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS chat_tag_drop AFTER DELETE ON chat\n      BEGIN\n        DELETE FROM chat_tag WHERE station = old.station AND archived = old.archived AND id = old.id;\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS chat_counts_put AFTER INSERT ON chat WHEN new.archived = 0 AND coalesce(new.led, 0) = 0\n      BEGIN\n        INSERT INTO chat_counts (station, project, project_null, mine, hidden, watched, unread, n, run, group_run, asks, done, alert, waiting, active)\n        SELECT new.station, coalesce(new.project, ''), (new.project IS NULL), coalesce(new.mine = 1, 0), (coalesce(new.hidden, 0) = 1), coalesce(new.watched = 1, 0), coalesce(new.unread = 1, 0), 1, (new.state IS 'run'), (CASE WHEN new.state IS NOT NULL THEN new.state IS 'run' ELSE coalesce(new.running, 0) = 1 END), coalesce(new.asks = 1, 0), (new.tone IS 'done'), (new.tone IS 'alert'), coalesce(new.waiting = 1, 0), (CASE WHEN new.state IS NOT NULL OR coalesce(new.asks, 0) = 1 OR new.pinned_at IS NOT NULL THEN 1 ELSE 0 END) WHERE new.archived = 0 AND coalesce(new.led, 0) = 0\n        ON CONFLICT (station, project, project_null, mine, hidden, watched, unread) DO UPDATE SET n = n + excluded.n, run = run + excluded.run, group_run = group_run + excluded.group_run, asks = asks + excluded.asks, done = done + excluded.done, alert = alert + excluded.alert, waiting = waiting + excluded.waiting, active = active + excluded.active;\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS chat_counts_set AFTER UPDATE OF station, archived, led, project, mine, hidden, watched, unread, state, running, asks, tone, waiting, pinned_at ON chat\n      WHEN (old.made IS NOT new.made OR old.json IS new.json) AND ((old.archived = 0 AND coalesce(old.led, 0) = 0), old.station, coalesce(old.project, ''), (old.project IS NULL), coalesce(old.mine = 1, 0), (coalesce(old.hidden, 0) = 1), coalesce(old.watched = 1, 0), coalesce(old.unread = 1, 0), (old.state IS 'run'), (CASE WHEN old.state IS NOT NULL THEN old.state IS 'run' ELSE coalesce(old.running, 0) = 1 END), coalesce(old.asks = 1, 0), (old.tone IS 'done'), (old.tone IS 'alert'), coalesce(old.waiting = 1, 0), (CASE WHEN old.state IS NOT NULL OR coalesce(old.asks, 0) = 1 OR old.pinned_at IS NOT NULL THEN 1 ELSE 0 END)) IS NOT ((new.archived = 0 AND coalesce(new.led, 0) = 0), new.station, coalesce(new.project, ''), (new.project IS NULL), coalesce(new.mine = 1, 0), (coalesce(new.hidden, 0) = 1), coalesce(new.watched = 1, 0), coalesce(new.unread = 1, 0), (new.state IS 'run'), (CASE WHEN new.state IS NOT NULL THEN new.state IS 'run' ELSE coalesce(new.running, 0) = 1 END), coalesce(new.asks = 1, 0), (new.tone IS 'done'), (new.tone IS 'alert'), coalesce(new.waiting = 1, 0), (CASE WHEN new.state IS NOT NULL OR coalesce(new.asks, 0) = 1 OR new.pinned_at IS NOT NULL THEN 1 ELSE 0 END))\n      BEGIN\n        UPDATE chat_counts SET n = n - 1, run = run - (old.state IS 'run'), group_run = group_run - (CASE WHEN old.state IS NOT NULL THEN old.state IS 'run' ELSE coalesce(old.running, 0) = 1 END), asks = asks - coalesce(old.asks = 1, 0), done = done - (old.tone IS 'done'), alert = alert - (old.tone IS 'alert'), waiting = waiting - coalesce(old.waiting = 1, 0), active = active - (CASE WHEN old.state IS NOT NULL OR coalesce(old.asks, 0) = 1 OR old.pinned_at IS NOT NULL THEN 1 ELSE 0 END)\n        WHERE old.archived = 0 AND coalesce(old.led, 0) = 0 AND station = old.station AND project = coalesce(old.project, '') AND project_null = (old.project IS NULL) AND mine = coalesce(old.mine = 1, 0) AND hidden = (coalesce(old.hidden, 0) = 1) AND watched = coalesce(old.watched = 1, 0) AND unread = coalesce(old.unread = 1, 0);\n        DELETE FROM chat_counts WHERE old.archived = 0 AND coalesce(old.led, 0) = 0 AND station = old.station AND project = coalesce(old.project, '') AND project_null = (old.project IS NULL) AND mine = coalesce(old.mine = 1, 0) AND hidden = (coalesce(old.hidden, 0) = 1) AND watched = coalesce(old.watched = 1, 0) AND unread = coalesce(old.unread = 1, 0) AND n <= 0;\n        INSERT INTO chat_counts (station, project, project_null, mine, hidden, watched, unread, n, run, group_run, asks, done, alert, waiting, active)\n        SELECT new.station, coalesce(new.project, ''), (new.project IS NULL), coalesce(new.mine = 1, 0), (coalesce(new.hidden, 0) = 1), coalesce(new.watched = 1, 0), coalesce(new.unread = 1, 0), 1, (new.state IS 'run'), (CASE WHEN new.state IS NOT NULL THEN new.state IS 'run' ELSE coalesce(new.running, 0) = 1 END), coalesce(new.asks = 1, 0), (new.tone IS 'done'), (new.tone IS 'alert'), coalesce(new.waiting = 1, 0), (CASE WHEN new.state IS NOT NULL OR coalesce(new.asks, 0) = 1 OR new.pinned_at IS NOT NULL THEN 1 ELSE 0 END) WHERE new.archived = 0 AND coalesce(new.led, 0) = 0\n        ON CONFLICT (station, project, project_null, mine, hidden, watched, unread) DO UPDATE SET n = n + excluded.n, run = run + excluded.run, group_run = group_run + excluded.group_run, asks = asks + excluded.asks, done = done + excluded.done, alert = alert + excluded.alert, waiting = waiting + excluded.waiting, active = active + excluded.active;\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS chat_counts_drop AFTER DELETE ON chat WHEN old.archived = 0 AND coalesce(old.led, 0) = 0\n      BEGIN\n        UPDATE chat_counts SET n = n - 1, run = run - (old.state IS 'run'), group_run = group_run - (CASE WHEN old.state IS NOT NULL THEN old.state IS 'run' ELSE coalesce(old.running, 0) = 1 END), asks = asks - coalesce(old.asks = 1, 0), done = done - (old.tone IS 'done'), alert = alert - (old.tone IS 'alert'), waiting = waiting - coalesce(old.waiting = 1, 0), active = active - (CASE WHEN old.state IS NOT NULL OR coalesce(old.asks, 0) = 1 OR old.pinned_at IS NOT NULL THEN 1 ELSE 0 END)\n        WHERE station = old.station AND project = coalesce(old.project, '') AND project_null = (old.project IS NULL) AND mine = coalesce(old.mine = 1, 0) AND hidden = (coalesce(old.hidden, 0) = 1) AND watched = coalesce(old.watched = 1, 0) AND unread = coalesce(old.unread = 1, 0);\n        DELETE FROM chat_counts WHERE station = old.station AND project = coalesce(old.project, '') AND project_null = (old.project IS NULL) AND mine = coalesce(old.mine = 1, 0) AND hidden = (coalesce(old.hidden, 0) = 1) AND watched = coalesce(old.watched = 1, 0) AND unread = coalesce(old.unread = 1, 0) AND n <= 0;\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS chat_made_set AFTER UPDATE OF json ON chat\n      WHEN old.made IS new.made AND old.json IS NOT new.json\n      BEGIN\n        UPDATE chat_counts SET n = n - 1, run = run - (old.state IS 'run'), group_run = group_run - (CASE WHEN old.state IS NOT NULL THEN old.state IS 'run' ELSE coalesce(old.running, 0) = 1 END), asks = asks - coalesce(old.asks = 1, 0), done = done - (old.tone IS 'done'), alert = alert - (old.tone IS 'alert'), waiting = waiting - coalesce(old.waiting = 1, 0), active = active - (CASE WHEN old.state IS NOT NULL OR coalesce(old.asks, 0) = 1 OR old.pinned_at IS NOT NULL THEN 1 ELSE 0 END)\n        WHERE ((old.archived = 0 AND coalesce(old.led, 0) = 0), old.station, coalesce(old.project, ''), (old.project IS NULL), coalesce(old.mine = 1, 0), (coalesce(old.hidden, 0) = 1), coalesce(old.watched = 1, 0), coalesce(old.unread = 1, 0), (old.state IS 'run'), (CASE WHEN old.state IS NOT NULL THEN old.state IS 'run' ELSE coalesce(old.running, 0) = 1 END), coalesce(old.asks = 1, 0), (old.tone IS 'done'), (old.tone IS 'alert'), coalesce(old.waiting = 1, 0), (CASE WHEN old.state IS NOT NULL OR coalesce(old.asks, 0) = 1 OR old.pinned_at IS NOT NULL THEN 1 ELSE 0 END)) IS NOT ((new.archived = 0 AND coalesce(new.led, 0) = 0), new.station, coalesce(new.project, ''), (new.project IS NULL), coalesce(new.mine = 1, 0), (coalesce(new.hidden, 0) = 1), coalesce(new.watched = 1, 0), coalesce(new.unread = 1, 0), (new.state IS 'run'), (CASE WHEN new.state IS NOT NULL THEN new.state IS 'run' ELSE coalesce(new.running, 0) = 1 END), coalesce(new.asks = 1, 0), (new.tone IS 'done'), (new.tone IS 'alert'), coalesce(new.waiting = 1, 0), (CASE WHEN new.state IS NOT NULL OR coalesce(new.asks, 0) = 1 OR new.pinned_at IS NOT NULL THEN 1 ELSE 0 END)) AND old.archived = 0 AND coalesce(old.led, 0) = 0 AND station = old.station AND project = coalesce(old.project, '') AND project_null = (old.project IS NULL) AND mine = coalesce(old.mine = 1, 0) AND hidden = (coalesce(old.hidden, 0) = 1) AND watched = coalesce(old.watched = 1, 0) AND unread = coalesce(old.unread = 1, 0);\n        DELETE FROM chat_counts WHERE ((old.archived = 0 AND coalesce(old.led, 0) = 0), old.station, coalesce(old.project, ''), (old.project IS NULL), coalesce(old.mine = 1, 0), (coalesce(old.hidden, 0) = 1), coalesce(old.watched = 1, 0), coalesce(old.unread = 1, 0), (old.state IS 'run'), (CASE WHEN old.state IS NOT NULL THEN old.state IS 'run' ELSE coalesce(old.running, 0) = 1 END), coalesce(old.asks = 1, 0), (old.tone IS 'done'), (old.tone IS 'alert'), coalesce(old.waiting = 1, 0), (CASE WHEN old.state IS NOT NULL OR coalesce(old.asks, 0) = 1 OR old.pinned_at IS NOT NULL THEN 1 ELSE 0 END)) IS NOT ((new.archived = 0 AND coalesce(new.led, 0) = 0), new.station, coalesce(new.project, ''), (new.project IS NULL), coalesce(new.mine = 1, 0), (coalesce(new.hidden, 0) = 1), coalesce(new.watched = 1, 0), coalesce(new.unread = 1, 0), (new.state IS 'run'), (CASE WHEN new.state IS NOT NULL THEN new.state IS 'run' ELSE coalesce(new.running, 0) = 1 END), coalesce(new.asks = 1, 0), (new.tone IS 'done'), (new.tone IS 'alert'), coalesce(new.waiting = 1, 0), (CASE WHEN new.state IS NOT NULL OR coalesce(new.asks, 0) = 1 OR new.pinned_at IS NOT NULL THEN 1 ELSE 0 END)) AND old.archived = 0 AND coalesce(old.led, 0) = 0 AND station = old.station AND project = coalesce(old.project, '') AND project_null = (old.project IS NULL) AND mine = coalesce(old.mine = 1, 0) AND hidden = (coalesce(old.hidden, 0) = 1) AND watched = coalesce(old.watched = 1, 0) AND unread = coalesce(old.unread = 1, 0) AND n <= 0;\n        INSERT INTO chat_counts (station, project, project_null, mine, hidden, watched, unread, n, run, group_run, asks, done, alert, waiting, active)\n        SELECT new.station, coalesce(new.project, ''), (new.project IS NULL), coalesce(new.mine = 1, 0), (coalesce(new.hidden, 0) = 1), coalesce(new.watched = 1, 0), coalesce(new.unread = 1, 0), 1, (new.state IS 'run'), (CASE WHEN new.state IS NOT NULL THEN new.state IS 'run' ELSE coalesce(new.running, 0) = 1 END), coalesce(new.asks = 1, 0), (new.tone IS 'done'), (new.tone IS 'alert'), coalesce(new.waiting = 1, 0), (CASE WHEN new.state IS NOT NULL OR coalesce(new.asks, 0) = 1 OR new.pinned_at IS NOT NULL THEN 1 ELSE 0 END) WHERE ((old.archived = 0 AND coalesce(old.led, 0) = 0), old.station, coalesce(old.project, ''), (old.project IS NULL), coalesce(old.mine = 1, 0), (coalesce(old.hidden, 0) = 1), coalesce(old.watched = 1, 0), coalesce(old.unread = 1, 0), (old.state IS 'run'), (CASE WHEN old.state IS NOT NULL THEN old.state IS 'run' ELSE coalesce(old.running, 0) = 1 END), coalesce(old.asks = 1, 0), (old.tone IS 'done'), (old.tone IS 'alert'), coalesce(old.waiting = 1, 0), (CASE WHEN old.state IS NOT NULL OR coalesce(old.asks, 0) = 1 OR old.pinned_at IS NOT NULL THEN 1 ELSE 0 END)) IS NOT ((new.archived = 0 AND coalesce(new.led, 0) = 0), new.station, coalesce(new.project, ''), (new.project IS NULL), coalesce(new.mine = 1, 0), (coalesce(new.hidden, 0) = 1), coalesce(new.watched = 1, 0), coalesce(new.unread = 1, 0), (new.state IS 'run'), (CASE WHEN new.state IS NOT NULL THEN new.state IS 'run' ELSE coalesce(new.running, 0) = 1 END), coalesce(new.asks = 1, 0), (new.tone IS 'done'), (new.tone IS 'alert'), coalesce(new.waiting = 1, 0), (CASE WHEN new.state IS NOT NULL OR coalesce(new.asks, 0) = 1 OR new.pinned_at IS NOT NULL THEN 1 ELSE 0 END)) AND new.archived = 0 AND coalesce(new.led, 0) = 0\n        ON CONFLICT (station, project, project_null, mine, hidden, watched, unread) DO UPDATE SET n = n + excluded.n, run = run + excluded.run, group_run = group_run + excluded.group_run, asks = asks + excluded.asks, done = done + excluded.done, alert = alert + excluded.alert, waiting = waiting + excluded.waiting, active = active + excluded.active;\n        UPDATE chat SET made = NULL, hidden = (json_type(new.json, '$.hidden') IS 'true'), led = (json_type(new.json, '$.opener.led') IS 'true'), title = (CASE json_type(new.json, '$.title') WHEN 'text' THEN json_extract(new.json, '$.title') END), archived_mark = (json_type(new.json, '$.archived') IS 'object'), archived_at = (CASE WHEN json_type(new.json, '$.archived') IS NOT 'object' THEN NULL\n    WHEN coalesce(json_type(new.json, '$.archived.at'), 'null') = 'null' THEN (CASE WHEN json_type(new.json, '$.lastActiveAt') IN ('integer', 'real') THEN json_extract(new.json, '$.lastActiveAt') END)\n    WHEN json_type(new.json, '$.archived.at') IN ('integer', 'real') THEN json_extract(new.json, '$.archived.at') END), project = (CASE json_type(new.json, '$.project') WHEN 'text' THEN json_extract(new.json, '$.project') END), origin_thread = (CASE WHEN json_type(new.json, '$.origin.thread') IN ('integer', 'real') THEN json_extract(new.json, '$.origin.thread') END) WHERE rowid = new.rowid;\n        DELETE FROM chat_tag WHERE station = new.station AND archived = new.archived AND id = new.id;\n        INSERT OR REPLACE INTO chat_tag (tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark)\n        SELECT DISTINCT t.value, new.pinned_at, new.last_active, new.station, new.ord, new.id, new.archived, new.mine,\n          (json_type(new.json, '$.hidden') IS 'true'), (json_type(new.json, '$.opener.led') IS 'true'), coalesce(new.watched, 0),\n          new.thread, new.session, (CASE json_type(new.json, '$.project') WHEN 'text' THEN json_extract(new.json, '$.project') END), new.state, new.tone, coalesce(new.asks, 0), new.unread,\n          (CASE WHEN json_type(new.json, '$.archived') IS NOT 'object' THEN NULL\n    WHEN coalesce(json_type(new.json, '$.archived.at'), 'null') = 'null' THEN (CASE WHEN json_type(new.json, '$.lastActiveAt') IN ('integer', 'real') THEN json_extract(new.json, '$.lastActiveAt') END)\n    WHEN json_type(new.json, '$.archived.at') IN ('integer', 'real') THEN json_extract(new.json, '$.archived.at') END), (json_type(new.json, '$.archived') IS 'object')\n        FROM json_each(CASE json_type(new.json, '$.tags') WHEN 'array' THEN new.json ELSE '{\"tags\":[]}' END, '$.tags') AS t\n        WHERE t.type = 'text' AND t.value <> '';\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS log_bytes_entry_was BEFORE INSERT ON entry\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'entry', new.station, new.thread, -length(w.json) FROM entry AS w WHERE w.station = new.station AND w.thread = new.thread AND w.n = new.n AND EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'entry' AND d.station IN ('', new.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS log_bytes_entry_put AFTER INSERT ON entry\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'entry', new.station, new.thread, length(new.json) WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'entry' AND d.station IN ('', new.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'entry' AND station = new.station AND id = new.thread AND bytes = 0;\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS log_bytes_entry_set AFTER UPDATE ON entry\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'entry', old.station, old.thread, -length(old.json) WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'entry' AND d.station IN ('', old.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'entry' AND station = old.station AND id = old.thread AND bytes = 0;\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'entry', new.station, new.thread, length(new.json) WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'entry' AND d.station IN ('', new.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'entry' AND station = new.station AND id = new.thread AND bytes = 0;\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS log_bytes_entry_drop AFTER DELETE ON entry\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'entry', old.station, old.thread, -length(old.json) WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'entry' AND d.station IN ('', old.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'entry' AND station = old.station AND id = old.thread AND bytes = 0;\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS log_bytes_transcript_was BEFORE INSERT ON transcript\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'transcript', new.station, new.session, -length(w.json) FROM transcript AS w WHERE w.station = new.station AND w.session = new.session AND w.i = new.i AND EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'transcript' AND d.station IN ('', new.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS log_bytes_transcript_put AFTER INSERT ON transcript\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'transcript', new.station, new.session, length(new.json) WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'transcript' AND d.station IN ('', new.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'transcript' AND station = new.station AND id = new.session AND bytes = 0;\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS log_bytes_transcript_set AFTER UPDATE ON transcript\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'transcript', old.station, old.session, -length(old.json) WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'transcript' AND d.station IN ('', old.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'transcript' AND station = old.station AND id = old.session AND bytes = 0;\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'transcript', new.station, new.session, length(new.json) WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'transcript' AND d.station IN ('', new.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'transcript' AND station = new.station AND id = new.session AND bytes = 0;\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS log_bytes_transcript_drop AFTER DELETE ON transcript\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'transcript', old.station, old.session, -length(old.json) WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'transcript' AND d.station IN ('', old.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'transcript' AND station = old.station AND id = old.session AND bytes = 0;\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS log_bytes_entry_preview_was BEFORE INSERT ON entry_preview\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'entry_preview', new.station, new.thread, -length(w.json) FROM entry_preview AS w WHERE w.station = new.station AND w.thread = new.thread AND w.n = new.n AND EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'entry_preview' AND d.station IN ('', new.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS log_bytes_entry_preview_put AFTER INSERT ON entry_preview\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'entry_preview', new.station, new.thread, length(new.json) WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'entry_preview' AND d.station IN ('', new.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'entry_preview' AND station = new.station AND id = new.thread AND bytes = 0;\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS log_bytes_entry_preview_set AFTER UPDATE ON entry_preview\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'entry_preview', old.station, old.thread, -length(old.json) WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'entry_preview' AND d.station IN ('', old.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'entry_preview' AND station = old.station AND id = old.thread AND bytes = 0;\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'entry_preview', new.station, new.thread, length(new.json) WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'entry_preview' AND d.station IN ('', new.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'entry_preview' AND station = new.station AND id = new.thread AND bytes = 0;\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS log_bytes_entry_preview_drop AFTER DELETE ON entry_preview\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'entry_preview', old.station, old.thread, -length(old.json) WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'entry_preview' AND d.station IN ('', old.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'entry_preview' AND station = old.station AND id = old.thread AND bytes = 0;\n      END;",
+  "CREATE TRIGGER IF NOT EXISTS entry_preview_put AFTER INSERT ON entry BEGIN DELETE FROM entry_preview WHERE station = new.station AND thread = new.thread AND n = new.n; END;",
+  "CREATE TRIGGER IF NOT EXISTS entry_preview_set AFTER UPDATE ON entry BEGIN DELETE FROM entry_preview WHERE station = old.station AND thread = old.thread AND n = old.n; END;",
+  "CREATE TRIGGER IF NOT EXISTS entry_preview_drop AFTER DELETE ON entry BEGIN DELETE FROM entry_preview WHERE station = old.station AND thread = old.thread AND n = old.n; END;",
+  "CREATE INDEX IF NOT EXISTS entry_n ON entry (station, thread, n);",
+  "CREATE INDEX IF NOT EXISTS letter_n ON letter (station, thread, n);",
+  "CREATE INDEX IF NOT EXISTS transcript_n ON transcript (station, session, i);",
+  "CREATE INDEX IF NOT EXISTS file_kept_used ON file_kept (used);",
+  "CREATE INDEX IF NOT EXISTS md_kept_used ON md_kept (used, station, key, size);",
+  "CREATE INDEX IF NOT EXISTS md_kept_of ON md_kept (station, of, key, size);",
+  "CREATE INDEX IF NOT EXISTS slack_said_at ON slack_said (station, session, at, dest);",
+  "CREATE INDEX IF NOT EXISTS slack_said_user ON slack_said (station, user);",
+  "PRAGMA user_version = 1;",
+]

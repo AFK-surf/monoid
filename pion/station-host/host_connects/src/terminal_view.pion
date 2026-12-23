@@ -1,10 +1,30 @@
+import "base_codec"
 import "host_runtime"
 import "json"
 import "net"
+import "station_ops"
 import "terminals_proto"
 
+// What the hub says of a terminal that is not there, and of the station's terminals all in use (the member door's
+// answers, `station.refused.terminal.*`).
+let TERM_GONE_TEXT : String = "no such terminal: it ended, or the station was set up anew"
+
+fn term_limit_text() -> String { "a station keeps " + TERM_MOST.to_string() + " terminals at most: end one first" }
+
+/// The station's code for a refusal of the terminal stream, by its status and exact words: a terminal gone (404) and
+/// the most terminals open (429). Any other (a 503 start failure, a bad head) has none.
+fn term_refusal_code(status : Int, error : String) -> Option[base_codec::Json] {
+  if status == 404 && error == TERM_GONE_TEXT {
+    Some(station_ops::notice_code("station.refused.terminal.gone"))
+  } else if status == 429 && error == term_limit_text() {
+    Some(station_ops::notice_code("station.refused.terminal.limit", args=[("limit", base_codec::json_int(TERM_MOST))]))
+  } else {
+    None
+  }
+}
+
 fn send_term_json_reply(w : World, client : host_runtime::Stream, status : Int, error : String) -> Unit {
-  let body = "{\"error\":\"" + error + "\"}"
+  let body = station_ops::refusal_body(error, term_refusal_code(status, error))
   let line = "{\"status\":" + status.to_string() + ",\"headers\":{\"content-type\":\"application/json\"}}\n" + body
   let _ = client.enqueue(line)
   let _ = client.drain(w)

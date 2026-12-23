@@ -17,6 +17,7 @@ struct AdminSearchReq {
   archived : Option[Bool]
   typist : String
   again : Bool
+  typing_seq : Int
 }
 
 // Bounded worker pool for slow admin/parts routes (Git cleanup, upkeep passes,
@@ -38,6 +39,8 @@ enum AdminTask {
   Screens(String, String, String, host_http::Pending)
   ChangeScreenService(String, host_http::Pending)
   CheckUpdates(String, host_upkeep::UpdatesDoor, host_http::Pending)
+  BootstrapGet(host_upkeep::BootstrapState, host_upkeep::UpdatesDoor, host_http::Pending)
+  BootstrapPut(host_upkeep::BootstrapState, String, host_upkeep::ShareHandle, host_upkeep::UpdatesDoor, host_http::Pending)
   AccountsState(host_http::Pending)
   ShareState(Option[host_upkeep::ShareHandle], host_http::Pending)
   ShareStatus(Option[host_upkeep::ShareHandle], String, String, String, host_http::Pending)
@@ -100,19 +103,30 @@ fn AdminPool::start(
       let make_owner = fn() -> host_upkeep::SessionMaintenance {
         host_sessions::session_maintenance_for_box(w, data, sessions)
       }
+      let read_conn = host_upkeep::SearchReadConn::new()
+      let mut trimmed_idle = true
       while true {
-        match queue.recv() {
+        let got = host_runtime::recv_trim_idle(
+          trimmed_idle,
+          fn() -> Option[AdminTask] { queue.recv() },
+          fn(ms : Int64) -> Result[Option[AdminTask], Unit] { queue.recv_timeout(ms) },
+          on_idle=fn() -> Unit { read_conn.close() },
+        )
+        trimmed_idle = got.1
+        match got.0 {
           None => break
           Some(task) => {
             if host_runtime::cancelled(stop) {
               reply_admin_task_cancelled(task)
             } else {
-              run_admin_task(w, s, data, sessions, upkeep, drive_state, local_ctx, stop, make_owner, search_cache, task)
+              run_admin_task(w, s, data, sessions, upkeep, drive_state, local_ctx, stop, make_owner, search_cache, read_conn, task)
             }
             let _ = held.fetch_add(-1)
+            host_runtime::trim_thread_if_due()
           }
         }
       }
+      read_conn.close()
     })
   }
 }
@@ -136,6 +150,8 @@ fn reply_admin_task_cancelled(task : AdminTask) -> Unit {
     Screens(_, _, _, d) => d
     ChangeScreenService(_, d) => d
     CheckUpdates(_, _, d) => d
+    BootstrapGet(_, _, d) => d
+    BootstrapPut(_, _, _, _, d) => d
     AccountsState(d) => d
     ShareState(_, d) => d
     ShareStatus(_, _, _, _, d) => d
@@ -165,6 +181,7 @@ fn run_admin_task(
   stop : host_runtime::CancelToken,
   make_owner : () -> host_upkeep::SessionMaintenance,
   search_cache : Mutex[Map[String, (Int64, String)]],
+  read_conn : host_upkeep::SearchReadConn,
   task : AdminTask,
 ) -> Unit {
   match task {
@@ -179,8 +196,9 @@ fn run_admin_task(
       let _ = done.send(local_screens(w,stop,data,ui_ctx.connects,method,path,raw))
     }
     UpkeepPass(now, done) => {
-      let _ = host_sessions::ask_job_upkeep(sessions)
-      let r = match host_upkeep::run_upkeep_pass(w, stop, data, now, upkeep.state_lock) {
+      // (asked by hand: what the jobs' cache holds is read again, as an end edited since would be missed)
+      let _ = host_sessions::ask_job_upkeep(sessions, fresh=true)
+      let r = match host_upkeep::run_upkeep_pass(w, stop, data, now, upkeep.state_lock, upkeep.pass) {
         Ok(v) => upkeep_json_ok(v)
         Err(e) => upkeep_err(500, e)
       }
@@ -284,7 +302,7 @@ fn run_admin_task(
       let _ = done.send(execute_profile_check(w, stop, data, id, assets=assets, share=share))
     }
     Search(req, done) => {
-      let _ = done.send(execute_search_http(w, data, stop, search_cache, req))
+      let _ = done.send(execute_search_http(w, data, stop, search_cache, read_conn, req))
     }
     Drive(viewer, action, params_imm, body_raw, done) => {
       let pmap : Map[String, String] = Map::new()
@@ -297,10 +315,19 @@ fn run_admin_task(
     // (on this pool's thread, never the upkeep actor's: its feed and runtimes' versions take seconds)
     // (the updates' reading, asked and waited for: updates.ts `check`, then what it says)
     CheckUpdates(_, updates, done) => {
-      let reply = match updates.ask(120000L, fn(r : Channel[Result[Unit, (Int, String)]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::CheckNow("", r) }) {
+      let reply = match updates.ask(120000L, fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::CheckNow("", r) }) {
         Ok(_) => host_http::Reply::{ status: 200, body: base_codec::json_stringify(updates.view(w, data, "")) }
-        Err((status, e)) => upkeep_err(status, e)
+        Err((status, e, _)) => upkeep_err(status, e)
       }
+      let _ = done.send(reply)
+    }
+    BootstrapGet(state, updates, done) => {
+      let _ = done.send(host_upkeep::bootstrap_get(state, data, Some(updates)))
+    }
+    BootstrapPut(state, body, share, updates, done) => {
+      let reply = host_upkeep::bootstrap_put(state, data, body, Some(share), Some(updates), fn() -> Unit {
+        if sessions.try_send(host_sessions::Request::PublishOverview) { host_sessions::wake() }
+      })
       let _ = done.send(reply)
     }
     AccountsState(done) => {
@@ -319,29 +346,13 @@ fn search_cache_key(typist : String, query : String, viewer : host_upkeep::Upkee
   typist + "\n" + viewer.workspace + "\n" + viewer.home.to_string() + "\n" + query + "\n" + viewer.scopes.to_array().join(",") + "\n" + limit.to_string()
 }
 
-fn execute_search_http(
-  w : World,
-  data : String,
-  stop : host_runtime::CancelToken,
-  search_cache : Mutex[Map[String, (Int64, String)]],
-  req : AdminSearchReq,
-) -> host_http::Reply {
+fn search_http_query_json(req : AdminSearchReq) -> String {
   let ks = req.kinds.to_array()
-  let only_files = req.has_kinds && ks.length() == 1 && ks[0] == "file"
-  let cache_key = search_cache_key(req.typist, req.query, req.viewer, req.limit)
-  let now = clock_now_ms(w)
-  if req.again && only_files && req.typist != "" {
-    let m = search_cache.lock()
-    let cached = m.get(cache_key)
-    search_cache.unlock()
-    match cached {
-      Some((ts, body)) if now - ts < 5000L => return host_http::Reply::{ status: 200, body: body }
-      _ => ()
-    }
-  }
   let qfields : Array[(String, base_codec::Json)] = [
     ("query", base_codec::json_str(req.query)),
     ("limit", base_codec::json_int(req.limit)),
+    // An interactive search answers within its budget, newest first (station/src/api/routes/search.ts).
+    ("budgetMs", base_codec::json_int(host_upkeep::INTERACTIVE_SEARCH_BUDGET_MS)),
   ]
   if req.has_kinds && ks.length() > 0 {
     let arr : Array[base_codec::Json] = []
@@ -350,21 +361,64 @@ fn execute_search_http(
   }
   match req.archived { Some(b) => qfields.push(("archived", base_codec::json_bool(b))); None => () }
   if req.offset > 0 { qfields.push(("offset", base_codec::json_int(req.offset))) }
-  let raw = base_codec::json_stringify(base_codec::json_obj(qfields))
-  let res = match sql_db::Db::attach(data + "/stillfail.db") {
+  if req.typist != "" { qfields.push(("typist", base_codec::json_str(req.typist))) }
+  if req.again { qfields.push(("again", base_codec::json_bool(true))) }
+  base_codec::json_stringify(base_codec::json_obj(qfields))
+}
+
+fn execute_search_http(
+  w : World,
+  data : String,
+  stop : host_runtime::CancelToken,
+  search_cache : Mutex[Map[String, (Int64, String)]],
+  read_conn : host_upkeep::SearchReadConn,
+  req : AdminSearchReq,
+) -> host_http::Reply {
+  let ks = req.kinds.to_array()
+  let only_files = req.has_kinds && ks.length() == 1 && ks[0] == "file"
+  let cache_key = search_cache_key(req.typist, req.query, req.viewer, req.limit)
+  let now = clock_now_ms(w)
+  if req.again && only_files && req.typist != "" {
+    let cached = search_cache.with_lock(fn(m) {
+      let cached = m.get(cache_key)
+      cached
+    })
+    match cached {
+      Some((ts, body)) if now - ts < 5000L => return host_http::Reply::{ status: 200, body: body }
+      _ => ()
+    }
+  }
+  let raw = search_http_query_json(req)
+  let source = if req.again { "admin_again" } else { "admin_typing" }
+  let res = match read_conn.acquire(data + "/stillfail.db") {
     Ok(db) => {
-      let r = host_upkeep::run_local_search(w, db, data, stop, req.viewer, raw)
-      db.close()
+      let r = host_upkeep::run_local_search(
+        w,
+        db,
+        data,
+        stop,
+        req.viewer,
+        raw,
+        typing_seq=req.typing_seq,
+        source=source,
+        conn_verified=read_conn.is_verified(),
+        expected_file_id=read_conn.verified_file_id(),
+        read_conn=Some(read_conn),
+      )
+      read_conn.after_search(r.is_ok())
       r
     }
-    Err(e) => Err(e.message)
+    Err(e) => {
+      read_conn.close()
+      Err(e.message)
+    }
   }
   match res {
     Ok(body) => {
       if only_files && req.typist != "" {
-        let m = search_cache.lock()
-        m.set(cache_key, (now, body))
-        search_cache.unlock()
+        search_cache.with_lock(fn(m) {
+          m.set(cache_key, (now, body))
+        })
       }
       host_http::Reply::{ status: 200, body: body }
     }

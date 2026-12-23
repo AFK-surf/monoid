@@ -7,8 +7,10 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
-use crate::fs_ops::{own_file, read_up_to};
-use crate::{Answer, Done, Handle, Inner, err, id_of, str_of, tar};
+use crate::storage::{own_file, read_up_to};
+#[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
+use crate::tar;
+use crate::{Answer, Done, Handle, Inner, err, id_of, str_of};
 
 /// A zstd stream being taken apart, a piece at a time as the core is given them: libzstd's streaming decoder (frames
 /// one after another, a piece cut anywhere), and whether what it took so far ended a frame.
@@ -53,29 +55,25 @@ impl Unzstd {
         let data: &[u8] = if pending_buf.is_empty() { input } else { &pending_buf[pending_start..] };
         let mut out = Vec::new();
         let mut src = InBuffer::around(data);
-        let reserve_cap = chunk.map_or(most, |limit| most.min(limit));
-        let mut buf = vec![0u8; (128 * 1024).min(most.saturating_add(1)).min(chunk.unwrap_or(usize::MAX))];
+        let ceiling = most.saturating_add(1).min(chunk.unwrap_or(usize::MAX));
         let mut more = false;
         loop {
             let remaining = most - out.len();
-            let capacity = match chunk {
-                Some(limit) => buf.len().min(remaining.saturating_add(1)).min(limit - out.len()),
-                None => buf.len().min(remaining.saturating_add(1)),
-            };
-            let mut dst = OutBuffer::around(&mut buf[..capacity]);
+            let start = out.len();
+            if start == out.capacity() {
+                let target = start.saturating_mul(2).max(128 * 1024).min(ceiling);
+                out.try_reserve_exact(target - start).map_err(err)?;
+            }
+            // WriteBuf sets Vec's initialized length as libzstd produces bytes.
+            let capacity = out.capacity() - start;
+            let mut dst = OutBuffer::around_pos(&mut out, start);
             let before = src.pos();
             let hint = self.decoder.run(&mut src, &mut dst).map_err(err)?;
-            let made = dst.pos();
+            let made = dst.pos() - start;
             let consumed = src.pos() - before;
             if made > remaining {
                 return Err(format!("more than {most} bytes unpacked"));
             }
-            let needed = out.len() + made;
-            if needed > out.capacity() {
-                let reserve = out.capacity().saturating_mul(2).max(needed).min(reserve_cap);
-                out.try_reserve_exact(reserve - out.len()).map_err(err)?;
-            }
-            out.extend_from_slice(&buf[..made]);
             // (0: a frame ended and all of it is out; said only of what took something or finished a frame,
             // an empty piece that neither consumes nor produces nor finishes a frame says nothing)
             if made > 0 || consumed > 0 || hint == 0 {
@@ -500,6 +498,7 @@ impl Inner {
             // A workspace put away as a GNU tar in zstd (mod tar; station/mb src/packed for sessions/archive.ts), each off
             // the caller's thread, a block at a time. `tar.pack` {dir, out}: the tree at `dir` (no link followed) into
             // `out` (made anew, 0600, on disk), read back to its zstd checksum, and the tree found unchanged meanwhile.
+            #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
             "tar.pack" => {
                 let dir = PathBuf::from(str_of(a, "dir")?);
                 let out = PathBuf::from(str_of(a, "out")?);
@@ -509,6 +508,7 @@ impl Inner {
             // `tar.unpack` {path, dest, prefix?}: the archive at `path` made in `dest` (only what is under `prefix`, its
             // files and directories, where given), read to its zstd checksum; {refused: [[path, target]…]}, the links the
             // machine refused (Windows without the privilege).
+            #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
             "tar.unpack" => {
                 let path = PathBuf::from(str_of(a, "path")?);
                 let dest = PathBuf::from(str_of(a, "dest")?);
@@ -518,6 +518,7 @@ impl Inner {
             }
             // `tar.file` {path, wanted, out}: the file named `wanted` (its path's components) in the archive at `path`
             // written to `out` (made anew, 0600) where it is there: {found, size}.
+            #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
             "tar.file" => {
                 let path = PathBuf::from(str_of(a, "path")?);
                 let out = PathBuf::from(str_of(a, "out")?);

@@ -1,0 +1,86 @@
+import "station_sys"
+import "station_common"
+
+struct WarmTree {
+  root : String
+  dev : Int64
+  rules : WarmRules
+  tracked : Map[String, Bool]
+}
+
+struct WarmEntry {
+  path : String
+  dir : Bool
+  files : Option[Int64]
+}
+
+fn warm_parents(root : String, rel : String, dev : Int64, create : Bool) -> Option[String] {
+  let parts = rel.split("/")
+  let mut parent = root
+  for i in 0..<(parts.length() - 1) {
+    parent = parent + "/" + parts[i]
+    let mut st = station_sys::entry_info(parent)
+    if create && st.kind == 0 {
+      let _ = station_sys::mkdir_mode(parent, 511)
+      st = station_sys::entry_info(parent)
+    }
+    if st.kind != 2 || st.dev != dev { return None }
+  }
+  Some(parent)
+}
+
+fn WarmTree::discover(self : WarmTree, prefix : String, depth : Int, out : Array[WarmEntry]) -> Unit {
+  if depth >= self.rules.depth { return }
+  let names = station_sys::read_dir(self.root + "/" + prefix).unwrap_or([])
+  names.sort()
+  for name in names {
+    if !station_common::is_valid_utf8(name.to_bytes()) || !warm_safe(name) { continue }
+    let path = if prefix == "" { name } else { prefix + "/" + name }
+    let st = station_sys::entry_info(self.root + "/" + path)
+    if st.dev != self.dev || (st.kind != 1 && st.kind != 2) { continue }
+    let dir = st.kind == 2
+    let state = self.rules.state(path, dir)
+    if state > 0 && self.tracked.get(path).is_none() {
+      out.push(WarmEntry::{ path, dir, files: None })
+    } else if state == 0 && dir {
+      self.discover(path, depth + 1, out)
+    }
+  }
+}
+
+fn WarmTree::clone_entry(self : WarmTree, rel : String, dst : String, depth : Int) -> Result[(Int64, Int64), String] {
+  if depth == 0 && warm_parents(self.root, rel, self.dev, false).is_none() {
+    return Err("entry contains symlink component: " + rel)
+  }
+  let src = self.root + "/" + rel
+  let st = station_sys::entry_info(src)
+  if st.kind <= 0 { return Err("lstat " + rel + " failed") }
+  if st.dev != self.dev { return Err("cross-device entry inside " + rel) }
+  if depth == 0 && st.kind != 1 && st.kind != 2 { return Err("entry is neither regular file nor directory: " + rel) }
+  if st.kind == 1 && self.tracked.get(rel).is_some() { return Err("tracked file inside warm entry: " + rel) }
+  let mut target = ""
+  if st.kind == 3 {
+    target = station_sys::readlink(src).unwrap_or("")
+    if !warm_link_inside(rel, target) { return Err("escaping symlink inside warm entry: " + rel + " -> " + target) }
+  }
+  if depth > 0 && self.rules.exclusions && self.rules.state(rel, st.kind == 2) < 0 { return Ok((0L, 0L)) }
+  if st.kind == 1 {
+    let rc = station_sys::stage_clone(src, dst)
+    if rc != 1 { return Err("cow clone " + rel + " failed (errno=" + rc.to_string() + ")") }
+    return Ok((1L, st.size))
+  }
+  if st.kind == 3 && !station_sys::symlink(target, dst) { return Err("symlink " + rel + " failed") }
+  if st.kind != 2 { return Ok((0L, 0L)) }
+  if depth > 96 { return Err("directory too deep: " + rel) }
+  if !station_sys::mkdir_p(dst) { return Err("mkdir " + rel + " failed") }
+  let names = match station_sys::read_dir(src) { Some(ns) => ns; None => return Err("readdir " + rel + " failed") }
+  let mut files = 0L
+  let mut bytes = 0L
+  for name in names {
+    if name == ".git" || !station_common::is_valid_utf8(name.to_bytes()) { continue }
+    let (n, size) = self.clone_entry(rel + "/" + name, dst + "/" + name, depth + 1)?
+    files = files + n
+    bytes = bytes + size
+  }
+  Ok((files, bytes))
+}

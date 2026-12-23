@@ -149,3 +149,216 @@ test "property: normalized ShownDraft round-trips through serialize_mentions and
     mn_must(serialize_mentions(back) == ser, "re-serialize mismatch on ser=" + ser)
   }
 }
+
+test "parse_mentions, mention_links_in, and bare_chat_links_in honor origin for self-hosted /o/ links" {
+  let self_origin = "https://cloud.example.com"
+  let self_link = "https://cloud.example.com/o/other/st/chat%3Ac-1"
+  let cloud_link = "https://app.still.fail/o/other/st/chat%3Ac-1"
+  let bad_link = "https://app.stillfail/o/other/st/chat%3Ac-1"
+  mn_must(parse_mentions("[D1](" + self_link + ")", origin=self_origin).text == "@D1", "self-hosted mention folds")
+  mn_must(mention_links_in("[D1](" + self_link + ")", origin=self_origin).length() == 1, "self-hosted outside mention detected")
+  mn_must(mention_links_in("[D1](" + cloud_link + ")", origin=self_origin).length() == 0, "cross-origin cloud link ignored on self-hosted")
+  mn_must(mention_links_in("[D1](" + bad_link + ")", origin=self_origin).length() == 0, "bad host rejected")
+  mn_must(bare_chat_links_in("see " + self_link, origin=self_origin).length() == 1, "self-hosted bare link detected")
+}
+
+test "words: paste boundaries respect existing escapes and code" {
+  let url = "https://app.still.fail/w/ws1/s/st1/chats/c2"
+  let ref_ = "[title](" + url + ")"
+  let text = "`foo` " + ref_ + " `" + ref_ + "` " + "\\" + ref_ + " " + ref_
+  let paste = parse_pasted_mentions(text, 4, words_units(text).length(), code_ranges_in(text))
+  mn_must(paste.text == "` @title `" + ref_ + "` " + "\\" + ref_ + " @title" && paste.mentions.length() == 2, "per-match paste")
+  let links = bare_chat_links_in("`" + url + "` \\" + url + " \\\\" + url + " \\" + ref_)
+  mn_must(links.length() == 1 && links[0].2 == url, "only the even escape is bare")
+}
+
+test "words: odd and even escapes agree with parse_mentions" {
+  let token = "[title](https://app.still.fail/w/ws1/s/st1/chats/c2)"
+  for prefix in ["\\", "\\\\", "\\\\\\"] {
+    let s = prefix + token
+    let runs = words_runs_of(s)
+    let mut refs = 0
+    let output : Array[String] = []
+    for r in runs {
+      if r.ref_ { refs += 1 }
+      output.push(r.text)
+    }
+    let even = prefix.length() == 2
+    mn_must(refs == parse_mentions(s).mentions.length() && refs == (if even { 1 } else { 0 }), "escaped reference")
+    mn_must(output.join("") == (if even { prefix + "title" } else { s }), "escaped text")
+  }
+}
+
+test "station mention round trips in drafts without becoming a chat reference" {
+  let url = station_ref_link("https://app.still.fail/", "ws/st")
+  mn_must(url == "https://app.still.fail/w/ws/s/st", "station address")
+  let mark = "[字节 MacBook Pro](" + url + ")"
+  let shown = parse_mentions(mark)
+  mn_must(shown.text == "#字节 MacBook Pro" && shown.mentions.length() == 1, "station span")
+  mn_must(serialize_mentions(shown) == mark, "station link round trip")
+  let runs = words_runs_of(mark)
+  mn_must(runs.length() == 1 && runs[0].ref_ && runs[0].text == "字节 MacBook Pro" && runs[0].link == Some(url) && runs[0].to.is_none(), "sent station mention")
+  mn_must(mention_links_in(mark).is_empty(), "station cannot be shared as a chat")
+  for text in ["`" + mark + "`", "[other](https://example.org/w/ws/s/st)", "[page](" + url + "/profiles)", "[service](" + url + "?service=abc)"] {
+    mn_must(parse_mentions(text).mentions.is_empty(), "unexpected mention " + text)
+  }
+}
+
+test "station mention trigger respects code and word boundaries" {
+  mn_must(ref_at_pos("#", 1).is_none(), "chat-only field")
+  mn_must(ref_at_pos("#", 1, stations=true) == Some((0, "")), "bare hash")
+  mn_must(ref_at_pos("🌙 #家用", 6, stations=true) == Some((3, "家用")), "UTF-16 offset")
+  mn_must(ref_at_pos("@issue#12", 9, stations=true) == Some((0, "issue#12")), "chat with a number")
+  let closed = "```sh\n#Mac\n```\n#Mac"
+  mn_must(ref_at_pos(closed, 10, stations=true).is_none(), "inside closed fence")
+  mn_must(ref_at_pos(closed, words_units(closed).length(), stations=true).is_some(), "after closed fence")
+  mn_must(ref_at_pos("`type #Mac`", 10, stations=true).is_none(), "inline code")
+  for s in ["##", "##title", "# ", "word#Mac", "https://site/#Mac", "`#Mac", "```\n#Mac", "\\#Mac"] {
+    mn_must(ref_at_pos(s, words_units(s).length(), stations=true).is_none(), "plain text " + s)
+  }
+}
+
+test "member mention round trips in drafts and runs without matching plain mailto, code, or escapes" {
+  let link = member_ref_link("lin@example.com")
+  mn_must(link == "mailto:lin@example.com", "member mailto link")
+  let mark = "[@Lin](" + link + ")"
+  let msg = "hi " + mark + " please check"
+  let shown = parse_mentions(msg)
+  mn_must(shown.text == "hi @Lin please check", "member shown text without double @: " + shown.text)
+  mn_must(shown.mentions.length() == 1 && shown.mentions[0].start == 3 && shown.mentions[0].end == 7 && shown.mentions[0].link == link, "member span offsets")
+  mn_must(serialize_mentions(shown) == msg, "member round trip preserves @ in title")
+
+  let runs = words_runs_of(mark)
+  mn_must(runs.length() == 1 && runs[0].ref_ && runs[0].text == "@Lin" && runs[0].link == Some(link) && runs[0].to.is_none(), "sent member mention run")
+  mn_must(mention_links_in(mark).is_empty(), "member mention is not a chat link")
+
+  // Code blocks, inline code, backslash escapes, plain mailto links, and mailto with query are NOT member mentions
+  for text in [
+    "`" + mark + "`",
+    "```\n" + mark + "\n```",
+    "\\" + mark,
+    "[邮件](mailto:lin@example.com)",
+    "[Lin](mailto:lin@example.com)",
+    "[@](mailto:lin@example.com)",
+    "[@Lin](mailto:lin@example.com?subject=hi)",
+    "[@Lin](mailto:not-an-email)",
+  ] {
+    mn_must(parse_mentions(text).mentions.is_empty(), "unexpected member mention in parse_mentions: " + text)
+    let rs = words_runs_of(text)
+    for r in rs {
+      mn_must(!r.ref_, "unexpected member ref run in words_runs_of: " + text)
+    }
+  }
+  // Even backslash escape IS a member mention
+  let even_esc = "\\\\" + mark
+  let parsed_even = parse_mentions(even_esc)
+  mn_must(parsed_even.mentions.length() == 1 && serialize_mentions(parsed_even) == even_esc, "even escape member mention")
+
+  // Shared vectors kept verbatim in sync with `pion/station/packages/readops_chats/src/readops_chats_test.pion`.
+  let vectors : Array[(String, Array[String])] = [
+    ("[@Lin](mailto:lin@example.com)", ["lin@example.com"]),
+    ("```\n[@Fence](mailto:fence@example.com)\n```", []),
+    ("~~~\n[@Tilde](mailto:tilde@example.com)\n~~~", []),
+    ("```\n[@Unclosed](mailto:unclosed@example.com)", []),
+    ("~~~\n[@UnclosedTilde](mailto:ut@example.com)", []),
+    ("~~~\n> ~~~\n[@Ana](mailto:ana@example.com)\n~~~\n[@Bo](mailto:bo@example.com)", ["bo@example.com"]),
+    ("`[@Inline](mailto:inline@example.com)`", []),
+    ("\\[@Esc](mailto:esc@example.com)", []),
+    ("\\\\[@Even](mailto:even@example.com)", ["even@example.com"]),
+    ("![@Img](mailto:img@example.com)", []),
+    ("[@A[B](mailto:ab@example.com)", []),
+    ("[@Title](mailto:title@example.com \"tip\")", []),
+    ("[@Query](mailto:q@example.com?subject=hi)", []),
+    ("[@Hash](mailto:ana#ops@example.com)", []),
+    ("[@Short](mailto:a@b)", []),
+    ("[@Upper](MAILTO:Upper@Example.COM)", ["upper@example.com"]),
+    ("[@A](mailto:a@example.com) and [@B](mailto:b@example.com)", ["a@example.com", "b@example.com"]),
+    ("[@](mailto:empty@example.com) [](mailto:empty2@example.com)", []),
+    ("[Email](mailto:plain@example.com)", []),
+  ]
+  for v in vectors {
+    // 1) parse_mentions
+    let parsed = parse_mentions(v.0)
+    let got : Array[String] = []
+    for sp in parsed.mentions {
+      match member_email_of_link(sp.link) {
+        Some(email) => got.push(rl_lower_ascii(email))
+        None => ()
+      }
+    }
+    mn_must(got.length() == v.1.length(), "parse_mentions count for " + v.0)
+    for i in 0..<got.length() {
+      mn_must(got[i] == v.1[i], "parse_mentions email for " + v.0 + ": got " + got[i] + " want " + v.1[i])
+    }
+    // 2) words_runs_of (display / rendering path)
+    let runs_got : Array[String] = []
+    for r in words_runs_of(v.0) {
+      if r.ref_ {
+        match r.link {
+          Some(l) => match member_email_of_link(l) {
+            Some(email) => runs_got.push(rl_lower_ascii(email))
+            None => ()
+          }
+          None => ()
+        }
+      }
+    }
+    mn_must(runs_got.length() == v.1.length(), "words_runs_of count for " + v.0)
+    // 3) parse_pasted_mentions (paste path using shared code_ranges_in)
+    let pasted = parse_pasted_mentions(v.0, 0, words_units(v.0).length(), code_ranges_in(v.0))
+    let paste_got : Array[String] = []
+    for sp in pasted.mentions {
+      match member_email_of_link(sp.link) {
+        Some(email) => paste_got.push(rl_lower_ascii(email))
+        None => ()
+      }
+    }
+    mn_must(paste_got.length() == v.1.length(), "parse_pasted_mentions count for " + v.0)
+  }
+
+  // Regression #1: `> ~~~` inside a top-level fence does NOT prematurely close it; after closing `~~~`,
+  // chat, station, and member mentions all parse normally.
+  let bq_in_fence = "~~~\n> ~~~\n[@Ana](mailto:ana@example.com)\n~~~\n[Chat](https://app.still.fail/w/ws1/s/st1/chats/c1) [Maple](https://app.still.fail/w/ws1/s/st1) [@Bo](mailto:bo@example.com)"
+  let parsed_bq = parse_mentions(bq_in_fence)
+  mn_must(parsed_bq.mentions.length() == 3, "expected 3 mentions after fence (chat+station+member), got " + parsed_bq.mentions.length().to_string())
+  mn_must(parsed_bq.mentions[2].link == "mailto:bo@example.com", "member mention after fence")
+
+  // Regression #2: inline code span > 2048 chars wrapping a mention still suppresses it (no 2048 lookahead cap).
+  let long_code_sb = StringBuilder::new()
+  long_code_sb.write_string("`")
+  for _ in 0..<2049 { long_code_sb.write_string("x") }
+  long_code_sb.write_string(" [@Ana](mailto:ana@example.com)`")
+  let long_code = long_code_sb.to_string()
+  mn_must(parse_mentions(long_code).mentions.is_empty(), "long inline code (>2048) must suppress mention")
+}
+
+test "production parse_mentions scanner stays linear (1x/2x/4x) on unclosed mentions and near-max emails" {
+  let check_linear = fn(label : String, make_input : (Int) -> String) {
+    let measure = fn(n : Int) -> Int {
+      let steps = [0]
+      let _ = mn_parse_mentions(make_input(n), steps~)
+      steps[0]
+    }
+    let c1 = measure(400)
+    let c2 = measure(800)
+    let c4 = measure(1600)
+    mn_must(c1 > 0, label + ": scan count positive")
+    mn_must(c2 <= c1 * 2 + 64, label + ": 2x must scale linearly: c1=" + c1.to_string() + " c2=" + c2.to_string())
+    mn_must(c4 <= c2 * 2 + 64, label + ": 4x must scale linearly: c2=" + c2.to_string() + " c4=" + c4.to_string())
+  }
+  // 1) Repeated unclosed `[@a](mailto:`
+  check_linear("unclosed mailto", fn(n) {
+    let sb = StringBuilder::new()
+    for _ in 0..<n { sb.write_string("[@a](mailto:") }
+    sb.to_string()
+  })
+  // 2) Near-max-length email addresses (195 chars) without closing `)`
+  let long_local = StringBuilder::new()
+  for _ in 0..<180 { long_local.write_string("a") }
+  let near_max = "[@x](mailto:" + long_local.to_string() + "@example.com "
+  check_linear("near-max email", fn(n) {
+    let sb = StringBuilder::new()
+    for _ in 0..<(n / 10) { sb.write_string(near_max) }
+    sb.to_string()
+  })
+}

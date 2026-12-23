@@ -1,0 +1,144 @@
+// Apply the entries of one thread event in wire order.
+import "base_codec"
+import "sql"
+import "store"
+
+fn sse_held(b : sql::Burst, st : String, id : Int, entries : Array[base_codec::Json], last : Int) -> sql::SqlResult[Map[Int, String]] {
+  let ns : Array[Int] = []
+  for item in entries {
+    if j_opt_u64(item, "n") is Some(seq) {
+      let n = seq.to_int()
+      if last < 0 || n <= last { ns.push(n) }
+    }
+  }
+  store::log_held(b, "entry", st, id, ns)
+}
+
+/// Keep every replacement in order, but only the last version of each key can have a preview.
+fn put_sse_rows(b : sql::Burst, rows : Array[(String, Int, Int, String, Option[String])]) -> sql::SqlResult[Int] {
+  let mut ordered = true
+  for j in 1..<rows.length() {
+    if rows[j].2 <= rows[j - 1].2 { ordered = false; break }
+  }
+  if ordered { return put_entries_in_burst(b, rows) }
+  let seen : Map[Int, Bool] = Map::new()
+  let mut i = rows.length()
+  while i > 0 {
+    i -= 1
+    let r = rows[i]
+    if r.4.is_some() && seen.contains(r.2) { rows[i] = (r.0, r.1, r.2, r.3, None) }
+    seen.set(r.2, true)
+  }
+  put_entries_in_burst(b, rows)
+}
+
+fn StationEvents::apply_sse_entries(
+  self : StationEvents,
+  b : sql::Burst,
+  id : Int,
+  entries : Array[base_codec::Json],
+  existing_last : Int,
+  pending_events : Array[CoreEvent],
+  replaced : Array[(Int, Int)],
+  entry_writes : Array[Int],
+  merged : Bool = false,
+) -> sql::SqlResult[Int] {
+  let batch = entries.length() > 1
+  // Merged events have consecutive numbers. Compare their held prefix before
+  // starting a transaction so an identical replay can still defer its cursor.
+  let existing = if merged {
+    let rows : Map[Int, String] = Map::new()
+    let lo = j_int(entries[0], "n")
+    let top = j_int(entries[entries.length() - 1], "n")
+    let hi = if existing_last < 0 || existing_last > top { top } else { existing_last }
+    if lo <= hi {
+      match store::log_range(b.db, "entry", self.station, id, lo, hi) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(pairs) => { for pair in pairs { rows.set(pair.0, pair.1) } }
+      }
+    }
+    Some(rows)
+  } else if batch {
+    match sse_held(b, self.station, id, entries, existing_last) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(h) => Some(h)
+    }
+  } else { None }
+  let pending : Array[(String, Int, Int, String, Option[String])] = []
+  let mut newest : Int = -1
+  for ei in 0..<entries.length() {
+    let original = entries[ei]
+    let n = match j_opt_u64(original, "n") {
+      Some(v) => v.to_int()
+      None => continue
+    }
+    if n > newest {
+      newest = n
+    }
+    let (item, sources) = split_entry(original, n)
+    let raw = base_codec::json_stringify(item)
+    let mut same_on_disk = false
+    let mut held = false
+    if existing_last < 0 || n <= existing_last {
+      if existing is Some(rows) {
+        held = rows.contains(n)
+        same_on_disk = rows.get(n) == Some(raw)
+        rows.set(n, raw)
+      } else {
+        match store::row_typed(b.db, "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n", [
+          sql::SqlParam::Text(self.station),
+          sql::SqlParam::Int(id),
+          sql::SqlParam::Int(n),
+          sql::SqlParam::Int(n),
+        ], fn(r : sql::SqlRow) -> Bool { r.col_text(1) == raw }) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(Some(same)) => {
+            held = true
+            same_on_disk = same
+          }
+          sql::SqlResult::Ok(None) => ()
+        }
+      }
+    }
+    if same_on_disk {
+      continue
+    }
+    if batch {
+      pending.push((self.station, id, n, raw, sources))
+    } else if existing_last < 0 || n <= existing_last {
+      match put_entries_in_burst(b, [(self.station, id, n, raw, sources)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(writes) => entry_writes[0] += writes
+      }
+    } else {
+      if put_entry(b, self.station, id, n, raw, sources) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      entry_writes[0] += 1
+    }
+    if held {
+      replaced.push((id, n))
+      continue
+    }
+    let ck = match j_opt_str(item, "clientKey") {
+      Some(k) => Some(k)
+      None => j_opt_str(item, "idem")
+    }
+    match ck {
+      Some(key) => {
+        let cb = self.on_entry_client_key
+        match cb(b, id, n, key) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+      None => ()
+    }
+    pending_events.push(CoreEvent::EntryAdded(self.station, id, store::Entry::of_json(n, item), ck))
+  }
+  if pending.length() > 0 {
+    match put_sse_rows(b, pending) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => entry_writes[0] += n
+    }
+  }
+  sql::SqlResult::Ok(newest)
+}

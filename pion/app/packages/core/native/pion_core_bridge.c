@@ -1,8 +1,8 @@
 // Pure-Pion native bridge for `pion/app/packages/core` (zero MoonBit, zero Hermes).
 //
-// Connects transpiled `apps/mbui/src/core` (`native.pion`) directly to any registered
+// Connects transpiled `core` (`native.pion`) directly to any registered
 // `pion_mbc_engine` (in production: `pion/client-core/packages/core_runtime` exporting
-// `apps/mbui/src/host/core_api.h` + `invar/packages/host` `mb_post`/`mb_post_drop`).
+// `host/core_api.h` + `invar/packages/host` `mb_post`/`mb_post_drop`).
 // Because Pion strings are UTF-8 slices `(ptr, len)`, no UTF-16 transcoding is needed.
 // Nothing here aborts when memory runs out: a start says the core's `{"fatal": "out of memory"}` (the app starts it
 // again), a browser session's end is said with a fixed-size answer, and the scheme falls back to the app's own.
@@ -163,7 +163,7 @@ static void on_auth_failed(void *ctx) {
     int n = snprintf(
         buf,
         sizeof buf,
-        "{\"mbui_auth\":%" PRId64 ",\"error\":\"out of memory\"}",
+        "{\"app_auth\":%" PRId64 ",\"error\":\"out of memory\"}",
         (int64_t)(intptr_t)ctx);
     if (n > 0 && (size_t)n < sizeof buf) {
         push_json(buf, (size_t)n);
@@ -185,7 +185,7 @@ static void on_auth_done(const char *url, const char *error, void *ctx) {
     int hdr = snprintf(
         buf,
         64,
-        "{\"mbui_auth\":%" PRId64 ",\"%s\":\"",
+        "{\"app_auth\":%" PRId64 ",\"%s\":\"",
         (int64_t)(intptr_t)ctx,
         url ? "url" : "error");
     if (hdr < 0 || (size_t)hdr >= 64) {
@@ -239,6 +239,17 @@ int64_t pion_mbc_web_auth(
 
 int64_t pion_mbc_screen_ack(double call, double ts) {
     return (g_engine && g_engine->screen_ack) ? (int64_t)g_engine->screen_ack(call, ts) : 0;
+}
+
+int64_t pion_mbc_screen_ack_wait(double call, double ts, int64_t wait_us) {
+    if (!g_engine) {
+        return 0;
+    }
+    if (g_engine->screen_ack_wait) {
+        uint32_t clamped = wait_us <= 0 ? 0u : (wait_us > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)wait_us);
+        return (int64_t)g_engine->screen_ack_wait(call, ts, clamped);
+    }
+    return g_engine->screen_ack ? (int64_t)g_engine->screen_ack(call, ts) : 0;
 }
 
 int64_t pion_mbc_screen_input(double call, const void *json, int64_t json_len) {

@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
+import { freeUdpPort } from "../test/free-port.ts";
 import { bindStation, loadMesh } from "../src/mesh/native.ts";
 
 const options = () => ({ secretKey: randomBytes(32), alpns: [Buffer.from("bind-test")], relayUrls: [], discovery: false });
@@ -10,9 +11,10 @@ const options = () => ({ secretKey: randomBytes(32), alpns: [Buffer.from("bind-t
 test("a station keeps its configured UDP address across restarts and exchanges streams", async () => {
   const mesh = loadMesh();
   // Closing an endpoint can leave its socket held until GC; a station restart exits the process.
+  const port = await freeUdpPort();
   const reservation = createSocket("udp4");
-  await new Promise<void>((resolve) => reservation.bind(0, "127.0.0.1", resolve));
-  const address = `127.0.0.1:${reservation.address().port}`;
+  await new Promise<void>((resolve) => reservation.bind({ port, address: "127.0.0.1", exclusive: true }, resolve));
+  const address = `127.0.0.1:${port}`;
   await assert.rejects(bindStation(mesh, options(), { STILLFAIL_MESH_BIND_ADDR: address }));
   await new Promise<void>((resolve) => reservation.close(() => resolve()));
   for (const congestion of ["cubic", "bbr"]) {

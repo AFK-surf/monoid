@@ -1,0 +1,228 @@
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn lss_summary_sources(batches : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for batch in batches {
+    let doc = match base_codec::json_parse(batch) {
+      Ok(v) => v
+      Err(e) => panic("invalid OTLP JSON: " + e)
+    }
+    let rls = match base_codec::json_get(doc, "resourceLogs") {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => []
+    }
+    for rl in rls {
+      let sls = match base_codec::json_get(rl, "scopeLogs") {
+        Some(base_codec::Json::Arr(xs)) => xs
+        _ => []
+      }
+      for sl in sls {
+        let recs = match base_codec::json_get(sl, "logRecords") {
+          Some(base_codec::Json::Arr(xs)) => xs
+          _ => []
+        }
+        for rec in recs {
+          let body = match base_codec::json_get(rec, "body") {
+            Some(b) => match base_codec::json_get(b, "stringValue") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            }
+            None => ""
+          }
+          if body != "search summary" { continue }
+          let mut src = ""
+          match base_codec::json_get(rec, "attributes") {
+            Some(base_codec::Json::Arr(items)) => {
+              for item in items {
+                match (base_codec::json_get(item, "key"), base_codec::json_get(item, "value")) {
+                  (Some(base_codec::Json::Str("log.source")), Some(v)) => {
+                    match base_codec::json_get(v, "stringValue") {
+                      Some(base_codec::Json::Str(s)) => { src = s }
+                      _ => ()
+                    }
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+          out.push(src)
+        }
+      }
+    }
+  }
+  out
+}
+
+test "w118 local_search tags summary log source=tool" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-lss-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/mesh/cloud.json",
+      "{\"provider\":\"stillfail\",\"workspace\":\"ws-t\",\"station\":\"st-log-test\",\"origin\":\"http://127.0.0.1:4318\"}".to_bytes(),
+    ),
+    "write cloud.json",
+  )
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/config.json",
+      "{\"telemetry\":{\"logs\":true}}".to_bytes(),
+    ),
+    "write config.json",
+  )
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','t','claude','cc','/w','tok1',1,1,'ws-t');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','CHAT','t-lss','alpha chat',1,1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);" +
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,1,'message',NULL,'person','p','needle match text',1);",
+    ).is_ok(),
+    "seed db",
+  )
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let log_h = new_log_export_handle(dir, "1.0.0", "/home/test", "linux", "x64", "pion", "station")
+  set_station_log(Some(log_h))
+  refresh_station_log_config(dir)
+
+  let viewer = UpkeepViewer::{ workspace: "ws-t", home: true, scopes: ["write"], email: "", lang: "", manage: false }
+  let stop = host_runtime::CancelToken::new()
+  // First call initializes the search scope index; second returns the hit cleanly.
+  let _ = local_search(w, db, dir, stop, viewer, "{\"query\":\"needle\",\"kinds\":[\"message\"],\"limit\":5}")
+  let res = local_search(w, db, dir, stop, viewer, "{\"query\":\"needle\",\"kinds\":[\"message\"],\"limit\":5}")
+  match res {
+    Ok(body) => debug_assert(body.contains("needle match text"), "local_search hit: " + body)
+    Err(e) => panic("local_search failed: " + e)
+  }
+
+  let captured : Array[String] = []
+  let _ = drain_handle_with(log_h, fn() -> Int64 { 20000L }, 0L, fn(body : String, _now : Int64, _tms : Int) -> LogSendResult {
+    captured.push(body)
+    LogSendResult::Sent
+  })
+  set_station_log(None)
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(root, dir)
+
+  let sources = lss_summary_sources(captured)
+  debug_assert(sources.length() == 2, "expected 2 search summary logs, got " + sources.length().to_string())
+  for src in sources {
+    debug_assert(src == "tool", "expected source=tool summary log, got " + src)
+  }
+}
+
+test "search summary: distinguishes moreHits from deadlineTruncated and emits idxEligible and kindMs" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-lss-p1c-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','t','claude','cc','/w','tok1',1,1,'ws-t');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','CHAT','t-lss','alpha chat',1,1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);" +
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,1,'message',NULL,'person','p','manyhit needle 1',1);" +
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,2,'message',NULL,'person','p','manyhit needle 2',2);" +
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,3,'message',NULL,'person','p','manyhit needle 3',3);",
+    ).is_ok(),
+    "seed db",
+  )
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let viewer = UpkeepViewer::{ workspace: "ws-t", home: true, scopes: ["write"], email: "", lang: "", manage: false }
+  let stop = host_runtime::CancelToken::new()
+  let captured_fields : Array[Array[(String, base_codec::Json)]] = []
+  let log_info = fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    if msg == "search summary" { captured_fields.push(fields) }
+  }
+  let no_files = fn(_v : UpkeepViewer, _words : Array[String], _lim : Int, _t : host_runtime::CancelToken, _dl : Int64) -> Result[Option[base_codec::Json], String] {
+    Ok(None)
+  }
+  let read_none = fn(_p : String) -> Result[String, String] { Err("missing") }
+
+  // 1. Normal pagination: 3 hits with limit=1 => moreHits=true, deadlineTruncated=false, idxEligible=true, kindMs present.
+  let _ = run_local_search_with(
+    db, dir, stop, viewer, "{\"query\":\"manyhit\",\"kinds\":[\"message\"],\"limit\":1}",
+    read_none, no_files, fn(_m : String) -> Unit {}, source="tool", log_info=log_info,
+  )
+  debug_assert(captured_fields.length() == 1, "one summary for pagination test")
+  let f1 = base_codec::json_obj(captured_fields[0])
+  debug_assert(base_codec::json_get(f1, "moreHits") is Some(Bool(true)), "moreHits=true when count > limit")
+  debug_assert(base_codec::json_get(f1, "deadlineTruncated") is Some(Bool(false)), "deadlineTruncated=false without timeout")
+  debug_assert(base_codec::json_get(f1, "idxEligible") is Some(Bool(true)), "idxEligible=true for file DB message search")
+  match base_codec::json_get(f1, "kindMs") {
+    Some(km) => {
+      for k in ["message", "chat", "history", "file", "job", "other"] {
+        match base_codec::json_get(km, k) {
+          Some(Num(v, _)) if v >= 0.0 => ()
+          _ => panic("kindMs missing or negative key: " + k)
+        }
+      }
+    }
+    _ => panic("kindMs object missing")
+  }
+
+  // 2. Expired deadline on message => deadlineTruncated=true.
+  captured_fields.clear()
+  let _ = run_local_search_with(
+    db, dir, stop, viewer, "{\"query\":\"manyhit\",\"kinds\":[\"message\"],\"limit\":1}",
+    read_none, no_files, fn(_m : String) -> Unit {}, source="tool", log_info=log_info,
+    clock_ms=fn() -> Int64 { 1000L },
+    deadline_ms=Some(999L),
+  )
+  debug_assert(captured_fields.length() == 1, "one summary for deadline test")
+  let f2 = base_codec::json_obj(captured_fields[0])
+  debug_assert(base_codec::json_get(f2, "deadlineTruncated") is Some(Bool(true)), "deadlineTruncated=true when deadline expired")
+
+  // 3. Expired deadline on history => deadlineTruncated=true.
+  captured_fields.clear()
+  let _ = run_local_search_with(
+    db, dir, stop, viewer, "{\"query\":\"manyhit\",\"kinds\":[\"history\"],\"limit\":1}",
+    read_none, no_files, fn(_m : String) -> Unit {}, source="tool", log_info=log_info,
+    clock_ms=fn() -> Int64 { 1000L },
+    deadline_ms=Some(999L),
+  )
+  debug_assert(captured_fields.length() == 1, "one summary for history deadline test")
+  let f3 = base_codec::json_obj(captured_fields[0])
+  debug_assert(base_codec::json_get(f3, "deadlineTruncated") is Some(Bool(true)), "deadlineTruncated=true when history deadline expired")
+
+  // 4. Expired deadline on file => deadlineTruncated=true.
+  captured_fields.clear()
+  let _ = run_local_search_with(
+    db, dir, stop, viewer, "{\"query\":\"manyhit\",\"kinds\":[\"file\"],\"limit\":1}",
+    read_none, no_files, fn(_m : String) -> Unit {}, source="tool", log_info=log_info,
+    clock_ms=fn() -> Int64 { 1000L },
+    deadline_ms=Some(999L),
+  )
+  debug_assert(captured_fields.length() == 1, "one summary for file deadline test")
+  let f4 = base_codec::json_obj(captured_fields[0])
+  debug_assert(base_codec::json_get(f4, "deadlineTruncated") is Some(Bool(true)), "deadlineTruncated=true when file deadline expired")
+
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(root, dir)
+}

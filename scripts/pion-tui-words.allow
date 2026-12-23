@@ -1,0 +1,5 @@
+# Chinese (or Japanese, Korean) string literal lines of pion/tui/packages that are not a person's words
+# (scripts/i18n-words.ts --target pion-tui). This list only falls: `node scripts/i18n-words.ts --target pion-tui
+# --update` takes out what the code no longer says. A person's words go through tui_words::tr() and
+# client/i18n/catalog/<lang>/tui.json, never in here. For new non-user-facing literals, mark the line with
+# `// non-ui: <reason>` instead of adding here.

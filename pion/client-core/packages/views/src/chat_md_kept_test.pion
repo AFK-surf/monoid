@@ -33,7 +33,7 @@ fn mk_md_one_reads(fake : ViewsFakeDb, from : Int) -> Int {
 fn mk_md_reads(fake : ViewsFakeDb, from : Int) -> Int {
   let mut n = 0
   for i in from..<fake.ran.length() {
-    if fake.ran[i] == store::sql_md_one() || fake.ran[i].starts_with(store::sql_md_many_head()) { n += 1 }
+    if fake.ran[i] == store::sql_md_one() || fake.ran[i] == store::sql_md_many() { n += 1 }
   }
   n
 }
@@ -73,7 +73,8 @@ test "chat-md: a current tree is drawn again without the store after it let it g
   if j_arr(second, "messages").length() != 3 { panic("three drawn") }
   if mk_md_of(second, 0) != current_tree { panic("the current tree stands") }
   if md.pending() { panic("the current tree neither read nor kept again after the store let it go") }
-  if mk_md_one_reads(fake, mark) != 1 { panic("md_kept asked of the provisional message alone: " + mk_md_one_reads(fake, mark).to_string()) }
+  // (its key and its older readings, each one statement of many keys: never a row one at a time)
+  if mk_md_one_reads(fake, mark) != 0 || mk_md_reads(fake, mark) != 2 { panic("md_kept asked of the provisional message alone: " + mk_md_reads(fake, mark).to_string()) }
   // Minutes on, its time in words changes: the message is made again of its tree, still without the store, and stays
   // one whose tree is read as words are read now (a redraw after it neither reads nor keeps it again).
   let page = [entries[0], entries[1]]
@@ -161,4 +162,174 @@ test "chat-memo: expanded agy attachment message hits memo while un-fetched agy 
   let cached = run()
   if memo.made != made_after_expand { panic("expanded agy message must hit memo on repeat render, made=" + memo.made.to_string() + " vs " + made_after_expand.to_string()) }
   if j_str(j_arr(cached, "messages")[0], "text") != "expanded agy message body" { panic("cached text mismatch") }
+  loaded[0] = Some("changed attachment")
+  if j_str(j_arr(run(), "messages")[0], "text") != "changed attachment" { panic("stale attachment") }
+}
+
+test "chat-md: a key the chat's opening noted is taken by the view it builds, once, and keys the tree it reads" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  let st = "ws/a"
+  let text = "**Noted** key, 中文 and 😀"
+  let key = store::md_key(text)
+  fake.md.set(st + ":" + key, (1000L, base_codec::json_stringify(parse_md_ast(text))))
+  let md = store::MdStore::new(db, st)
+  md.remember_key(text, key)
+  let before = fake.ran.length()
+  md_preload_texts(md, [text, text])
+  if md.keys_noted() != 1 || mk_md_reads(fake, before) != 1 { panic("one key for both copies, ready for the view") }
+  let (tree, provisional) = md_of_kept(md, text, 7, 2000L)
+  if provisional || base_codec::json_stringify(tree) != base_codec::json_stringify(parse_md_ast(text)) { panic("the kept tree under the noted key") }
+  if md.keys_noted() != 0 { panic("the noted key taken: " + md.keys_noted().to_string()) }
+  if mk_md_reads(fake, before) != 1 { panic("one read of md_kept") }
+  // (read again: from the trees read this run, no key taken or made, nothing read)
+  let again = mk_md_reads(fake, 0)
+  let _ = md_of_kept(md, text, 7, 2000L)
+  if mk_md_reads(fake, again) != 0 { panic("read again from memory") }
+}
+
+/// A page of `count` agents' messages whose words the view rewrites (`expand_mentions`) and as many coded notices, on a
+/// store whose rows keep every other one's tree and an older reading of the first missed: what each message and notice
+/// draws, the trees read one at a time (`sql_md_one`), and every read of `md_kept`.
+fn mk_rewritten_page(count : Int, all_kept : Bool = false) -> (Array[String], Array[String], Int, Int, Array[String]) {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  let st = "ws/a"
+  let shown_of = fn(i : Int) -> String { "**Reply** " + i.to_string() + " to @lin (expanded)" }
+  let words_of = fn(i : Int) -> String { "Notice *" + i.to_string() + "* coded" }
+  for i in 0..<count {
+    if all_kept || i % 2 == 0 {
+      fake.md.set(st + ":" + store::md_key(shown_of(i)), (1000L, base_codec::json_stringify(parse_md_ast(shown_of(i)))))
+      fake.md.set(st + ":" + store::md_key(words_of(i)), (1000L, base_codec::json_stringify(parse_md_ast(words_of(i)))))
+    }
+  }
+  if count > 1 {
+    let older = store::older_md_keys(store::md_key(shown_of(1)))[0]
+    fake.md.set(st + ":" + older, (1000L, base_codec::json_stringify(parse_md_ast("older reading"))))
+  }
+  let refreshed : Array[String] = []
+  let md = store::MdStore::new(db, st, on_stale=Some(fn(_st : String, _th : Int, text : String, _key : String, _old : String) -> Unit {
+    refreshed.push(text)
+  }))
+  let reads = ChatReads::{
+    ..ChatReads::none(),
+    expand_mentions: fn(text : String, _ : Array[ShownChatAgent]) -> String { text + " (expanded)" },
+  }
+  let page : Array[(Int, base_codec::Json)] = []
+  for i in 0..<count {
+    page.push(mk_message(i + 1, "**Reply** " + i.to_string() + " to @lin"))
+  }
+  let mark = fake.ran.length()
+  let v = match project_chat(db, md, st, 7, "lin@example.com", 2000L, page_entries=Some(page), message_memo=Some(ChatMessages::new()), reads=reads) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let drawn : Array[String] = []
+  for i in 0..<count {
+    if j_str(j_arr(v, "messages")[i], "text") != shown_of(i) { panic("the rewritten words shown: " + j_str(j_arr(v, "messages")[i], "text")) }
+    drawn.push(mk_md_of(v, i))
+  }
+  let notices : Array[base_codec::Json] = []
+  for i in 0..<count {
+    notices.push(base_codec::json_obj([("seq", base_codec::json_int(100 + i)), ("notice", base_codec::json_obj([("words", base_codec::json_str(words_of(i)))]))]))
+  }
+  let noticed : Array[String] = []
+  for m in notice_md(notices, md, 7, 2000L) {
+    noticed.push(base_codec::json_stringify(base_codec::json_get(base_codec::json_get(m, "notice").unwrap_or(base_codec::Json::Null), "md").unwrap_or(base_codec::Json::Null)))
+  }
+  (drawn, noticed, mk_md_one_reads(fake, mark), mk_md_reads(fake, mark), refreshed)
+}
+
+test "chat-md: words the view rewrites and coded notices read md_kept in statements constant in their number, none a row at a time" {
+  let (_, _, one_1, reads_1, _) = mk_rewritten_page(1)
+  let (_, _, one_warm, reads_warm, _) = mk_rewritten_page(15, all_kept=true)
+  if one_warm != 0 || reads_warm != reads_1 { panic("one batch each for messages and notices, at either size") }
+  let (drawn, noticed, one_15, reads_15, refreshed) = mk_rewritten_page(15)
+  if one_1 != 0 || one_15 != 0 { panic("no tree read a row at a time: " + one_1.to_string() + ", " + one_15.to_string()) }
+  // (1 message: its key; then the notice's. 15: the messages' keys and their older readings, then the notices' and theirs)
+  if reads_1 != 2 || reads_15 != 4 { panic("md_kept read in statements constant in the page's size: " + reads_1.to_string() + " vs " + reads_15.to_string()) }
+  for i in 0..<15 {
+    let shown = "**Reply** " + i.to_string() + " to @lin (expanded)"
+    let want = if i == 1 { base_codec::json_stringify(parse_md_ast("older reading")) } else { base_codec::json_stringify(parse_md_ast(shown)) }
+    if drawn[i] != want { panic("message " + i.to_string() + " drawn as one at a time drew it: " + drawn[i]) }
+    if noticed[i] != base_codec::json_stringify(parse_md_ast("Notice *" + i.to_string() + "* coded")) { panic("notice " + i.to_string() + " drawn: " + noticed[i]) }
+  }
+  if refreshed != ["**Reply** 1 to @lin (expanded)"] { panic("the older reading's message alone read anew: " + refreshed.length().to_string()) }
+}
+
+test "chat-md: keep raw JSON and batch older readings even after a cached miss" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  let text = "typed 😀"
+  let key = store::md_key(text)
+  let raw = base_codec::json_stringify(parse_md_ast(text))
+  let missing = "new reading"
+  let k = store::md_key(missing)
+  let old = store::older_md_keys(k)[0]
+  fake.md.set("ws/a:" + key, (1000L, raw))
+  fake.md.set("ws/a:" + old, (1000L, raw))
+  let md = store::MdStore::new(db, "ws/a", on_stale=Some(fn(_, _, _, _, _) { () }))
+  md.preload([key, k], older=false)
+  md.remember_key(text, key)
+  md.remember_key(missing, k)
+  if !md.key_preloaded(text, true) || md.key_preloaded(missing, true) || !md.key_preloaded(missing, false) { panic("wrong preload state") }
+  let mark = fake.ran.length()
+  md_preload_texts(md, [text, missing])
+  if mk_md_reads(fake, mark) != 1 || md.keys_noted() != 2 { panic("expected one older batch") }
+  let after = fake.ran.length()
+  let tree = md_of(md, text, 7, 2000L)
+  if md.trees().raw_if_same(text, tree) != Some(raw) { panic("missing raw tree") }
+  if !md_of_kept(md, missing, 7, 2000L).1 || mk_md_reads(fake, after) != 0 { panic("older reading not ready") }
+}
+
+test "message fields use the first value even if empty or malformed" {
+  let j = base_codec::json_obj([
+    ("kind", base_codec::json_str("message")), ("kind", base_codec::json_str("edit")),
+    ("text", base_codec::json_null()), ("text", base_codec::json_str("later")),
+    ("at", base_codec::json_null()), ("at", base_codec::json_int(3)), ("createdAt", base_codec::json_int(4)),
+    ("waiting", base_codec::json_bool(false)), ("waiting", base_codec::json_bool(true)),
+    ("clientKey", base_codec::json_str("")), ("clientKey", base_codec::json_str("later")),
+    ("options", base_codec::json_arr([])), ("options", base_codec::json_arr([base_codec::json_str("one")])),
+  ])
+  let f = entry_fields(j)
+  if f.kind != "message" || f.text != "" || f.at != 4L || f.waiting || f.client_key.is_some() || f.card.is_some() { panic("duplicate field") }
+}
+
+test "a warm tail keeps the agent time but rechecks mentions, people, edits and deletes" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  let md = store::MdStore::new(db, "ws/a")
+  let memo = ChatMessages::new()
+  let name = ["Lin"]
+  let reads = ChatReads::{
+    ..ChatReads::none(),
+    expand_mentions: fn(text : String, _ : Array[ShownChatAgent]) -> String { if text == "<@lin>" { name[0] } else { text } },
+    person_by: fn(_ : base_codec::Json) -> Option[base_codec::Json] { Some(base_codec::json_obj([("name", base_codec::json_str(name[0]))])) },
+  }
+  let page = [mk_message(1, "hello"), mk_message(2, "<@lin>"), (3, base_codec::json_obj([
+    ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")),
+    ("text", base_codec::json_str("hi")),
+  ]))]
+  let show = fn(now : Int64) -> Array[base_codec::Json] {
+    match project_chat(db, md, "ws/a", 7, "lin@example.com", now, page_entries=Some(page), message_memo=Some(memo), reads=reads) {
+      sql::SqlResult::Ok(j) => j_arr(j, "messages")
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let first = show(2000L)
+  let at = match memo.times.get(1) { Some(t) => t; None => panic("time missing") }
+  name[0] = "Lee"
+  page.push(mk_message(4, "tail"))
+  let next = show(3000L)
+  if !physical_equal(next[0], first[0]) || !(memo.times.get(1) is Some(t) && physical_equal(t, at)) { panic("same minute") }
+  if j_str(next[1], "text") != "Lee" || j_str(base_codec::json_get(next[2], "by").unwrap_or(base_codec::Json::Null), "name") != "Lee" { panic("old name") }
+  let later = show(242000L)
+  if base_codec::json_eq(later[0], first[0]) { panic("time did not advance") }
+  page.push((5, base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("callId", base_codec::json_str("1"))])))
+  page.push((6, base_codec::json_obj([("kind", base_codec::json_str("tool_result")), ("callId", base_codec::json_str("1"))])))
+  if base_codec::json_stringify(base_codec::json_arr(show(242000L))) != base_codec::json_stringify(base_codec::json_arr(later)) { panic("tool rows leaked") }
+  page.push((7, base_codec::json_obj([("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)), ("text", base_codec::json_str("edited"))])))
+  page.push((8, base_codec::json_obj([("kind", base_codec::json_str("delete")), ("target", base_codec::json_int(2))])))
+  let changed = show(242000L)
+  if changed.length() != 3 || j_str(changed[0], "text") != "edited" || j_opt_int(changed[1], "seq") != Some(3) { panic("edit or delete lost") }
 }

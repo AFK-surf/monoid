@@ -49,17 +49,17 @@ test "a chat the search found, right clicked: its row's menu as in the lists, th
   let (x, y) = collections::opt_unwrap(t.find_last("签名证书续期"))
   t.right_click(x, y)
   t.run_for(ui::move_most_ms)
-  for item in ["重命名", "归档"] {
-    if !(t.find_last(item) is Some(_)) { panic("no \{item} in the found chat's menu") }
+  for item in ["标题", "归档"] {
+    if !(board_words_at(t, item) is Some(_)) { panic("no \{item} in the found chat's menu") }
   }
   if !(sfdesk::switcher_open()) { panic("the menu closed ⌘K") }
   if !(sfbase::app.nav.top() == page) { panic("the right click opened the chat") }
   t.tap_text("归档")
   t.run_for(ui::move_most_ms)
-  if !(t.find_last("重命名") is Option::None) { panic("the menu stayed after its item") }
+  if !(board_words_at(t, "标题") is Option::None) { panic("the menu stayed after its item") }
   // a message found is no chat's row: no menu
   let (x, y) = collections::opt_unwrap(t.find_last("安装包的签名对上了，下一步核对版本号"))
   t.right_click(x, y)
   t.run_for(ui::move_most_ms)
-  if !(t.find_last("重命名") is Option::None) { panic("a message found offered a chat's menu") }
+  if !(board_words_at(t, "标题") is Option::None) { panic("a message found offered a chat's menu") }
 }

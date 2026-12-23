@@ -60,7 +60,23 @@ fn s12_write_zst(path : String, jsonl : String) -> Unit {
     Ok((_, Some(b))) => b
     _ => panic("zstd.compress failed")
   }
-  debug_assert(station_sys::write_file_atomic(path, compressed), "write zst: " + path)
+  debug_assert(station_sys::write_file_mode(path, compressed, 420), "write zst: " + path)
+}
+
+fn s12_seed_v12(path : String, extra_sql : String) -> Unit {
+  let raw = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(raw.exec("PRAGMA synchronous = OFF").is_ok(), "sync off")
+  debug_assert(
+    raw.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      t.exec(s12_v12_ddl())?
+      if extra_sql.length() > 0 {
+        t.exec(extra_sql)?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed v12 db",
+  )
+  raw.close()
 }
 
 fn s12_exists(path : String) -> Bool {
@@ -71,18 +87,19 @@ fn s12_exists(path : String) -> Bool {
   }
 }
 
-test "v12 host_main::open_schema_db migrates archived zstd thread, preserves noticeCode object, and removes archive only after commit" {
+test "v12 host_main::open_schema_db migrates archived zstd thread, preserves noticeCode object, and removes archive only after commit" (w : World) {
+  station_sys::set_world(w)
   let dir = s12_temp_dir("notice-commit")
   let path = dir + "/stillfail.db"
   let zst_path = dir + "/archive/threads/1.jsonl.zst"
   debug_assert(station_sys::mkdir_p(dir + "/archive/threads"), "mkdir archive/threads")
 
   // Seed v12 DB with an archived thread + fault-injection trigger that aborts the first restore INSERT.
-  let raw = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(raw.exec(s12_v12_ddl()).is_ok(), "v12 ddl")
-  debug_assert(raw.exec("INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'compat-1', 'Old Chat', 1000, 2000)").is_ok(), "insert archived thread")
-  debug_assert(raw.exec("CREATE TRIGGER fail_restore_once BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;").is_ok(), "install fault trigger")
-  raw.close()
+  s12_seed_v12(
+    path,
+    "INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'compat-1', 'Old Chat', 1000, 2000);" +
+    "CREATE TRIGGER fail_restore_once BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
+  )
 
   let jsonl = "{\"thread\":1,\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"ann@x\",\"text\":\"before upgrade\",\"attachments\":[],\"quotes\":[],\"at\":1001,\"ts\":\"1001\"}\n" +
   "{\"thread\":1,\"n\":2,\"kind\":\"message\",\"authorKind\":\"station\",\"author\":\"station\",\"text\":\"compacted\",\"attachments\":[],\"quotes\":[],\"at\":1002,\"ts\":\"1002\",\"noticeCode\":{\"key\":\"station.notice.compactFailed\",\"args\":{\"n\":1}}}\n"
@@ -123,33 +140,29 @@ test "v12 host_main::open_schema_db migrates archived zstd thread, preserves not
   s12_cleanup(dir)
 }
 
-test "v12 host_main::open_schema_db fails closed on corrupt zstd archive without unlinking source" {
+test "v12 host_main::open_schema_db fails closed on corrupt zstd archive without unlinking source" (w : World) {
+  station_sys::set_world(w)
   let dir = s12_temp_dir("corrupt")
   let path = dir + "/stillfail.db"
   let zst_path = dir + "/archive/threads/1.jsonl.zst"
   debug_assert(station_sys::mkdir_p(dir + "/archive/threads"), "mkdir archive/threads")
 
-  let raw = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(raw.exec(s12_v12_ddl()).is_ok(), "v12 ddl")
-  debug_assert(raw.exec("INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'corrupt-1', 'Corrupt', 1000, 2000)").is_ok(), "insert archived thread")
-  raw.close()
+  s12_seed_v12(path, "INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'corrupt-1', 'Corrupt', 1000, 2000)")
 
-  debug_assert(station_sys::write_file_atomic(zst_path, "not-valid-zstd-frame".to_bytes()), "write corrupt zst")
+  debug_assert(station_sys::write_file_mode(zst_path, "not-valid-zstd-frame".to_bytes(), 420), "write corrupt zst")
   let res = open_schema_db(path, 3000L)
   debug_assert(res.is_err(), "corrupt zstd must fail closed")
   debug_assert(s12_exists(zst_path), "corrupt zstd file must remain on disk")
   s12_cleanup(dir)
 }
 
-test "parity(card-outcomes-no-history): host_main::open_schema_db handles with-cards, without-cards, and existing-outcome v12 archives" {
+test "parity(card-outcomes-no-history): host_main::open_schema_db handles with-cards, without-cards, and existing-outcome v12 archives" (w : World) {
+  station_sys::set_world(w)
   // Branch A: archived thread WITH old options card -> marks card_outcomes_incomplete, preserves triggers for new cards
   let dir_a = s12_temp_dir("cards-with")
   let path_a = dir_a + "/stillfail.db"
   debug_assert(station_sys::mkdir_p(dir_a + "/archive/threads"), "mkdir a")
-  let raw_a = match sql_db::Db::create(path_a) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(raw_a.exec(s12_v12_ddl()).is_ok(), "v12 ddl a")
-  debug_assert(raw_a.exec("INSERT INTO threads (id, surface, channel, thread_ts, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'a', 1000, 2000)").is_ok(), "thread a")
-  raw_a.close()
+  s12_seed_v12(path_a, "INSERT INTO threads (id, surface, channel, thread_ts, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'a', 1000, 2000)")
   s12_write_zst(
     dir_a + "/archive/threads/1.jsonl.zst",
     "{\"thread\":1,\"n\":1,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"agent\",\"text\":\"pick\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]},\"attachments\":[],\"quotes\":[],\"at\":1001,\"ts\":\"1\"}\n" +
@@ -182,10 +195,7 @@ test "parity(card-outcomes-no-history): host_main::open_schema_db handles with-c
   let dir_b = s12_temp_dir("cards-without")
   let path_b = dir_b + "/stillfail.db"
   debug_assert(station_sys::mkdir_p(dir_b + "/archive/threads"), "mkdir b")
-  let raw_b = match sql_db::Db::create(path_b) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(raw_b.exec(s12_v12_ddl()).is_ok(), "v12 ddl b")
-  debug_assert(raw_b.exec("INSERT INTO threads (id, surface, channel, thread_ts, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'plain', 1000, 2000)").is_ok(), "thread b")
-  raw_b.close()
+  s12_seed_v12(path_b, "INSERT INTO threads (id, surface, channel, thread_ts, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'plain', 1000, 2000)")
   s12_write_zst(
     dir_b + "/archive/threads/1.jsonl.zst",
     "{\"thread\":1,\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"person\",\"text\":\"hello\",\"attachments\":[],\"quotes\":[],\"at\":1001,\"ts\":\"1\"}\n" +
@@ -203,12 +213,12 @@ test "parity(card-outcomes-no-history): host_main::open_schema_db handles with-c
   let dir_c = s12_temp_dir("cards-existing-outcome")
   let path_c = dir_c + "/stillfail.db"
   debug_assert(station_sys::mkdir_p(dir_c + "/archive/threads"), "mkdir c")
-  let raw_c = match sql_db::Db::create(path_c) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(raw_c.exec(s12_v12_ddl()).is_ok(), "v12 ddl c")
-  debug_assert(raw_c.exec("INSERT INTO threads (id, surface, channel, thread_ts, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'ans', 1000, 2000)").is_ok(), "thread c")
-  debug_assert(raw_c.exec("CREATE TABLE card_outcomes (thread INTEGER NOT NULL, n INTEGER NOT NULL, author TEXT NOT NULL, labels TEXT NOT NULL, answered INTEGER NOT NULL DEFAULT 0, said INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (thread, n))").is_ok(), "preexisting card_outcomes")
-  debug_assert(raw_c.exec("INSERT INTO card_outcomes (thread, n, author, labels, answered, said) VALUES (1, 1, 'agent', '[\"yes\"]', 0, 0)").is_ok(), "seed outcome")
-  raw_c.close()
+  s12_seed_v12(
+    path_c,
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'ans', 1000, 2000);" +
+    "CREATE TABLE card_outcomes (thread INTEGER NOT NULL, n INTEGER NOT NULL, author TEXT NOT NULL, labels TEXT NOT NULL, answered INTEGER NOT NULL DEFAULT 0, said INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (thread, n));" +
+    "INSERT INTO card_outcomes (thread, n, author, labels, answered, said) VALUES (1, 1, 'agent', '[\"yes\"]', 0, 0);",
+  )
   s12_write_zst(
     dir_c + "/archive/threads/1.jsonl.zst",
     "{\"thread\":1,\"n\":1,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"agent\",\"text\":\"question\",\"attachments\":[],\"quotes\":[],\"at\":1001,\"ts\":\"1\"}\n" +
@@ -230,10 +240,7 @@ test "parity(card-outcomes-no-history): host_main::open_schema_db handles with-c
   let dir_d = s12_temp_dir("cards-priority")
   let path_d = dir_d + "/stillfail.db"
   debug_assert(station_sys::mkdir_p(dir_d + "/archive/threads"), "mkdir d")
-  let raw_d = match sql_db::Db::create(path_d) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(raw_d.exec(s12_v12_ddl()).is_ok(), "v12 ddl d")
-  debug_assert(raw_d.exec("INSERT INTO threads (id, surface, channel, thread_ts, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'prio', 1000, 2000)").is_ok(), "thread d")
-  raw_d.close()
+  s12_seed_v12(path_d, "INSERT INTO threads (id, surface, channel, thread_ts, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'prio', 1000, 2000)")
   s12_write_zst(
     dir_d + "/archive/threads/1.jsonl.zst",
     "{\"thread\":1,\"n\":1,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"agent\",\"text\":\"enter value\",\"card\":{\"type\":\"text\"},\"options\":[{\"label\":\"legacy\"}],\"attachments\":[],\"quotes\":[],\"at\":1001,\"ts\":\"1\"}\n",
@@ -247,17 +254,15 @@ test "parity(card-outcomes-no-history): host_main::open_schema_db handles with-c
   s12_cleanup(dir_d)
 }
 
-test "v12 host_main::open_schema_db fails closed when archive/threads is a regular file (ENOTDIR) and recovers once fixed" {
+test "v12 host_main::open_schema_db fails closed when archive/threads is a regular file (ENOTDIR) and recovers once fixed" (w : World) {
+  station_sys::set_world(w)
   let dir = s12_temp_dir("enotdir")
   let path = dir + "/stillfail.db"
   debug_assert(station_sys::mkdir_p(dir + "/archive"), "mkdir archive")
   // Occupy archive/threads with a regular file!
-  debug_assert(station_sys::write_file_atomic(dir + "/archive/threads", "not-a-dir".to_bytes()), "write regular file at archive/threads")
+  debug_assert(station_sys::write_file_mode(dir + "/archive/threads", "not-a-dir".to_bytes(), 420), "write regular file at archive/threads")
 
-  let raw = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(raw.exec(s12_v12_ddl()).is_ok(), "v12 ddl")
-  debug_assert(raw.exec("INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'enotdir-1', 'Blocked', 1000, 2000)").is_ok(), "insert archived thread")
-  raw.close()
+  s12_seed_v12(path, "INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'enotdir-1', 'Blocked', 1000, 2000)")
 
   // 1. First open_schema_db MUST fail closed and leave DB at v12 (NOT commit v13 with 0 entries!)
   let res1 = open_schema_db(path, 3000L)
@@ -285,18 +290,16 @@ test "v12 host_main::open_schema_db fails closed when archive/threads is a regul
   s12_cleanup(dir)
 }
 
-test "v12 host_main::open_schema_db streams valid >64 MiB uncompressed zstd archive without hitting 64 MiB cap" {
+test "v12 host_main::open_schema_db streams valid >64 MiB uncompressed zstd archive without hitting 64 MiB cap" (w : World) {
+  station_sys::set_world(w)
   let dir = s12_temp_dir("large-67m")
   let path = dir + "/stillfail.db"
   let zst_path = dir + "/archive/threads/1.jsonl.zst"
   debug_assert(station_sys::mkdir_p(dir + "/archive/threads"), "mkdir archive/threads")
 
-  let raw = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(raw.exec(s12_v12_ddl()).is_ok(), "v12 ddl")
-  debug_assert(raw.exec("INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'large-1', 'Large', 1000, 2000)").is_ok(), "insert archived thread")
-  raw.close()
+  s12_seed_v12(path, "INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'large-1', 'Large', 1000, 2000)")
 
-  // Stream-compress 1,024 messages x 65,536-byte payload (~67.2 MiB uncompressed, ~15 KiB compressed).
+  // Stream-compress 1,024 messages x 65,536-byte payload (~67.2 MiB uncompressed, ~15 KiB compressed) in 64-line batches.
   let _ = host_shim::start(station_sys::tmpdir(), false)
   let client = builders_core::ShellClient::new()
   let opened = match client.shell_call_wait("zstd.stream", base_codec::json_obj([]), None) {
@@ -312,19 +315,35 @@ test "v12 host_main::open_schema_db streams valid >64 MiB uncompressed zstd arch
   for _ in 0..<16 {
     pad = pad + pad
   }
-  let out_bytes : Array[Byte] = []
-  for i in 1..<1025 {
-    let line = "{\"thread\":1,\"n\":" + i.to_string() + ",\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"ann@x\",\"text\":\"" + pad + "\",\"attachments\":[],\"quotes\":[],\"at\":" + (1000 + i).to_string() + ",\"ts\":\"" + i.to_string() + "\"}\n"
-    let finish = i == 1024
+  let out_chunks : Array[Bytes] = []
+  let mut out_total = 0
+  let mut i = 1
+  while i < 1025 {
+    let batch = StringBuilder::new()
+    let end = if i + 64 < 1025 { i + 64 } else { 1025 }
+    while i < end {
+      batch.write_string("{\"thread\":1,\"n\":")
+      batch.write_string(i.to_string())
+      batch.write_string(",\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"ann@x\",\"text\":\"")
+      batch.write_string(pad)
+      batch.write_string("\",\"attachments\":[],\"quotes\":[],\"at\":")
+      batch.write_string((1000 + i).to_string())
+      batch.write_string(",\"ts\":\"")
+      batch.write_string(i.to_string())
+      batch.write_string("\"}\n")
+      i = i + 1
+    }
+    let finish = i == 1025
     let args = if finish {
       base_codec::json_obj([("id", sid), ("finish", base_codec::json_bool(true))])
     } else {
       base_codec::json_obj([("id", sid)])
     }
-    match client.shell_call_wait("zstd.push", args, Some(line.to_bytes())) {
+    match client.shell_call_wait("zstd.push", args, Some(batch.to_string().to_bytes())) {
       Ok((_, Some(b))) => {
-        for j in 0..<b.length() {
-          out_bytes.push(b[j])
+        if b.length() > 0 {
+          out_chunks.push(b)
+          out_total = out_total + b.length()
         }
       }
       Ok((_, None)) => ()
@@ -332,11 +351,15 @@ test "v12 host_main::open_schema_db streams valid >64 MiB uncompressed zstd arch
     }
   }
   let _ = client.shell_call_wait("zstd.close", base_codec::json_obj([("id", sid)]), None)
-  let zst_buf = Bytes::new(out_bytes.length())
-  for i in 0..<out_bytes.length() {
-    zst_buf[i] = out_bytes[i]
+  let zst_buf = Bytes::new(out_total)
+  let mut zoff = 0
+  for c in out_chunks {
+    for j in 0..<c.length() {
+      zst_buf[zoff + j] = c[j]
+    }
+    zoff = zoff + c.length()
   }
-  debug_assert(station_sys::write_file_atomic(zst_path, zst_buf), "write large zst")
+  debug_assert(station_sys::write_file_mode(zst_path, zst_buf, 420), "write large zst")
 
   debug_assert(open_schema_db(path, 3000L).is_ok(), "open_schema_db must stream >64 MiB uncompressed archive")
   debug_assert(!s12_exists(zst_path), "large zst removed after commit")
@@ -356,20 +379,18 @@ test "v12 host_main::open_schema_db streams valid >64 MiB uncompressed zstd arch
   s12_cleanup(dir)
 }
 
-test "v12 host_main::open_schema_db fails closed on symlink through regular file (ENOTDIR), preserves v12 and symlink, recovers once fixed" {
+test "v12 host_main::open_schema_db fails closed on symlink through regular file (ENOTDIR), preserves v12 and symlink, recovers once fixed" (w : World) {
+  station_sys::set_world(w)
   let dir = s12_temp_dir("symlink-enotdir")
   let path = dir + "/stillfail.db"
   let threads_dir = dir + "/archive/threads"
   let blocker = dir + "/not-a-dir"
   let link_path = threads_dir + "/1.jsonl.zst"
   debug_assert(station_sys::mkdir_p(threads_dir), "mkdir archive/threads")
-  debug_assert(station_sys::write_file_atomic(blocker, "plain-file".to_bytes()), "write blocker file")
+  debug_assert(station_sys::write_file_mode(blocker, "plain-file".to_bytes(), 420), "write blocker file")
   debug_assert(station_sys::symlink(blocker + "/child.jsonl.zst", link_path), "create symlink through regular file")
 
-  let raw = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(raw.exec(s12_v12_ddl()).is_ok(), "v12 ddl")
-  debug_assert(raw.exec("INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'sym-1', 'Symlink', 1000, 2000)").is_ok(), "insert archived thread")
-  raw.close()
+  s12_seed_v12(path, "INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'sym-1', 'Symlink', 1000, 2000)")
 
   // 1. Must fail closed (ENOTDIR), stay v12, keep archived_at != NULL, and preserve the symlink itself.
   debug_assert(open_schema_db(path, 3000L).is_err(), "open_schema_db must reject symlink traversing regular file")
@@ -402,7 +423,8 @@ test "v12 host_main::open_schema_db fails closed on symlink through regular file
   s12_cleanup(dir)
 }
 
-test "v12 host_main::open_schema_db rejects corrupt attachments=[{}] and preserves v12 + source archive; single-pass reader prevents two-pass TOCTOU" {
+test "v12 host_main::open_schema_db rejects corrupt attachments=[{}] and preserves v12 + source archive; single-pass reader prevents two-pass TOCTOU" (w : World) {
+  station_sys::set_world(w)
   // 1. Corrupt attachments=[{}] must fail closed, preserve v12, archived_at, and source .jsonl.zst (matching Node rows.ts:540).
   let dir = s12_temp_dir("bad-att")
   let path = dir + "/stillfail.db"
@@ -412,10 +434,7 @@ test "v12 host_main::open_schema_db rejects corrupt attachments=[{}] and preserv
     zst_path,
     "{\"thread\":1,\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"ann@x\",\"text\":\"bad att\",\"attachments\":[{}],\"quotes\":[],\"at\":1001,\"ts\":\"1\"}\n",
   )
-  let raw = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(raw.exec(s12_v12_ddl()).is_ok(), "v12 ddl")
-  debug_assert(raw.exec("INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'att-1', 'BadAtt', 1000, 2000)").is_ok(), "insert archived thread")
-  raw.close()
+  s12_seed_v12(path, "INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'att-1', 'BadAtt', 1000, 2000)")
 
   debug_assert(open_schema_db(path, 3000L).is_err(), "open_schema_db must reject attachments=[{}]")
   debug_assert(s12_exists(zst_path), "source .jsonl.zst must be preserved when attachment validation fails")
@@ -460,7 +479,8 @@ test "v12 host_main::open_schema_db rejects corrupt attachments=[{}] and preserv
   db2.close()
 }
 
-test "v12 v12_disk_archive_reader releases real shell zstd handle via async zstd.close on EOF, zstd error, and callback error" {
+test "v12 v12_disk_archive_reader releases real shell zstd handle via async zstd.close on EOF, zstd error, and callback error" (w : World) {
+  station_sys::set_world(w)
   let dir = s12_temp_dir("zstd-close")
   let threads_dir = dir + "/archive/threads"
   debug_assert(station_sys::mkdir_p(threads_dir), "mkdir archive/threads")
@@ -470,7 +490,7 @@ test "v12 v12_disk_archive_reader releases real shell zstd handle via async zstd
     "{\"thread\":1,\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"ann@x\",\"text\":\"ok\",\"attachments\":[],\"quotes\":[],\"at\":1001,\"ts\":\"1\"}\n",
   )
   let bad_zst = threads_dir + "/2.jsonl.zst"
-  debug_assert(station_sys::write_file_atomic(bad_zst, "not-a-valid-zstd-frame".to_bytes()), "write corrupt zst")
+  debug_assert(station_sys::write_file_mode(bad_zst, "not-a-valid-zstd-frame".to_bytes(), 420), "write corrupt zst")
 
   let _ = host_shim::start(dir, false)
   let client = builders_core::ShellClient::new()
@@ -513,19 +533,17 @@ test "v12 v12_disk_archive_reader releases real shell zstd handle via async zstd
   s12_cleanup(dir)
 }
 
-test "v12 host_main::open_schema_db fails closed when intermediate archive/threads symlink traverses regular file (ENOTDIR) and recovers on same DB" {
+test "v12 host_main::open_schema_db fails closed when intermediate archive/threads symlink traverses regular file (ENOTDIR) and recovers on same DB" (w : World) {
+  station_sys::set_world(w)
   let dir = s12_temp_dir("mid-symlink-enotdir")
   let path = dir + "/stillfail.db"
   let ordinary = dir + "/ordinary"
   let threads_link = dir + "/archive/threads"
   debug_assert(station_sys::mkdir_p(dir + "/archive"), "mkdir archive")
-  debug_assert(station_sys::write_file_atomic(ordinary, "regular-file".to_bytes()), "write ordinary file")
+  debug_assert(station_sys::write_file_mode(ordinary, "regular-file".to_bytes(), 420), "write ordinary file")
   debug_assert(station_sys::symlink(ordinary + "/subdir", threads_link), "symlink archive/threads -> ordinary/subdir")
 
-  let raw = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(raw.exec(s12_v12_ddl()).is_ok(), "v12 ddl")
-  debug_assert(raw.exec("INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'mid-1', 'MidSym', 1000, 2000)").is_ok(), "insert archived thread")
-  raw.close()
+  s12_seed_v12(path, "INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'mid-1', 'MidSym', 1000, 2000)")
 
   // 1. Intermediate symlink through regular file MUST fail closed, stay v12, keep archived_at, and preserve symlink.
   debug_assert(open_schema_db(path, 3000L).is_err(), "open_schema_db must reject archive/threads -> ordinary/subdir")
@@ -559,7 +577,8 @@ test "v12 host_main::open_schema_db fails closed when intermediate archive/threa
   s12_cleanup(dir)
 }
 
-test "v12 attachment numeric validation accepts 23.0, 2.3e1, and 9223372036854775808 while rejecting fractional, negative, and u32 overflow" {
+test "v12 attachment numeric validation accepts 23.0, 2.3e1, and 9223372036854775808 while rejecting fractional, negative, and u32 overflow" (w : World) {
+  station_sys::set_world(w)
   // 1. Valid numeric forms: 23.0, 2.3e1, and 9223372036854775808 (all accepted by Node rows.ts:537)
   let dir = s12_temp_dir("att-nums-ok")
   let path = dir + "/stillfail.db"
@@ -568,10 +587,7 @@ test "v12 attachment numeric validation accepts 23.0, 2.3e1, and 922337203685477
     dir + "/archive/threads/1.jsonl.zst",
     "{\"thread\":1,\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"ann@x\",\"text\":\"nums\",\"attachments\":[{\"name\":\"a\",\"path\":\"/a\",\"size\":23.0,\"width\":10.0,\"height\":2e1},{\"name\":\"b\",\"path\":\"/b\",\"size\":2.3e1,\"duration\":9223372036854775808}],\"quotes\":[],\"at\":1001,\"ts\":\"1\"}\n",
   )
-  let raw = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(raw.exec(s12_v12_ddl()).is_ok(), "v12 ddl")
-  debug_assert(raw.exec("INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'num-ok', 'NumOk', 1000, 2000)").is_ok(), "insert thread")
-  raw.close()
+  s12_seed_v12(path, "INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'num-ok', 'NumOk', 1000, 2000)")
 
   debug_assert(open_schema_db(path, 3000L).is_ok(), "23.0 / 2.3e1 / 9223372036854775808 must migrate cleanly")
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -604,7 +620,8 @@ test "v12 attachment numeric validation accepts 23.0, 2.3e1, and 922337203685477
   }
 }
 
-test "v12 host_main::open_schema_db resolves relative symlink containing alias/../threads in POSIX order without false ELOOP" {
+test "v12 host_main::open_schema_db resolves relative symlink containing alias/../threads in POSIX order without false ELOOP" (w : World) {
+  station_sys::set_world(w)
   let dir = s12_temp_dir("rel-alias-dotdot")
   let path = dir + "/stillfail.db"
   let real_parent = dir + "/real_store"
@@ -624,10 +641,7 @@ test "v12 host_main::open_schema_db resolves relative symlink containing alias/.
     "{\"thread\":1,\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"ann@x\",\"text\":\"resolved via alias dotdot\",\"attachments\":[],\"quotes\":[],\"at\":1001,\"ts\":\"1\"}\n",
   )
 
-  let raw = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(raw.exec(s12_v12_ddl()).is_ok(), "v12 ddl")
-  debug_assert(raw.exec("INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'alias-1', 'Alias', 1000, 2000)").is_ok(), "insert thread")
-  raw.close()
+  s12_seed_v12(path, "INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, archived_at) VALUES (1, 'chat', 'CHAT', 'alias-1', 'Alias', 1000, 2000)")
 
   debug_assert(open_schema_db(path, 3000L).is_ok(), "open_schema_db must resolve alias/../threads without ELOOP")
   debug_assert(!s12_exists(real_threads + "/1.jsonl.zst"), "source archive removed after commit")

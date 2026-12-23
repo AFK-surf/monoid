@@ -1,0 +1,439 @@
+import "locate"
+import "nodepath"
+import "station_sys"
+
+// Bounded discovery of host Codex skills under `~/.agents/skills` (`station/src/agents/codex.ts` `hostSkillsOff`),
+// so personal skills do not leak into workspace chats.
+let HOST_SKILLS_MAX_DEPTH : Int = 7
+let HOST_SKILLS_MAX_ENTRIES : Int = 4000
+let HOST_SKILLS_MAX_DURATION_MS : Int64 = 2000L
+
+fn is_not_skills_dir(name : String) -> Bool {
+  name == ".git" || name == "node_modules" || name == ".venv"
+}
+
+fn sort_strings_lex(items : Array[String]) -> Array[String] {
+  let n = items.length()
+  for i in 1..<n {
+    let key = items[i]
+    let mut j = i - 1
+    while j >= 0 && items[j] > key {
+      items[j + 1] = items[j]
+      j = j - 1
+    }
+    items[j + 1] = key
+  }
+  items
+}
+
+fn codex_host_skills_off(
+  root : String,
+  sep~ : String = "/",
+  max_depth~ : Int = HOST_SKILLS_MAX_DEPTH,
+  max_entries~ : Int = HOST_SKILLS_MAX_ENTRIES,
+  max_duration_ms~ : Int64 = HOST_SKILLS_MAX_DURATION_MS,
+) -> Array[String] {
+  if root == "" { return [] }
+  match station_sys::stat_raw(root) {
+    Some(st) if st.starts_with("dir|") => ()
+    _ => return []
+  }
+  let found : Array[String] = []
+  let visited : Map[String, Bool] = Map::new()
+  let root_real = station_sys::realpath(root).unwrap_or(root)
+  visited.set(root_real, true)
+  let stack : Array[(String, Int)] = [(root, 0)]
+  let start_us = clock_monotonic_us()
+  let mut entries_seen = 0
+  while stack.length() > 0 {
+    let (dir, depth) = match stack.pop() {
+      Some(p) => p
+      None => break
+    }
+    if max_duration_ms >= 0L && (clock_monotonic_us() - start_us) / 1000L > max_duration_ms {
+      break
+    }
+    let names = match station_sys::read_dir(dir) {
+      Some(xs) => xs
+      None => continue
+    }
+    let child_depth = depth + 1
+    for name in names {
+      if name == "" || name == "." || name == ".." { continue }
+      entries_seen = entries_seen + 1
+      if entries_seen > max_entries {
+        return sort_strings_lex(found)
+      }
+      if max_duration_ms >= 0L && (clock_monotonic_us() - start_us) / 1000L > max_duration_ms {
+        return sort_strings_lex(found)
+      }
+      let child = nodepath::join(sep, [dir, name])
+      match station_sys::stat_raw(child) {
+        Some(st) if st.starts_with("dir|") => {
+          if is_not_skills_dir(name) { continue }
+          if child_depth < max_depth {
+            let real = station_sys::realpath(child).unwrap_or(child)
+            if !visited.contains(real) {
+              visited.set(real, true)
+              stack.push((child, child_depth))
+            }
+          }
+        }
+        Some(st) if st.starts_with("file|") => {
+          if name == "SKILL.md" { found.push(child) }
+        }
+        _ => ()
+      }
+    }
+  }
+  sort_strings_lex(found)
+}
+
+fn codex_host_skills_off_for_home(home : String, sep : String) -> Array[String] {
+  if home == "" { return [] }
+  codex_host_skills_off(nodepath::join(sep, [home, ".agents", "skills"]), sep=sep)
+}
+
+// Off-actor injection of host Codex skills (`~/.agents/skills/**/SKILL.md`) into Codex `thread/start` /
+// `thread/resume` `params.config["skills.config"]` (`station/src/agents/codex.ts` `hostSkillsOff`).
+fn codex_inject_host_skills_off(params : Array[(String, base_codec::Json)], home : String, sep~ : String = "/") -> Unit {
+  if home == "" { return }
+  let paths = codex_host_skills_off_for_home(home, sep)
+  if paths.length() == 0 { return }
+  let cfg_fields : Array[(String, base_codec::Json)] = match base_codec::json_get(base_codec::json_obj(params), "config") {
+    Some(Obj(fs)) => {
+      let copy : Array[(String, base_codec::Json)] = []
+      for kv in fs { copy.push(kv) }
+      copy
+    }
+    _ => []
+  }
+  let entries : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  match base_codec::json_get(base_codec::json_obj(cfg_fields), "skills.config") {
+    Some(Arr(xs)) => {
+      for x in xs {
+        let p = field(x, "path")
+        if p != "" { seen.set(p, true) }
+        entries.push(x)
+      }
+    }
+    _ => ()
+  }
+  for p in paths {
+    if seen.contains(p) { continue }
+    seen.set(p, true)
+    entries.push(base_codec::json_obj([
+      ("path", base_codec::json_str(p)),
+      ("enabled", base_codec::json_bool(false)),
+    ]))
+  }
+  base_codec::json_obj_set(cfg_fields, "skills.config", base_codec::json_arr(entries))
+  base_codec::json_obj_set(params, "config", base_codec::json_obj(cfg_fields))
+}
+
+fn claude_is_file(path : String) -> Bool {
+  match station_sys::stat_raw(path) {
+    Some(st) => st.starts_with("file|")
+    None => false
+  }
+}
+
+enum ClaudeTranscriptLookup {
+  Found(String)
+  Missing
+  ReadError
+}
+
+// Claude Code transcript lookup (`station/src/agents/claude.ts` `transcriptAt`):
+// checks realpath(cwd)'s project, then cwd's project, then every directory under `<home>/projects`
+// without artificial entry/time truncation, distinguishing directory read errors from truly missing transcripts.
+fn claude_transcript_lookup(
+  home : String,
+  session_id : String,
+  cwd : String,
+) -> ClaudeTranscriptLookup {
+  if home == "" || session_id == "" { return ClaudeTranscriptLookup::Missing }
+  let real_cwd = station_sys::realpath(cwd).unwrap_or(cwd)
+  let checked : Array[String] = []
+  for candidate_cwd in [real_cwd, cwd] {
+    match locate::claude_project(candidate_cwd) {
+      Some(proj) => {
+        if checked.contains(proj) { continue }
+        checked.push(proj)
+        let here = home + "/projects/" + proj + "/" + session_id + ".jsonl"
+        if claude_is_file(here) { return ClaudeTranscriptLookup::Found(here) }
+      }
+      None => ()
+    }
+  }
+  let projects_dir = home + "/projects"
+  match station_sys::read_dir(projects_dir) {
+    Some(dirs) => {
+      for d in dirs {
+        if d == "" || d == "." || d == ".." || checked.contains(d) { continue }
+        let p = projects_dir + "/" + d + "/" + session_id + ".jsonl"
+        if claude_is_file(p) { return ClaudeTranscriptLookup::Found(p) }
+      }
+      ClaudeTranscriptLookup::Missing
+    }
+    None => match station_sys::lstat_raw_err(projects_dir) {
+      Err(code) if code == -2 => ClaudeTranscriptLookup::Missing
+      _ => ClaudeTranscriptLookup::ReadError
+    }
+  }
+}
+
+fn claude_transcript_at(
+  home : String,
+  session_id : String,
+  cwd : String,
+) -> Option[String] {
+  match claude_transcript_lookup(home, session_id, cwd) {
+    ClaudeTranscriptLookup::Found(p) => Some(p)
+    ClaudeTranscriptLookup::Missing | ClaudeTranscriptLookup::ReadError => None
+  }
+}
+
+// Links a transcript found in another project directory into `realpath(cwd)`'s project directory
+// (`station/src/agents/claude.ts` `bringTranscript`): hard link first, else symlink.
+fn claude_bring_transcript(w : World, home : String, session_id : String, cwd : String, found : String) -> Unit {
+  let real_cwd = station_sys::realpath(cwd).unwrap_or(cwd)
+  let proj = match locate::claude_project(real_cwd) {
+    Some(p) => p
+    None => return
+  }
+  let dir = home + "/projects/" + proj
+  let here = dir + "/" + session_id + ".jsonl"
+  if here == found { return }
+  let _ = station_sys::mkdir_p(dir)
+  if !hard_link(found, here) && !station_sys::symlink(found, here, is_dir=false) {
+    io_eprintln(w, "claude: could not bring transcript for session " + session_id + " to " + here)
+  }
+}
+
+// Off-actor Claude Code `--resume` transcript verification and linking (`station/src/agents/claude.ts` `open`):
+// never runs on the sessions actor; validates transcript existence (and links across project dirs if cwd moved)
+// right before spawning the Claude process. When the transcript is truly missing, falls back to a fresh
+// `--session-id <new_uuid>` and updates `STILLFAIL_RUNTIME_SESSION_ID` so argv, env, and runner fallback ID stay
+// aligned, returning `(updated_spec, true)` so callers inject the resume-lost read-back note on the first turn.
+fn resolve_claude_resume_spec(
+  w : World,
+  spec : station_drivers::DriverLaunchSpec,
+  profile_home : String,
+) -> (station_drivers::DriverLaunchSpec, Bool) {
+  if !(spec.runtime is station_drivers::RuntimeKind::Claude) { return (spec, false) }
+  let mut idx = -1
+  let n = spec.args.length()
+  for i in 0..<(n - 1) {
+    if spec.args[i] == "--resume" && spec.args[i + 1] != "" {
+      idx = i
+      break
+    }
+  }
+  if idx < 0 { return (spec, false) }
+  let sid = spec.args[idx + 1]
+  match claude_transcript_lookup(profile_home, sid, spec.cwd) {
+    ClaudeTranscriptLookup::Found(found) => {
+      claude_bring_transcript(w, profile_home, sid, spec.cwd, found)
+      (spec, false)
+    }
+    ClaudeTranscriptLookup::ReadError => (spec, false)
+    ClaudeTranscriptLookup::Missing => {
+      let fresh = fresh_id()
+      if !station_drivers::is_valid_uuid_v4(fresh) { return (spec, false) }
+      let next_args : Array[String] = []
+      for i in 0..<n {
+        if i == idx {
+          next_args.push("--session-id")
+          continue
+        }
+        if i == idx + 1 {
+          next_args.push(fresh)
+          continue
+        }
+        next_args.push(spec.args[i])
+      }
+      let next_env : Array[(String, String)] = []
+      let mut replaced_env = false
+      for pair in spec.env {
+        let (k, v) = pair
+        if k == "STILLFAIL_RUNTIME_SESSION_ID" {
+          replaced_env = true
+          next_env.push((k, fresh))
+        } else {
+          next_env.push((k, v))
+        }
+      }
+      if !replaced_env {
+        next_env.push(("STILLFAIL_RUNTIME_SESSION_ID", fresh))
+      }
+      (station_drivers::DriverLaunchSpec::{ ..spec, args: next_args.to_imm(), env: next_env.to_imm() }, true)
+    }
+  }
+}
+
+let CLAUDE_COMPACT_NO_TRANSCRIPT_ERR : String = "no claude transcript to compact"
+let CLAUDE_WARM_NO_TRANSCRIPT_ERR : String = "no claude transcript to prewarm"
+
+fn claude_split_first_paragraph(text : String) -> (String, Option[String]) {
+  let sep = text.index_of("\n\n")
+  if sep < 0 {
+    (text, None)
+  } else {
+    (text.slice(0, sep), Some(text.slice(sep + 2, text.length())))
+  }
+}
+
+fn claude_is_resume_lost_note(para : String, expected_lost : String, key : String) -> Bool {
+  if key == "" || para.contains("\n") { return false }
+  if para == expected_lost { return true }
+  let head = "Your earlier conversation could not be restored: this is a new one. Before you answer, read back what you need from where it is: "
+  let term_prefix = "this session began in a terminal, and what was said there is in "
+  let term_mid = " (its runtime's own transcript: read it from its end); "
+  if !para.starts_with(head) || !expected_lost.starts_with(head) { return false }
+  let after_head = para.slice(head.length(), para.length())
+  if !after_head.starts_with(term_prefix) { return false }
+  let after_term_prefix = after_head.slice(term_prefix.length(), after_head.length())
+  let mid_idx = after_term_prefix.index_of(term_mid)
+  if mid_idx <= 0 { return false }
+  let rest = after_term_prefix.slice(mid_idx + term_mid.length(), after_term_prefix.length())
+  let expected_rest = expected_lost.slice(head.length(), expected_lost.length())
+  rest == expected_rest
+}
+
+fn claude_is_long_chat_note(para : String, expected_threads : String) -> Bool {
+  if para.contains("\n") { return false }
+  let prefix = "This chat is long ("
+  let mid_threads = if expected_threads == "" {
+    ""
+  } else {
+    " (chat_history for " + expected_threads + ", older pages with before)"
+  }
+  let mid = " messages), and most of it is no longer in front of you. Before you go on, read back what people said in it" + mid_threads
+  let suffix = ": their requests, decisions and corrections from the start. Check that what you are doing still follows them, so that you do not drift from what they asked."
+  if !para.starts_with(prefix) { return false }
+  let after_prefix = para.slice(prefix.length(), para.length())
+  let mid_idx = after_prefix.index_of(mid)
+  if mid_idx <= 0 { return false }
+  let count_bytes = after_prefix.slice(0, mid_idx).to_bytes()
+  for i in 0..<count_bytes.length() {
+    let b = count_bytes[i].to_int() & 255
+    if b < 48 || b > 57 { return false }
+  }
+  let tail = after_prefix.slice(mid_idx + mid.length(), after_prefix.length())
+  tail == suffix
+}
+
+// Prepends the off-actor `told_resume_lost` note to a Claude stream-json user prompt when `--resume` fell back to a
+// fresh `--session-id` because the prior transcript was missing. Preserves any leading `[Delivered at ... (UTC)]\n`
+// header on the first text block, preserves all non-text blocks (e.g. images) and extra JSON fields, skips `/compact`
+// and empty prompts, and deduplicates strictly against the first text block's leading note paragraph(s).
+fn claude_prompt_with_resume_lost(prompt : String, input : RunnerInput, resume_lost : Bool) -> String {
+  if !resume_lost || prompt == "" || input.compact { return prompt }
+  let root_fields : Array[(String, base_codec::Json)] = match base_codec::json_parse(prompt.trim()) {
+    Ok(Obj(fs)) => {
+      let copy : Array[(String, base_codec::Json)] = []
+      for kv in fs { copy.push(kv) }
+      copy
+    }
+    _ => return prompt
+  }
+  let msg_fields : Array[(String, base_codec::Json)] = match base_codec::json_get(base_codec::json_obj(root_fields), "message") {
+    Some(Obj(fs)) => {
+      let copy : Array[(String, base_codec::Json)] = []
+      for kv in fs { copy.push(kv) }
+      copy
+    }
+    _ => return prompt
+  }
+  let content : Array[base_codec::Json] = match base_codec::json_get(base_codec::json_obj(msg_fields), "content") {
+    Some(Arr(xs)) => {
+      let copy : Array[base_codec::Json] = []
+      for x in xs { copy.push(x) }
+      copy
+    }
+    _ => return prompt
+  }
+  let expected_full = acp_resume_lost_from_disk(input.data, input.key, already_has_long=false)
+  let expected_lost = match claude_split_first_paragraph(expected_full) {
+    (_, Some(exp_lost)) => exp_lost
+    (exp_lost, None) => exp_lost
+  }
+  let hist_anchor = "session_history with chat " + input.key + " (the latest entries first; older ones with before)"
+  let expected_threads = {
+    let anchor_idx = expected_lost.index_of(hist_anchor)
+    if anchor_idx < 0 || !expected_lost.ends_with(".") {
+      ""
+    } else {
+      let after_anchor = expected_lost.slice(anchor_idx + hist_anchor.length(), expected_lost.length() - 1)
+      let threads_prefix = ", and chat_history for "
+      if after_anchor.starts_with(threads_prefix) {
+        after_anchor.slice(threads_prefix.length(), after_anchor.length())
+      } else {
+        ""
+      }
+    }
+  }
+  let mut first_text_idx = -1
+  for i in 0..<content.length() {
+    if field(content[i], "type") == "text" {
+      first_text_idx = i
+      break
+    }
+  }
+  let mut already_has_long = false
+  if first_text_idx >= 0 {
+    let untimed = inbound_untimed(field(content[first_text_idx], "text"))
+    let (p0, after0) = claude_split_first_paragraph(untimed)
+    if claude_is_resume_lost_note(p0, expected_lost, input.key) {
+      return prompt
+    }
+    if claude_is_long_chat_note(p0, expected_threads) {
+      already_has_long = true
+      match after0 {
+        Some(rest1) => {
+          let (p1, _) = claude_split_first_paragraph(rest1)
+          if claude_is_resume_lost_note(p1, expected_lost, input.key) {
+            return prompt
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  let note = if already_has_long { expected_lost } else { expected_full }
+  let next_content : Array[base_codec::Json] = if first_text_idx >= 0 {
+    let block_fields : Array[(String, base_codec::Json)] = match content[first_text_idx] {
+      Obj(fs) => {
+        let copy : Array[(String, base_codec::Json)] = []
+        for kv in fs { copy.push(kv) }
+        copy
+      }
+      _ => return prompt
+    }
+    let raw_text = field(content[first_text_idx], "text")
+    let untimed = inbound_untimed(raw_text)
+    let prefix = if untimed.length() < raw_text.length() {
+      raw_text.slice(0, raw_text.length() - untimed.length())
+    } else {
+      ""
+    }
+    let updated_text = if untimed == "" { prefix + note } else { prefix + note + "\n\n" + untimed }
+    base_codec::json_obj_set(block_fields, "text", base_codec::json_str(updated_text))
+    content[first_text_idx] = base_codec::json_obj(block_fields)
+    content
+  } else {
+    let out : Array[base_codec::Json] = [
+      base_codec::json_obj([
+        ("type", base_codec::json_str("text")),
+        ("text", base_codec::json_str(note)),
+      ]),
+    ]
+    for item in content { out.push(item) }
+    out
+  }
+  base_codec::json_obj_set(msg_fields, "content", base_codec::json_arr(next_content))
+  base_codec::json_obj_set(root_fields, "message", base_codec::json_obj(msg_fields))
+  base_codec::json_stringify(base_codec::json_obj(root_fields)) + "\n"
+}

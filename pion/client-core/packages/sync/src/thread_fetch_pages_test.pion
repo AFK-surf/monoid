@@ -37,6 +37,7 @@ fn tfp_param(path : String, k : String) -> Int {
 test "sync: a thread's fetch asks after what is held, a page at a time, a few pages at most, never the log whole" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("tfp-acct")
   let db = match store::open_account_db(s.sh, "tfp-acct") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("open: " + e.message)

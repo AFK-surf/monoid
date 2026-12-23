@@ -1,0 +1,76 @@
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+
+test "archive_days_from_config and archiving_from_config default to Node 1d / Slack 3d" {
+  let empty = base_codec::json_obj([])
+  let (d0, sd0) = archive_days_from_config(empty)
+  debug_assert(d0 == 1.0 && sd0 == 3.0, "omitted defaults to (1.0, 3.0)")
+
+  let view0 = archiving_from_config(empty)
+  let view_days = match base_codec::json_get(view0, "days") { Some(Num(v, _)) => v; _ => -1.0 }
+  let view_slack = match base_codec::json_get(view0, "slackDays") { Some(Num(v, _)) => v; _ => -1.0 }
+  debug_assert(view_days == 1.0 && view_slack == 3.0, "archiving_from_config matches (1.0, 3.0)")
+
+  let neg = base_codec::json_obj([("autoArchiveDays", base_codec::json_num(-5.0)), ("slackArchiveDays", base_codec::json_num(0.0))])
+  let (d1, sd1) = archive_days_from_config(neg)
+  debug_assert(d1 == 0.0 && sd1 == 0.0, "negative/zero clamped to 0.0")
+  debug_assert(autoarchive_min_positive_days((0.0, 3.0)) == 3.0, "slack-only still schedules")
+  debug_assert(autoarchive_min_positive_days((1.0, 3.0)) == 1.0, "min positive picks 1.0")
+}
+
+test "autoarchive_pass_with_hooks archives Slack-only blocked sessions after slack_days while keeping chat blocked sessions" (w : World) {
+  host_shim::set_world(w)
+  let st = sch_open_store()
+  let db = st.db
+  let day = 86400000L
+  let now = 1000L + 4L * day
+
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES" +
+      "('slack-blocked','sl','thread','claude','cc','/w/sb','sb',1,1000)," +
+      "('chat-blocked','ember','thread','claude','cc','/w/cb','cb',1,1000)," +
+      "('slack-fresh','sl','thread','claude','cc','/w/sf','sf',1," + (now - 2L * day).to_string() + ")",
+    ).is_ok(),
+    "seed sessions",
+  )
+  let tid_sb = sch_open_thread(db, "slack", "C1", "100.1", None, Some("slack-blocked"))
+  let tid_cb = sch_open_thread(db, station_store::STILLFAIL_SURFACE, "CHAT", "cb-1", None, Some("chat-blocked"))
+  let tid_sf = sch_open_thread(db, "slack", "C1", "100.2", None, Some("slack-fresh"))
+  debug_assert(
+    db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'slack-blocked','sl',1),(?2,'chat-blocked','ember',1),(?3,'slack-fresh','sl',1)", [
+      sql_db::int64_to_json(tid_sb),
+      sql_db::int64_to_json(tid_cb),
+      sql_db::int64_to_json(tid_sf),
+    ]).is_ok(),
+    "seed thread_sessions",
+  )
+  debug_assert(
+    db.exec(
+      "INSERT INTO turns(id,session_key,kind,started_at,ended_at,declared) VALUES" +
+      "('t1','slack-blocked','prompt',100,200,'block')," +
+      "('t2','chat-blocked','prompt',100,200,'block')," +
+      "('t3','slack-fresh','prompt',100,200,'block')",
+    ).is_ok(),
+    "seed blocked turns",
+  )
+  debug_assert(station_store::install_archive_mark_index(db).is_ok(), "archive mark index")
+  debug_assert(station_store::install_session_binding_index(db).is_ok(), "session binding index")
+
+  let dir = scratch("aa-slack-days")
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let owner = wt_test_owner(dir)
+
+  // With days=1.0 and slack_days=3.0:
+  // - slack-blocked (4d idle, external-only, declared=block) -> archived!
+  // - chat-blocked (4d idle, chat surface, declared=block) -> kept!
+  // - slack-fresh (2d idle < 3d slack_days, declared=block) -> kept!
+  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, now, fn() -> Unit {}, slack_days=3.0)
+  debug_assert(sch_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE key='slack-blocked' AND archived_at IS NOT NULL", []) == 1, "slack-blocked archived after slack_days")
+  debug_assert(sch_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE key='chat-blocked' AND archived_at IS NULL", []) == 1, "chat-blocked stays unarchived")
+  debug_assert(sch_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE key='slack-fresh' AND archived_at IS NULL", []) == 1, "slack-fresh stays unarchived before slack_days")
+  st.close()
+}

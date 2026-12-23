@@ -1,0 +1,58 @@
+// A model control's runtimes the station has not installed (`runtimesMissing`) and its models none of whose runtimes
+// is installed (`unrunnable`): left out of `options` till `pick.set {showUnrunnable:true}` lists them, marked, the
+// one picked kept all along, and the choice let go of as the panel opens again.
+
+import "base_codec"
+import "effect"
+import "present"
+
+fn pu_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("pick unrunnable: " + what)
+  }
+}
+
+fn pu_models(v : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for o in present::cj_arr(v, "options") {
+    out.push(present::cj_text(o, "model").unwrap_or(""))
+  }
+  out
+}
+
+test "pick hides models no installed runtime runs, lists them asked, greys missing runtimes" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  let addr = ch_st("st1")
+  ch_overview(
+    core,
+    "st1",
+    "{\"updates\":[{\"id\":\"claude\",\"installed\":true},{\"id\":\"codex\",\"installed\":false},{\"id\":\"dsh\",\"installed\":false}],\"profiles\":[" +
+    "{\"id\":\"cc\",\"name\":\"cc@x.com\",\"runtime\":\"claude\",\"runtimes\":[\"claude\",\"dsh\"],\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-5\"]}," +
+    "{\"id\":\"cx\",\"name\":\"cx@x.com\",\"runtime\":\"codex\",\"runtimes\":[\"codex\"],\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-astra\"]}]}",
+  )
+  let p0 = ch_pick(core, 1, addr, "new")
+  let ms0 = pu_models(p0)
+  pu_must(present::ch_has(ms0, "claude-opus-5-5") && !present::ch_has(ms0, "gpt-6-astra"), "codex-only model left out: " + base_codec::json_stringify(p0))
+  pu_must((match present::cj_get(p0, "unrunnable") { Some(base_codec::Json::Num(n, _)) => n == 1.0; _ => false }) && !present::cj_true(p0, "showUnrunnable"), "one left out, not shown: " + base_codec::json_stringify(p0))
+  let missing = present::ch_strings(present::cj_arr(p0, "runtimesMissing"))
+  pu_must(present::ch_has(missing, "codex") && present::ch_has(missing, "dsh") && !present::ch_has(missing, "claude"), "missing runtimes: " + base_codec::json_stringify(p0))
+
+  let _ = ch_ok(core, 2, "pick.set", "{\"station\":\"" + addr + "\",\"of\":\"new\",\"showUnrunnable\":true}")
+  let p1 = ch_pick(core, 3, addr, "new")
+  pu_must(present::ch_has(pu_models(p1), "gpt-6-astra") && present::cj_true(p1, "showUnrunnable"), "listed when asked: " + base_codec::json_stringify(p1))
+  for o in present::cj_arr(p1, "options") {
+    let m = present::cj_text(o, "model").unwrap_or("")
+    pu_must(present::cj_true(o, "unrunnable") == (m == "gpt-6-astra"), "only the codex model marked: " + base_codec::json_stringify(o))
+  }
+
+  let _ = ch_ok(core, 4, "pick.set", "{\"station\":\"" + addr + "\",\"of\":\"new\",\"open\":true}")
+  let p2 = ch_pick(core, 5, addr, "new")
+  pu_must(!present::ch_has(pu_models(p2), "gpt-6-astra"), "reopened panel hides them again")
+
+  // (the one picked stays listed, marked, whatever is asked)
+  let _ = ch_ok(core, 6, "pick.set", "{\"station\":\"" + addr + "\",\"of\":\"new\",\"model\":\"gpt-6-astra\"}")
+  let p3 = ch_pick(core, 7, addr, "new")
+  pu_must(present::ch_has(pu_models(p3), "gpt-6-astra"), "picked unrunnable model kept: " + base_codec::json_stringify(p3))
+}

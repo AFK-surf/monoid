@@ -4,11 +4,12 @@
 // station of the real one's shape (move-world.ts `officeShape`): its statements a page of chats whatever their number,
 // each by an index, and the main thread given back between pages.
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue, StatementSync } from "node:sqlite";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
-import { test } from "node:test";
+import { tmpdir } from "node:os";
+import { after, test } from "node:test";
 import { sessionKey } from "../src/sessions/hub.ts";
 import { MANUAL, comingWs } from "../src/store/rows.ts";
 import { PLAN_PAGE } from "../src/move/chats.ts";
@@ -115,7 +116,7 @@ const WANT: string[] = [
   "accounts | machine:mine | mine |  | 本机自己的登录不能迁到别的 station：请在那边用登录工具登录 | here | chats gpt:C1:1.3",
   "accounts | own:solo@A | solo |  |  | here | chats team:all",
   "chats | chat:c-0001 | a chat of two | accounts share:sh-cc,accounts key:f663c3465c5f0b8b63e89ebd3a687043 |  | here | ",
-  "chats | cl:C1:1.1 | a Slack thread | accounts share:sh-cc,accounts key:f663c3465c5f0b8b63e89ebd3a687043 |  | here | ",
+  "chats | cl:C1:1.1 | a Slack thread | accounts share:sh-cc |  | here | ",
   "chats | cl:C1:1.2 | cl:C1:1.2 | accounts share:sh-b |  | here | ",
   "chats | cl:C1:1.4 | cl:C1:1.4 | accounts share:sh-cc | 对话「cl:C1:1.4」的工作目录 /elsewhere/proj 不在这台 station 自己的目录里：它的文件不会一起迁走；确实要这样的话，选不带文件再迁一次 | here | ",
   "chats | cl:C1:1.5 | cl:C1:1.5 | accounts share:sh-cc |  | here | ",
@@ -229,9 +230,24 @@ const ROWS_WHATEVER = 200;
 const CLONES = 30;
 const filesMost = (worktrees: number) => 1 + 2 * CLONES + worktrees + 32;
 
+// Both measurements start with the same chats on the same test clock. Save the rows before
+// the first plan runs. Each test gets its own database, rooms, repositories and stations.
+const directory = mkdtempSync(join(tmpdir(), "plans-"));
+after(() => rmSync(directory, { recursive: true, force: true }));
+const seeds = new Map<number, { db: string; dir: string; keys: readonly string[] }>();
+function office(n: number) {
+  const seed = seeds.get(n);
+  if (seed) return officeShape(n, { seed });
+  const made = officeShape(n);
+  const db = join(directory, String(n));
+  made.a.rig.store.db.prepare("VACUUM INTO ?").run(db);
+  seeds.set(n, { db, dir: made.a.rig.dir, keys: [...made.keys] });
+  return made;
+}
+
 for (const n of [300, 2_384]) {
   test(`a plan of ${n} chats reads them a page at a time: at most ${A_PAGE} statements a page and ${WHATEVER} more, each by an index, the main thread given back between pages`, async () => {
-    const { a } = officeShape(n);
+    const { a } = office(n);
     const worktrees = Math.min(Math.ceil(n / 6), 400);
     const FILES = filesMost(0);
     const first = watchFiles();
@@ -280,7 +296,7 @@ const pageAsked = new Map<number, number>();
 
 for (const n of [300, 2_384]) {
   test(`a page of the move page read while a turn runs, among ${n} chats: its rows and counts from the turn's own plan, at most ${PAGE_READ} statements and ${PAGE_READ_ROWS} rows, nothing asked of the other station, only the rows it answers (every module's page) asked where they stand, as many at 2,384 chats as at 300`, async () => {
-    const { w, a } = officeShape(n);
+    const { w, a } = office(n);
     const b = w.get(B);
     const { key } = await stillfailChat(a);
     // (a turn held as the chat's files are placed there)

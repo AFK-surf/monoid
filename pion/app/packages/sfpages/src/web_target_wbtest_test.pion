@@ -1,0 +1,36 @@
+import "codec"
+import "collections"
+import "sfbase"
+import "signals"
+import "ui"
+
+///|
+test "web reload: a browser takes priority over a service mounted later in the same window" {
+  sfbase::reset()
+  reset()
+  let browser = signals::ref_new(0)
+  let site = signals::ref_new(0)
+  let t = ui::Tester::tree(fn(root) {
+    let session = signals::untracked(fn() {
+      sfbase::web_prefs_came(Some(codec::Json::Object(collections::ordered_map_new())))
+      collections::opt_unwrap(sfbase::web_session(sfbase::web_page_new_at("https://example.com/", "acct-a")))
+    })
+    browser.v = session.view.id()
+    root.box(fn(n) { web_shown_by(n, session, Option::None) }) |> ignore
+    root.box(fn(n) {
+      let p = signals::untracked(fn() { sfbase::service_page_for("ws1/st1", "j-web") })
+      let v = ui::NativeView::site("/", fn(_, _) { })
+      p.site = Some(v)
+      site.v = v.id()
+      service_shown_by(n, p, v)
+      n.owns(fn() { v.close() }) |> ignore
+    }) |> ignore
+  }, platform=0)
+  t.frame()
+  if browser.v == 0 || site.v == 0 || !service_visible(ui::current_window_id(), sfbase::service_key("ws1/st1", "j-web")) {
+    panic("both targets must be available before reload")
+  }
+  if !web_act("web.reload") || t.browser_reloads(browser.v) != 1 || t.views().contains("control \{site.v} 7 0") {
+    panic("only the browser should reload")
+  }
+}

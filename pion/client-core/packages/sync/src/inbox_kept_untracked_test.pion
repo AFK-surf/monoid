@@ -1,0 +1,135 @@
+import "base_codec"
+import "sql"
+import "store"
+import "wire"
+
+// The chats kept read in an inbox across a station's writes the burst could not tell row by row and that name none
+// (`on_rows_untracked` with no rows named, or archived rows it could not name): of that station's, all read again;
+// the other stations' and workspaces' held; and every list after them as a list made of nothing held says it.
+
+let KU_WS2 : String = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+
+fn ku_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("inbox_kept_untracked_test: " + msg) }
+}
+
+/// A sub-chat list of `n` sub-chats, each named at length: what makes a chat's record tens of KB.
+fn ku_opened(n : Int) -> String {
+  let items : Array[String] = []
+  for i in 0..<n {
+    items.push("{\"thread\":" + (90000 + i).to_string() + ",\"session\":\"sub-" + i.to_string() + "\",\"title\":\"" + "sub-chat sub-chat sub-chat sub-chat sub-chat sub-chat sub-chat sub-chat sub-chat sub-chat sub-chat sub-chat sub-chat sub-chat sub-chat sub-chat sub-chat sub-chat sub-chat sub-chat " + "\",\"agents\":[{\"key\":\"x\",\"lastTurn\":{\"ending\":\"final\"}}]}")
+  }
+  ",\"opened\":[" + items.join(",") + "]"
+}
+
+/// A kept chat whose state line reads its unread: its one agent done, the row unread.
+fn ku_chat(core : ClientCore, station : Int, id : String, th : Int, opened : String) -> Unit {
+  ikb_chat(core, station, id, "s-" + id, th, th.to_double(), extra=",\"agents\":[{\"key\":\"k\",\"lastTurn\":{\"endedAt\":1,\"outcome\":\"ok\",\"ending\":\"final\"}}]" + opened)
+  ikb_run(core, "UPDATE chat SET unread = 1 WHERE station = ? AND id = ?", [base_codec::json_str(pcs_address(station)), base_codec::json_str(id)])
+}
+
+/// The marks after letting go of everything held of them (the inbox's and the marks' own), as a new core reads them.
+fn ku_marks_cold(core : ClientCore) -> String {
+  core.workspace_marks.clear()
+  kio_marks_whole(core)
+}
+
+/// The marks as held now, the statements reading kept chats by key (their widths) as `expected`, and the same bytes as
+/// made cold.
+fn ku_check(core : ClientCore, widths : Array[Int], expected : Array[Int], label : String) -> Unit {
+  let made = kio_marks(core)
+  let got : Array[String] = []
+  for n in widths { got.push(n.to_string()) }
+  ku_must(widths == expected, label + ": read " + got.join(","))
+  ku_must(made == ku_marks_cold(core), label + ": as made cold")
+  let _ = kio_marks(core)
+  widths.clear()
+}
+
+fn ku_span(core : ClientCore, stmt : String, params : Array[base_codec::Json]) -> (Int64, Int64) {
+  let before = core.db.table_generation("chat")
+  ikb_run(core, stmt, params)
+  (before, core.db.table_generation("chat"))
+}
+
+fn ku_open(widths : Array[Int]) -> ClientCore {
+  let (core, _) = iki_open(widths)
+  let stations = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("Other 1"))])])
+  let ws = base_codec::json_obj([("id", base_codec::json_str(KU_WS2)), ("name", base_codec::json_str("V")), ("role", base_codec::json_str("owner")), ("stations", stations)])
+  let _ = batch_ok(store::upsert_workspace(core.db, KU_WS2, base_codec::json_stringify(ws), confirmed=Some(1000L)))
+  let opened = ku_opened(40)
+  for station in [1, 2, 3] {
+    for i in 0..<12 {
+      let id = "c" + station.to_string() + "-" + i.to_string()
+      ku_chat(core, station, id, station * 100 + i, if i % 3 == 0 { opened } else { "" })
+      kio_keep(core, station * 100 + i, ikb_key(station, id), 1)
+    }
+  }
+  // (a chat of the other workspace's station, kept there)
+  let other = KU_WS2 + "/st1"
+  ikb_run(core, "INSERT INTO chat (station, id, session, archived, ord, last_active, thread, unread, json) VALUES (?, 'w2', 'w2', 0, 1, 5000, 7, 1, ?)", [
+    base_codec::json_str(other), base_codec::json_str("{\"id\":\"w2\",\"session\":\"w2\",\"thread\":7,\"title\":\"T w2\"" + opened + "}"),
+  ])
+  let r = bp_call(core, 990, "inbox.keep", "{\"workspace\":\"" + KU_WS2 + "\",\"key\":\"chat:" + other + "/w2\",\"seq\":1}")
+  ku_must(r.contains("\"ok\":true"), "keep in the other workspace: " + r)
+  let _ = kio_marks(core)
+  ku_must(core.inbox_memo.kept.contains(OPS_WS), "kept chats held")
+  widths.clear()
+  core
+}
+
+test "untracked writes naming no row read again only their station's kept chats" {
+  let widths : Array[Int] = []
+  let core = ku_open(widths)
+  let st1 = base_codec::json_str(pcs_address(1))
+  // (a station's rows not named: its kept chats alone, the other stations' and workspace's held)
+  let span = ku_span(core, "UPDATE chat SET json = json_set(json, '$.muted', json('true')) WHERE station = ? AND id = 'c2-4'", [base_codec::json_str(pcs_address(2))])
+  (core.events.on_rows_untracked)(pcs_address(2), Some(span), None, None)
+  ku_check(core, widths, [12], "a station's rows not named")
+  ku_must(kio_marks(core).contains("T w2"), "the other workspace's kept chat")
+  // (a station holding none of them: none read)
+  let span = ku_span(core, "UPDATE chat SET json = json_set(json, '$.x', 2) WHERE station = ? AND id = 'none'", [base_codec::json_str(pcs_address(5))])
+  (core.events.on_rows_untracked)(pcs_address(5), Some(span), None, None)
+  ku_check(core, widths, [], "a station holding none")
+  // (rows read and archived rows it could not name: the station's kept chats alone)
+  let span = ku_span(core, "UPDATE chat SET json = json_set(json, '$.title', 'Renamed') WHERE station = ? AND id = 'c1-1'", [st1])
+  let told = UnreadTold::{ rows: [], archived: ArchivedTold::{ touched: true, keys: [], all: true }, threads: None }
+  (core.events.on_rows_untracked)(pcs_address(1), Some(span), Some(told), None)
+  ku_check(core, widths, [12], "archived rows not named")
+  // (a span not known, a write told to none, a write rolled back, a move: all read again)
+  let _ = ku_span(core, "UPDATE chat SET json = json_set(json, '$.title', 'Again') WHERE station = ? AND id = 'c1-2'", [st1])
+  (core.events.on_rows_untracked)(pcs_address(1), None, None, None)
+  ku_check(core, widths, [36, 1], "span not known")
+  let _ = ku_span(core, "UPDATE chat SET json = json_set(json, '$.title', 'Bare') WHERE station = ? AND id = 'c1-3'", [st1])
+  ku_check(core, widths, [36, 1], "a bare write")
+  ikb_run(core, "BEGIN", [])
+  ikb_run(core, "UPDATE chat SET json = json_set(json, '$.title', 'Lost') WHERE station = ? AND id = 'c1-4'", [st1])
+  ikb_run(core, "ROLLBACK", [])
+  ku_check(core, widths, [36, 1], "rolled back")
+  ikb_run(core, "INSERT INTO moved (station, session, there_station, thread, there, at, came) VALUES (?, 'nowhere', ?, 1, NULL, 1, 0)", [st1, base_codec::json_str(pcs_address(2))])
+  ku_check(core, widths, [36, 1], "a move")
+  // An archive requested here changes only the matching kept chat.
+  ikb_run(core, "INSERT INTO changing (station, id, json) VALUES (?, 1, ?)", [st1, base_codec::json_str("{\"kind\":\"archive\",\"archived\":true,\"id\":\"c1-5\"}")])
+  ku_check(core, widths, [1], "being archived")
+  ku_must(!kio_marks(core).contains("T c1-5"), "being archived is not listed")
+}
+
+test "a card let go of and a pin read only the matching kept chat" {
+  let widths : Array[Int] = []
+  let core = ku_open(widths)
+  let from = core.db.table_generation("chat")
+  // The inbox alone knows which row was edited.
+  match core.events.apply_sse_batch([wire::Event::{ id: None, name: "dismiss", data: "{\"thread\":103,\"n\":9}" }]) {
+    sql::SqlResult::Err(e) => panic("inbox_kept_untracked_test: dismiss: " + e.to_string())
+    _ => ()
+  }
+  ku_must(core.db.table_generation("chat") > from, "the records written")
+  ku_check(core, widths, [1], "a card let go of")
+  ku_must(kio_marks(core).contains("T w2") && kio_marks(core).contains("T c2-0"), "the others listed")
+  // (pinned: the same)
+  match core.events.apply_sse_batch([wire::Event::{ id: None, name: "pin", data: "{\"session\":\"s-c1-7\",\"at\":5}" }]) {
+    sql::SqlResult::Err(e) => panic("inbox_kept_untracked_test: pin: " + e.to_string())
+    _ => ()
+  }
+  ku_check(core, widths, [1], "a pin")
+}

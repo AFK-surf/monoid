@@ -593,4 +593,78 @@ mod tests {
         // Stop the discoverers
         drop(guard1);
     }
+
+    #[tokio::test]
+    async fn test_remove_interface_drops_socket_and_keeps_guardian_alive() {
+        use std::sync::Arc;
+
+        let handle = tokio::runtime::Handle::current();
+        let sockets = Sockets::new(IpClass::V4Only, vec![]).expect("Failed to create sockets");
+        let sockets_for_actor = sockets.clone();
+        let discoverer = Discoverer::new("test_leak".to_string(), "test_peer_leak".to_string())
+            .with_ip_class(IpClass::V4Only)
+            .with_cadence(Duration::from_secs(60));
+        let service_name = Name::from_str("_test_leak._udp.local.").expect("valid service name");
+
+        let rt = AcTokio::from_handle("swarm-discovery-test", handle);
+        let SupervisionRef {
+            me,
+            handle: guardian_handle,
+        } = rt.spawn_actor("guardian", move |ctx| {
+            guardian::guardian(ctx, discoverer, sockets_for_actor, service_name)
+        });
+
+        let iface = Ipv4Addr::LOCALHOST;
+
+        async fn wait_socket(sockets: &Sockets, iface: Ipv4Addr) -> Arc<tokio::net::UdpSocket> {
+            tokio::time::timeout(Duration::from_secs(1), async {
+                loop {
+                    if let Some(sock) = sockets.get_interface_socket_v4(iface) {
+                        return sock;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("timed out waiting for interface socket")
+        }
+
+        async fn wait_dropped(weak: std::sync::Weak<tokio::net::UdpSocket>) {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while weak.upgrade().is_some() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("interface UDP socket leaked after RemoveInterface");
+        }
+
+        for _ in 0..10 {
+            me.send(guardian::Input::AddInterface(IpAddr::V4(iface)));
+            let sock = wait_socket(&sockets, iface).await;
+            let weak = Arc::downgrade(&sock);
+            drop(sock);
+            me.send(guardian::Input::RemoveInterface(IpAddr::V4(iface)));
+            wait_dropped(weak).await;
+        }
+
+        // Duplicate AddInterface must not spawn a second leaked receiver.
+        me.send(guardian::Input::AddInterface(IpAddr::V4(iface)));
+        me.send(guardian::Input::AddInterface(IpAddr::V4(iface)));
+        let sock = wait_socket(&sockets, iface).await;
+        let weak = Arc::downgrade(&sock);
+        drop(sock);
+        me.send(guardian::Input::RemoveInterface(IpAddr::V4(iface)));
+        wait_dropped(weak).await;
+
+        // Guardian must still be alive and able to accept the interface again.
+        me.send(guardian::Input::AddInterface(IpAddr::V4(iface)));
+        let _sock = wait_socket(&sockets, iface).await;
+        assert!(
+            !guardian_handle.is_finished(),
+            "guardian exited after RemoveInterface"
+        );
+
+        guardian_handle.abort();
+    }
 }

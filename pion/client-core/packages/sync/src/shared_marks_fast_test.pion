@@ -1,0 +1,509 @@
+// What the viewer's marks (`shared_mark`) cost SQLite as a station's shared rows come and as `GET /chats?marks=1&own=1`
+// is read again, counted on real SQLite (`sqlite_shell`'s meter), never timed: a burst of a few shared rows reads the
+// keys those rows look up (`shared_mark_points_sql`), never the station's marks whole; a burst of more than
+// `SHARED_MARKS_SCOPED_MAX` reads them whole once, and both make the same rows. Asking whether the tag still holds reads
+// the viewer's row alone (`has_marks_baseline_in_db`), and a `304` replays what this run kept of the last answer
+// (`marks_replay`) with no read of `shared_mark` at all, or, after a restart, reads it once. With
+// `SHARED_MARKS_FAST_BENCH=1` the same at 1,500 marks, as it was done before and as it is done now, in microseconds.
+
+import "base_codec"
+import "effect"
+import "outbox"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+extern "C" fn smf_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn smf_puts(line : Ptr) -> Int = "puts"
+
+let SMF_ST : String = "ws/smf"
+let SMF_ME : String = "alice@example.com"
+let SMF_FULL : String = "SELECT kind, k, v FROM shared_mark WHERE station = ?"
+let SMF_TAG : String = "\"smf-marks-1\""
+
+fn smf_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("shared_marks_fast_test failed: " + msg)
+  }
+}
+
+fn smf_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = smf_puts(str_data_ptr(held))
+}
+
+fn smf_bench_on() -> Bool {
+  let p = smf_getenv(str_data_ptr("SHARED_MARKS_FAST_BENCH\u{0}"))
+  !ptr_is_null(p) && cstr_to_str(p) == "1"
+}
+
+/// The station's whole marks of `n` threads, six a thread: a read, a pin, kept, hidden, muted and an ask dismissed
+/// (an even thread's at `seq` 0, as an ask with no `seq` is looked up).
+fn smf_marks(n : Int) -> base_codec::Json {
+  let reads : Array[(String, base_codec::Json)] = []
+  let pins : Array[(String, base_codec::Json)] = []
+  let flags : Array[base_codec::Json] = []
+  let dismissed : Array[base_codec::Json] = []
+  for i in 0..<n {
+    let t = i + 1
+    reads.push((t.to_string(), base_codec::json_int(t * 10)))
+    pins.push(("c-" + t.to_string(), base_codec::json_int64(1000L + t.to_int64())))
+    flags.push(base_codec::json_int(t))
+    dismissed.push(base_codec::json_str(t.to_string() + ":" + (if t % 2 == 0 { "0" } else { "7" })))
+  }
+  base_codec::json_obj([
+    ("reads", base_codec::json_obj(reads)),
+    ("pins", base_codec::json_obj(pins)),
+    ("kept", base_codec::json_arr(flags)),
+    ("hidden", base_codec::json_arr(flags)),
+    ("muted", base_codec::json_arr(flags)),
+    ("dismissed", base_codec::json_arr(dismissed)),
+    ("selves", base_codec::json_arr([base_codec::json_str(SMF_ME)])),
+  ])
+}
+
+/// A shared row of thread `t` as the station tells it: an even thread's card says no `seq`.
+fn smf_row(t : Int) -> base_codec::Json {
+  let card = if t % 2 == 0 {
+    base_codec::json_obj([("text", base_codec::json_str("pick one"))])
+  } else {
+    base_codec::json_obj([("seq", base_codec::json_int(7)), ("text", base_codec::json_str("pick one"))])
+  }
+  base_codec::json_obj([
+    ("id", base_codec::json_str("c-" + t.to_string())),
+    ("title", base_codec::json_str("Chat " + t.to_string())),
+    ("thread", base_codec::json_int(t)),
+    ("lastActiveAt", base_codec::json_int(5000 + t)),
+    ("said", base_codec::json_obj([("n", base_codec::json_int(t * 10 + 5)), ("author", base_codec::json_str("bob@example.com")), ("authorKind", base_codec::json_str("person"))])),
+    ("named", base_codec::json_null()),
+    ("card", card),
+    ("need", base_codec::json_obj([("seq", base_codec::json_int(7))])),
+  ])
+}
+
+struct SmfCount {
+  full : Int64
+  points : Int64
+  marks : Int64
+  steps : Int64
+  us : Int64
+}
+
+/// What the meter counted of `shared_mark` since it was last taken: whole reads of the station's marks, reads by key,
+/// every statement of the table, and their steps and microseconds.
+fn smf_meter(s : sqlite_shell::SqliteShell) -> SmfCount {
+  let j = match sql::meter(s.sh, take=true) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic("shared_marks_fast_test: meter: " + e.message)
+  }
+  let mut full = 0L
+  let mut points = 0L
+  let mut marks = 0L
+  let mut steps = 0L
+  let mut us = 0L
+  let num = fn(e : base_codec::Json, k : String) -> Int64 {
+    match base_codec::json_get(e, k) {
+      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+      _ => 0L
+    }
+  }
+  for e in present::cj_arr(j, "entries") {
+    let text = present::cj_text(e, "text").unwrap_or("")
+    if text.contains("shared_mark") {
+      let calls = num(e, "calls")
+      marks += calls
+      if text.contains(SMF_FULL) { full += calls }
+      if text.contains("json_each") { points += calls }
+      steps += num(e, "steps")
+      us += num(e, "us")
+    }
+  }
+  SmfCount::{ full, points, marks, steps, us }
+}
+
+struct SmfStation {
+  marks : Array[base_codec::Json]
+  // (each marks read: whether it held the tag, and the status answered)
+  log : Array[(Bool, Int)]
+}
+
+fn smf_transport(st : SmfStation) -> StationTransport {
+  StationTransport::{
+    request_k: fn(m, p, hdr, _body, k) -> Unit {
+      if m == "GET" && p.starts_with("/chats?marks=1&own=1") {
+        let held = match header_said(hdr, "if-none-match") {
+          Some(t) => t == SMF_TAG
+          None => false
+        }
+        if held {
+          st.log.push((true, 304))
+          k(effect::Exit::Succeeded(HttpReply::{ status: 304, headers: [("etag", SMF_TAG)], body: Bytes::new(0) }))
+        } else {
+          st.log.push((false, 200))
+          let body = base_codec::json_stringify(st.marks[0]).to_bytes()
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json"), ("etag", SMF_TAG)], body }))
+        }
+      } else {
+        k(effect::Exit::Failed(effect::EffectError::Custom("unexpected " + m + " " + p)))
+      }
+    },
+    stream_k: fn(_p, _h, _c, _k) -> Unit {},
+  }
+}
+
+struct SmfLink {
+  ev : StationEvents
+  sy : SyncScheduler
+}
+
+/// A run of the station's link on `db` (a new one is a restart: nothing of the last run's memory).
+fn smf_link(db : sql::Sql, st : SmfStation) -> SmfLink {
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let tr = smf_transport(st)
+  let ev = StationEvents::new("ws", SMF_ST, db, ob, tr)
+  ev.viewer_email = SMF_ME
+  SmfLink::{ ev, sy: SyncScheduler::new("ws", SMF_ST, ev, tr) }
+}
+
+fn smf_db(s : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  seed_empty_account(s, name)
+  match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("shared_marks_fast_test: open: " + e.message)
+  }
+}
+
+fn smf_fetch(rt : effect::Runtime, link : SmfLink) -> Unit {
+  let out : Array[Option[effect::Exit[Array[String]]]] = [None]
+  let _ = rt.fork_quiet_named("smf-marks", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    link.sy.fetch_marks_k(effect::priority_shown(), fn(ex : effect::Exit[Array[String]]) -> Unit {
+      out[0] = Some(ex)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  match out[0] {
+    Some(effect::Exit::Succeeded(_)) => ()
+    Some(_) => panic("shared_marks_fast_test: marks read failed")
+    None => panic("shared_marks_fast_test: marks read did not settle")
+  }
+}
+
+fn smf_one(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> String {
+  match db.all(q, params~) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::col_text(rows[0], 0)
+    sql::SqlResult::Ok(_) => ""
+    sql::SqlResult::Err(e) => panic("shared_marks_fast_test: " + q + ": " + e.message)
+  }
+}
+
+fn smf_mark_count(db : sql::Sql) -> String {
+  smf_one(db, "SELECT CAST(count(*) AS TEXT) FROM shared_mark WHERE station = ?", params=[base_codec::json_str(SMF_ST)])
+}
+
+fn smf_chat_json(db : sql::Sql, id : String) -> String {
+  smf_one(db, "SELECT json FROM chat WHERE station = ? AND id = ?", params=[base_codec::json_str(SMF_ST), base_codec::json_str(id)])
+}
+
+/// The station's marks read whole once into a run of its link (`n` threads), the meter taken after.
+fn smf_seeded(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, n : Int) -> (sql::Sql, SmfStation, SmfLink) {
+  let db = smf_db(s, name)
+  let st = SmfStation::{ marks: [smf_marks(n)], log: [] }
+  let link = smf_link(db, st)
+  smf_fetch(rt, link)
+  smf_must(st.log.length() == 1 && st.log[0].1 == 200, "the first read is answered whole")
+  smf_must(smf_mark_count(db) == (n * 6).to_string(), "every mark kept: " + smf_mark_count(db))
+  let _ = smf_meter(s)
+  (db, st, link)
+}
+
+fn smf_chat_shared(row : base_codec::Json) -> wire::Event {
+  wire::Event::{ name: "chat-shared", id: None, data: base_codec::json_stringify(row) }
+}
+
+test "shared marks: a shared row told reads its own marks by key, and makes the row the marks whole make" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (db, _, scoped) = smf_seeded(rt, s, "smf-sse-scoped", 200)
+  let (db_whole, _, whole) = smf_seeded(rt, s, "smf-sse-whole", 200)
+  // one shared row told: no read of the station's marks whole, its keys read by key
+  match scoped.ev.apply_sse_batch([smf_chat_shared(smf_row(8))]) {
+    sql::SqlResult::Ok(n) => smf_must(n == 1, "one row told applied " + n.to_string())
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let one = smf_meter(s)
+  smf_must(one.full == 0L, "a row told read the station's marks whole " + one.full.to_string() + " times")
+  smf_must(one.points == 1L, "a row told read its marks by key once, not " + one.points.to_string())
+  // many rows told at once
+  let many : Array[wire::Event] = []
+  for i in 0..<(SHARED_MARKS_SCOPED_MAX + 1) { many.push(smf_chat_shared(smf_row(i + 1))) }
+  match whole.ev.apply_sse_batch(many) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let lots = smf_meter(s)
+  smf_must(lots.full + lots.points >= 1L, "a burst of many read its marks")
+  // the row made of its keys alone is the row made of the marks whole
+  let a = smf_chat_json(db, "c-8")
+  let b = smf_chat_json(db_whole, "c-8")
+  smf_must(a.length() > 0 && a == b, "the same row: " + a + " / " + b)
+  smf_must(a.contains("\"pinned\":1008") && a.contains("\"archiveReminderDismissed\":true"), "pin and kept: " + a)
+  let unread = "SELECT CAST(unread AS TEXT) FROM chat WHERE station = ? AND id = 'c-8'"
+  smf_must(smf_one(db, unread, params=[base_codec::json_str(SMF_ST)]) == "1" && smf_one(db_whole, unread, params=[base_codec::json_str(SMF_ST)]) == "1", "unread over its read")
+  smf_must(a.contains("\"hidden\":true") && a.contains("\"muted\":true") && a.contains("\"dismissed\":true"), "hidden, muted and the card with no seq dismissed: " + a)
+  // an odd thread's card at seq 7 is dismissed, its need at seq 7 too
+  match scoped.ev.apply_sse_batch([smf_chat_shared(smf_row(9))]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let _ = smf_meter(s)
+  smf_must(smf_chat_json(db, "c-9") == smf_chat_json(db_whole, "c-9"), "an odd thread's row the same")
+  s.dispose()
+}
+
+test "shared marks: a burst's marks are read again by key after shared_mark is written in it, and up to SHARED_MARKS_SCOPED_MAX rows read by key" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (db, _, link) = smf_seeded(rt, s, "smf-cache", 200)
+  let row = smf_row(7)
+  let station = base_codec::json_str(SMF_ST)
+  let seen : Array[String] = []
+  let burst = sql::Burst::new(db)
+  let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let cache = HeldMarksCache::for_rows([row])
+    let read = fn() -> Unit {
+      match cache.get(b, SMF_ST, row) {
+        sql::SqlResult::Ok(Some(m)) => seen.push(m.get("read:7").unwrap_or(""))
+        sql::SqlResult::Ok(None) => seen.push("none")
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+    }
+    read()
+    read()
+    match b.run("UPDATE shared_mark SET v = '99' WHERE station = ? AND kind = 'read' AND k = '7'", params=[station]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    read()
+    // a row not among the burst's: its own keys read too
+    match cache.get(b, SMF_ST, smf_row(11)) {
+      sql::SqlResult::Ok(Some(m)) => seen.push(m.get("pin:c-11").unwrap_or(""))
+      _ => seen.push("none")
+    }
+    sql::SqlResult::Ok(())
+  })
+  match res {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  smf_must(seen.length() == 4 && seen[0] == "70" && seen[1] == "70" && seen[2] == "99" && seen[3] == "1011", "what was read: " + seen.join(","))
+  let c = smf_meter(s)
+  smf_must(c.full == 0L && c.points == 3L, "read by key three times (once, again after the write, the row not among them): " + c.full.to_string() + " whole, " + c.points.to_string() + " by key")
+  // the keys of SHARED_MARKS_SCOPED_MAX rows are read by key and are what the marks whole say of them
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<SHARED_MARKS_SCOPED_MAX { rows.push(smf_row(i + 1)) }
+  let edge = HeldMarksCache::for_rows(rows)
+  let past = rows.copy()
+  past.push(smf_row(SHARED_MARKS_SCOPED_MAX + 1))
+  let over = HeldMarksCache::for_rows(past)
+  let all = HeldMarksCache::new()
+  let maps : Array[Map[String, String]] = []
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for cache in [edge, over, all] {
+      match cache.get(b, SMF_ST, rows[0]) {
+        sql::SqlResult::Ok(Some(m)) => maps.push(m)
+        _ => panic("no marks")
+      }
+    }
+    sql::SqlResult::Ok(())
+  })
+  let c2 = smf_meter(s)
+  smf_must(c2.points == 1L && c2.full == 2L, "the edge by key, past it whole: " + c2.points.to_string() + " by key, " + c2.full.to_string() + " whole")
+  for pair in scoped_shared_mark_keys(rows) {
+    let key = mark_pair_key(pair)
+    smf_must(maps[0].get(key) == maps[2].get(key), "by key and whole differ at " + key)
+  }
+  smf_must(maps[1].length() == 1200, "past the edge the marks whole")
+  let _ = link
+  s.dispose()
+}
+
+test "shared marks: fetch folder pins once after an upgrade from a cache without them" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = smf_db(s, "smf-folder-upgrade")
+  let old = smf_marks(0)
+  let folders = gp_parse("{\"c-1\":{\"folder\":\"blue\",\"at\":1234}}")
+  let st = SmfStation::{ marks: [j_set_field(old, "pinFolders", folders)], log: [] }
+
+  // Older clients kept the ETag for the full response but discarded pinFolders.
+  let before = smf_link(db, st)
+  match before.ev.apply_marks_to_db(old, true, marks_tag=Some((SMF_TAG, "v1\u{0}" + SMF_ME))) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  match before.ev.apply_sse_batch([smf_chat_shared(smf_row(1))]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let folder = fn() { smf_one(db, "SELECT coalesce(pin_folder, 'none') FROM chat WHERE id = 'c-1'") }
+  smf_must(folder() == "none", "the old client has no folder for c-1")
+  let _ = db.flush_soon()
+
+  smf_fetch(rt, smf_link(db, st))
+  smf_must(st.log[0].1 == 200 && folder() == "blue", "the first read must restore the missing folder")
+  smf_fetch(rt, smf_link(db, st))
+  smf_must(st.log[1].1 == 304 && folder() == "blue", "the next restart must reuse the complete cache")
+  s.dispose()
+}
+
+test "shared marks: GET /marks asks with its tag reading no shared_mark, a 304 replays what was kept, after a restart reads it once" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (db, st, warm) = smf_seeded(rt, s, "smf-304", 200)
+  // whether the tag may be held: the viewer's row alone
+  smf_must(warm.ev.has_marks_baseline_in_db(SMF_ME), "the baseline is kept")
+  smf_must(!warm.ev.has_marks_baseline_in_db("mallory@example.com"), "another viewer's is not")
+  let pre = smf_meter(s)
+  smf_must(pre.marks == 0L, "asking reads shared_mark " + pre.marks.to_string() + " times")
+  // a warm 304: no read of shared_mark
+  smf_fetch(rt, warm)
+  smf_must(st.log.length() == 2 && st.log[1].0 && st.log[1].1 == 304, "the second read held the tag and was answered 304")
+  let hot = smf_meter(s)
+  smf_must(hot.marks == 0L, "a warm 304 read shared_mark " + hot.marks.to_string() + " times (" + hot.full.to_string() + " whole)")
+  smf_must(smf_mark_count(db) == "1200", "every mark kept after a warm 304")
+  // a restart: the first 304 reads the marks whole once (was three times), the next none
+  let cold = smf_link(db, st)
+  smf_fetch(rt, cold)
+  smf_must(st.log[2].0 && st.log[2].1 == 304, "the restart's read held the tag")
+  let first = smf_meter(s)
+  smf_must(first.full == 1L, "a cold 304 read the marks whole " + first.full.to_string() + " times")
+  smf_must(cold.ev.shared_viewer is Some(_), "the viewer known after a cold 304")
+  smf_fetch(rt, cold)
+  let again = smf_meter(s)
+  smf_must(again.marks == 0L, "the next 304 read shared_mark " + again.marks.to_string() + " times")
+  // as it was done before: the tag asked of the marks made whole, a 304 made whole again and written over itself
+  let _ = smf_meter(s)
+  smf_must(cold.ev.reconstruct_marks_json_from_db(SMF_ME) is Some(_), "made whole")
+  match cold.ev.reconstruct_marks_json_from_db(SMF_ME) {
+    Some(j) => match cold.ev.apply_marks_to_db(j, true, marks_tag=Some((SMF_TAG, cold.ev.marks_sync_scope(SMF_ME)))) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    None => panic("no marks")
+  }
+  let before = smf_meter(s)
+  smf_must(before.full == 3L, "before, a 304 read the marks whole " + before.full.to_string() + " times")
+  s.dispose()
+}
+
+test "shared marks: a 304 still writes what a read taken here raises, and replays what shared_mark says once written since" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (db, st, link) = smf_seeded(rt, s, "smf-304-guard", 200)
+  let station = base_codec::json_str(SMF_ST)
+  // the station took a read here higher than its answer says: the 304 writes it, as before
+  link.ev.woke.reads_confirmed.set(3, 99999)
+  smf_fetch(rt, link)
+  smf_must(st.log[1].1 == 304, "answered 304")
+  let raised = smf_meter(s)
+  smf_must(raised.full == 1L, "a raised read compares the marks whole once: " + raised.full.to_string())
+  smf_must(smf_one(db, "SELECT v FROM shared_mark WHERE station = ? AND kind = 'read' AND k = '3'", params=[station]) == "99999", "the read taken here written")
+  link.ev.woke.reads_confirmed.clear()
+  // shared_mark written since the answer was kept: the 304 replays what is kept now, read once, writing nothing
+  match db.run("UPDATE shared_mark SET v = '5' WHERE station = ? AND kind = 'read' AND k = '2'", params=[station]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let _ = smf_meter(s)
+  smf_fetch(rt, link)
+  let moved = smf_meter(s)
+  smf_must(moved.full == 1L && moved.marks == 1L, "read once, nothing written: " + moved.full.to_string() + " whole, " + moved.marks.to_string() + " in all")
+  smf_must(smf_one(db, "SELECT v FROM shared_mark WHERE station = ? AND kind = 'read' AND k = '2'", params=[station]) == "5", "what is kept stays")
+  s.dispose()
+}
+
+fn smf_median(xs : Array[Int64]) -> Int64 {
+  let sorted = xs.copy()
+  sorted.sort()
+  sorted[sorted.length() / 2]
+}
+
+/// `rounds` runs of `f`, each its wall microseconds and what it asked of `shared_mark`: the median microseconds, calls
+/// and rows' steps.
+fn smf_time(s : sqlite_shell::SqliteShell, rounds : Int, f : () -> Unit) -> (Int64, Int64, Int64) {
+  let us : Array[Int64] = []
+  let mut calls = 0L
+  let mut steps = 0L
+  for _round in 0..<rounds {
+    let _ = smf_meter(s)
+    let t0 = clock_monotonic_us()
+    f()
+    us.push(clock_monotonic_us() - t0)
+    let c = smf_meter(s)
+    calls = c.marks
+    steps = c.steps
+  }
+  (smf_median(us), calls, steps)
+}
+
+fn smf_report(what : String, before : (Int64, Int64, Int64), after : (Int64, Int64, Int64)) -> Unit {
+  smf_say("SHARED_MARKS_FAST_BENCH " + what + ": before " + before.0.to_string() + " us, " + before.1.to_string() + " statements, " + before.2.to_string() + " steps; after " + after.0.to_string() + " us, " + after.1.to_string() + " statements, " + after.2.to_string() + " steps")
+}
+
+test "shared marks bench: 1,500 marks, before and after (SHARED_MARKS_FAST_BENCH=1)" {
+  if !smf_bench_on() {
+    return
+  }
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (db, _, link) = smf_seeded(rt, s, "smf-bench", 250)
+  let ev = link.ev
+  let rounds = 21
+  let marks_of = fn(make : () -> HeldMarksCache, rows : Array[base_codec::Json]) -> () -> Unit {
+    fn() -> Unit {
+      let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        let cache = make()
+        for row in rows {
+          match cache.get(b, SMF_ST, row) {
+            sql::SqlResult::Ok(_) => ()
+            sql::SqlResult::Err(e) => panic(e.message)
+          }
+        }
+        sql::SqlResult::Ok(())
+      })
+    }
+  }
+  let one = [smf_row(8)]
+  smf_report("one chat-shared", smf_time(s, rounds, marks_of(fn() -> HeldMarksCache { HeldMarksCache::new() }, one)), smf_time(s, rounds, marks_of(fn() -> HeldMarksCache { HeldMarksCache::for_rows(one) }, one)))
+  let five = [smf_row(1), smf_row(2), smf_row(3), smf_row(4), smf_row(5)]
+  smf_report("five shared rows in a delta", smf_time(s, rounds, marks_of(fn() -> HeldMarksCache { HeldMarksCache::new() }, five)), smf_time(s, rounds, marks_of(fn() -> HeldMarksCache { HeldMarksCache::for_rows(five) }, five)))
+  let tag = (SMF_TAG, ev.marks_sync_scope(SMF_ME))
+  let old_304 = fn() -> Unit {
+    let _ = ev.reconstruct_marks_json_from_db(SMF_ME).is_some()
+    match ev.reconstruct_marks_json_from_db(SMF_ME) {
+      Some(j) => {
+        let _ = ev.apply_marks_to_db(j, true, marks_tag=Some(tag))
+      }
+      None => panic("no marks")
+    }
+  }
+  let new_304 = fn() -> Unit {
+    let _ = ev.has_marks_baseline_in_db(SMF_ME)
+    match ev.marks_replay(SMF_ME, tag) {
+      Some((j, gen)) => {
+        let _ = ev.apply_marks_to_db(j, true, marks_tag=Some(tag), kept_gen=gen)
+      }
+      None => panic("no marks")
+    }
+  }
+  smf_report("asking with the tag and a warm 304", smf_time(s, rounds, old_304), smf_time(s, rounds, new_304))
+  let cold_304 = fn() -> Unit {
+    ev.woke.marks_kept = None
+    new_304()
+  }
+  smf_report("a cold 304", smf_time(s, rounds, old_304), smf_time(s, rounds, cold_304))
+  s.dispose()
+}

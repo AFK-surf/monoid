@@ -9,7 +9,7 @@
 # (JOB_END, in $GITHUB_ENV) and its long step runs `with-timeout.sh @$((JOB_END - 35)) …`: what the job leaves it less
 # what comes after it. The command's own exit status is this one's; out of time, the command and all its processes are
 # stopped (TERM, then KILL 5 s on) and this exits 124, as GNU timeout does, so that `if: always()` steps after it take
-# the failed way. What a stopped process left behind, reparented, is the step after's to stop (by MBUI_BUILD_TREE).
+# the failed way. What a stopped process left behind, reparented, is the step after's to stop (by STILLFAIL_BUILD_TREE).
 set -u
 limit=${1:?usage: with-timeout.sh SECONDS|@EPOCH COMMAND [ARG...]}
 shift

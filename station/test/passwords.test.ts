@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { passwordRefusalCode } from "../src/vault/refusal-codes.ts";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync as mkdtempFs, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync as mkdtempFs, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -22,6 +22,10 @@ import {
 import { Passwords } from "../src/passwords/passwords.ts";
 import { routes as passwordRoutes } from "../src/api/routes/passwords.ts";
 import { Proxy } from "../src/secret-run/proxy.ts";
+import { TAG as VAULT_TAG, newBoxPair, signedBytes as vaultBytes } from "../src/vault/crypto.ts";
+import { PlainStore } from "../src/vault/plain.ts";
+import { Secrets } from "../src/vault/secrets.ts";
+import { VaultStore } from "../src/vault/store.ts";
 
 function fakeDevice(sub: string, email: string, deviceId = "dev-1") {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -355,7 +359,7 @@ test("password_use -> fake device denial, cancel, handover carry, and HTTP route
   }
 });
 
-test("cross-layer fixed vector: Node PasswordKeeper accepts client-format grant & denial, and vault ids never start with p_", async () => {
+test("cross-layer fixed vector: Node PasswordKeeper accepts client-format grant & denial", async () => {
   // Deterministic vector shared verbatim with `client/core-ts/test/passwords.test.ts`
   // (and historical `git show 487d755fb9:pion/station-main/packages/station_passwords/src/passwords_test.pion`).
   // Fixed keys: Ed25519 seed = 32x0x11, box priv = 32x0x22, eph priv = 32x0x33.
@@ -444,14 +448,86 @@ test("cross-layer fixed vector: Node PasswordKeeper accepts client-format grant 
   assert.equal(committed.held.secret.fields.value, "ghp_vector_secret_123");
   assert.equal(committed.held.grant.matchedName, "GitHub Deploy");
   keeper.close();
+});
 
-  // Vault grant/request IDs always start with `r_` (`r_<ULID>`), never `p_`, so `p_` prefix dispatch cannot misroute.
-  const vaultSecretsSrc = readFileSync(join(import.meta.dirname, "../src/vault/secrets.ts"), "utf8");
-  const idMatches = [...vaultSecretsSrc.matchAll(/const id = `([^`]+)`/g)].map((m) => m[1]);
-  assert.ok(idMatches.length > 0, "found vault request id templates");
-  for (const tpl of idMatches) {
-    assert.ok(/^[rnx]_/.test(tpl), `vault request id template must start with r_, n_, or x_, got: ${tpl}`);
-    assert.ok(!tpl.startsWith("p_"), `vault request id template must never start with p_: ${tpl}`);
+test("vault requests, renewals, and remote commands keep their IDs out of the password namespace", async () => {
+  const db = new DatabaseSync(":memory:");
+  const ws = "ws_test";
+  const session = "chat:c-vault";
+  const owner = fakeDevice("u_alice", "alice@example.com");
+  const { hub } = fakeHub(ws, owner.email);
+  const plain = new PlainStore(db);
+  const vaults = new VaultStore(db);
+  let lock: LockState | null = null;
+  const peer = { id: "st-peer", name: "peer" };
+  let remoteCalls = 0;
+  const vaultId = (id: unknown, prefix: string) => {
+    assert.ok(typeof id === "string", "expected a vault ID");
+    assert.match(id, /^[rnx]_/);
+    assert.ok(!id.startsWith("p_"));
+    assert.ok(id.startsWith(prefix), `expected ${prefix}, got ${id}`);
+    return id;
+  };
+  const requestId = (reply: string) => /\(request ([^)]+)\)/.exec(reply)?.[1];
+  const secrets: Secrets = new Secrets({
+    db, plain, vaults, data: ".", now: () => 1_000_000, home: () => ws, lock: () => lock,
+    hub: { ...hub, store: { ...hub.store, latestThread: () => null } } as never,
+    browsers: { cookies: async () => "[]", signIn: async () => {} },
+    peer: () => peer,
+    async ask(station, message) {
+      remoteCalls++;
+      assert.equal(station, peer.id);
+      assert.ok(message && typeof message === "object" && !Array.isArray(message));
+      assert.equal(message.method, "vault.capture");
+      const id = vaultId(message.id, "x_");
+      await secrets.heard(station, ws, {
+        method: "vault.done", id,
+        result: { code: 0, out: "sample-token", err: "" },
+      });
+      return { started: true };
+    },
+  });
+  try {
+    const saved = await secrets.save(session, {
+      name: "Deploy token", kind: "token", reason: "deploy", command: "print-token", station: peer.name, cwd: ".",
+    });
+    assert.equal(remoteCalls, 1);
+    const savedId = vaultId(requestId(saved), "r_");
+    const kept = secrets.savedPlain(ws, null, owner.email, { request: savedId });
+    assert.ok(typeof kept !== "string", String(kept));
+    const item = "Deploy token";
+    for (const reply of [
+      await secrets.ask(session, { item, reason: "deploy" }),
+      await secrets.describe(session, { item, about: "Deployment credential", reason: "document" }),
+      await secrets.remove(session, { item, reason: "retire" }),
+      await secrets.browse(session, { reason: "find a token" }),
+    ]) {
+      vaultId(requestId(reply), "r_");
+    }
+
+    lock = lockWith([owner], ws);
+    const signVault = <T extends Record<string, unknown>>(body: T, tag: string) => ({
+      ...body, sig: { key: owner.key, alg: "Ed25519" as const, sig: owner.signRaw(vaultBytes(body, tag)) },
+    });
+    const box = newBoxPair();
+    const cert = signVault({ v: 1 as const, ws, device: owner.hex, box: box.pub, at: 1000 }, VAULT_TAG.box);
+    const vault = `v_${"0".repeat(26)}`;
+    const signIn = `i_${"0".repeat(26)}`;
+    vaults.putBox(cert);
+    vaults.putVault(signVault({ v: 1 as const, ws, id: vault, seq: 0, owner: owner.sub, name: "Personal", members: [owner.sub], epoch: 0, keys: [], at: 1000 }, VAULT_TAG.vault));
+    vaults.putItem(signVault({
+      v: 1 as const, ws, vault, id: signIn, version: 0, epoch: 0, ct: "", at: 1000,
+      listing: { name: "Sign-in", kind: "browser" as const, modes: ["browser" as const], hosts: ["example.com"] },
+    }, VAULT_TAG.item));
+    const browserRequest = requestId(await secrets.ask(session, { item: signIn, reason: "sign in" }));
+    assert.ok(browserRequest);
+    secrets.renewed(session, browserRequest, '[{"name":"session","value":"renewed","domain":"example.com","path":"/"}]', ws);
+    const nextRequest = requestId(await secrets.ask(session, { item: signIn, reason: "sign in again" }));
+    const renewed = secrets.pending(ws, lock, owner).find((r) => r.id === nextRequest);
+    vaultId(renewed?.renewal?.id, "n_");
+  } finally {
+    await secrets.close();
+    db.close();
   }
 });
 

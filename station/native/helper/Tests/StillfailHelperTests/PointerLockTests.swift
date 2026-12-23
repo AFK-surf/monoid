@@ -118,26 +118,59 @@ func heldAgainAfterLetGoTakesItsSignsAnew() {
 @Test
 func theViewersOwnMovesWhileHiddenHoldIt() {
   let r = Remote()
-  #expect(!r.take(hidden: true, appHidden: nil, foreground: 1, at: 0))
+  #expect(!r.take(hidden: true, appHidden: true, foreground: 1, at: 0))
   r.moved(at: 10)
-  #expect(!r.take(hidden: true, appHidden: nil, foreground: 1, at: 50))
-  #expect(!r.take(hidden: true, appHidden: nil, foreground: 1, at: 109.9))
-  #expect(r.take(hidden: true, appHidden: nil, foreground: 1, at: 110))
+  // a single move never triggers pointer lock on its own
+  #expect(!r.take(hidden: true, appHidden: true, foreground: 1, at: 150))
+  r.moved(at: 160)
+  #expect(r.take(hidden: true, appHidden: true, foreground: 1, at: 170))
   // held with no more moves
-  #expect(r.take(hidden: true, appHidden: nil, foreground: 1, at: 500))
+  #expect(r.take(hidden: true, appHidden: true, foreground: 1, at: 500))
   // shown: let go of 100 ms after
   #expect(r.take(hidden: false, appHidden: nil, foreground: 1, at: 550))
   #expect(!r.take(hidden: false, appHidden: nil, foreground: 1, at: 650))
   // hidden only by typing: never
   r.moved(at: 700)
+  r.moved(at: 720)
   #expect(!r.take(hidden: true, appHidden: false, foreground: 1, at: 900))
-  // a move while shown or hidden only by typing never counts once an app hides it later
+  // hidden with unknown cause (no scoreboard): never locks on remote moves
+  #expect(!r.take(hidden: true, appHidden: nil, foreground: 1, at: 905))
+  r.moved(at: 910)
   r.moved(at: 920)
-  #expect(!r.take(hidden: true, appHidden: nil, foreground: 1, at: 950))
-  #expect(!r.take(hidden: true, appHidden: nil, foreground: 1, at: 1100))
+  #expect(!r.take(hidden: true, appHidden: nil, foreground: 1, at: 1050))
+  // a move while shown or hidden only by typing never counts once an app hides it later
+  r.moved(at: 1060)
+  r.moved(at: 1070)
+  #expect(!r.take(hidden: true, appHidden: true, foreground: 1, at: 1100))
+  #expect(!r.take(hidden: true, appHidden: true, foreground: 1, at: 1250))
   // another app in front: forgotten
-  r.moved(at: 1110)
-  #expect(!r.take(hidden: true, appHidden: nil, foreground: 2, at: 1250))
+  r.moved(at: 1260)
+  r.moved(at: 1270)
+  #expect(!r.take(hidden: true, appHidden: true, foreground: 2, at: 1400))
+}
+
+@Test
+func selfPostedRelativeMovesDoNotSelfLockPassiveDetector() {
+  let d = Passive()
+  var filter = ExternalMotionFilter()
+  var raw: UInt32 = UInt32.max - 1
+  var selfRel: UInt32 = 0
+  #expect(!d.take(s(why: true, serial: filter.take(raw: raw, selfRelative: selfRel)), eligible: true, at: 0))
+  // Self-posted relative moves matching WindowServer increments (across UInt32 wrap) never trigger lock.
+  for step in 1...6 {
+    raw &+= 1
+    selfRel &+= 1
+    #expect(!d.take(s(why: true, serial: filter.take(raw: raw, selfRelative: selfRel)), eligible: true, at: Double(step * 50)))
+  }
+  // Brief skew where relativeMoved() ran just before WindowServer bumped its counter also never fabricates motion.
+  selfRel &+= 1
+  #expect(!d.take(s(why: true, serial: filter.take(raw: raw, selfRelative: selfRel)), eligible: true, at: 350))
+  raw &+= 1
+  #expect(!d.take(s(why: true, serial: filter.take(raw: raw, selfRelative: selfRel)), eligible: true, at: 400))
+  // Real external stationary motion while hidden still triggers lock after the dwell period.
+  raw &+= 1
+  #expect(!d.take(s(why: true, serial: filter.take(raw: raw, selfRelative: selfRel)), eligible: true, at: 450))
+  #expect(d.take(s(why: true, serial: filter.take(raw: raw, selfRelative: selfRel)), eligible: true, at: 550))
 }
 
 @Test

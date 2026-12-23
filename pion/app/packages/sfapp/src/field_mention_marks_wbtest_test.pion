@@ -1,0 +1,295 @@
+// A draft's field draws each chat reference's `@` as the marks of who made its chat's agents' models (ui::Field::inlines,
+// sfbase::refs_inlines_by), as the message sent from it will: one a maker, the first three then `+N`, the still.fail
+// mark where none is known; an `@` still being typed stays its words. Its words stay as they are under the marks.
+
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "sfpages"
+import "signals"
+import "text"
+import "ui"
+import "utf16"
+import "view"
+
+///|
+fn fmm_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic(what)
+  }
+}
+
+///|
+fn fmm_drawn(runs : Array[text::Run]) -> Int {
+  collections::arr_filter(runs, fn(r) { r.drawing is Some(_) }).length()
+}
+
+///|
+/// A chat's row (`chatRow`) whose agents are `agents` (runtime, maker).
+fn fmm_row(agents : Array[(String, String)]) -> codec::Json {
+  let agent = fn(a : (String, String)) {
+    mention_obj([("key", codec::Json::String(a.0)), ("runtime", codec::Json::String(a.0)), ("maker", mention_obj([("id", codec::Json::String(a.1))]))])
+  }
+  mention_obj([("id", codec::Json::String("s-c2")), ("session", codec::Json::String("s-c2")), ("title", codec::Json::String("发布清单")), ("station", codec::Json::String("ws1/st1")), ("agents", codec::Json::Array(collections::arr_map(agents, agent)))])
+}
+
+///|
+/// Types an `@` at the end of draft `key`'s field `f` and picks chat `id` there, its row's agents `agents`.
+fn fmm_pick(t : ui::Tester, src : sfbase::Source, key : String, f : ui::Field, id : String, title : String, agents : Array[(String, String)]) -> Unit {
+  t.type_text("@")
+  let start = utf16::len(f.text()) - 1
+  sfbase::refs_pick_now(src, key, f, start, "ws1/st1", "ws1/st1", id, title, fn(e) { panic(e) }, agents=agents)
+  t.frame()
+}
+
+///|
+test "a draft's field: each reference's @ drawn as its chat's makers' marks, the first three then +N, the still.fail mark where none is known; an @ being typed stays its words" {
+  sfbase::refs_reset()
+  let calls : Array[Made] = []
+  // (the rows say nothing yet: what the menu's rows said stands)
+  let (t, src) = desk_composer_tester(calls, over=fn(name, topic) {
+    if name == "chatRow" { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } } else { topic }
+  })
+  desk_focus(t)
+  let key = "ws1/st1:s-c1"
+  let f = sfbase::writing(src, key).field
+  fmm_pick(t, src, key, f, "s-c2", "发布清单", [("anthropic", "claude")])
+  fmm_pick(t, src, key, f, "s-c3", "架构评审", [("anthropic", "claude"), ("openai", "codex")])
+  fmm_pick(t, src, key, f, "s-c4", "前端排查", [("anthropic", "claude"), ("openai", "codex"), ("", "agy"), ("", "cursor")])
+  fmm_pick(t, src, key, f, "s-c5", "无人对话", [])
+  t.type_text("@排查")
+  t.draw()
+  let words = t.ime().1
+  fmm_must(words == "@发布清单 @架构评审 @前端排查 @无人对话 @排查", "the field's words under its marks: " + words)
+  let leads = sfbase::refs_inlines_by(key)(f.text())
+  fmm_must(leads.length() == 4, "a lead for each reference picked, none for the @ being typed: \{leads.length()}")
+  for l in leads {
+    fmm_must(l.to == l.from + 1 && utf16::code_unit_at(words, l.from).to_int() == 64 && l.hold_after, "each over its @, held to its title")
+  }
+  fmm_must(fmm_drawn(leads[0].runs) == 1, "one maker: one mark")
+  fmm_must(fmm_drawn(leads[1].runs) == 2, "two makers: two marks")
+  fmm_must(fmm_drawn(leads[2].runs) == 3 && leads[2].runs[3].text == "+1 ", "four makers: three marks then +1")
+  fmm_must(leads[3].runs.length() == 1 && leads[3].runs[0].drawing == sf::mention_monoid_drawing(), "none known: the still.fail mark")
+  // (drawn as shapes in the field, the typed @'s words as glyphs)
+  let shapes = collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 11.0 })
+  fmm_must(shapes.length() >= 7, "the field's marks drawn: \{shapes.length()}")
+  fmm_must(t.find("引用对话") is Some(_), "the @ being typed still opens the menu")
+  sfbase::refs_reset()
+}
+
+///|
+test "a draft's field: its reference's marks follow its chat's row as it comes and changes, the field laid out again" {
+  sfbase::refs_reset()
+  let rev = signals::signal(0)
+  let calls : Array[Made] = []
+  let (t, src) = desk_composer_tester(calls, over=fn(name, topic) {
+    if name != "chatRow" { return topic }
+    match rev.get() {
+      0 => sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      1 => sfbase::Topic::{ value: Some(fmm_row([("codex", "openai")])), error: Option::None, version: 1 }
+      _ => sfbase::Topic::{ value: Some(fmm_row([("codex", "openai"), ("claude", "anthropic"), ("agy", "agy"), ("cursor", "cursor")])), error: Option::None, version: 2 }
+    }
+  })
+  desk_focus(t)
+  let key = "ws1/st1:s-c1"
+  let f = sfbase::writing(src, key).field
+  // (a pasted link: nothing known of its chat until its row comes)
+  fmm_pick(t, src, key, f, "s-c2", "发布清单", [])
+  let lead = fn() { sfbase::refs_inlines_by(key)(f.text())[0].runs }
+  fmm_must(lead()[0].drawing == sf::mention_monoid_drawing(), "nothing known yet: the still.fail mark")
+  let w0 = f.size_at(Option::None).0
+  rev.set(1)
+  t.frame()
+  t.draw()
+  fmm_must(fmm_drawn(lead()) == 1 && lead()[0].drawing != sf::mention_monoid_drawing(), "its row come: its maker's mark")
+  rev.set(2)
+  t.frame()
+  t.draw()
+  fmm_must(fmm_drawn(lead()) == 3 && lead()[3].text == "+1 ", "its row changed: three marks then +1")
+  let w2 = f.size_at(Option::None).0
+  fmm_must(w2 > w0, "the field laid out again as wide as its marks: \{w0} -> \{w2}")
+  fmm_must(t.ime().1 == "@发布清单 ", "its words as they were: " + t.ime().1)
+  sfbase::refs_reset()
+}
+
+///|
+test "a reference drawn as its marks is still one: its words serialized as its link, a backspace takes it whole, its marks gone with it" {
+  sfbase::refs_reset()
+  let calls : Array[Made] = []
+  let (t, src) = desk_composer_tester(calls)
+  desk_focus(t)
+  let key = "ws1/st1:s-c1"
+  let f = sfbase::writing(src, key).field
+  fmm_pick(t, src, key, f, "s-c2", "发布清单", [("anthropic", "claude"), ("openai", "codex")])
+  t.draw()
+  fmm_must(t.ime().1 == "@发布清单 ", "its words: " + t.ime().1)
+  let said = sfbase::refs_serialized(key, f)
+  fmm_must(said.starts_with("[发布清单](") && said.contains("/chats/s-c2"), "serialized as its link: " + said)
+  fmm_must(sfbase::refs_inlines_by(key)(f.text()).length() == 1, "its lead")
+  t.backspace()
+  t.backspace()
+  t.draw()
+  fmm_must(t.ime().1 == "", "taken whole: " + t.ime().1)
+  fmm_must(sfbase::refs_inlines_by(key)(f.text()).is_empty(), "its marks gone with it")
+  sfbase::refs_reset()
+}
+
+///|
+test "a board draft's editor follows its references as a composer does: its field draws their marks" {
+  sfbase::refs_reset()
+  let calls : Array[Made] = []
+  let (t, src) = desk_composer_tester(calls)
+  t.draw()
+  // (as board_node's draft_panel makes its field: refs_follow, then its saved words put in)
+  let key = "board-edit:ws1:d-1:1"
+  let field = ui::Field::new()
+  sfbase::refs_follow(src, key, field)
+  sfbase::refs_put(key, field, "跟进 [发布清单](https://app.still.fail/w/ws1/s/st1/chats/s-c2)")
+  let plain = ui::Field::new()
+  plain.set(field.text())
+  t.draw()
+  fmm_must(field.text() == "跟进 @发布清单", "its words: " + field.text())
+  let leads = sfbase::refs_inlines_by(key)(field.text())
+  fmm_must(leads.length() == 1 && leads[0].from == 3 && fmm_drawn(leads[0].runs) == 1, "its reference's lead: \{leads.length()}")
+  // (its field given them: laid out with the mark in place of the @, not as the same words are plain)
+  fmm_must(field.size_at(Option::None).0 != plain.size_at(Option::None).0, "the field draws its marks")
+  sfbase::refs_reset()
+}
+
+///|
+/// desk_composer_tester's composer of chat s-c1 over a source whose topics `over` says, drawn only while `here` holds
+/// (as a chat's composer leaves the screen as another chat is opened, its draft kept): `reads`, how often a `chatRow`
+/// has been read.
+fn fmm_tester(over : (String, sfbase::Topic) -> sfbase::Topic, here : signals::Signal[Bool], reads : signals::Ref[Int]) -> (ui::Tester, sfbase::Source) {
+  new_run()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chatRow" {
+      reads.v += 1
+    }
+    over(name, base.topic(name, params).get().snapshot())
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sf::set_words(sfbase::fill)
+  let t = ui::Tester::new(fn(c) {
+    sf::set_words(sfbase::fill)
+    let _ = sf::begin(c)
+
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.grow(.Is(1.0), loc="src/sfapp/field_mention_marks_wbtest_test.pion:1").padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfapp/field_mention_marks_wbtest_test.pion:2").lies_along(.Is(view::Lies::End), loc="src/sfapp/field_mention_marks_wbtest_test.pion:3") |> ignore
+      b.show(fn() { here.get() }, at_once=true, fn(w) {
+        sfpages::chat_composer_node(w, src, r, shows=fn() { true }, tips=sf::TipLayer::new(fn() { Some(root) }))
+      }, loc="src/sfapp/field_mention_marks_wbtest_test.pion:4")
+    }, loc="src/sfapp/field_mention_marks_wbtest_test.pion:5")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfapp/field_mention_marks_wbtest_test.pion:6")
+  }, w=900.0, h=500.0, platform=0, pointing=.Mouse, loc="src/sfapp/field_mention_marks_wbtest_test.pion:7")
+  (t, src)
+}
+
+///|
+/// A chat's row whose agents are `agents` (runtime, maker) as `rev` says: not said yet at 0, no such row (`null`) below,
+/// else one maker (openai) at 1 and two past it.
+fn fmm_rows(rev : signals::Signal[Int]) -> (String, sfbase::Topic) -> sfbase::Topic {
+  fn(name, topic) {
+    if name != "chatRow" { return topic }
+    let n = rev.get()
+    let value = if n == 0 { Option::None } else if n < 0 { Some(codec::Json::Null) } else if n == 1 { Some(fmm_row([("codex", "openai")])) } else { Some(fmm_row([("codex", "openai"), ("claude", "anthropic")])) }
+    sfbase::Topic::{ value, error: Option::None, version: n + 10 }
+  }
+}
+
+///|
+test "a draft's field: a reference whose chat's row says it is gone (null) leads with the still.fail mark, what was known of it let go of; its row back, its own again" {
+  sfbase::refs_reset()
+  let rev = signals::signal(0)
+  let reads = signals::ref_new(0)
+  let (t, src) = fmm_tester(fmm_rows(rev), signals::signal(true), reads)
+  desk_focus(t)
+  let key = "ws1/st1:s-c1"
+  let f = sfbase::writing(src, key).field
+  let link = "https://app.still.fail/w/ws1/s/st1/chats/s-c2"
+  fmm_pick(t, src, key, f, "s-c2", "发布清单", [("anthropic", "claude")])
+  t.draw()
+  let lead = fn() { sfbase::refs_inlines_by(key)(f.text())[0].runs }
+  fmm_must(fmm_drawn(lead()) == 1 && lead()[0].drawing == sf::mention_maker_drawing("anthropic", "claude"), "picked, its row not said yet: what the menu said")
+  // (gone, or no longer the viewer's: none, never what was known before)
+  rev.set(-1)
+  t.frame()
+  t.draw()
+  fmm_must(lead().length() == 1 && lead()[0].drawing == sf::mention_monoid_drawing(), "no such row: the still.fail mark")
+  fmm_must(sfbase::refs_known_agents(link).is_empty() && sfbase::refs_known_agents_at("ws1/st1", "s-c2").is_empty(), "no such row: what was known let go of")
+  // (its row back: what it says)
+  rev.set(1)
+  t.frame()
+  t.draw()
+  fmm_must(fmm_drawn(lead()) == 1 && lead()[0].drawing == sf::mention_maker_drawing("openai", "codex"), "its row back: its maker")
+  fmm_must(sfbase::refs_known_agents(link) == [("openai", "codex")], "its row back: kept as known")
+  sfbase::refs_reset()
+}
+
+///|
+test "a draft's references follow their chats' rows only while its field is on the screen: another chat opened (the draft kept), read no more; back, followed again and as they are now" {
+  sfbase::refs_reset()
+  let rev = signals::signal(1)
+  let reads = signals::ref_new(0)
+  let here = signals::signal(true)
+  let (t, src) = fmm_tester(fmm_rows(rev), here, reads)
+  desk_focus(t)
+  let key = "ws1/st1:s-c1"
+  let f = sfbase::writing(src, key).field
+  fmm_pick(t, src, key, f, "s-c2", "发布清单", [("anthropic", "claude")])
+  t.draw()
+  fmm_must(reads.v > 0, "its row read while its field shows it")
+  // (another chat opened: its composer gone, its draft kept)
+  here.set(false)
+  t.frame()
+  t.draw()
+  let gone = reads.v
+  rev.set(2)
+  t.frame()
+  t.draw()
+  rev.set(1)
+  t.frame()
+  t.draw()
+  fmm_must(reads.v == gone, "its row read no more once its field left: \{gone} -> \{reads.v}")
+  fmm_must(f.text() == "@发布清单 ", "its draft kept: " + f.text())
+  // (back: followed again, as its row is now)
+  rev.set(2)
+  here.set(true)
+  t.frame()
+  t.draw()
+  fmm_must(reads.v > gone, "its row read again as its field is back")
+  let lead = sfbase::refs_inlines_by(key)(f.text())[0].runs
+  fmm_must(fmm_drawn(lead) == 2, "as its row is now: two makers, \{fmm_drawn(lead)}")
+  sfbase::refs_reset()
+}
+
+///|
+test "a bare link pasted to a chat whose row says it is gone (null): what was known of it let go of, the link left as it was pasted" {
+  sfbase::refs_reset()
+  let rev = signals::signal(0)
+  let reads = signals::ref_new(0)
+  let (t, src) = fmm_tester(fmm_rows(rev), signals::signal(true), reads)
+  desk_focus(t)
+  let key = "ws1/st1:s-c1"
+  let f = sfbase::writing(src, key).field
+  let link = "https://app.still.fail/w/ws1/s/st1/chats/s-c2"
+  // (known from the @ menu, then its reference gone)
+  fmm_pick(t, src, key, f, "s-c2", "发布清单", [("anthropic", "claude")])
+  fmm_must(sfbase::refs_known_agents(link) == [("anthropic", "claude")], "known from the menu")
+  f.set("")
+  t.frame()
+  // (its chat gone for the viewer, its bare link pasted)
+  rev.set(-1)
+  t.paste(link)
+  t.frame()
+  t.draw()
+  fmm_must(sfbase::refs_known_agents(link).is_empty(), "no such row: what was known let go of")
+  fmm_must(f.text() == link && f.spans().is_empty(), "the link left as it was pasted: " + f.text())
+  sfbase::refs_reset()
+}

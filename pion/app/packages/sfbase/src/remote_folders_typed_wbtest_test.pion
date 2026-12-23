@@ -1,0 +1,35 @@
+import "core_bus"
+import "settings"
+
+///|
+test "远程's records read typed agree with their JSON: realms, kinds, orphans and order, the head keeping viewer" {
+  let rows = "{\"kind\":\"remote_folder\",\"scope\":\"team\",\"id\":\"f2\",\"rank\":\"b\",\"body\":{\"name\":\"Ops\",\"note\":\"n\"},\"updatedAt\":1}," +
+  "{\"kind\":\"remote_folder\",\"scope\":\"personal\",\"id\":\"f1\",\"rank\":\"b\",\"body\":{\"name\":\"x\",\"name\":\"Mine\"}}," +
+  "{\"kind\":\"remote_folder\",\"scope\":\"team\",\"id\":\"f0\",\"rank\":\"a\",\"body\":7}," +
+  "{\"kind\":\"remote_folder\",\"scope\":\"org\",\"id\":\"fx\",\"rank\":\"0\",\"body\":{\"name\":\"Org\"}}," +
+  "{\"kind\":\"remote_item\",\"scope\":\"team\",\"id\":\"i2\",\"rank\":\"c\",\"body\":{\"folderId\":\"f2\",\"title\":\"A\",\"stationName\":\"S\",\"target\":{\"kind\":\"terminal\",\"station\":\"st\",\"cwd\":\"~\"}}}," +
+  "{\"kind\":\"remote_item\",\"scope\":\"team\",\"id\":\"i1\",\"rank\":\"c\",\"body\":{\"folderId\":\"f2\",\"title\":\"B\",\"target\":{\"kind\":\"screen\",\"kind\":\"screen\",\"station\":\"st\",\"screen\":\"s1\"}}}," +
+  "{\"kind\":\"remote_item\",\"scope\":\"personal\",\"id\":\"i3\",\"rank\":\"a\",\"body\":{\"folderId\":\"f2\",\"title\":\"realm\",\"target\":{\"kind\":\"screen\"}}}," +
+  "{\"kind\":\"remote_item\",\"scope\":\"personal\",\"id\":\"i8\",\"rank\":\"Z\",\"body\":{\"folderId\":\"f1\",\"title\":\"mine\",\"target\":{\"kind\":\"screen\",\"station\":\"s\",\"screen\":\"x\"}}}," +
+  "{\"kind\":\"remote_item\",\"scope\":\"team\",\"id\":\"i4\",\"rank\":\"a\",\"body\":{\"folderId\":\"gone\",\"title\":\"orphan\",\"target\":{\"kind\":\"screen\"}}}," +
+  "{\"kind\":\"remote_item\",\"scope\":\"personal\",\"id\":\"i9\",\"rank\":\"1\",\"body\":{\"folderId\":\"\",\"title\":\"pinned\",\"target\":{\"kind\":\"screen\",\"station\":\"st\",\"screen\":\"p0\"}}}," +
+  "{\"kind\":\"remote_item\",\"scope\":\"team\",\"id\":\"i5\",\"rank\":\"a\",\"body\":{\"folderId\":\"f0\",\"title\":\"login\",\"target\":{\"kind\":\"login\"}}}," +
+  "{\"kind\":\"remote_item\",\"scope\":\"team\",\"id\":\"i6\",\"rank\":\"a\",\"body\":{\"folderId\":\"f0\",\"title\":\"no target\",\"target\":3}}," +
+  "{\"kind\":\"remote_item\",\"scope\":\"team\",\"id\":\"i7\",\"rank\":\"0\",\"body\":{\"folderId\":\"f0\",\"title\":\"T\",\"target\":{\"kind\":\"screen\",\"station\":\"st\",\"screen\":\"s0\"}}}," +
+  "{\"kind\":\"other\",\"scope\":\"team\",\"id\":\"o\",\"rank\":\"0\",\"body\":{}},\"not a row\",{\"scope\":\"team\"}"
+  let text = "{\"viewer\":\"old\",\"rows\":[],\"viewer\":\"v1\",\"rows\":[" + rows + "]}"
+  let snap = core_bus::typed_ws_records_from_base(tt_base(text))
+  let head = tt_codec("{\"viewer\":\"v1\"}")
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::WsRecords(snap)) } else { Option::None } }
+  let typed = remote_records_of(Some(head))
+  let plain = remote_records_of(Some(tt_codec(text)))
+  let found = ws_records_typed_of(head) is Some(s) && physical_equal(s, snap)
+  chats_typed_lookup.v = was
+  if !found || ws_records_typed_of(head) is Some(_) || !physical_equal(typed.0, snap.folders) || !physical_equal(typed.1, snap.items) { panic("typed lookup") }
+  if typed.0.length() != 3 || typed.1.length() != 5 || typed.0 != plain.0 || typed.1 != plain.1 { panic("different records") }
+  if typed.1[0].id != "i7" || typed.1[1].id != "i9" || typed.1[1].folder != "" || typed.1[2].id != "i8" || typed.1[4].station_name != "S" || typed.0[1].name != "Mine" { panic("fields and order") }
+  if settings::text(Some(head), "viewer") != "v1" { panic("head") }
+  let none = remote_records_of(Some(head))
+  if none.0.length() != 0 || none.1.length() != 0 || remote_records_of(Option::None).0.length() != 0 { panic("no rows") }
+}

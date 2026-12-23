@@ -2,6 +2,7 @@
 // and `pion/station/packages/readops_local/src/usageworkload.pion` byte-for-byte.
 import { JOB_ENDED_TIME_PENDING, hasJobEndedTime, jobEndedTimeReady } from "../../src/store/job-ended-time.ts";
 import { jobWorkloadEndedReady } from "../../src/store/job-workload-ended.ts";
+import { turnWorkloadEndedReady } from "../../src/store/turn-workload-ended.ts";
 import { type InWorkspace, remoteWs, sees } from "../../src/store/rows.ts";
 import type { Json, Store } from "./store.ts";
 import { HttpError } from "./views.ts";
@@ -64,28 +65,54 @@ export function usageWorkload(store: Store, args: Record<string, unknown>): Json
   const bySession = new Map<string, Span[]>();
 
   if (effAsOf > fromMs) {
-    const endedTurns = db
-      .prepare(
-        `SELECT t.session_key, t.kind, t.started_at, t.ended_at, s.ws
-         FROM turns t INDEXED BY turns_ended JOIN sessions s ON s.key = t.session_key
-         WHERE t.ended_at > ? AND t.started_at < ?`,
-      )
-      .all(fromMs, effAsOf) as { session_key: string; kind: string; started_at: number | bigint; ended_at: number | bigint; ws: string | null }[];
-    for (const r of endedTurns) {
-      if (!seesWs(r.ws)) continue;
-      if (r.kind === "title") continue;
-      const s0 = BigInt(r.started_at);
-      const e0 = BigInt(r.ended_at);
-      if (e0 <= s0) continue;
-      const cs = max64(fromMs, s0);
-      const ce = min64(effAsOf, e0);
-      if (ce > cs) {
-        let arr = bySession.get(r.session_key);
-        if (arr === undefined) {
-          arr = [];
-          bySession.set(r.session_key, arr);
+    if (turnWorkloadEndedReady(db)) {
+      const endedTurns = db
+        .prepare(
+          `SELECT w.session_key, w.started_at, w.ended_at, s.ws
+           FROM turn_workload_ended w JOIN sessions s ON s.key = w.session_key
+           WHERE w.ended_at > ? AND w.started_at < ?`,
+        )
+        .all(fromMs, effAsOf) as { session_key: string; started_at: number | bigint; ended_at: number | bigint; ws: string | null }[];
+      for (const r of endedTurns) {
+        if (!seesWs(r.ws)) continue;
+        const s0 = BigInt(r.started_at);
+        const e0 = BigInt(r.ended_at);
+        if (e0 <= s0) continue;
+        const cs = max64(fromMs, s0);
+        const ce = min64(effAsOf, e0);
+        if (ce > cs) {
+          let arr = bySession.get(r.session_key);
+          if (arr === undefined) {
+            arr = [];
+            bySession.set(r.session_key, arr);
+          }
+          arr.push({ start: cs, end: ce });
         }
-        arr.push({ start: cs, end: ce });
+      }
+    } else {
+      const endedTurns = db
+        .prepare(
+          `SELECT t.session_key, t.kind, t.started_at, t.ended_at, s.ws
+           FROM turns t INDEXED BY turns_ended JOIN sessions s ON s.key = t.session_key
+           WHERE t.ended_at > ? AND t.started_at < ? AND t.id IS NOT NULL`,
+        )
+        .all(fromMs, effAsOf) as { session_key: string; kind: string; started_at: number | bigint; ended_at: number | bigint; ws: string | null }[];
+      for (const r of endedTurns) {
+        if (!seesWs(r.ws)) continue;
+        if (r.kind === "title") continue;
+        const s0 = BigInt(r.started_at);
+        const e0 = BigInt(r.ended_at);
+        if (e0 <= s0) continue;
+        const cs = max64(fromMs, s0);
+        const ce = min64(effAsOf, e0);
+        if (ce > cs) {
+          let arr = bySession.get(r.session_key);
+          if (arr === undefined) {
+            arr = [];
+            bySession.set(r.session_key, arr);
+          }
+          arr.push({ start: cs, end: ce });
+        }
       }
     }
 

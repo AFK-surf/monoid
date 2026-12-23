@@ -10,8 +10,10 @@ import "readops_views"
 import "sql_db"
 import "station_jobs"
 import "station_store"
+import "host_shim"
 
-test "parity(session-bindings-use-bounded): unready bindings still hides unrelated own chat while waiting for sessions" {
+test "parity(session-bindings-use-bounded): unready bindings still hides unrelated own chat while waiting for sessions" (w : World) {
+  host_shim::set_world(w)
   let st = sch_open_store()
   let db = st.db
   debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('bound','ember','thread','claude','cc','/w/bound','bound',1,1),('free','ember','thread','claude','cc','/w/free','free',1,1)").is_ok(), "seed sessions")
@@ -27,7 +29,7 @@ test "parity(session-bindings-use-bounded): unready bindings still hides unrelat
   let owner = wt_test_owner(dir)
   let now = 1000L + 3L * 86400000L
   let mut prep_requested = 0
-  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, false, now, fn() -> Unit { prep_requested += 1 })
+  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, now, fn() -> Unit { prep_requested += 1 })
   debug_assert(prep_requested == 1, "requested binding preparation once")
   debug_assert(sch_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE key IN ('bound','free') AND archived_at IS NOT NULL", []) == 0, "neither bound nor free archived while bindings unready")
   debug_assert(sch_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id=?1 AND hidden_at IS NOT NULL", [sql_db::int64_to_json(own_tid)]) == 1, "unrelated own chat IS hidden even while bindings are unready")
@@ -40,7 +42,7 @@ test "parity(session-bindings-use-bounded): unready bindings still hides unrelat
       Err(_) => panic("session_bindings_step failed")
     }
   }
-  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, false, now, fn() -> Unit { prep_requested += 1 })
+  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, now, fn() -> Unit { prep_requested += 1 })
   debug_assert(prep_requested == 1, "no second prep request once ready")
   debug_assert(sch_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE key='bound' AND archived_at IS NULL", []) == 1, "bound session stays active")
   debug_assert(sch_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE key='free' AND archived_at IS NOT NULL", []) == 1, "free session archived once bindings ready")
@@ -80,7 +82,8 @@ fn sls_seed_n(st : station_store::Store, total : Int) -> Unit {
   }
 }
 
-test "parity(session-list-scope): 40 vs 400 O(1) vm_steps invariance, incomplete usage_totals_source_sessions filtering, and dropped active_watch_jobs fallback" {
+test "parity(session-list-scope): 40 vs 400 O(1) vm_steps invariance, incomplete usage_totals_source_sessions filtering, and dropped active_watch_jobs fallback" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("sls-102")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let viewer = base_codec::json_obj([("workspace", base_codec::json_str("mine")), ("home", base_codec::json_bool(false))])

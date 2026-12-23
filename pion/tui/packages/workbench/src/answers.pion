@@ -1,6 +1,7 @@
 import "codec"
 import "richtext"
 import "widgets"
+import "tui_words"
 
 fn Workbench::refresh_completions(self : Workbench) -> Array[Action] {
   let actions = []
@@ -81,14 +82,14 @@ fn Workbench::update_completions(self : Workbench) -> Unit {
   if self.completion_token != "" {
     for item in self.completion_skills {
       let name = first(words(item, "name"), richtext::string(item))
-      if name != "" { choices.push(widgets::Completion::{label: "技能 " + name, insert: "$" + name}) }
+      if name != "" { choices.push(widgets::Completion::{label: tui_words::fill("tui.ui.answers.skillLabel", [("name", name)]), insert: "$" + name}) }
     }
     for row in self.completion_extra { choices.push(row) }
   }
   self.composer.completions(choices)
 }
 
-fn uri_segment(value : String) -> String {
+pub fn uri_segment(value : String) -> String {
   let hex = "0123456789ABCDEF"
   let out = StringBuilder::new()
   for i in 0..<value.length() {
@@ -120,10 +121,10 @@ pub fn Workbench::answer(self : Workbench, op : String, params : codec::Json, re
     Err(error) => {
       if op == "chat.send" {
         for row in self.pending {
-          if row.id == words(params, "client") { row.failed = first(words(error, "message"), "消息未发送"); self.history_dirty = true }
+          if row.id == words(params, "client") { row.failed = first(words(error, "message"), tui_words::tr("tui.ui.answers.sendFailed")); self.history_dirty = true }
         }
       } else {
-        self.result = first(words(error, "message"), "操作未完成，请重试。")
+        self.result = first(words(error, "message"), tui_words::tr("tui.ui.answers.opFailed"))
         if op == "lock.pair" { self.pair_started = false }
         if op == "session.new" { self.create.creating = false }
       }
@@ -140,10 +141,10 @@ pub fn Workbench::answer(self : Workbench, op : String, params : codec::Json, re
       "chat.find" => {
         if !(self.overlay is Overlay::Find) || self.search_text != words(params, "query") { return [] }
         let hits = list(value, "hits")
-        if hits.length() == 0 { self.result = "没有匹配的消息。"; return [] }
+        if hits.length() == 0 { self.result = tui_words::tr("tui.ui.answers.noMatches"); return [] }
         self.find_hits = hits
         self.find_index = -1
-        self.result = "找到 " + hits.length().to_string() + " 条消息 · n / N 跳转"
+        self.result = tui_words::tr_count("tui.ui.answers.foundMessages", hits.length(), [])
         self.overlay = Overlay::None
         self.chat_focus = false
         self.go_hit(1)
@@ -178,7 +179,7 @@ pub fn Workbench::answer(self : Workbench, op : String, params : codec::Json, re
         if !(self.overlay is Overlay::NewChat) || self.create.station != words(params, "station") { return [] }
         self.create.creating = false
         let key = words(value, "key")
-        if key == "" { self.result = "Station 尚未给出会话标识，请检查后重试。"; return [] }
+        if key == "" { self.result = tui_words::tr("tui.ui.answers.noSessionKey"); return [] }
         let actions = self.close_new()
         let target = ChatTarget::{station: self.create.station, session: key, thread: 0L}
         for action in self.open_chat(target) { actions.push(action) }

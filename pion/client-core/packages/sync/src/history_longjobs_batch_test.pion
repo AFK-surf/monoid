@@ -1,0 +1,181 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn hl_check_plan(db : sql::Sql, q : String, n : Int, split : Bool) -> Unit {
+  let ps : Array[base_codec::Json] = []
+  for _ in 0..<n { ps.push(base_codec::json_str("x")) }
+  let lines : Array[String] = []
+  for row in pcb_ok(db.all("EXPLAIN QUERY PLAN " + q, params=ps)) {
+    let line = sql::col_text(row, 3)
+    // The coroutine streams only the keys found by the inner primary-key searches.
+    sd_sq_must(!line.contains("AUTOMATIC") && !line.contains("TEMP B-TREE") && (!line.starts_with("SCAN ") || line.starts_with("SCAN (subquery-")), line)
+    lines.push(line)
+  }
+  let plan = lines.join("\n")
+  sd_sq_must(plan.contains("SEARCH s ") && plan.contains("station=? AND key=?"), plan)
+  if split {
+    sd_sq_must(plan.contains("SEARCH d "), plan)
+    if q.starts_with("SELECT s.key") { sd_sq_must(plan.contains("SEARCH d USING COVERING INDEX"), plan) }
+  }
+}
+
+test "history batch: held keys, legacy turns, ordering and failed reads on both schemas" {
+  let rt = effect::Runtime::new()
+  for split in [false, true] {
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let db = pcb_ok(sql::Sql::open(sh.sh, ":memory:"))
+    cmt_exec(db, "CREATE TABLE session(station TEXT,key TEXT,listed INTEGER,ord REAL,summary TEXT,detail TEXT,PRIMARY KEY(station,key)); CREATE INDEX session_listed ON session(station,listed,ord)")
+    if split { cmt_exec(db, "CREATE TABLE session_detail(station TEXT NOT NULL,key TEXT NOT NULL,detail TEXT NOT NULL,PRIMARY KEY(station,key))") }
+    sd_sq_must(store::has_session_detail(db) == split, "schema")
+    let put = fn(k : String, summary : String, detail : String) -> Unit {
+      let _ = pcb_ok(db.run("INSERT INTO session VALUES ('s',?,1,0,?,?)", params=[
+        base_codec::json_str(k), base_codec::json_str(summary),
+        if split || detail == "" { base_codec::Json::Null } else { base_codec::json_str(detail) },
+      ]))
+      if split && detail != "" {
+        let _ = pcb_ok(db.run("INSERT INTO session_detail VALUES ('s',?,?)", params=[base_codec::json_str(k), base_codec::json_str(detail)]))
+      }
+    }
+    put("z", "{\"turns\":1,\"workMs\":null}", "invalid")
+    put("a", "{\"turns\":1,\"workMs\":2}", "invalid")
+    put("b", "{\"turns\":\"1\"}", "invalid")
+    put("c", "{\"turns\":1,\"workMs\":2}", "")
+    jcm_run(db, "UPDATE session SET ord=-1 WHERE key='c'")
+    let start = sh.ran.length()
+    let fast = store::history_sessions_to_read(db, "s", ["a", "b", "c", "z", "a"])
+    sd_sq_must(fast.length() == 4 && fast[0] == ("c", true) && fast[1] == ("z", false) && fast[2] == ("a", false) && fast[3] == ("b", true), "fast path")
+    sd_sq_must(sh.ran.length() == start + 1 && !sh.ran[start].contains("d.detail"), "no payload")
+    hl_check_plan(db, sh.ran[start], 6, split)
+    jcm_run(db, "UPDATE session SET ord=NULL WHERE key IN ('b','a')")
+    let ranked = store::history_sessions_to_read(db, "s", ["c", "b", "z", "a"])
+    let ordered = pcb_ok(db.all("SELECT key FROM session ORDER BY ord ASC, rowid ASC"))
+    sd_sq_must(ranked.length() == ordered.length(), "all ranks")
+    for i in 0..<ordered.length() { sd_sq_must(ranked[i].0 == sql::col_text(ordered[i], 0), "nulls, negative ranks and ties") }
+    jcm_run(db, "UPDATE session SET ord=0")
+    let one = "{\"turns\":1,\"lastTurn\":{\"kind\":\"ok\"}}"
+    put("match", one, "{\"turns\":[{\"kind\":\"ok\"}]}")
+    put("diff", one, "{\"turns\":[{\"kind\":\"other\"}]}")
+    let before = sh.ran.length()
+    let two = store::history_sessions_to_read(db, "s", ["diff", "a", "match"])
+    sd_sq_must(two.length() == 3 && two[1] == ("match", false) && two[2] == ("diff", true), "tail comparison")
+    sd_sq_must(sh.ran.length() == before + 2, "one batch of two tails")
+    hl_check_plan(db, sh.ran[before + 1], 3, split)
+    for field in ["kind", "outcome", "declared", "detail", "startedAt", "endedAt"] {
+      put(field, "{\"turns\":1,\"lastTurn\":{\"" + field + "\":1}}", "{\"turns\":[{\"" + field + "\":2}]}")
+      sd_sq_must(store::history_sessions_to_read(db, "s", [field])[0].1, field)
+    }
+    for v in ["\"[1,2]\"", "{}", "3", "null", "[]", "true", "\"abc\""] {
+      put(v, "{\"turns\":0}", "{\"turns\":" + v + "}")
+      sd_sq_must(!store::history_sessions_to_read(db, "s", [v])[0].1, v)
+    }
+    if split {
+      jcm_run(db, "UPDATE session SET detail='{\"turns\":[]}' WHERE key='match'")
+      sd_sq_must(store::history_sessions_to_read(db, "s", ["match"])[0].1, "inline wins")
+    }
+    put("bad", one, "invalid")
+    sd_sq_must(store::history_sessions_to_read(db, "s", ["a", "bad"]).length() == 0, "failed second read")
+    cmt_exec(db, "DROP TABLE session")
+    sd_sq_must(store::history_sessions_to_read(db, "s", ["a"]).length() == 0, "failed first read")
+    sh.dispose()
+  }
+}
+
+test "longJobs batch: a single member skips the creator until a shared view asks" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "hl-creator")
+  let db = core.db
+  jcm_run(db, "INSERT INTO chat(station,id,archived,ord,json) VALUES ('ws/a','c',0,1,'{\"creator\":{\"email\":\"lin@example.com\"}}')")
+  db.verified_tables.remove("chat_creator")
+  let at = sh.ran.length()
+  let solo = core.job_chats("longJobs", need_creator=false)
+  solo.want(OR_ST, "c")
+  solo.read()
+  jcm_must(solo.of(OR_ST, "c") is Some(c) && c.4.is_none(), "no creator")
+  let q = sh.ran[at]
+  jcm_must(!q.contains("c.json") && jc_plan(db, q).contains("COVERING INDEX chat_named_id"), q)
+  let multi = core.job_chats("longJobs", need_creator=true)
+  multi.want(OR_ST, "c")
+  jcm_must(multi.wanted.length() == 1, "reread")
+  multi.read()
+  jcm_must(multi.of(OR_ST, "c") is Some(c) && c.4 == Some("{\"email\":\"lin@example.com\"}"), "creator")
+  sh.dispose()
+}
+
+test "longJobs batch: twelve online stations use one disk read and keep the authorization checks" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ljf_core(rt, sh, "hl-memory", 12)
+  core.cap_revs.loaded = true
+  let kinds = ["terminals", "screens"]
+  let stations : Array[String] = []
+  for i in 0..<12 {
+    let addr = ch_st("st" + i.to_string())
+    stations.push(addr)
+    for kind in kinds {
+      let item = if kind == "terminals" { ljf_parse(ljf_terminal("t", "c", 0L, false, "lin@example.com")) } else { ljf_parse("{\"id\":\"s\"}") }
+      core.station_memory_keep(kind, addr, MemoryList::{ list: [item], outdated: false, browser: false, gen: core.station_gen(addr) })
+    }
+  }
+  let reset = fn() -> Unit {
+    core.screens.looked.clear()
+    core.screens.kept.clear()
+  }
+  reset()
+  let start = sh.ran.length()
+  let cold = ljf_value(core, 501, CH_WS, every=true)
+  let mut reads = 0
+  for q in ctu_ran_slice(sh, start) {
+    if q.contains("CROSS JOIN station AS s") {
+      reads += 1
+      let plan = dob_plan_ok(core.db, q, [base_codec::json_str("[]")])
+      ljf_must(plan.contains("SEARCH s ") && plan.contains("address=? AND kind=?"), plan)
+    }
+    ljf_must(q != store::sql_station_doc_one(), "no point read")
+  }
+  ljf_must(reads == 1 && core.screens.kept.length() == 24, "one batch")
+  let warm = sh.ran.length()
+  ljf_must(cold == ljf_value(core, 502, CH_WS, every=true), "warm value")
+  for q in ctu_ran_slice(sh, warm) { ljf_must(!q.contains("CROSS JOIN station AS s"), "warm") }
+  reset()
+  for st in stations {
+    for kind in kinds { ljf_must(core.station_memory_kept(kind, st).is_some(), "point read") }
+  }
+  ljf_must(cold == ljf_value(core, 503, CH_WS, every=true), "point reads")
+  let st = stations[0]
+  let key = screens_key("screens", st)
+  core.cap_revs.recs.set(cap_rev_key(st, "screens"), (1L, false))
+  ljf_must(core.station_memory_kept("screens", st).is_none(), "stale count")
+  core.cap_revs.recs.clear()
+  core.screens.kept.set(key, KeptList::{ list: [], outdated: false, browser: false, digest: Some("old"), cap_rev: Some(0L) })
+  ljf_must(core.station_memory_kept("screens", st).is_none(), "stale digest")
+  reset()
+  core.screens.kept_off = true
+  core.preload_station_memory_kept(kinds, stations)
+  ljf_must(core.screens.looked.length() == 0, "kept off")
+  core.screens.kept_off = false
+  core.screens.forgot.set(CH_WS, true)
+  core.preload_station_memory_kept(kinds, stations)
+  ljf_must(core.screens.looked.length() == 0, "forgot")
+  core.screens.forgot.clear()
+  core.screens.forgot_all = true
+  core.preload_station_memory_kept(kinds, stations)
+  ljf_must(core.screens.looked.length() == 0, "forgot all")
+  core.screens.forgot_all = false
+  core.screens.held.set(key, MemoryList::{ list: [], outdated: false, browser: false, gen: core.station_gen(st) })
+  core.screens.denied.set(screens_key("terminals", st), core.station_gen(st))
+  core.preload_station_memory_kept(kinds, [st])
+  ljf_must(core.screens.looked.length() == 0, "held and denied")
+  core.membership.revoked.set(CH_WS, true)
+  ljf_must(!core.can_read_station(stations[1]), "revoked workspace")
+  core.preload_station_memory_kept(kinds, stations)
+  ljf_must(core.screens.looked.length() == 0, "revoked")
+  core.membership.clear_revoked(CH_WS)
+  sh.refuse.set("sql.all", "disk error")
+  core.preload_station_memory_kept(kinds, [stations[1]])
+  ljf_must(core.screens.looked.length() == 2 && core.screens.kept.length() == 0, "failed batch")
+  sh.dispose()
+}

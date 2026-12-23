@@ -313,3 +313,26 @@ test "本机 Station ready: only a station running in a workspace, nothing being
   if local_ready_at(j("{\"runner\":\"service\",\"workspace\":{\"id\":\"ws1\",\"station\":\"st1\",\"removed\":true}}")) != "" { panic("removed") }
   if local_ready_at(j("{\"runner\":\"service\"}")) != "" { panic("in no workspace") }
 }
+
+///|
+test "本机 Station (FB-143): Windows without Git Bash shows post-install reminder; with gitBash=true or on macOS, hidden" {
+  let note = "如果这台 Windows 电脑尚未安装 Git for Windows（git-scm.com），请先安装，否则远程任务和命令无法运行。"
+  let win_no_git : String =
+  #|{"data":"C:\\Users\\lin\\.stillfail","runner":"service","version":"0.1.4600","installed":true,"gitBash":false,"service":{"kind":"task","name":"still.fail station"},"workspace":{"id":"ws1","name":"星火工作室","station":"st1","stationName":"WinDesk","removed":false}}
+  for w in [390.0, 1280.0] {
+    let t = setting_tester(.LocalStation, w, platform=3, host=fn(h) { h.set_app_said("local_station", win_no_git) })
+    if !(t.find(note) is Some(_)) { panic("assertion failed: Windows without Git Bash missing note at width " + dmath::format_double_shortest(w)) }
+    if !(t.squeeze_faults() == []) { panic("assertion failed: squeeze faults at width " + dmath::format_double_shortest(w)) }
+    if !(t.audit() == []) { panic("assertion failed: audit faults at width " + dmath::format_double_shortest(w) + ": " + t.audit().join(" | ")) }
+  }
+  let win_with_git : String =
+  #|{"data":"C:\\Users\\lin\\.stillfail","runner":"service","version":"0.1.4600","installed":true,"gitBash":true,"service":{"kind":"task","name":"still.fail station"},"workspace":{"id":"ws1","name":"星火工作室","station":"st1","stationName":"WinDesk","removed":false}}
+  let t_ok = setting_tester(.LocalStation, 1280.0, platform=3, host=fn(h) { h.set_app_said("local_station", win_with_git) })
+  if !(t_ok.find(note) is Option::None) { panic("assertion failed: Windows with gitBash=true should not show Git note") }
+  let win_unknown_git : String =
+  #|{"data":"C:\\Users\\lin\\.stillfail","runner":"service","version":"0.1.4600","installed":true,"service":{"kind":"task","name":"still.fail station"},"workspace":{"id":"ws1","name":"星火工作室","station":"st1","stationName":"WinDesk","removed":false}}
+  let t_unknown = setting_tester(.LocalStation, 1280.0, platform=3, host=fn(h) { h.set_app_said("local_station", win_unknown_git) })
+  if !(t_unknown.find(note) is Option::None) { panic("assertion failed: Windows omitting gitBash should not falsely show Git note") }
+  let t_mac = setting_tester(.LocalStation, 1280.0, platform=0, host=fn(h) { h.set_app_said("local_station", local_running) })
+  if !(t_mac.find(note) is Option::None) { panic("assertion failed: macOS should not show Windows Git note") }
+}

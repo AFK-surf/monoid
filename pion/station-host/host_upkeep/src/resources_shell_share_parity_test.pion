@@ -41,12 +41,13 @@ fn wqu_run_sync(program : String, args : Array[String], cwd : String, extra_env 
   let mut exited = false
   let mut out_eof = false
   let mut err_eof = false
-  let mut tries = 0
+  let proc_deadline = host_shim::now_ms() + 30000L
   // Wait for both ProcExit and pipe EOFs: station_sys runs waitpid and stdout/stderr readers on
   // separate threads, so ProcExit can arrive before the final ProcStdout chunk on fast commands.
-  while !(exited && out_eof && err_eof) && tries < 600 {
-    tries += 1
-    match host_shim::wait(50L) {
+  while !(exited && out_eof && err_eof) && host_shim::now_ms() < proc_deadline {
+    let left = proc_deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 50L { left } else { 50L }) {
       Some(host_shim::HostEvent::Sys(id, payload)) if id == eid => {
         match station_sys::decode_sys_event(payload) {
           Some(station_sys::SysEvent::ProcStdout(b)) => out.write_string(b.to_string())
@@ -76,7 +77,8 @@ fn wqu_pack_files(repo : String) -> Array[String] {
   out
 }
 
-test "parity(resources-linux): ticks_of_stat, footprint_of_status, disk_of_io, linux_usage_with, and live /proc self read" {
+test "parity(resources-linux): ticks_of_stat, footprint_of_status, disk_of_io, linux_usage_with, and live /proc self read" (w : World) {
+  station_sys::set_world(w)
   let stat_line = "4242 (node (x) y) S 1 4242 4242 0 -1 4194304 1000 0 0 0 1234 56 0 0 20 0 11 0 100 1000000 5000 18446744073709551615"
   let status_text = "Name:\tnode\nVmRSS:\t  204800 kB\nRssAnon:\t  102400 kB\nRssFile:\t  100000 kB\nRssShmem:\t    2400 kB\nVmSwap:\t    1024 kB\n"
   let io_text = "rchar: 999\nwchar: 888\nsyscr: 1\nsyscw: 2\nread_bytes: 4096\nwrite_bytes: 8192\ncancelled_write_bytes: 0\n"
@@ -145,7 +147,8 @@ test "parity(resources-linux): ticks_of_stat, footprint_of_status, disk_of_io, l
   }
 }
 
-test "parity(repo-branches): repo_git_argv --no-lazy-fetch on promisor partial clone preserves unconfirmed branch with 0 new packs" {
+test "parity(repo-branches): repo_git_argv --no-lazy-fetch on promisor partial clone preserves unconfirmed branch with 0 new packs" (w : World) {
+  station_sys::set_world(w)
   let base = wqu_tmp_dir("repo-branches")
   let origin = base + "/origin.git"
   let seed = base + "/seed"
@@ -195,10 +198,10 @@ test "parity(repo-branches): repo_git_argv --no-lazy-fetch on promisor partial c
   let packs_before = wqu_pack_files(clone)
   debug_assert(packs_before.length() > 0, "promisor clone has initial pack")
 
-  // Run production repo_git_argv (--no-lazy-fetch) for the exact reclaim_repos inspection commands.
+  // Run production repo_git_argv for the exact reclaim_repos inspection commands.
   let run_prod = fn(args : Array[String]) -> (Int, String) {
     let full = repo_git_argv(clone, args)
-    debug_assert(full.contains("--no-lazy-fetch"), "repo_git_argv enforces --no-lazy-fetch")
+    debug_assert(full.contains("GIT_NO_LAZY_FETCH=1") && full.contains("LC_ALL=C") && !full.contains("--no-lazy-fetch"), "use the environment for stable diagnostics and lazy fetch control")
     let rest : Array[String] = []
     for i in 1..<full.length() { rest.push(full[i]) }
     wqu_run_sync(full[0], rest, clone, git_env)
@@ -216,7 +219,8 @@ test "parity(repo-branches): repo_git_argv --no-lazy-fetch on promisor partial c
   let _ = wqu_run_sync("/bin/rm", ["-rf", base], "/tmp", git_env)
 }
 
-test "parity(shell-path): shell_path_argv credential isolation, bash .bashrc discovery, ephemeral symlink resolution, and bounded stuck-shell termination" {
+test "parity(shell-path): shell_path_argv credential isolation, bash .bashrc discovery, ephemeral symlink resolution, and bounded stuck-shell termination" (w : World) {
+  station_sys::set_world(w)
   let home = wqu_tmp_dir("shell-path")
   let bin = home + "/custom/node/bin"
   let sys_dir = home + "/system"
@@ -296,8 +300,11 @@ test "parity(shell-path): shell_path_argv credential isolation, bash .bashrc dis
   }) { Ok(c) => c; Err(e) => panic("spawn stuck: " + e) }
   let mut ready_seen = false
   let mut exited_early = false
-  for _ in 0..<200 {
-    match host_shim::wait(50L) {
+  let ready_deadline = host_shim::now_ms() + 10000L
+  while host_shim::now_ms() < ready_deadline {
+    let left = ready_deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 50L { left } else { 50L }) {
       Some(host_shim::HostEvent::Sys(id, payload)) if id == eid => {
         match station_sys::decode_sys_event(payload) {
           Some(station_sys::SysEvent::ProcStdout(b)) => {
@@ -313,8 +320,11 @@ test "parity(shell-path): shell_path_argv credential isolation, bash .bashrc dis
   debug_assert(ready_seen && !exited_early, "stuck shell signaled READY and remained blocked")
   let _ = child.kill(9, true)
   let mut exited_after_kill = false
-  for _ in 0..<200 {
-    match host_shim::wait(50L) {
+  let exit_deadline = host_shim::now_ms() + 10000L
+  while host_shim::now_ms() < exit_deadline {
+    let left = exit_deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 50L { left } else { 50L }) {
       Some(host_shim::HostEvent::Sys(id, payload)) if id == eid => {
         match station_sys::decode_sys_event(payload) {
           Some(station_sys::SysEvent::ProcExit(_)) => { exited_after_kill = true; break }
@@ -330,7 +340,8 @@ test "parity(shell-path): shell_path_argv credential isolation, bash .bashrc dis
   let _ = wqu_run_sync("/bin/rm", ["-rf", home], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }
 
-test "parity(share-main-thread): same-name local skill conflict, symlink rename/removal, borrowed login renewal, and post-move credential handover" {
+test "parity(share-main-thread): same-name local skill conflict, symlink rename/removal, borrowed login renewal, and post-move credential handover" (w : World) {
+  station_sys::set_world(w)
   let base = wqu_tmp_dir("share-fs")
   let a_skills = base + "/a/agent/skills"
   let b_skills = base + "/b/agent/skills"
@@ -395,7 +406,8 @@ test "parity(share-main-thread): same-name local skill conflict, symlink rename/
   let _ = wqu_run_sync("/bin/rm", ["-rf", base], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }
 
-test "parity(spawn-emfile): controlled spawn failure and FD exhaustion survival under ulimit -n without panic or leaked handles" {
+test "parity(spawn-emfile): controlled spawn failure and FD exhaustion survival under ulimit -n without panic or leaked handles" (w : World) {
+  station_sys::set_world(w)
   let dir = wqu_tmp_dir("emfile")
   let git_env = Some(["PATH=/usr/local/bin:/usr/bin:/bin", "GIT_TERMINAL_PROMPT=0"])
 

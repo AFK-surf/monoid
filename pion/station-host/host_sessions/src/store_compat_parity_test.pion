@@ -11,6 +11,7 @@ import "station_common"
 import "station_jobs"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn sc_shape(db : sql_db::Db) -> String {
   let sb = StringBuilder()
@@ -79,7 +80,8 @@ fn sc_new_msg(thread : Int64, ts : String, author_kind : String, author : String
   }
 }
 
-test "parity(store-compat): schema shape, materialized state tables, write cycle, hide/unhide, and integrity_check" {
+test "parity(store-compat): schema shape, materialized state tables, write cycle, hide/unhide, and integrity_check" (w : World) {
+  host_shim::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-store-compat-" + station_common::ascii_lower(station_sys::random_hex(6).unwrap_or("000000"))
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
@@ -318,7 +320,8 @@ test "parity(store-compat): schema shape, materialized state tables, write cycle
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(storage-classes): real SQLite WAL checkpoint truncates -wal to 0 without losing 200 processes" {
+test "parity(storage-classes): real SQLite WAL checkpoint truncates -wal to 0 without losing 200 processes" (w : World) {
+  host_shim::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-wal-trunc-" + station_common::ascii_lower(station_sys::random_hex(6).unwrap_or("000000"))
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
@@ -367,7 +370,8 @@ fn sc_copy_file(src : String, dst : String) -> Bool {
   }
 }
 
-test "parity(store-compat): copied v12 station DB full reader/writer equivalence, incomplete card_outcomes guard, manual-archive unarchive write cycle, and sqlite3 CLI check" {
+test "parity(store-compat): copied v12 station DB full reader/writer equivalence, incomplete card_outcomes guard, manual-archive unarchive write cycle, and sqlite3 CLI check" (w : World) {
+  host_shim::set_world(w)
   let suffix = station_common::ascii_lower(station_sys::random_hex(6).unwrap_or("000001"))
   let src_dir = station_sys::tmpdir() + "/sf-sc-src-" + suffix
   let dst_dir = station_sys::tmpdir() + "/sf-sc-dst-" + suffix

@@ -139,3 +139,37 @@ test "parity(agent-env): https_url_host_port and no_proxy_matches enforce loopba
   debug_assert(host_upkeep::no_proxy_matches("[::1]:443", "::1", "443"), "ipv6 no_proxy")
   debug_assert(!host_upkeep::no_proxy_matches("other.test", "api.example.test", "443"), "non-matching host")
 }
+
+test "parity(agent-env): pool_egress_apply_proxy_env strips NO_PROXY subdomains and wildcard prefixes without false positives" {
+  let env1 : Array[(String, String)] = [("NO_PROXY", "api.example.test,.app.example.test,internal.corp")]
+  pool_egress_apply_proxy_env(env1, "http://u:tok@127.0.0.1:4321", hosts=["example.test", "app.example.test"])
+  let np1 = env_lookup(env1, "NO_PROXY").unwrap_or("")
+  let items1 = np1.split(",")
+  debug_assert(!items1.contains("api.example.test"), "subdomain NO_PROXY must be stripped: " + np1)
+  debug_assert(!items1.contains(".app.example.test"), "leading-dot NO_PROXY must be stripped: " + np1)
+  debug_assert(items1.contains("internal.corp"), "unrelated NO_PROXY must be preserved: " + np1)
+  debug_assert(items1.contains("127.0.0.1") && items1.contains("localhost") && items1.contains("::1"), "loopback preserved: " + np1)
+  debug_assert(env_lookup(env1, "no_proxy") == Some(np1), "no_proxy matches NO_PROXY")
+
+  let env2 : Array[(String, String)] = [("NO_PROXY", "notexample.test,example.test.evil.test")]
+  pool_egress_apply_proxy_env(env2, "http://u:tok@127.0.0.1:4321", hosts=["example.test"])
+  let np2 = env_lookup(env2, "NO_PROXY").unwrap_or("")
+  let items2 = np2.split(",")
+  debug_assert(items2.contains("notexample.test"), "non-subdomain suffix must be kept: " + np2)
+  debug_assert(items2.contains("example.test.evil.test"), "prefix-only match must be kept: " + np2)
+
+  let env3 : Array[(String, String)] = [("NO_PROXY", "*.example.test,*.sub.example.test,notexample.test")]
+  pool_egress_apply_proxy_env(env3, "http://u:tok@127.0.0.1:4321", hosts=["api.example.test"])
+  let np3 = env_lookup(env3, "NO_PROXY").unwrap_or("")
+  let items3 = np3.split(",")
+  debug_assert(!items3.contains("*.example.test"), "wildcard parent must be stripped: " + np3)
+  debug_assert(items3.contains("notexample.test"), "non-subdomain suffix must be kept: " + np3)
+
+  let env4 : Array[(String, String)] = [("NO_PROXY", "*.example.test,*.sub.example.test,notexample.test")]
+  pool_egress_apply_proxy_env(env4, "http://u:tok@127.0.0.1:4321", hosts=["example.test"])
+  let np4 = env_lookup(env4, "NO_PROXY").unwrap_or("")
+  let items4 = np4.split(",")
+  debug_assert(!items4.contains("*.example.test"), "wildcard apex must be stripped: " + np4)
+  debug_assert(!items4.contains("*.sub.example.test"), "wildcard subdomain must be stripped: " + np4)
+  debug_assert(items4.contains("notexample.test"), "non-subdomain suffix must be kept: " + np4)
+}

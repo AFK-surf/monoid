@@ -1,10 +1,173 @@
+import "host_native"
 import "base_codec"
+import "crypto"
 import "host_connects"
 import "host_mesh"
 import "host_runtime"
+import "host_upkeep"
 import "sql_db"
+import "station_connects"
 import "station_mesh"
+import "station_store"
 import "station_sys"
+
+/// Derives a deterministic, stable `hubRelayId` from a transport-authenticated local Hub scope.
+fn hub_relay_id_of_local(key : station_store::HubInboxScope) -> String {
+  let suffix = if key.msg_id != "" { "m:" + key.msg_id } else { "s:" + key.seq.to_string() }
+  let raw = key.hub_id + "\n" + key.station_id + "\n" + key.workspace_id + "\n" + suffix
+  "hub:" + crypto::sha256_hex(raw.to_bytes())
+}
+
+fn hub_relay_id_valid(raw : String) -> Option[String] {
+  if raw != "" && raw.length() <= 256 { Some(raw) } else { None }
+}
+
+/// Builds a transport-authenticated `HubRelayDedupKey` ONLY for non-outside peer relays
+/// (never from `HUB_PEER` itself, never when `req.outside`, never with empty peer/workspace/target).
+fn hub_relay_key_of(req : host_mesh::PeerRequest, method : String, target : String, raw_id : String) -> Option[station_store::HubRelayDedupKey] {
+  if req.outside || req.peer == "" || req.peer == station_mesh::HUB_PEER || req.workspace == "" || target == "" {
+    return None
+  }
+  match hub_relay_id_valid(raw_id) {
+    Some(rk) => Some(station_store::HubRelayDedupKey::{
+      source_peer: req.peer,
+      workspace_id: req.workspace,
+      method,
+      target,
+      relay_key: rk,
+    })
+    None => None
+  }
+}
+
+/// Checks whether `hub_inbox_key` (local Hub receipt) OR `relay_key` (cross-station relay dedup)
+/// already exists inside open write tx `t`.
+/// On local hit: clears any matching local `hub_inbox_pending` row and returns `true`.
+/// On relay hit: STILL writes local `'applied'` receipt and clears local pending inside `t`
+/// (when `hub_inbox_key.is_some()`), so this hop's Hub ACK advances, then returns `true`.
+fn hub_inbox_check_dup_tx(
+  t : sql_db::Db,
+  key : Option[station_store::HubInboxScope],
+  now : Int64,
+  relay_key~ : Option[station_store::HubRelayDedupKey] = None,
+) -> Result[Bool, sql_db::SqlError] {
+  match key {
+    Some(hk) => match station_store::hub_inbox_lookup(t, hk)? {
+      Some(_) => {
+        let _ = station_store::hub_inbox_clear_pending_tx(t, hk)?
+        return Ok(true)
+      }
+      None => ()
+    }
+    None => ()
+  }
+  match relay_key {
+    Some(rk) => if station_store::hub_relay_lookup(t, rk)? {
+      match key {
+        Some(hk) => {
+          let _ = station_store::hub_inbox_put_receipt_tx(t, hk, station_store::HubInboxOutcome::Applied, "", now)?
+        }
+        None => ()
+      }
+      return Ok(true)
+    }
+    None => ()
+  }
+  Ok(false)
+}
+
+/// Inserts relay dedup row (if present) AND local `'applied'` receipt + pending clear (if present)
+/// inside open write tx `t`.
+fn hub_inbox_commit_tx(
+  t : sql_db::Db,
+  key : Option[station_store::HubInboxScope],
+  now : Int64,
+  relay_key~ : Option[station_store::HubRelayDedupKey] = None,
+) -> Result[Unit, sql_db::SqlError] {
+  match relay_key {
+    Some(rk) => { let _ = station_store::hub_relay_put_tx(t, rk, now)? }
+    None => ()
+  }
+  match key {
+    Some(hk) => {
+      let _ = station_store::hub_inbox_put_receipt_tx(t, hk, station_store::HubInboxOutcome::Applied, "", now)?
+      Ok(())
+    }
+    None => Ok(())
+  }
+}
+
+/// Fast-path receipt/relay lookup before touching disk or waking actors (re-checked inside `db.tx`).
+/// Returns `Ok(true)` if already committed (and atomically writes/resolves any local Hub receipt/pending).
+fn hub_inbox_precheck(
+  db : sql_db::Db,
+  key : Option[station_store::HubInboxScope],
+  relay_key~ : Option[station_store::HubRelayDedupKey] = None,
+  now~ : Int64 = 0L,
+) -> Result[Bool, String] {
+  if key.is_none() && relay_key.is_none() { return Ok(false) }
+  match station_store::hub_inbox_ensure(db) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  match key {
+    Some(hk) => match station_store::hub_inbox_lookup(db, hk) {
+      Ok(Some(_)) => match station_store::hub_inbox_resolve_pending_from_receipt(db, hk) {
+        Ok(_) => return Ok(true)
+        Err(e) => return Err(e.message)
+      }
+      Ok(None) => ()
+      Err(e) => return Err(e.message)
+    }
+    None => ()
+  }
+  match relay_key {
+    Some(rk) => match station_store::hub_relay_lookup(db, rk) {
+      Ok(true) => match key {
+        Some(hk) => {
+          match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+            match station_store::hub_inbox_lookup(t, hk)? {
+              Some(_) => { let _ = station_store::hub_inbox_clear_pending_tx(t, hk)? }
+              None => { let _ = station_store::hub_inbox_put_receipt_tx(t, hk, station_store::HubInboxOutcome::Applied, "", now)? }
+            }
+            Ok(())
+          }) {
+            Ok(_) => Ok(true)
+            Err(e) => Err(e.message)
+          }
+        }
+        None => Ok(true)
+      }
+      Ok(false) => Ok(false)
+      Err(e) => Err(e.message)
+    }
+    None => Ok(false)
+  }
+}
+
+/// Commits relay dedup row and/or local `'applied'` receipt in a single write tx for no-op branches.
+fn hub_inbox_commit_noop(
+  db : sql_db::Db,
+  key : Option[station_store::HubInboxScope],
+  now : Int64,
+  relay_key~ : Option[station_store::HubRelayDedupKey] = None,
+) -> Result[Bool, String] {
+  if key.is_none() && relay_key.is_none() { return Ok(false) }
+  match station_store::hub_inbox_ensure(db) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    if hub_inbox_check_dup_tx(t, key, now, relay_key~)? {
+      return Ok(true)
+    }
+    hub_inbox_commit_tx(t, key, now, relay_key~)?
+    Ok(false)
+  }) {
+    Ok(dup) => Ok(dup)
+    Err(e) => Err(e.message)
+  }
+}
 
 // connects/remote.ts and workspace.ts `taken`: a connect runs on one station of its workspace, and a chat of its thread
 // may run on another. That other station takes the connect's platform events it is handed (`connect.event`), keeping
@@ -70,6 +233,44 @@ fn remote_connect_learn_locked(data : String, local : String, station : String, 
     remote_meta_note_route(data, local)
     remote_meta_invalidate(local)
     Ok(())
+  } else {
+    Err("the remote connect was not kept")
+  }
+}
+
+/// Compares the current stored record against `expected_raw` under `REMOTE_CONNECTS_LOCK` before persisting
+/// an async `describe` refresh. If the record was concurrently removed, migrated, or replaced, discards the
+/// stale refresh and returns `Ok(false)` without reviving or overwriting it.
+fn remote_connect_learn_if_unchanged(data : String, local : String, station : String, wire_id : String, expected_raw : String, described : base_codec::Json) -> Result[Bool, String] {
+  let _ = REMOTE_CONNECTS_LOCK.lock()
+  let result = remote_connect_learn_if_unchanged_locked(data, local, station, wire_id, expected_raw, described)
+  REMOTE_CONNECTS_LOCK.unlock()
+  result
+}
+
+fn remote_connect_learn_if_unchanged_locked(data : String, local : String, station : String, wire_id : String, expected_raw : String, described : base_codec::Json) -> Result[Bool, String] {
+  let kept = remote_connects_kept(data)
+  let had = match base_codec::json_get(kept, local) {
+    Some(h) => h
+    None => return Ok(false)
+  }
+  let had_wire = field(had, "connectId")
+  let same_wire = had_wire == wire_id || (had_wire == "" && connect_known_of(local, "").0 == wire_id)
+  if field(had, "station") != station || !same_wire || base_codec::json_stringify(had) != expected_raw {
+    return Ok(false)
+  }
+  let had_ws = field(prop(had, "described"), "workspace")
+  let next_ws = field(described, "workspace")
+  if had_ws != "" && next_ws != "" && had_ws != next_ws { return Err("remote connect belongs to another workspace") }
+  let fields = [("station", base_codec::json_str(station)), ("described", described)]
+  if wire_id != "" { fields.push(("connectId", base_codec::json_str(wire_id))) }
+  let next = base_codec::json_obj(fields)
+  if base_codec::json_stringify(had) == base_codec::json_stringify(next) { return Ok(true) }
+  match kept { Obj(fs) => base_codec::json_obj_set(fs, local, next); _ => () }
+  if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(kept) + "\n").to_bytes(), mode=384) {
+    remote_meta_note_route(data, local)
+    remote_meta_invalidate(local)
+    Ok(true)
   } else {
     Err("the remote connect was not kept")
   }
@@ -206,11 +407,494 @@ fn remote_connect_moved_locked(data : String, local : String, workspace : String
   }
 }
 
+fn hub_kind_norm(k : String) -> String {
+  if k == "lark" { "feishu" } else { k }
+}
+
+fn hub_kind_matches(row_kind : String, want_kind : String) -> Bool {
+  if row_kind == "" || want_kind == "" { return true }
+  hub_kind_norm(row_kind) == hub_kind_norm(want_kind)
+}
+
+/// Matches a live Hub `connect.list` row against `(want_ws, want_kind, local, known_id, fingerprint)`.
+/// Enforces workspace and platform-kind boundaries whenever present on the Hub row.
+fn match_hub_connector_row(
+  hub_rows : Array[base_codec::Json],
+  want_ws : String,
+  want_kind : String,
+  local : String,
+  known_id : String,
+  fp : String,
+) -> Option[base_codec::Json] {
+  let hid_local = hub_connect_id_for(local)
+  let hid_known = hub_connect_id_for(known_id)
+  for row in hub_rows {
+    let cid = field(row, "connectId")
+    if !is_hub_connect_id(cid) { continue }
+    if !hub_row_enabled(row) && !(prop(row, "leaseHeld") is Bool(true)) { continue }
+    let row_ws = field(row, "workspace")
+    if want_ws != "" && row_ws != "" && row_ws != want_ws { continue }
+    if !hub_kind_matches(field(row, "kind"), want_kind) { continue }
+    if fp != "" && field(row, "fingerprint") == fp { return Some(row) }
+    if cid == local || cid == known_id || cid == hid_local || cid == hid_known { return Some(row) }
+  }
+  None
+}
+
+/// Matches a live Hub `connect.list` row against a connect's `(local, known_id, fingerprint)` and returns its `connectId`.
+fn match_hub_connector_id(
+  hub_rows : Array[base_codec::Json],
+  local : String,
+  known_id : String,
+  fp : String,
+  want_ws~ : String = "",
+  want_kind~ : String = "",
+) -> String {
+  match match_hub_connector_row(hub_rows, want_ws, want_kind, local, known_id, fp) {
+    Some(row) => field(row, "connectId")
+    None => ""
+  }
+}
+
+fn build_hub_fallback_described(
+  want_ws : String,
+  want_kind : String,
+  hub_row : base_codec::Json,
+  claim : Option[base_codec::Json],
+  existing_desc : Option[base_codec::Json],
+) -> base_codec::Json {
+  match existing_desc {
+    Some(d) if is_obj(d) && field(d, "kind") != "" && (field(d, "workspace") == "" || field(d, "workspace") == want_ws) => {
+      if field(d, "workspace") == "" {
+        return with_key(d, "workspace", base_codec::json_str(want_ws))
+      }
+      return d
+    }
+    _ => ()
+  }
+  let claim_j = claim.unwrap_or(base_codec::json_null())
+  let row_kind = hub_kind_norm(field(hub_row, "kind"))
+  let claim_kind = hub_kind_norm(field(claim_j, "kind"))
+  let kind = if row_kind != "" { row_kind } else if want_kind != "" { hub_kind_norm(want_kind) } else { claim_kind }
+  let mode = if field(hub_row, "mode") != "" {
+    field(hub_row, "mode")
+  } else if field(claim_j, "mode") != "" {
+    field(claim_j, "mode")
+  } else {
+    "multi-session"
+  }
+  let team = if field(hub_row, "team") != "" { field(hub_row, "team") } else { field(claim_j, "team") }
+  let bot_name = if field(hub_row, "name") != "" { field(hub_row, "name") } else { field(claim_j, "name") }
+  let has = match prop(hub_row, "has") { Arr(_) => prop(hub_row, "has"); _ => base_codec::json_arr([]) }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("kind", base_codec::json_str(kind)),
+    ("workspace", base_codec::json_str(want_ws)),
+    ("mode", base_codec::json_str(mode)),
+    ("has", has),
+  ]
+  if team != "" { fields.push(("team", base_codec::json_str(team))) }
+  if bot_name != "" { fields.push(("botName", base_codec::json_str(bot_name))) }
+  match prop(hub_row, "bind") { Obj(_) => fields.push(("bind", prop(hub_row, "bind"))); _ => () }
+  base_codec::json_obj(fields)
+}
+
+fn is_active_local_connect_in_ws(data : String, local : String, want_ws : String, home_ws : String) -> Bool {
+  match local_connect_entry(data, local) {
+    Some(c) if c.enabled => {
+      let eff_ws = connect_effective_ws(c, home_ws_opt(home_ws))
+      want_ws == "" || eff_ws == "" || eff_ws == want_ws
+    }
+    _ => false
+  }
+}
+
+/// Converges `remote-connects.json` when `connects-directory.json` claims update (e.g. a connect moved to another
+/// station or migrated to Hub and its old host marked `removed: true`). Replaces stale `@<retired-station>` pointers
+/// with the authoritative holder or `station: "hub"` + `connectId`, and also converges removed/Hub-hosted local
+/// connects that were not yet present in `remote-connects.json`.
+fn reconcile_remote_connects_from_claims(
+  data : String,
+  here : String,
+  claims : Array[base_codec::Json],
+  hub_rows : Array[base_codec::Json] = [],
+  home_ws~ : String = "",
+) -> Int {
+  if claims.length() == 0 { return 0 }
+  let _ = REMOTE_CONNECTS_LOCK.lock()
+  let kept = remote_connects_kept(data)
+  let mut changed = 0
+  let dirty_keys : Array[String] = []
+  match kept {
+    Obj(fs) => {
+      // Index existing Hub entries in `remote-connects.json` by workspace for quick fallback matching.
+      let find_existing_hub_cid = fn(ws : String, local : String, cid : String) -> String {
+        let hid_local = hub_connect_id_for(local)
+        let hid_cid = hub_connect_id_for(cid)
+        for kv in fs {
+          if field(kv.1, "station") != station_mesh::HUB_PEER { continue }
+          let rws = field(prop(kv.1, "described"), "workspace")
+          if ws != "" && rws != "" && rws != ws { continue }
+          let rcid = field(kv.1, "connectId")
+          if rcid != "" && (rcid == local || rcid == cid || rcid == hid_local || rcid == hid_cid || kv.0 == local || kv.0 == cid) {
+            return rcid
+          }
+        }
+        ""
+      }
+      for c in claims {
+        let known = prop(c, "known")
+        let cid = field(known, "id")
+        let origin = field(known, "origin")
+        let ws = field(c, "workspace")
+        let holder = field(c, "holder")
+        let removed = prop(c, "removed") is Bool(true)
+        let fp = field(c, "fingerprint")
+        let claim_kind = field(c, "kind")
+        if cid == "" || origin == "" || origin == PLUGIN_ORIGIN { continue }
+        let local = connect_local_of(cid, origin, here)
+        match base_codec::json_get(kept, local) {
+          Some(had) => {
+            let had_ws = field(prop(had, "described"), "workspace")
+            if had_ws != "" && ws != "" && had_ws != ws { continue }
+            let cur_station = field(had, "station")
+            if !removed && holder != "" && holder != station_mesh::HUB_PEER {
+              if holder == here {
+                let next_fs : Array[(String, base_codec::Json)] = []
+                for kv in fs { if kv.0 != local { next_fs.push(kv) } }
+                fs.clear()
+                for kv in next_fs { fs.push(kv) }
+                dirty_keys.push(local)
+                changed = changed + 1
+              } else if cur_station != holder {
+                let updated = base_codec::json_obj([("station", base_codec::json_str(holder)), ("described", prop(had, "described"))])
+                base_codec::json_obj_set(fs, local, updated)
+                dirty_keys.push(local)
+                changed = changed + 1
+              }
+            } else if removed || holder == station_mesh::HUB_PEER {
+              let matched_hub = {
+                let live = match_hub_connector_id(hub_rows, local, cid, fp, want_ws=ws, want_kind=claim_kind)
+                if live != "" { live } else { find_existing_hub_cid(ws, local, cid) }
+              }
+              if matched_hub != "" && (cur_station != station_mesh::HUB_PEER || field(had, "connectId") != matched_hub) {
+                let updated = base_codec::json_obj([
+                  ("station", base_codec::json_str(station_mesh::HUB_PEER)),
+                  ("described", prop(had, "described")),
+                  ("connectId", base_codec::json_str(matched_hub)),
+                ])
+                base_codec::json_obj_set(fs, local, updated)
+                dirty_keys.push(local)
+                changed = changed + 1
+              }
+            }
+          }
+          None => {
+            // A formerly local connect removed from `config.json` (or marked Hub-held) has no prior
+            // `remote-connects.json` row; converge it when a matching active Hub connector exists in the same workspace.
+            if (removed || holder == station_mesh::HUB_PEER) && ws != "" && (claim_kind == "" || claim_kind == "slack" || claim_kind == "feishu" || claim_kind == "lark") {
+              if is_active_local_connect_in_ws(data, local, ws, home_ws) { continue }
+              match match_hub_connector_row(hub_rows, ws, claim_kind, local, cid, fp) {
+                Some(hrow) => {
+                  let matched_hub = field(hrow, "connectId")
+                  let described = build_hub_fallback_described(ws, claim_kind, hrow, Some(c), None)
+                  let updated = base_codec::json_obj([
+                    ("station", base_codec::json_str(station_mesh::HUB_PEER)),
+                    ("described", described),
+                    ("connectId", base_codec::json_str(matched_hub)),
+                  ])
+                  base_codec::json_obj_set(fs, local, updated)
+                  dirty_keys.push(local)
+                  changed = changed + 1
+                }
+                None => ()
+              }
+            }
+          }
+        }
+      }
+      if changed > 0 {
+        if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(kept) + "\n").to_bytes(), mode=384) {
+          for k in dirty_keys {
+            remote_meta_note_route(data, k)
+            remote_meta_invalidate(k)
+          }
+        } else {
+          changed = 0
+        }
+      }
+    }
+    _ => ()
+  }
+  REMOTE_CONNECTS_LOCK.unlock()
+  changed
+}
+
+/// Resolves a missing/retired local or stale-peer connect to a matching active Hub connector in the same workspace,
+/// converging `remote-connects.json` to `station: "hub"` + `connectId`.
+/// Never hijacks an active enabled local connect in `config.json` and never crosses workspace or platform boundaries.
+fn resolve_hub_fallback_connect(
+  data : String,
+  here : String,
+  home_ws : String,
+  want_ws : String,
+  want_kind : String,
+  local : String,
+  hub_rows : Array[base_codec::Json],
+  allow_replace_peer~ : Bool = false,
+) -> Option[(String, base_codec::Json)] {
+  if want_ws == "" || local == "" || local == "chat" || local == "ember" || local.starts_with("plugin:") || hub_rows.length() == 0 {
+    return None
+  }
+  // Never hijack an enabled local connect in `config.json` for this workspace.
+  if is_active_local_connect_in_ws(data, local, want_ws, home_ws) {
+    return None
+  }
+  let (known_id, known_origin) = connect_known_of(local, here)
+  let claim_opt = match host_upkeep::directory_claim_of(data, want_ws, known_id, known_origin) {
+    Some(c) => Some(c)
+    None => if !local.contains("@") && here == "" {
+      // Fallback lookup when caller has no local station id yet: accept only a unique match in `want_ws`.
+      let mut found : Option[base_codec::Json] = None
+      let mut count = 0
+      match station_sys::read_file_strict_capped(data + "/connects-directory.json", 4194304L) {
+        Ok(b) => match base_codec::json_parse(b.to_string()) {
+          Ok(j) => match prop(j, "claims") {
+            Arr(cs) => {
+              for raw in cs {
+                match host_upkeep::claim_in(raw) {
+                  Some(c) if field(c, "workspace") == want_ws && field(prop(c, "known"), "id") == known_id => {
+                    found = Some(c)
+                    count = count + 1
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+          Err(_) => ()
+        }
+        Err(_) => ()
+      }
+      if count == 1 { found } else { None }
+    } else {
+      None
+    }
+  }
+  let existing_remote = remote_connect_of(data, local)
+  match existing_remote {
+    Some((st, d)) => {
+      let rws = field(d, "workspace")
+      if rws != "" && rws != want_ws { return None }
+      if st == station_mesh::HUB_PEER {
+        let wid = remote_hub_wire_id(data, local)
+        if is_hub_connect_id(wid) { return Some((wid, d)) }
+      } else if !allow_replace_peer {
+        let dir_gone = match claim_opt {
+          Some(c) => prop(c, "removed") is Bool(true) || field(c, "holder") == station_mesh::HUB_PEER
+          None => false
+        }
+        if !dir_gone { return None }
+      }
+    }
+    None => ()
+  }
+  let fp = match claim_opt { Some(c) => field(c, "fingerprint"); None => "" }
+  let claim_kind = match claim_opt { Some(c) => field(c, "kind"); None => "" }
+  let existing_kind = match existing_remote { Some((_, d)) => field(d, "kind"); None => "" }
+  let eff_kind = if want_kind != "" { want_kind } else if claim_kind != "" { claim_kind } else { existing_kind }
+  let matched = match match_hub_connector_row(hub_rows, want_ws, eff_kind, local, known_id, fp) {
+    Some(r) => r
+    None => return None
+  }
+  let hub_cid = field(matched, "connectId")
+  let existing_desc = match existing_remote { Some((_, d)) => Some(d); None => None }
+  let described = build_hub_fallback_described(want_ws, eff_kind, matched, claim_opt, existing_desc)
+  let _ = remote_connect_learn(data, local, station_mesh::HUB_PEER, described, wire_id=hub_cid)
+  Some((hub_cid, described))
+}
+
+fn can_try_hub_fallback_local(
+  data : String,
+  home_ws : String,
+  want_ws : String,
+  want_kind : String,
+  local : String,
+) -> Bool {
+  if want_ws == "" || local == "" || local == "chat" || local == "ember" || local.starts_with("plugin:") {
+    return false
+  }
+  if want_kind != "" {
+    let nk = hub_kind_norm(want_kind)
+    if nk != "slack" && nk != "feishu" {
+      return false
+    }
+  }
+  if is_active_local_connect_in_ws(data, local, want_ws, home_ws) {
+    return false
+  }
+  true
+}
+
+fn try_fallback_connect_to_hub_live(
+  plane : Option[host_mesh::PlaneInbox],
+  data : String,
+  home_ws : String,
+  want_ws : String,
+  want_kind : String,
+  local : String,
+  allow_replace_peer~ : Bool = false,
+) -> Option[(String, base_codec::Json)] {
+  match plane {
+    Some(p) if p.has_hub_connectors() && want_ws != "" => {
+      let (here, home) = here_of(p)
+      let eff_home = if home_ws != "" { home_ws } else { home }
+      if !can_try_hub_fallback_local(data, eff_home, want_ws, want_kind, local) {
+        return None
+      }
+      let hub_rows = hub_active_connectors_in(p, want_ws)
+      resolve_hub_fallback_connect(data, here, eff_home, want_ws, want_kind, local, hub_rows, allow_replace_peer~)
+    }
+    _ => None
+  }
+}
+
+fn is_missing_connect_peer_err(e : String) -> Bool {
+  e == "that connect does not run on this station" || e == "no such connect"
+}
+
+fn format_missing_connect_user_error(local : String, raw_err : String) -> String {
+  if local == "" { return raw_err }
+  if raw_err == "that connect does not run on this station" {
+    return "that connect does not run on this station: connect " + local + " is no longer active on its previous station and no matching active Hub connector was found in this workspace"
+  }
+  "connect " + local + " is not active on this station and no matching active Hub connector was found in this workspace (" + raw_err + ")"
+}
+
+// Reconciles enabled local Slack/Feishu connects in `config.json` against live Hub active connectors:
+// whenever a local connect matches an active Hub connector (by fingerprint or connectId), converges
+// `remote-connects.json` to `station: "hub"` + `connectId` so `live_connects.pion` refuses to activate
+// or stops any already-running local worker without mutating `config.json`. Returns matched local IDs.
+fn reconcile_local_connects_against_live_hub(
+  data : String,
+  home : String,
+  hub_rows : Array[base_codec::Json],
+) -> Array[String] {
+  let matched : Array[String] = []
+  if hub_rows.length() == 0 { return matched }
+  let cfg = match host_native::config_snapshot(data) {
+    Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(j) => j; Err(_) => return matched }
+    Err(_) => return matched
+  }
+  let cs = match prop(cfg, "connects") { Arr(xs) => xs; _ => return matched }
+  let to_write : Array[(String, String, base_codec::Json)] = []
+  for c in cs {
+    if prop(c, "enabled") is Bool(false) { continue }
+    let kind = field(c, "kind")
+    if kind != "slack" && kind != "feishu" { continue }
+    let cid = field(c, "id")
+    if cid == "" { continue }
+    let fp = connect_print(kind, prop(c, kind))
+    let ws = if field(c, "workspace") != "" { field(c, "workspace") } else { home }
+    let hub_cid = match_hub_connector_id(hub_rows, cid, cid, fp, want_ws=ws, want_kind=kind)
+    if hub_cid == "" { continue }
+    matched.push(cid)
+    let described = base_codec::json_obj([
+      ("kind", base_codec::json_str(kind)),
+      ("workspace", base_codec::json_str(ws)),
+      ("mode", prop(c, "mode")),
+      ("requireMention", base_codec::json_bool(match prop(c, "requireMention") { Bool(false) => false; _ => true })),
+      ("bind", prop(c, "bind")),
+    ])
+    to_write.push((cid, hub_cid, described))
+  }
+  if to_write.length() == 0 { return matched }
+  let _ = REMOTE_CONNECTS_LOCK.lock()
+  let kept = remote_connects_kept(data)
+  match kept {
+    Obj(fs) => {
+      let mut changed = 0
+      let dirty_keys : Array[String] = []
+      for item in to_write {
+        let (cid, hub_cid, fallback_desc) = item
+        let existing = base_codec::json_get(kept, cid)
+        let already = match existing {
+          Some(had) => field(had, "station") == station_mesh::HUB_PEER && field(had, "connectId") == hub_cid
+          None => false
+        }
+        if already { continue }
+        let desc = match existing {
+          Some(had) if is_obj(prop(had, "described")) => prop(had, "described")
+          _ => fallback_desc
+        }
+        let updated = base_codec::json_obj([
+          ("station", base_codec::json_str(station_mesh::HUB_PEER)),
+          ("described", desc),
+          ("connectId", base_codec::json_str(hub_cid)),
+        ])
+        base_codec::json_obj_set(fs, cid, updated)
+        dirty_keys.push(cid)
+        changed = changed + 1
+      }
+      if changed > 0 && station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(kept) + "\n").to_bytes(), mode=384) {
+        for k in dirty_keys {
+          remote_meta_note_route(data, k)
+          remote_meta_invalidate(k)
+        }
+      }
+    }
+    _ => ()
+  }
+  REMOTE_CONNECTS_LOCK.unlock()
+  matched
+}
+
 fn local_connect_entry(data : String, local : String) -> Option[host_connects::LiveConnectConfig] {
   for c in host_connects::read_connects_config_path(data) {
     if c.id == local { return Some(c) }
   }
   None
+}
+
+fn canonical_feishu_surface_in_db(db : sql_db::Db, data : String, connect_id : String, team_hint : String) -> String {
+  if team_hint != "" {
+    return "feishu:" + team_hint
+  }
+  if connect_id != "" {
+    let live_tenant = host_connects::feishu_tenant_of(connect_id)
+    if live_tenant != "" {
+      return "feishu:" + live_tenant
+    }
+    match remote_connect_of(data, connect_id) {
+      Some((_, desc)) => {
+        let team = field(desc, "team")
+        if team != "" { return "feishu:" + team }
+      }
+      None => ()
+    }
+    let cid_at = connect_id.index_of("@")
+    let cid_head = if cid_at > 0 { connect_id.slice(0, cid_at) } else { connect_id }
+    match db.all(
+      "SELECT t.surface FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE (m.connect=?1 OR (?2<>'' AND (m.connect=?2 OR m.connect LIKE ?3))) AND t.surface LIKE 'feishu:%' ORDER BY t.id DESC LIMIT 10",
+      [base_codec::json_str(connect_id), base_codec::json_str(cid_head), base_codec::json_str(cid_head + "@%")],
+    ) {
+      Ok(rows) => {
+        for r in rows {
+          let s = text_column(r, "surface")
+          if s.starts_with("feishu:") {
+            let rest = s.slice(7, s.length())
+            let at = rest.index_of("@")
+            let head = if at >= 0 { rest.slice(0, at) } else { rest }
+            if head != "" && rest != connect_id && !rest.starts_with(connect_id + "@") && head != connect_id && head != cid_head {
+              return "feishu:" + head
+            }
+          }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  "feishu"
 }
 
 fn local_connect_surface(db : sql_db::Db, local : String, kind : String, team_hint : String) -> String {
@@ -227,16 +911,81 @@ fn local_connect_surface(db : sql_db::Db, local : String, kind : String, team_hi
     }
     return "slack:"
   }
+  if kind == "feishu" {
+    return canonical_feishu_surface_in_db(db, "", local, "")
+  }
   kind
+}
+
+/// Whether `author` is a known bot user or bot id of any remote/Hub connect in `workspace` (matching `kind`),
+/// Slackbot (`USLACKBOT`), or a peer station's connect bot reported via `connect.bots`.
+fn is_known_remote_bot(
+  data : String,
+  workspace : String,
+  kind : String,
+  author : String,
+  told_bots~ : Option[Mutex[Map[String, Array[String]]]] = None,
+) -> Bool {
+  if author == "" { return false }
+  if kind == "slack" && author == "USLACKBOT" { return true }
+  match told_bots {
+    Some(tb) => {
+      let found = tb.with_lock(fn(m) {
+        let mut matched = false
+        for peer in m.keys() {
+          match m.get(peer) {
+            Some(bots) if bots.contains(author) => { matched = true; break }
+            _ => ()
+          }
+        }
+        matched
+      })
+      if found { return true }
+    }
+    None => ()
+  }
+  if data == "" { return false }
+  match remote_connects_kept(data) {
+    Obj(records) => {
+      for row in records {
+        let d = prop(row.1, "described")
+        if workspace != "" && field(d, "workspace") != workspace { continue }
+        if kind != "" && field(d, "kind") != kind { continue }
+        let id_obj = prop(d, "identity")
+        if field(d, "botUserId") == author ||
+        field(d, "botId") == author ||
+        field(id_obj, "botUserId") == author ||
+        field(id_obj, "botId") == author {
+          return true
+        }
+      }
+    }
+    _ => ()
+  }
+  false
 }
 
 /// A platform's event as the sessions actor takes a connect's (live_connects.pion `ConnectInboundEvent`), or why it is
 /// none (an event this station does not take for any connect of its own either).
-fn remote_inbound(local : String, workspace : String, surface : String, kind : String, require_mention : Bool, bind_runtime : String, bind_profile : String, event : base_codec::Json) -> Result[Option[host_connects::ConnectInboundEvent], String] {
+fn remote_inbound(
+  local : String,
+  workspace : String,
+  surface : String,
+  kind : String,
+  require_mention : Bool,
+  bind_runtime : String,
+  bind_profile : String,
+  event : base_codec::Json,
+  data~ : String = "",
+  told_bots~ : Option[Mutex[Map[String, Array[String]]]] = None,
+) -> Result[Option[host_connects::ConnectInboundEvent], String] {
   match field(event, "type") {
     "message" => {
       let m = prop(event, "message")
-      let addressed = prop(m, "addressed") is Bool(true) || !require_mention
+      let author = field(m, "user")
+      let from_bot = prop(m, "fromBot") is Bool(true) || is_known_remote_bot(data, workspace, kind, author, told_bots~)
+      if from_bot && field(m, "text").trim().ends_with(station_connects::NOTICE_MARK) { return Ok(None) }
+      let addressed = prop(m, "addressed") is Bool(true) || (!require_mention && !from_bot)
       let files_json = match prop(m, "files") {
         Arr(fs) if fs.length() > 0 => base_codec::json_stringify(base_codec::json_arr(fs))
         _ => ""
@@ -245,10 +994,10 @@ fn remote_inbound(local : String, workspace : String, surface : String, kind : S
       let explicit_m = field(prop(m, "model"), "model")
       Ok(Some(host_connects::ConnectInboundEvent::{
         kind, connect_id: local, workspace, surface, channel: field(m, "channel"),
-        thread_ts: optional(field(m, "threadTs")).unwrap_or(field(m, "ts")), message_ts: field(m, "ts"), author: field(m, "user"),
+        thread_ts: optional(field(m, "threadTs")).unwrap_or(field(m, "ts")), message_ts: field(m, "ts"), author,
         text: field(m, "text"), is_mention: addressed, bind_runtime, bind_profile, explicit_runtime: explicit_rt, explicit_model: explicit_m, attachments: None, ack: None, files_json,
         quoted: field(m, "quoted"),
-        from_bot: false,
+        from_bot,
       }))
     }
     "changed" => Ok(Some(host_connects::ConnectInboundEvent::{
@@ -273,18 +1022,37 @@ fn decode_remote_post_ts(v : base_codec::Json) -> Result[String, String] {
   }
 }
 
+/// Shared ownership predicate for `!from_hub` inbound events: returns true only when `remote-connects.json`
+/// records `local` as owned by this exact non-Hub `peer` in the same `workspace` (and matching `kind` if set).
+fn peer_owns_learned_connect(data : String, local : String, peer : String, workspace : String, kind : String) -> Bool {
+  match remote_connect_of(data, local) {
+    Some((st, known_desc)) => st == peer && st != station_mesh::HUB_PEER && workspace != "" && field(known_desc, "workspace") == workspace && (kind == "" || field(known_desc, "kind") == kind)
+    None => false
+  }
+}
+
 /// Validates and persists a `connect.event` request (Node `connects/workspace.ts:382-417`).
 /// Returns whether a deliverable message was persisted, or why it could not be handled.
 /// `account`: a new chat's run and why it is refused where the workspace's scheduling policy is in force
 /// (connect_account_sched.pion `connect_run`, of the event and the connect's bind as its station said it: the hub's
 /// description's, else the one the forwarding station sent), none given: as with no policy.
-fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = []) -> Result[Bool, String] {
+fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = [], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, hub_inbox_key : Option[station_store::HubInboxScope] = None, hub_relay_key : Option[station_store::HubRelayDedupKey] = None, hub_dup~ : Array[Bool] = [], told_bots~ : Option[Mutex[Map[String, Array[String]]]] = None, cfg_json : base_codec::Json = base_codec::json_null(), console_only~ : Option[Bool] = None) -> Result[Bool, String] {
+  if hub_inbox_precheck(db, hub_inbox_key, relay_key=hub_relay_key, now~)? {
+    hub_dup.push(true)
+    return Ok(false)
+  }
   let known = prop(request, "connect")
   let (id, origin) = if peer == station_mesh::HUB_PEER {
     let wire = field(request, "connect")
-    if !wire.ends_with("@hub") || wire.length() <= 4 || wire.length() > 132 { return Ok(false) }
+    if !wire.ends_with("@hub") || wire.length() <= 4 || wire.length() > 132 {
+      if hub_inbox_key.is_some() { hub_dup.push(hub_inbox_commit_noop(db, hub_inbox_key, now)?) }
+      return Ok(false)
+    }
     let id = wire.slice(0, wire.length() - 4)
-    if id.contains("@") || prop(request, "kept") is Bool(true) { return Ok(false) }
+    if id.contains("@") || prop(request, "kept") is Bool(true) {
+      if hub_inbox_key.is_some() { hub_dup.push(hub_inbox_commit_noop(db, hub_inbox_key, now)?) }
+      return Ok(false)
+    }
     (id, "hub." + workspace)
   } else { (field(known, "id"), field(known, "origin")) }
   if id == "" || origin == "" || workspace == "" || peer == "" { return Err("no such connect") }
@@ -299,7 +1067,8 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
         let ev_obj = prop(request, "event")
         let ev_kind = field(ev_obj, "type")
         let ev_item = if ev_kind == "message" || ev_kind == "ownNotice" { prop(ev_obj, "message") } else { ev_obj }
-        remote_hub_resolve_alias(db, data, here, home_ws.unwrap_or(""), workspace, id, prop(request, "described"), field(ev_item, "channel"), field(ev_item, "threadTs")).unwrap_or(connect_local_of(id, origin, here))
+        let ev_thread = optional(field(ev_item, "threadTs")).unwrap_or(field(ev_item, "ts"))
+        remote_hub_resolve_alias(db, data, here, home_ws.unwrap_or(""), workspace, id, prop(request, "described"), field(ev_item, "channel"), ev_thread).unwrap_or(connect_local_of(id, origin, here))
       }
     }
   } else {
@@ -315,17 +1084,16 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
     let event = prop(request,"event")
     let team = field(prop(request,"described"),"team")
     let surface = local_connect_surface(db,local,c.kind,team)
-    remote_inbound(local,workspace,surface,c.kind,c.require_mention,c.bind_runtime,c.bind_profile,event)?
+    remote_inbound(local,workspace,surface,c.kind,c.require_mention,c.bind_runtime,c.bind_profile,event,data~,told_bots~)?
   } else if prop(request,"hubRelay") is Bool(true) && from_hub {
     let (_,desc) = match remote_connect_of(data,local) {
       Some(pair) if pair.0 == station_mesh::HUB_PEER && field(pair.1,"workspace") == workspace => pair
       _ => return Err("Hub connector handover not found")
     }
     let kind = field(desc,"kind")
-    let team = field(desc,"team")
-    let surface = if kind == "slack" || team != "" { kind + ":" + team } else { kind }
+    let surface = connect_base_surface(kind, relay_described_team(desc))
     let bind = prop(desc,"bind")
-    remote_inbound(local,workspace,surface,kind,!(prop(desc,"requireMention") is Bool(false)),field(bind,"runtime"),"",prop(request,"event"))?
+    remote_inbound(local,workspace,surface,kind,!(prop(desc,"requireMention") is Bool(false)),field(bind,"runtime"),"",prop(request,"event"),data~,told_bots~)?
   } else if prop(request, "kept") is Bool(true) {
     let c = match local_connect_entry(data, local) { Some(c) => c; None => return Err("no such connect") }
     let eff_ws = if c.workspace != "" { c.workspace } else { home_ws.unwrap_or("") }
@@ -333,7 +1101,7 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
     let event = prop(request, "event")
     let team_hint = optional(field(prop(request, "described"), "team")).unwrap_or(field(prop(event, "message"), "team"))
     let surface = local_connect_surface(db, local, c.kind, team_hint)
-    remote_inbound(local, workspace, surface, c.kind, c.require_mention, c.bind_runtime, c.bind_profile, event)?
+    remote_inbound(local, workspace, surface, c.kind, c.require_mention, c.bind_runtime, c.bind_profile, event, data~, told_bots~)?
   } else {
     let d = prop(request, "described")
     let kind = field(d, "kind")
@@ -342,35 +1110,51 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
       return Err("no such connect")
     }
     match local_connect_entry(data, local) {
-      Some(c) if !from_hub => return Err("that connect runs on this station")
+      Some(c) if !from_hub => {
+        if c.enabled || !peer_owns_learned_connect(data, local, peer, workspace, kind) {
+          return Err("that connect runs on this station")
+        }
+      }
       Some(c) if c.enabled => {
         if field(prop(remote_connects_kept(data),local),"connectId") != id { return Ok(false) }
       }
       _ => ()
     }
     remote_connect_learn(data, local, peer, d, wire_id=if from_hub { id } else { "" })?
-    let team = field(d, "team")
-    let surface = if kind == "slack" { "slack:" + team } else if team != "" { kind + ":" + team } else { kind }
+    let surface = connect_base_surface(kind, relay_described_team(d))
     let bind = prop(d, "bind")
     let req_mention = !(prop(d, "requireMention") is Bool(false))
-    remote_inbound(local, workspace, surface, kind, req_mention, field(bind, "runtime"), field(bind, "profile"), prop(request, "event"))?
+    remote_inbound(local, workspace, surface, kind, req_mention, field(bind, "runtime"), field(bind, "profile"), prop(request, "event"), data~, told_bots~)?
   }
   let m = prop(prop(request, "event"), "message")
   let quoted = field(m, "quoted")
   let quoted_text = field(m, "quotedText")
+  let origin_session = field(m, "originSession").trim()
+  let card_message_id = field(m, "cardMessageId").trim()
   let quoted_files_json = match prop(m, "quotedFiles") {
     Arr(qfs) if qfs.length() > 0 => base_codec::json_stringify(base_codec::json_arr(qfs))
     _ => ""
   }
   match ev_opt {
-    None => reconcile_own_notice_from_remote(db, local, prop(request, "event"), prop(request, "described"), now)
+    None => reconcile_own_notice_from_remote(db, local, prop(request, "event"), prop(request, "described"), now, hub_inbox_key~, hub_relay_key~, hub_dup~)
     Some(ev) => {
+      let peer_forwarded = !from_hub && origin != PLUGIN_ORIGIN && imported.is_none() && !(prop(request, "kept") is Bool(true))
       let desc = if from_hub {
         match remote_connect_of(data,local) { Some((_,known)) => known; None => prop(request,"described") }
-      } else { base_codec::json_null() }
+      } else if peer_forwarded {
+        prop(request, "described")
+      } else {
+        base_codec::json_null()
+      }
       let bind = prop(if from_hub { desc } else { prop(request,"described") },"bind")
+      let auto = if ev.kind == "slack-edit" || ev.explicit_runtime != "" || ev.explicit_model != "" || imported.is_some() {
+        None
+      } else {
+        auto_run_of(bind)
+      }
       let (picked, refused) = match account { Some(f) => f(ev, bind); None => (None, "") }
-      handle_connect_inbound_in_db(db,data,home_ws,now,ev,hub_description=desc,picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,made=made)
+      let eff_cfg = if !(cfg_json is Null) { cfg_json } else { config_json_from_snapshot(data) }
+      handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,cfg_json=eff_cfg,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~,console_only=console_only)
     }
   }
 }
@@ -390,8 +1174,7 @@ fn resolve_connect_event_surface(db : sql_db::Db, data : String, home_ws : Strin
     let kind = field(d, "kind")
     if kind == "" || field(d, "workspace") != workspace || local_connect_entry(data, local).is_some() { return Err("no such connect") }
     remote_connect_learn(data, local, peer, d)?
-    let team = field(d, "team")
-    if kind == "slack" { "slack:" + team } else if team != "" { kind + ":" + team } else { kind }
+    connect_base_surface(kind, relay_described_team(d))
   }
   Ok((local, surface))
 }
@@ -402,17 +1185,23 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   let here = field(self.cloud_state(), "station")
   let from_hub = req.peer == station_mesh::HUB_PEER
   let relayed = prop(request,"hubRelay") is Bool(true)
+  let hub_key = req.hub_inbox_key()
+  if req.hub_inbox_required && hub_key.is_none() {
+    req.answer(Err("missing hub inbox scope"))
+    return
+  }
+  let mut hub_relay_key : Option[station_store::HubRelayDedupKey] = None
   let mut imported : Option[String] = None
   if from_hub || relayed {
     let wire = field(request,"connect")
     if !wire.ends_with("@hub") || wire.length() <= 4 || wire.length() > 132 {
-      req.answer(Err("Invalid Hub connector event"))
+      req.reject("Invalid Hub connector event")
       return
     }
     let connect = wire.slice(0,wire.length()-4)
     let desc = prop(request, "described")
     if !is_hub_connect_id(connect) || (from_hub && (field(desc, "workspace") != req.workspace || !["slack", "feishu"].contains(field(desc,"kind")))) {
-      req.answer(Err("Invalid Hub connector binding for this workspace"))
+      req.reject("Invalid Hub connector binding for this workspace")
       return
     }
     let event = prop(request,"event")
@@ -421,9 +1210,10 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     let item = if message { prop(event,"message") } else { event }
     let channel = field(item,"channel")
     let thread = field(item,"threadTs")
-    if !["message", "changed", "ownNotice", "stop", "loginCode"].contains(kind) || channel == "" || thread == "" || field(item,"ts") == "" ||
-    (message && field(item,"user") == "") || ((message || kind == "changed") && !(prop(item,"text") is Str(_))) {
-      req.answer(Err("Invalid Hub connector event"))
+    if !["message", "changed", "ownNotice", "stop", "loginCode", "capAction"].contains(kind) || channel == "" || thread == "" || field(item,"ts") == "" ||
+    (message && field(item,"user") == "") || ((message || kind == "changed") && !(prop(item,"text") is Str(_))) ||
+    (kind == "capAction" && (field(item,"action") != "retry" && field(item,"action") != "reassign")) {
+      req.reject("Invalid Hub connector event")
       return
     }
     let home = home_workspace(w,self.data).unwrap_or("")
@@ -447,7 +1237,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         None => remote_hub_resolve_alias(self.db,self.data,here,home,req.workspace,connect,desc,channel,thread)
       }
     }
-    if relayed && alias.is_none() { req.answer(Err("Hub connector handover not found")); return }
+    if relayed && alias.is_none() { req.reject("Hub connector handover not found"); return }
     if from_hub && !relayed && imported.is_none() && direct_alias.is_none() {
       match alias {
         Some(adopted) => { let _ = remote_connect_learn(self.data,adopted,station_mesh::HUB_PEER,desc,wire_id=connect) }
@@ -455,8 +1245,8 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       }
     }
     let local = imported.unwrap_or(alias.unwrap_or(connect_local_of(connect,"hub." + req.workspace,here)))
-    let args = [base_codec::json_str(local),base_codec::json_str(channel),base_codec::json_str(thread),base_codec::json_str(req.workspace)]
-    let target = match self.db.first("SELECT h.station FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN handed_over h ON h.session=m.session WHERE m.connect=?1 AND t.channel=?2 AND t.thread_ts=?3 AND h.ws=?4 LIMIT 1",args) {
+    let args = [base_codec::json_str(local),base_codec::json_str(channel),base_codec::json_str(thread),base_codec::json_str(home),base_codec::json_str(req.workspace)]
+    let target = match self.db.first("SELECT h.station FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN handed_over h ON h.session=m.session WHERE m.connect=?1 AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(h.ws,?4)=?5 LIMIT 1",args) {
       Ok(Some(row)) => text_column(row,"station")
       Ok(None) => ""
       Err(e) => {
@@ -465,20 +1255,105 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       }
     }
     if target != "" && target != here {
-      if relayed { req.answer(Err("This station has handed the Hub connector chat on")); return }
-      let out = with_key(with_key(request,"workspace",base_codec::json_str(req.workspace)),"hubRelay",base_codec::json_bool(true))
-      let retry = if kind == "loginCode" { None } else { Some(fn(why : String) -> Unit { req.retry_hub_event(why) }) }
+      if relayed { req.reject("This station has handed the Hub connector chat on"); return }
+      let mut out = without_key(with_key(with_key(request,"workspace",base_codec::json_str(req.workspace)),"hubRelay",base_codec::json_bool(true)), "hubRelayId")
+      // Derive `hubRelayId` strictly from transport-authenticated `hub_key` (never trust JSON input).
+      match hub_key {
+        Some(lk) => out = with_key(out, "hubRelayId", base_codec::json_str(hub_relay_id_of_local(lk)))
+        None => ()
+      }
+      let retry = if kind == "loginCode" || kind == "capAction" { None } else { Some(fn(why : String) -> Unit { req.retry_hub_event(why) }) }
       self.ask(Some(req.workspace),target,out,None,fn(reply : Result[host_mesh::PeerAnswer,String]) -> Unit { req.answer(reply) },unreached=retry)
       return
     }
-    if kind == "stop" {
-      match stop_remote_connect_sessions(self.db, owner, self.jobs, local, channel, thread, req.workspace, clock_now_ms(w), fn(key : String) -> Result[Unit, (Int, String)] {
-        match post_session_notice(w, self.db, owner.data, key, "station.notice.stopped") {
-          Err(e) => Err((500, e.message))
-          Ok(_) => Ok(())
+    // Bind `hub_relay_key` strictly AFTER verifying handover alias, ownership, AND that `req.peer`
+    // actually handed this thread's session to this station (`came_from` or `began_on`).
+    if relayed && alias.is_some() {
+      let prov_args = [
+        base_codec::json_str(local),
+        base_codec::json_str(channel),
+        base_codec::json_str(thread),
+        base_codec::json_str(home),
+        base_codec::json_str(req.workspace),
+      ]
+      match self.db.all(
+        "SELECT m.session, s.came_from, s.began_on FROM thread_sessions m JOIN threads t ON t.id = m.thread JOIN sessions s ON s.key = m.session " +
+        "WHERE m.connect = ?1 AND m.left_at IS NULL AND t.channel = ?2 AND t.thread_ts = ?3 " +
+        "AND COALESCE(s.ws, ?4) = ?5",
+        prov_args,
+      ) {
+        Ok(rows) => {
+          let mut authorized = false
+          for r in rows {
+            match station_store::hub_handover_peer_authorized(
+              self.db,
+              text_column(r, "session"),
+              req.peer,
+              text_column(r, "came_from"),
+              text_column(r, "began_on"),
+            ) {
+              Ok(true) => {
+                authorized = true
+                break
+              }
+              Ok(false) => ()
+              Err(e) => {
+                if from_hub && sql_db::is_busy(e) { req.retry_hub_event(e.message) } else { req.answer(Err(e.message)) }
+                return
+              }
+            }
+          }
+          if authorized {
+            let relay_target = local + "/" + channel + "/" + thread
+            hub_relay_key = hub_relay_key_of(req, "connect.event", relay_target, field(request, "hubRelayId"))
+          } else {
+            req.reject("Hub connector handover not found")
+            return
+          }
         }
-      }) {
-        Ok(()) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None)))
+        Err(e) => {
+          if from_hub && sql_db::is_busy(e) { req.retry_hub_event(e.message) } else { req.answer(Err(e.message)) }
+          return
+        }
+      }
+    }
+    match hub_inbox_precheck(self.db, hub_key, relay_key=hub_relay_key, now=clock_now_ms(w)) {
+      Ok(true) => {
+        req.answer_with_hub_receipt(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("duplicate", base_codec::json_bool(true))]), None)), duplicate=true)
+        return
+      }
+      Ok(false) => ()
+      Err(e) => {
+        if from_hub && sql_db::is_busy(sql_db::sql_error(0, e)) { req.retry_hub_event(e) } else { req.answer(Err(e)) }
+        return
+      }
+    }
+    if kind == "stop" {
+      let hub_dup : Array[Bool] = []
+      let stop_now = clock_now_ms(w)
+      let stop_text = host_upkeep::config_lang(w, owner.data).tr("station.notice.stopped", [])
+      match stop_remote_connect_sessions(
+        self.db, owner, self.jobs, local, channel, thread, req.workspace, stop_now,
+        fn(key : String) -> Result[Unit, (Int, String)] {
+          match post_session_notice(w, self.db, owner.data, key, "station.notice.stopped") {
+            Err(e) => Err((500, e.message))
+            Ok(_) => Ok(())
+          }
+        },
+        hub_inbox_key=hub_key,
+        hub_relay_key~,
+        hub_dup~,
+        notice_text=stop_text,
+      ) {
+        Ok(()) => {
+          let is_dup = hub_dup.length() > 0 && hub_dup[0]
+          let ans = host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)
+          if hub_key.is_some() {
+            req.answer_with_hub_receipt(Ok(ans), duplicate=is_dup)
+          } else {
+            req.answer(Ok(ans))
+          }
+        }
         Err((busy, msg)) => if from_hub && busy { req.retry_hub_event(msg) } else { req.answer(Err(msg)) }
       }
       return
@@ -487,8 +1362,40 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(false))]),None)))
       return
     }
+    if kind == "capAction" {
+      let ckind = field(desc, "kind")
+      let team = field(desc, "team")
+      let surface = if ckind == "slack" { "slack:" + team } else if team != "" { ckind + ":" + team } else { ckind }
+      let hub_dup : Array[Bool] = []
+      let status = handle_cap_action(w, s, engine, self.db, owner, local, surface, channel, thread, field(item, "action"), field(item, "session"), field(item, "turn"), workspace=req.workspace, home_ws=home, hub_inbox_key=hub_key, hub_relay_key~, hub_dup~)
+      if status == "err" {
+        req.answer(Err("cap action failed"))
+      } else {
+        let is_dup = hub_dup.length() > 0 && hub_dup[0]
+        let ans = host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("status", base_codec::json_str(status))]), None)
+        if hub_key.is_some() && hub_dup.length() > 0 {
+          req.answer_with_hub_receipt(Ok(ans), duplicate=is_dup)
+        } else {
+          req.answer(Ok(ans))
+        }
+      }
+      return
+    }
   } else {
     let home_ws = home_workspace(w, self.data).unwrap_or("")
+    if field(ev, "type") == "capAction" {
+      let (local, surface) = match resolve_connect_event_surface(self.db, self.data, home_ws, here, req.peer, req.workspace, request) {
+        Ok(v) => v
+        Err(e) => { req.answer(Err(e)); return }
+      }
+      let status = handle_cap_action(w, s, engine, self.db, owner, local, surface, field(ev, "channel"), field(ev, "threadTs"), field(ev, "action"), field(ev, "session"), field(ev, "turn"), workspace=req.workspace, home_ws~)
+      if status == "err" {
+        req.answer(Err("cap action failed"))
+      } else {
+        req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("status", base_codec::json_str(status))]), None)))
+      }
+      return
+    }
     if field(ev, "type") == "loginCode" {
       let (local, surface) = match resolve_connect_event_surface(self.db, self.data, home_ws, here, req.peer, req.workspace, request) {
         Ok(v) => v
@@ -535,17 +1442,62 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   // (a chat this event begins runs on the account the workspace's scheduling policy picks where one is in force, and is
   // refused where it lets none: the station that placed it here then asks the policy again without this one)
   let home = home_workspace(w, self.data)
+  let mut resolved_auto : Option[AutoRun] = None
+  let mut auto_text = ""
+  let mut auto_ws : Option[String] = None
+  let peer_forwarded = !from_hub && imported.is_none() && !(prop(request, "kept") is Bool(true))
+  let cfg_json = if field(ev, "type") == "message" {
+    base_codec::json_obj(read_config_obj(w, self.data))
+  } else {
+    base_codec::json_null()
+  }
   // (kept to the runtime, model and accounts its connect binds, as the connect's station said them)
+  let console_only = effective_console_only(owner.borrow.share, self.data)
   let account = fn(ev : host_connects::ConnectInboundEvent, bind : base_codec::Json) -> (Option[InboundRun], String) {
     let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
     let runtime = if ev.explicit_runtime != "" { ev.explicit_runtime } else { ev.bind_runtime }
+    let skip_auto = ev.kind == "slack-edit" || ev.explicit_runtime != "" || ev.explicit_model != ""
+    let remote_auto = if skip_auto || imported.is_some() { None } else { auto_run_of(bind) }
+    let needs_cfg = imported.is_some() || remote_auto.is_some() || runtime == "acp" || (peer_forwarded && ev.kind != "slack-edit")
+    let cfg = if !(cfg_json is Null) { cfg_json } else if needs_cfg { base_codec::json_obj(read_config_obj(w, self.data)) } else { base_codec::json_null() }
+    let auto = if skip_auto {
+      None
+    } else if imported.is_some() {
+      connect_auto(cfg, ev.connect_id, false)
+    } else {
+      remote_auto
+    }
+    resolved_auto = auto
+    auto_text = ev.text
+    auto_ws = ws
+    let check_peer_runtime = fn(auto_rt : String, auto_model : String, res : (Option[InboundRun], String)) -> (Option[InboundRun], String) {
+      if peer_forwarded && res.1 == "" {
+        let why = peer_connect_missing_runtime_refusal(self.db, owner, cfg, home, ws.unwrap_or(""), ev, owner.wall_ms(w), auto_runtime=auto_rt, auto_model=auto_model, bind_model=field(bind, "model"))
+        if why != "" { return (None, why) }
+      }
+      res
+    }
+    match auto {
+      Some(a) => {
+        let medium_bind = a.tiers.get("medium").unwrap_or(base_codec::json_null())
+        let picked = tier_pick(w, self.db, owner, cfg, ws, medium_bind, new_chat=true)
+        let med_rt = field(medium_bind, "runtime")
+        let raw_bound = connect_bound(ev, medium_bind)
+        let eff_bound = if med_rt == "acp" {
+          raw_bound
+        } else {
+          filter_connect_bound_profiles_in(cfg, raw_bound, ws=ws, home=home, console_only=console_only)
+        }
+        return check_peer_runtime(med_rt, field(medium_bind, "model"), connect_run(Some(w), self.db, owner, ws, picked, fn() -> InboundRun { inbound_run(self.data, ev, bind, auto, ws=ws, home=home, console_only=console_only) }, owner.wall_ms(w), bound=eff_bound))
+      }
+      None => ()
+    }
     if runtime == "acp" {
       if field(bind,"runtime") != "acp" { return (None,"The ACP connect must bind one enabled profile") }
       let id = match acp_connect_profile(bind) { Some(id) => id; None => return (None,"The ACP connect must bind one enabled profile") }
       let chosen_bind = if ev.explicit_model == "" { bind } else {
         base_codec::json_obj([("profile",base_codec::json_str(id)),("model",base_codec::json_str(ev.explicit_model))])
       }
-      let cfg = base_codec::json_obj(read_config_obj(w,self.data))
       let run = match acp_connect_run(self.db,cfg,self.data,ws,home,chosen_bind) {
         Some(r) => r
         None => return (None,"The bound ACP profile is not available")
@@ -555,39 +1507,102 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         Err(e) => (Some(run),e)
       }
     }
-    connect_run(Some(w), self.db, owner, ws, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None) }, owner.wall_ms(w), bound=connect_bound(ev, bind))
+    let raw_bound = connect_bound(ev, bind)
+    let eff_cfg = if !(cfg is Null) { cfg } else { config_json_from_snapshot(self.data) }
+    let eff_bound = if field(bind, "runtime") == "acp" {
+      raw_bound
+    } else {
+      filter_connect_bound_profiles_in(eff_cfg, raw_bound, ws=ws, home=home, console_only=console_only)
+    }
+    check_peer_runtime("", "", connect_run(Some(w), self.db, owner, ws, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None, ws=ws, home=home, console_only=console_only) }, owner.wall_ms(w), bound=eff_bound))
   }
   let made : Array[String] = []
+  let hub_dup : Array[Bool] = []
   let now = clock_now_ms(w)
-  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~) {
+  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~, told_bots=Some(self.told_bots), cfg_json=cfg_json, console_only=Some(console_only)) {
     Ok(deliver) => {
-      // (each chat this event began, its rows committed: the plugins' `chat.created`)
-      for k in made { chat_made(owner, k, now) }
-      if deliver {
-        match deliver_pending(w, s, engine, self.db, owner) { Err(e) => io_eprintln(w, e); _ => () }
+      let is_dup = hub_dup.length() > 0 && hub_dup[0]
+      if !is_dup {
+        // (each chat this event began, its rows committed: the plugins' `chat.created`)
+        for k in made { chat_made(owner, k, now) }
+        if field(ev, "type") == "message" && resolved_auto.is_some() {
+          for k in made { ask_new(w, self.db, owner, "connect", k, auto_text, resolved_auto, "show", Map::new(), auto_ws, 0L, remote=imported.is_none()) }
+        }
+        if deliver {
+          match deliver_pending(w, s, engine, self.db, owner) { Err(e) => io_eprintln(w, e); _ => () }
+        }
       }
-      req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("delivered", base_codec::json_bool(deliver))]), None)))
+      let ans = host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("delivered", base_codec::json_bool(deliver))]), None)
+      if hub_key.is_some() && hub_dup.length() > 0 {
+        req.answer_with_hub_receipt(Ok(ans), duplicate=is_dup)
+      } else {
+        req.answer(Ok(ans))
+      }
     }
     Err(e) => {
       if from_hub && (e == "the remote connect was not kept" || sql_db::is_busy(sql_db::sql_error(0, e))) {
         req.retry_hub_event(e)
-      } else {
-        // (the Hub hears no refusal of what it gave this station's mailbox: a chat not begun here is said in its
-        // thread, never dropped without a word; one the pool cannot tell now is given again by the Hub)
-        if from_hub {
+      } else if from_hub {
+        if is_permanent_hub_connect_event_err(e) {
+          // (the Hub hears no refusal of what it gave this station's mailbox: a chat not begun here is said in its
+          // thread, never dropped without a word; one the pool cannot tell now is given again by the Hub)
           if hub_refused_told(owner, self.plane, home, req.workspace, request, e) is Some(false) { req.retry_hub_event(e); return }
-        } else { io_eprintln(w, "connect inbound error: " + e) }
+          req.reject(e)
+        } else {
+          // Non-whitelisted errors (SQLITE_FULL/IOERR/READONLY/NOMEM, legacy edits pending/failed,
+          // workspace creation, imported connector unavailable, etc.) stay transient and un-ACKed.
+          io_eprintln(w, "connect inbound error: " + e)
+          req.answer(Err(e))
+        }
+      } else {
+        io_eprintln(w, "connect inbound error: " + e)
         req.answer(Err(e))
       }
     }
   }
 }
 
-/// remote.ts `RemoteSurface.post`/`edit`: a chat's post or edit in a thread of another station's connect, made by that
-/// station (`connect.call` `post` or `edit` with Node's arguments). Refuses before sending any RPC if workspace mismatches.
-fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None, held_by : String = "") -> Option[Result[String, String]] {
+fn is_permanent_hub_connect_event_err(e : String) -> Bool {
+  e.starts_with(CONNECT_REFUSED) ||
+  e.contains(ACP_REFUSED) ||
+  e == "no such connect" ||
+  e == "that connect runs on this station" ||
+  e == "Hub connector handover not found" ||
+  e == "remote connect belongs to another workspace" ||
+  e.ends_with(" event of another station's connect is not taken on this station")
+}
+
+fn decode_remote_begin_result(target_channel : String, res : base_codec::Json) -> Result[RemotePostOut, String] {
+  let th = prop(res, "thread")
+  let ch = field(th, "channel")
+  let tts = field(th, "threadTs")
+  let ts = field(res, "ts")
+  if ch == "" || tts == "" || ts == "" {
+    return Err("remote connect begin returned no thread")
+  }
+  let joined = if target_channel.starts_with("oc_") {
+    true
+  } else {
+    match prop(res, "joined") { Bool(false) => false; _ => true }
+  }
+  Ok(RemotePostOut::{ ts, begun: Some(BegunThread::{ channel: ch, thread_ts: tts, joined }) })
+}
+
+/// remote.ts `RemoteSurface.post`/`begin`/`edit`: a chat's post, begin, or edit in a thread of another station's connect,
+/// made by that station (`connect.call` `post`, `begin`, or `edit` with Node's arguments). Refuses before sending any RPC if workspace mismatches.
+fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None, held_by : String = "", title : String = "", want_kind~ : String = "", home_ws~ : String = "", idempotency_key~ : String = "") -> Option[Result[RemotePostOut, String]] {
   // (`held_by`: a connect plugin's holder, as the directory says)
-  let (station, d) = if held_by != "" { (held_by, base_codec::json_obj([("workspace", base_codec::json_str(want_ws))])) } else { match remote_connect_of(data, local) { Some(r) => r; None => return None } }
+  let (station, d) = if held_by != "" {
+    (held_by, base_codec::json_obj([("workspace", base_codec::json_str(want_ws))]))
+  } else {
+    match remote_connect_of(data, local) {
+      Some(r) => r
+      None => match try_fallback_connect_to_hub_live(plane, data, home_ws, want_ws, want_kind, local, allow_replace_peer=false) {
+        Some((_, desc)) => (station_mesh::HUB_PEER, desc)
+        None => return None
+      }
+    }
+  }
   let route_ws = field(d, "workspace")
   if route_ws == "" || want_ws == "" || route_ws != want_ws { return Some(Err("remote connect workspace mismatch")) }
   let p = match plane { Some(p) => p; None => return Some(Err("station mesh unavailable")) }
@@ -604,7 +1619,7 @@ fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mes
         let connect = remote_hub_wire_id(data, local)
         let args = base_codec::json_arr([thread, base_codec::json_str(ets), base_codec::json_str(text)])
         return Some(match hub_surface_call(stop, p, route_ws, connect, "edit", args) {
-          Ok(a) => match prop(a, "result") { Bool(false) => Err("remote connect edit refused"); _ => Ok(ets) }
+          Ok(a) => match prop(a, "result") { Bool(false) => Err("remote connect edit refused"); _ => Ok(RemotePostOut::{ ts: ets, begun: None }) }
           Err(e) => Err(e)
         })
       }
@@ -614,7 +1629,17 @@ fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mes
         ("args", base_codec::json_arr([thread, base_codec::json_str(ets), base_codec::json_str(text)])),
       ])
       return Some(match p.ask_cancel(stop, Some(route_ws), station, edit_req, None) {
-        Ok(a) => match prop(a.json(), "result") { Bool(false) => Err("remote connect edit refused"); _ => Ok(ets) }
+        Ok(a) => match prop(a.json(), "result") { Bool(false) => Err("remote connect edit refused"); _ => Ok(RemotePostOut::{ ts: ets, begun: None }) }
+        Err(e) if held_by == "" && is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(plane, data, home_ws, route_ws, if want_kind != "" { want_kind } else { field(d, "kind") }, local, allow_replace_peer=true) {
+          Some((hub_cid, _)) => {
+            let args = base_codec::json_arr([thread, base_codec::json_str(ets), base_codec::json_str(text)])
+            match hub_surface_call(stop, p, route_ws, hub_cid, "edit", args) {
+              Ok(a) => match prop(a, "result") { Bool(false) => Err("remote connect edit refused"); _ => Ok(RemotePostOut::{ ts: ets, begun: None }) }
+              Err(he) => Err(he)
+            }
+          }
+          None => Err(format_missing_connect_user_error(local, e))
+        }
         Err(e) => Err(e)
       })
     }
@@ -643,7 +1668,7 @@ fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mes
     }
   }
   if station == station_mesh::HUB_PEER {
-    return Some(hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files))
+    return Some(hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(d, "kind"), title=title, session~, idempotency_key~))
   }
   let staged : Array[base_codec::Json] = []
   for rf in rel_files {
@@ -666,10 +1691,29 @@ fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mes
     ])
     let staged_path = match p.ask_file(Some(route_ws), station, up_req, file).result {
       Ok(a) => field(prop(a.json(), "result"), "path")
+      Err(e) if held_by == "" && is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(plane, data, home_ws, route_ws, if want_kind != "" { want_kind } else { field(d, "kind") }, local, allow_replace_peer=true) {
+        Some((_, hdesc)) => return Some(hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(hdesc, "kind"), title=title, session~))
+        None => return Some(Err(format_missing_connect_user_error(local, e)))
+      }
       Err(e) => return Some(Err(e))
     }
     if staged_path == "" { return Some(Err("remote connect upload returned no path")) }
     staged.push(base_codec::json_obj([("name", base_codec::json_str(fname)), ("path", base_codec::json_str(staged_path))]))
+  }
+  if held_by == "" && thread_ts == "" {
+    let begin_req = base_codec::json_obj([
+      ("method", base_codec::json_str("connect.call")), ("workspace", base_codec::json_str(route_ws)),
+      ("connect", connect_ref), ("op", base_codec::json_str("begin")),
+      ("args", base_codec::json_arr([base_codec::json_str(channel), base_codec::json_str(text), base_codec::json_str(title), base_codec::json_arr(staged), card])),
+    ])
+    return Some(match p.ask_cancel(stop, Some(route_ws), station, begin_req, None) {
+      Ok(a) => decode_remote_begin_result(channel, prop(a.json(), "result"))
+      Err(e) if is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(plane, data, home_ws, route_ws, if want_kind != "" { want_kind } else { field(d, "kind") }, local, allow_replace_peer=true) {
+        Some((_, hdesc)) => hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(hdesc, "kind"), title=title, session~, idempotency_key~)
+        None => Err(format_missing_connect_user_error(local, e))
+      }
+      Err(e) => Err(e)
+    })
   }
   let request = base_codec::json_obj([
     ("method", base_codec::json_str("connect.call")), ("workspace", base_codec::json_str(route_ws)),
@@ -678,13 +1722,220 @@ fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mes
   ])
   Some(match p.ask_cancel(stop, Some(route_ws), station, request, None) {
     // (a plugin's connect gives its posts no id)
-    Ok(a) if held_by != "" => match prop(a.json(), "result") { Str(ts) => Ok(ts); _ => Err("the station holding the connect did not say it was sent") }
-    Ok(a) => decode_remote_post_ts(a.json())
+    Ok(a) if held_by != "" => match prop(a.json(), "result") { Str(ts) => Ok(RemotePostOut::{ ts, begun: None }); _ => Err("the station holding the connect did not say it was sent") }
+    Ok(a) => match decode_remote_post_ts(a.json()) { Ok(ts) => Ok(RemotePostOut::{ ts, begun: None }); Err(e) => Err(e) }
+    Err(e) if held_by == "" && is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(plane, data, home_ws, route_ws, if want_kind != "" { want_kind } else { field(d, "kind") }, local, allow_replace_peer=true) {
+      Some((_, hdesc)) => hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(hdesc, "kind"), title=title, session~)
+      None => Err(format_missing_connect_user_error(local, e))
+    }
     Err(e) => Err(e)
   })
 }
 
+enum RemoteEditFail {
+  RemoteEditRefused(String)
+  RemoteEditUnknown(String)
+}
+
+/// Classifies a `PeerReply` from a remote `begin` RPC (fail-closed: only definite pre-send refusals return
+/// `RemoteFailRefused`; post-send/route failures return `RemoteFailRoute`; everything else returns `RemoteFailUnknown`).
+fn classify_peer_begin_reply(reply : host_mesh::PeerReply, channel : String) -> Result[RemotePostOut, RemotePostFail] {
+  match reply.result {
+    Ok(a) => match decode_remote_begin_result(channel, prop(a.json(), "result")) {
+      Ok(out) => Ok(out)
+      Err(e) => Err(RemoteFailUnknown(e))
+    }
+    Err(e) => {
+      match decode_relay_route_failed_err(e) {
+        Some((ch, tts, ts, msg)) => return Err(RemoteFailRoute(ch, tts, ts, msg))
+        None => ()
+      }
+      if reply.refused && !reply.unreached && !reply.stopped && !reply.stopping && !reply.no_bytes && is_relay_definite_refusal_err(e) {
+        Err(RemoteFailRefused(e))
+      } else {
+        Err(RemoteFailUnknown(e))
+      }
+    }
+  }
+}
+
+/// Classifies a `PeerReply` from a remote `edit` RPC (fail-closed: only definite pre-edit refusals allow fallback).
+fn classify_peer_edit_reply(reply : host_mesh::PeerReply) -> Result[Bool, RemoteEditFail] {
+  match reply.result {
+    Ok(a) => match prop(a.json(), "result") {
+      Bool(ok) => Ok(ok)
+      _ => Err(RemoteEditUnknown("unexpected remote connect edit reply"))
+    }
+    Err(e) => {
+      if reply.refused && !reply.unreached && !reply.stopped && !reply.stopping && !reply.no_bytes && relay_opening_remote_edit_can_fallback(e) {
+        Err(RemoteEditRefused(e))
+      } else {
+        Err(RemoteEditUnknown(e))
+      }
+    }
+  }
+}
+
+/// Remote/Hub `begin` for chat relay with structured `PeerReply` classification, old-peer `connect.route`
+/// installation when `beginPost` is absent, and structured `RemoteFailRoute` preserving external coordinates.
+fn remote_connect_begin_checked(
+  stop : host_runtime::CancelToken,
+  plane : Option[host_mesh::PlaneInbox],
+  data : String,
+  want_ws : String,
+  local : String,
+  channel : String,
+  text : String,
+  title : String = "",
+  session~ : String = "",
+  want_kind~ : String = "",
+  home_ws~ : String = "",
+  idempotency_key~ : String = "",
+  expected_station~ : String = "",
+  expected_wire_id~ : String = "",
+) -> Option[Result[RemotePostOut, RemotePostFail]] {
+  let (station, d) = match remote_connect_of(data, local) {
+    Some(r) => r
+    None => {
+      if expected_station != "" {
+        return Some(Err(RemoteFailRefused("remote connect changed concurrently; retry")))
+      }
+      match try_fallback_connect_to_hub_live(plane, data, home_ws, want_ws, want_kind, local, allow_replace_peer=false) {
+        Some((_, desc)) => (station_mesh::HUB_PEER, desc)
+        None => return None
+      }
+    }
+  }
+  let route_ws = field(d, "workspace")
+  if route_ws == "" || want_ws == "" || route_ws != want_ws {
+    return Some(Err(RemoteFailRefused("remote connect workspace mismatch")))
+  }
+  if expected_station != "" && station != expected_station {
+    return Some(Err(RemoteFailRefused("remote connect changed concurrently; retry")))
+  }
+  if field(d, "mode") == "single-session" {
+    return Some(Err(RemoteFailRefused("single-session remote connect " + local + " cannot be used as a relay target")))
+  }
+  if !remote_connect_has_op(d, "begin") {
+    return Some(Err(RemoteFailRefused("remote connect " + local + " no longer supports begin")))
+  }
+  let cur_wire = if station == station_mesh::HUB_PEER { remote_hub_wire_id(data, local) } else { "" }
+  if station == station_mesh::HUB_PEER && expected_wire_id != "" && cur_wire != expected_wire_id {
+    return Some(Err(RemoteFailRefused("remote connect changed concurrently; retry")))
+  }
+  let p = match plane { Some(p) => p; None => return Some(Err(RemoteFailRefused("station mesh unavailable"))) }
+  if station == station_mesh::HUB_PEER {
+    return Some(hub_connect_begin_checked(stop, p, data, route_ws, local, channel, text, title=title, session~, idempotency_key~, wire_id=cur_wire))
+  }
+  let here = here_of(p).0
+  let (id, origin) = connect_known_of(local, here)
+  let connect_ref = base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])
+  let begin_req = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.call")),
+    ("workspace", base_codec::json_str(route_ws)),
+    ("connect", connect_ref),
+    ("op", base_codec::json_str("begin")),
+    ("routed", base_codec::json_bool(true)),
+    ("args", base_codec::json_arr([base_codec::json_str(channel), base_codec::json_str(text), base_codec::json_str(title), base_codec::json_arr([]), base_codec::json_null()])),
+  ])
+  let reply = p.ask_cancel_reply(stop, Some(route_ws), station, begin_req, None)
+  match reply.result {
+    Err(e) if is_missing_connect_peer_err(e) && reply.refused => {
+      if expected_station != "" {
+        return Some(Err(RemoteFailRefused("remote connect changed concurrently; retry")))
+      }
+      match try_fallback_connect_to_hub_live(plane, data, home_ws, route_ws, if want_kind != "" { want_kind } else { field(d, "kind") }, local, allow_replace_peer=true) {
+        Some(_) => return Some(hub_connect_begin_checked(stop, p, data, route_ws, local, channel, text, title=title, session~, idempotency_key~))
+        None => return Some(Err(RemoteFailRefused(format_missing_connect_user_error(local, e))))
+      }
+    }
+    _ => ()
+  }
+  let out = match classify_peer_begin_reply(reply, channel) {
+    Ok(o) => o
+    Err(f) => return Some(Err(f))
+  }
+  // Old peer without `beginPost: true` does not install the return route during `begin`: install via `connect.route` now.
+  let has_begin_post = prop(d, "beginPost") is Bool(true)
+  match out.begun {
+    Some(b) if !has_begin_post && b.joined => {
+      let route_req = base_codec::json_obj([
+        ("method", base_codec::json_str("connect.route")),
+        ("workspace", base_codec::json_str(route_ws)),
+        ("connect", connect_ref),
+        ("channel", base_codec::json_str(b.channel)),
+        ("threadTs", base_codec::json_str(b.thread_ts)),
+        ("station", base_codec::json_str(here)),
+      ])
+      match p.ask_cancel(stop, Some(route_ws), station, route_req, None) {
+        Ok(_) => ()
+        Err(e) => return Some(Err(RemoteFailRoute(b.channel, b.thread_ts, out.ts, "old-peer connect.route failed: " + e)))
+      }
+    }
+    _ => ()
+  }
+  Some(Ok(out))
+}
+
+/// Fail-closed remote/Hub `edit` for relay opening fold using structured `PeerReply`.
+fn remote_connect_edit_checked(
+  stop : host_runtime::CancelToken,
+  plane : Option[host_mesh::PlaneInbox],
+  data : String,
+  want_ws : String,
+  local : String,
+  channel : String,
+  thread_ts : String,
+  edit_ts : String,
+  text : String,
+  session~ : String = "",
+) -> Option[Result[Bool, RemoteEditFail]] {
+  let (station, d) = match remote_connect_of(data, local) {
+    Some(r) => r
+    None => return None
+  }
+  let route_ws = field(d, "workspace")
+  if route_ws == "" || want_ws == "" || route_ws != want_ws {
+    return Some(Err(RemoteEditRefused("remote connect workspace mismatch")))
+  }
+  let p = match plane { Some(p) => p; None => return Some(Err(RemoteEditUnknown("station mesh unavailable"))) }
+  let thread = base_codec::json_obj([("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))])
+  if station == station_mesh::HUB_PEER {
+    let connect = remote_hub_wire_id(data, local)
+    let args = base_codec::json_arr([thread, base_codec::json_str(edit_ts), base_codec::json_str(text)])
+    let idem = hub_idempotency_key("edit", session)
+    let ask = fn(kind : String, req : base_codec::Json) -> Result[base_codec::Json, String] { p.connector_ask(stop, route_ws, kind, req) }
+    return Some(match hub_connect_call_idempotent_with(ask, stop, connect, "edit", args, idem, session_key=session) {
+      Ok(ans) => match prop(ans, "result") {
+        Bool(ok) => Ok(ok)
+        _ => Err(RemoteEditUnknown("Unexpected Hub connector reply"))
+      }
+      Err(e) => if relay_opening_remote_edit_can_fallback(e) { Err(RemoteEditRefused(e)) } else { Err(RemoteEditUnknown(e)) }
+    })
+  }
+  let here = here_of(p).0
+  let (id, origin) = connect_known_of(local, here)
+  let connect_ref = base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.call")),
+    ("workspace", base_codec::json_str(route_ws)),
+    ("connect", connect_ref),
+    ("op", base_codec::json_str("edit")),
+    ("args", base_codec::json_arr([thread, base_codec::json_str(edit_ts), base_codec::json_str(text)])),
+  ])
+  Some(classify_peer_edit_reply(p.ask_cancel_reply(stop, Some(route_ws), station, req, None)))
+}
+
+fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None, held_by : String = "") -> Option[Result[String, String]] {
+  match remote_connect_post_out(stop, plane, data, want_ws, local, channel, thread_ts, text, card_raw, files, edit_ts=edit_ts, session=session, reply_to=reply_to, held_by=held_by) {
+    Some(Ok(out)) => Some(Ok(out.ts))
+    Some(Err(e)) => Some(Err(e))
+    None => None
+  }
+}
+
 struct LocalFeishuWorkingJob {
+  feishu_ticket : Option[FeishuThreadTicket]
   data : String
   local : String
   workspace : String
@@ -698,7 +1949,8 @@ struct LocalFeishuWorkingJob {
 
 fn LocalFeishuWorkingJob::run(self : LocalFeishuWorkingJob, w : World) -> Unit {
   let home_str = home_workspace(w, self.data).unwrap_or("")
-  feishu_working_dispatch(w, self.data, self.local, self.workspace, home_str, self.stands, self.ch, self.tts, self.mts, self.status_text, self.page_url)
+  feishu_working_dispatch(w, self.data, self.local, self.workspace, home_str, self.stands, self.ch, self.tts, self.mts, self.status_text, self.page_url, pre_ticket=self.feishu_ticket)
+  cancel_feishu_work(self.feishu_ticket)
 }
 
 /// Non-blocking cross-station (Peer and Hub) and local Feishu `working` status-card dispatch.
@@ -722,10 +1974,13 @@ fn submit_remote_group_live(
       // Local Feishu connect hosted on this station: drive `feishu_working_dispatch` off-actor.
       match local_connect_entry(data, connect_id) {
         Some(c) if c.kind == "feishu" => {
-          let job = Job::LocalFeishuWorking(LocalFeishuWorkingJob::{ data: data, local: connect_id, workspace: want_ws, stands: stands, ch: space, tts: thread_ts, mts: trigger_ts, status_text: status_text, page_url: page_url.unwrap_or("") })
-          let _ = submit_routed_forward(connect_pool, waits, job)
+          let ticket = feishu_work_ticket(connect_id, space, thread_ts)
+          let job = Job::LocalFeishuWorking(LocalFeishuWorkingJob::{ feishu_ticket: ticket, data: data, local: connect_id, workspace: want_ws, stands: stands, ch: space, tts: thread_ts, mts: trigger_ts, status_text: status_text, page_url: page_url.unwrap_or("") })
+          if submit_routed_forward(connect_pool, waits, job) is ForwardFailed { cancel_feishu_work(ticket) }
         }
         Some(c) if c.kind == "slack" => submit_local_slack_live(connect_pool, waits, data, connect_id, want_ws, stands, space, thread_ts, SlackLiveAction::Working(status_text, trigger_ts))
+        // (a Telegram connect's "typing" and 👀: `telegram_shown.pion`)
+        Some(c) if c.kind == "telegram" => telegram_working_submit(connect_pool, waits, data, connect_id, space, thread_ts, status_text, trigger_ts)
         _ => ()
       }
       return
@@ -751,7 +2006,7 @@ fn submit_remote_group_live(
           ("params", base_codec::json_arr([thread, mts_j, base_codec::json_str(status_text), page_j])),
         ])
         let _ = submit_routed_forward(connect_pool, waits, Job::PeerConnectForward(PeerConnectForward::{
-          plane: p, stop, workspace: route_ws, target: station_mesh::HUB_PEER, request: req, on_done: None,
+          plane: p, stop, workspace: route_ws, target: station_mesh::HUB_PEER, request: base_codec::json_stringify(req), on_done: None, on_status: None,
         }))
         return
       }
@@ -770,104 +2025,132 @@ fn submit_remote_group_live(
         stop,
         workspace: route_ws,
         target: station,
-        request,
+        request: base_codec::json_stringify(request),
         on_done: None,
+        on_status: None,
       }))
     }
   }
 }
 
 fn remote_connects_here(data : String) -> base_codec::Json {
-  match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  match host_native::cloud_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
     Err(_) => base_codec::json_null()
   }
 }
 
 fn stands_get(stands : Option[Mutex[Map[String, String]]], key : String) -> String {
-  match stands { Some(mu) => { let m = mu.lock(); let v = m.get(key).unwrap_or(""); mu.unlock(); v }; None => "" }
+  match stands { Some(mu) => mu.with_lock(fn(m) { m.get(key).unwrap_or("") }); None => "" }
 }
 
 fn stands_set(stands : Option[Mutex[Map[String, String]]], key : String, v : String) -> Unit {
-  match stands { Some(mu) => { let m = mu.lock(); if v == "" { let _ = m.remove(key) } else { m.set(key, v) }; mu.unlock() }; None => () }
+  match stands { Some(mu) => { mu.with_lock(fn(m) { if v == "" { let _ = m.remove(key) } else { m.set(key, v) } }) }; None => () }
 }
 
-let FEISHU_THREAD_GATES : Mutex[Map[String, Mutex[Array[Int64]]]] = Mutex::new(Map::new())
+struct FeishuThreadGateState {
+  mut next : Int64
+  mut cur : Int64
+  skipped : Map[Int64, Unit]
+}
 
-fn feishu_thread_acquire(wkey : String) -> (Mutex[Array[Int64]], Int64, Int64) {
-  let m = FEISHU_THREAD_GATES.lock()
-  let gate = match m.get(wkey) {
-    Some(g) => g
-    None => {
-      let g = Mutex::new([0L, 0L])
-      m.set(wkey, g)
-      g
+struct FeishuThreadTicket {
+  wkey : String
+  gate : Mutex[FeishuThreadGateState]
+  ticket : Int64
+  done : AtomicInt
+}
+
+let FEISHU_THREAD_GATES : Mutex[Map[String, Mutex[FeishuThreadGateState]]] = Mutex::new(Map::new())
+
+fn feishu_work_key(local : String, ch : String, tts : String) -> String {
+  "feishu-work:\n" + local + "\n" + ch + "\n" + tts
+}
+
+// Reserve on the actor before submission. Workers can start in any order.
+fn feishu_work_ticket(local : String, ch : String, tts : String) -> Option[FeishuThreadTicket] {
+  if ch == "" { return None }
+  let (t, _) = feishu_thread_acquire(feishu_work_key(local, ch, tts))
+  Some(t)
+}
+
+fn feishu_thread_acquire(wkey : String) -> (FeishuThreadTicket, Int64) {
+  FEISHU_THREAD_GATES.with_lock(fn(m) {
+    let gate = match m.get(wkey) {
+      Some(g) => g
+      None => {
+        let g = Mutex::new(FeishuThreadGateState::{ next: 0L, cur: 0L, skipped: Map::new() })
+        m.set(wkey, g)
+        g
+      }
     }
-  }
-  let arr = gate.lock()
-  let my = arr[0]
-  arr[0] = my + 1L
-  let cur = arr[1]
-  gate.unlock()
-  FEISHU_THREAD_GATES.unlock()
-  (gate, my, cur)
+    let (my, cur) = gate.with_lock(fn(s) {
+      let my = s.next
+      s.next = my + 1L
+      (my, s.cur)
+    })
+    (FeishuThreadTicket::{ wkey: wkey, gate: gate, ticket: my, done: AtomicInt::new(0) }, cur)
+  })
 }
 
-fn feishu_thread_enter(w : World, wkey : String) -> (Mutex[Array[Int64]], Int64) {
-  let (gate, my, cur0) = feishu_thread_acquire(wkey)
-  let mut cur = cur0
-  while cur != my {
+fn feishu_thread_wait(w : World, t : FeishuThreadTicket) -> Unit {
+  while t.gate.with_lock(fn(s) { s.cur != t.ticket }) {
     sleep_ms(w, 5)
-    let a2 = gate.lock()
-    cur = a2[1]
-    gate.unlock()
   }
-  (gate, my)
 }
 
-fn feishu_thread_leave(wkey : String, gate : Mutex[Array[Int64]], my : Int64) -> Unit {
-  let m = FEISHU_THREAD_GATES.lock()
-  let arr = gate.lock()
-  arr[1] = my + 1L
-  let idle = arr[1] == arr[0]
-  gate.unlock()
-  if idle { let _ = m.remove(wkey) }
-  FEISHU_THREAD_GATES.unlock()
+fn feishu_thread_enter(w : World, wkey : String) -> FeishuThreadTicket {
+  let (t, cur) = feishu_thread_acquire(wkey)
+  if cur != t.ticket { feishu_thread_wait(w, t) }
+  t
 }
 
-fn feishu_work_parse(raw : String) -> (String, String, Int, Bool, Int64, String, Int64) {
+fn feishu_thread_release(t : FeishuThreadTicket, is_cancel : Bool) -> Unit {
+  // Worker cleanup also runs after a normal leave. Only the first release owns this ticket.
+  if t.done.fetch_add(1) != 0 { return }
+  FEISHU_THREAD_GATES.with_lock(fn(m) {
+    let idle = t.gate.with_lock(fn(s) {
+      if s.cur == t.ticket {
+        s.cur = t.ticket + 1L
+        while s.skipped.contains(s.cur) {
+          let _ = s.skipped.remove(s.cur)
+          s.cur = s.cur + 1L
+        }
+      } else if is_cancel {
+        s.skipped.set(t.ticket, ())
+      }
+      s.cur == s.next
+    })
+    if idle { let _ = m.remove(t.wkey) }
+  })
+}
+
+fn feishu_thread_leave(t : FeishuThreadTicket) -> Unit {
+  feishu_thread_release(t, false)
+}
+
+fn feishu_thread_cancel(t : FeishuThreadTicket) -> Unit {
+  feishu_thread_release(t, true)
+}
+
+fn cancel_feishu_work(ticket : Option[FeishuThreadTicket]) -> Unit {
+  match ticket { Some(t) => feishu_thread_cancel(t); None => () }
+}
+
+fn feishu_work_parse(raw : String) -> (String, String, Int, Int64, String, Int64) {
   let p = raw.split("\n")
   let cid = if p.length() > 0 { p[0] } else { "" }
   let mid = if p.length() > 1 { p[1] } else { "" }
   let seq = if p.length() > 2 { base_codec::parse_int64_str(p[2]).unwrap_or(0L).to_int() } else { 0 }
-  let spoke = p.length() > 3 && p[3] == "1"
-  let started = if p.length() > 4 { base_codec::parse_int64_str(p[4]).unwrap_or(0L) } else { 0L }
-  let page = if p.length() > 5 { p[5] } else { "" }
-  let last_ms = if p.length() > 6 { base_codec::parse_int64_str(p[6]).unwrap_or(started) } else { started }
-  (cid, mid, seq, spoke, started, page, last_ms)
+  let started = if p.length() > 3 { base_codec::parse_int64_str(p[3]).unwrap_or(0L) } else { 0L }
+  let page = if p.length() > 4 { p[4] } else { "" }
+  let last_ms = if p.length() > 5 { base_codec::parse_int64_str(p[5]).unwrap_or(started) } else { started }
+  (cid, mid, seq, started, page, last_ms)
 }
 
-fn feishu_work_fmt(cid : String, mid : String, seq : Int, spoke : Bool, started : Int64, page : String, last_ms : Int64 = 0L) -> String {
+fn feishu_work_fmt(cid : String, mid : String, seq : Int, started : Int64, page : String, last_ms : Int64 = 0L) -> String {
   let eff_last = if last_ms > 0L { last_ms } else { started }
-  cid + "\n" + mid + "\n" + seq.to_string() + "\n" + (if spoke { "1" } else { "0" }) + "\n" + started.to_string() + "\n" + page + "\n" + eff_last.to_string()
-}
-
-fn feishu_mark_spoke(stands : Option[Mutex[Map[String, String]]], local : String, ch : String, tts : String) -> Unit {
-  let wkey = "feishu-work:\n" + local + "\n" + ch + "\n" + tts
-  match stands {
-    Some(mu) => {
-      let m = mu.lock()
-      match m.get(wkey) {
-        Some(cur) if cur != "" => {
-          let (cid, mid, seq, _, started, page, last_ms) = feishu_work_parse(cur)
-          m.set(wkey, feishu_work_fmt(cid, mid, seq, true, started, page, last_ms=last_ms))
-        }
-        _ => ()
-      }
-      mu.unlock()
-    }
-    None => ()
-  }
+  cid + "\n" + mid + "\n" + seq.to_string() + "\n" + started.to_string() + "\n" + page + "\n" + eff_last.to_string()
 }
 
 fn feishu_done_texts(w : World, data : String, elapsed_ms : Int64, page_url : String) -> (String, String) {
@@ -889,53 +2172,56 @@ fn feishu_done_texts(w : World, data : String, elapsed_ms : Int64, page_url : St
 }
 
 /// Strictly FIFO per-thread serialized Feishu working card dispatch (never holds global `stands` during HTTP).
-/// Preserves intermediate progress updates, concurrent `post` spoke flags, elapsed duration + `page_url` on Done,
+/// Preserves intermediate progress updates, elapsed duration + `page_url` on Done (never recalls: FB-145),
 /// and cleanly opens a second independent card for a subsequent turn on the same thread.
 let FEISHU_WORK_PENDING : Mutex[Map[String, (Int64, String, String)]] = Mutex::new(Map::new())
 let FEISHU_WORK_GEN : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 
 fn feishu_work_cancel_pending(wkey : String, drop_gen : Bool = false) -> Unit {
-  let gm = FEISHU_WORK_GEN.lock()
-  if drop_gen {
-    let _ = gm.remove(wkey)
-  } else {
-    let next = gm.get(wkey).unwrap_or(0L) + 1L
-    gm.set(wkey, next)
-  }
-  FEISHU_WORK_GEN.unlock()
-  let pm = FEISHU_WORK_PENDING.lock()
-  let _ = pm.remove(wkey)
-  FEISHU_WORK_PENDING.unlock()
+  FEISHU_WORK_GEN.with_lock(fn(gm) {
+    if drop_gen {
+      let _ = gm.remove(wkey)
+    } else {
+      let next = gm.get(wkey).unwrap_or(0L) + 1L
+      gm.set(wkey, next)
+    }
+  })
+  FEISHU_WORK_PENDING.with_lock(fn(pm) {
+    let _ = pm.remove(wkey)
+  })
 }
 
 fn feishu_work_stage_pending(wkey : String, status_text : String, page_url : String) -> (Bool, Int64) {
-  let gm = FEISHU_WORK_GEN.lock()
-  let cur_gen = gm.get(wkey).unwrap_or(0L)
-  let pm = FEISHU_WORK_PENDING.lock()
-  let already = pm.contains(wkey)
-  let gen = if already {
-    cur_gen
-  } else {
-    let ng = cur_gen + 1L
-    gm.set(wkey, ng)
-    ng
-  }
-  pm.set(wkey, (gen, status_text, page_url))
-  FEISHU_WORK_PENDING.unlock()
-  FEISHU_WORK_GEN.unlock()
+  let (already, gen) = FEISHU_WORK_GEN.with_lock(fn(gm) {
+    let cur_gen = gm.get(wkey).unwrap_or(0L)
+    let (already, gen) = FEISHU_WORK_PENDING.with_lock(fn(pm) {
+      let already = pm.contains(wkey)
+      let gen = if already {
+        cur_gen
+      } else {
+        let ng = cur_gen + 1L
+        gm.set(wkey, ng)
+        ng
+      }
+      pm.set(wkey, (gen, status_text, page_url))
+      (already, gen)
+    })
+    (already, gen)
+  })
   (!already, gen)
 }
 
 fn feishu_work_take_pending(wkey : String, expected_gen : Int64) -> Option[(String, String)] {
-  let pm = FEISHU_WORK_PENDING.lock()
-  let out = match pm.get(wkey) {
-    Some((g, st, pu)) if g == expected_gen => {
-      let _ = pm.remove(wkey)
-      Some((st, pu))
+  let out = FEISHU_WORK_PENDING.with_lock(fn(pm) {
+    let out = match pm.get(wkey) {
+      Some((g, st, pu)) if g == expected_gen => {
+        let _ = pm.remove(wkey)
+        Some((st, pu))
+      }
+      _ => None
     }
-    _ => None
-  }
-  FEISHU_WORK_PENDING.unlock()
+    out
+  })
   out
 }
 
@@ -951,79 +2237,83 @@ fn feishu_working_dispatch(
   mts : Option[String],
   status_text : String,
   page_url : String,
+  pre_ticket : Option[FeishuThreadTicket] = None,
 ) -> Unit {
-  if ch == "" { return }
-  let wkey = "feishu-work:\n" + local + "\n" + ch + "\n" + tts
-  let (gate, ticket) = feishu_thread_enter(w, wkey)
+  if ch == "" { cancel_feishu_work(pre_ticket); return }
+  let wkey = feishu_work_key(local, ch, tts)
+  let ticket = match pre_ticket {
+    Some(t) if t.wkey == wkey => { feishu_thread_wait(w, t); t }
+    Some(t) => { feishu_thread_cancel(t); feishu_thread_enter(w, wkey) }
+    None => feishu_thread_enter(w, wkey)
+  }
   let now_ms = clock_monotonic_us() / 1000L
   if status_text == "" {
     feishu_work_cancel_pending(wkey, drop_gen=true)
     let cur = stands_get(stands, wkey)
     if cur != "" {
       stands_set(stands, wkey, "")
-      let (cid, mid, seq, spoke, started, saved_page, _) = feishu_work_parse(cur)
+      let (cid, mid, seq, started, saved_page, _) = feishu_work_parse(cur)
       let elapsed = if started > 0L && now_ms >= started { now_ms - started } else { 0L }
       let eff_page = if page_url != "" { page_url } else { saved_page }
       let (done_sum, done_body) = feishu_done_texts(w, data, elapsed, eff_page)
-      host_connects::feishu_working_finish(w, data, local, workspace, home_str, cid, mid, seq + 1, spoke, done_sum, done_body)
+      host_connects::feishu_working_finish(w, data, local, workspace, home_str, cid, mid, seq + 1, done_sum, done_body)
     }
-    feishu_thread_leave(wkey, gate, ticket)
+    feishu_thread_leave(ticket)
     return
   }
   let cur = stands_get(stands, wkey)
   if cur == "" {
     let has_trigger = match mts { Some(t) if t != "" => true; _ => false }
-    if !has_trigger {
-      feishu_thread_leave(wkey, gate, ticket)
+    if !has_trigger || host_connects::feishu_check_binding(data, local, ch, tts).is_err() {
+      feishu_thread_leave(ticket)
       return
     }
     feishu_work_cancel_pending(wkey)
-    stands_set(stands, wkey, feishu_work_fmt("", "", 0, false, now_ms, page_url, last_ms=now_ms))
+    stands_set(stands, wkey, feishu_work_fmt("", "", 0, now_ms, page_url, last_ms=now_ms))
     let (cid, mid) = host_connects::feishu_working_open(w, data, local, workspace, home_str, ch, tts, status_text)
     if cid != "" || mid != "" {
-      let (_, _, _, spoke, _, _, _) = feishu_work_parse(stands_get(stands, wkey))
-      stands_set(stands, wkey, feishu_work_fmt(cid, mid, 0, spoke, now_ms, page_url, last_ms=now_ms))
+      stands_set(stands, wkey, feishu_work_fmt(cid, mid, 0, now_ms, page_url, last_ms=now_ms))
     } else {
       stands_set(stands, wkey, "")
     }
-    feishu_thread_leave(wkey, gate, ticket)
+    feishu_thread_leave(ticket)
     return
   }
-  let (cid, mid, seq, spoke, started, saved_page, last_ms) = feishu_work_parse(cur)
+  let (cid, mid, seq, started, saved_page, last_ms) = feishu_work_parse(cur)
   // Throttle CardKit status-card streaming updates to at most once per second with
   // trailing-edge flush so updates arriving within 1s are never silently dropped (feishu.test.ts:703-728).
   if last_ms > 0L && now_ms >= last_ms && now_ms - last_ms < 1000L {
     let wait_ms = 1000L - (now_ms - last_ms)
     let (should_wait, gen) = feishu_work_stage_pending(wkey, status_text, page_url)
-    feishu_thread_leave(wkey, gate, ticket)
+    feishu_thread_leave(ticket)
     if should_wait {
       let delay = if wait_ms > 0L { wait_ms.to_int() } else { 1 }
       sleep_ms(w, delay)
-      let (bg_gate, bg_ticket) = feishu_thread_enter(w, wkey)
+      let bg_ticket = feishu_thread_enter(w, wkey)
       match feishu_work_take_pending(wkey, gen) {
         Some((p_status, p_page)) => {
           let cur2 = stands_get(stands, wkey)
           if cur2 != "" {
-            let (c2, m2, s2, sp2, st2, pg2, _) = feishu_work_parse(cur2)
+            let (c2, m2, s2, st2, pg2, _) = feishu_work_parse(cur2)
             if c2 != "" || m2 != "" {
               let nseq2 = s2 + 1
               let eff2 = if p_page != "" { p_page } else { pg2 }
               let flush_ms = clock_monotonic_us() / 1000L
-              stands_set(stands, wkey, feishu_work_fmt(c2, m2, nseq2, sp2, st2, eff2, last_ms=flush_ms))
+              stands_set(stands, wkey, feishu_work_fmt(c2, m2, nseq2, st2, eff2, last_ms=flush_ms))
               host_connects::feishu_working_update(w, data, local, workspace, home_str, c2, m2, nseq2, p_status)
             }
           }
         }
         None => ()
       }
-      feishu_thread_leave(wkey, bg_gate, bg_ticket)
+      feishu_thread_leave(bg_ticket)
     }
     return
   }
   feishu_work_cancel_pending(wkey)
   let nseq = seq + 1
   let eff_page = if page_url != "" { page_url } else { saved_page }
-  stands_set(stands, wkey, feishu_work_fmt(cid, mid, nseq, spoke, started, eff_page, last_ms=now_ms))
+  stands_set(stands, wkey, feishu_work_fmt(cid, mid, nseq, started, eff_page, last_ms=now_ms))
   host_connects::feishu_working_update(w, data, local, workspace, home_str, cid, mid, nseq, status_text)
-  feishu_thread_leave(wkey, gate, ticket)
+  feishu_thread_leave(ticket)
 }

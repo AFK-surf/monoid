@@ -837,6 +837,23 @@ test "memory.create, memory.delete and memory.put's resolveConflict map as ops.t
   }
 }
 
+test "S3 target options are forwarded unchanged to the connection test" {
+  let params = base_codec::json_obj([
+    ("station", base_codec::json_str(OPS_WS + "/st1")),
+    ("id", base_codec::json_str("updated")),
+    ("forcePathStyle", base_codec::json_bool(false)),
+    ("includeTranscripts", base_codec::json_bool(false)),
+  ])
+  match ops_request("copies.testS3", params) {
+    OpResult::Ok(r) => {
+      cc_calls_ops_must(r.method == "POST" && r.path == "/copies/s3/test", "POST /copies/s3/test")
+      let body = base_codec::json_stringify(r.body.unwrap_or(base_codec::json_null()))
+      cc_calls_ops_must(body == "{\"id\":\"updated\",\"forcePathStyle\":false,\"includeTranscripts\":false}", "picked body: " + body)
+    }
+    _ => panic("copies.testS3 must map to the station")
+  }
+}
+
 test "copies.setSettings: PUT /copies/settings carries uploadMbps and evictArchivedAfterDays with the rest, as ops.ts picks it" {
   let params = base_codec::json_obj([
     ("station", base_codec::json_str(OPS_WS + "/st1")),
@@ -857,6 +874,65 @@ test "copies.setSettings: PUT /copies/settings carries uploadMbps and evictArchi
       }
     }
     _ => cc_calls_ops_must(false, "copies.setSettings maps")
+  }
+}
+
+test "S3 snapshot writes forward the version and refresh the overview when refused" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(true)
+  let station = OPS_WS + "/st1"
+  let token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let proof = ",\"forceToken\":\"" + token + "\""
+  let pending = ",\"errorCode\":{\"key\":\"station.refused.copies.cleanupPending\",\"args\":{\"deletes\":2,\"legacy\":1,\"compaction\":3}}"
+  let held = ",\"errorCode\":{\"key\":\"station.refused.copies.archiveHeld\",\"args\":{\"n\":1}}"
+  let forced = ",\"forceRemovePending\":true,\"forceRemoveToken\":\"" + token + "\""
+  let version = ",\"expectedS3Version\":\"snapshot-1\""
+  for row in [
+    (41, 409, "", version, pending, proof, Some(token), false),
+    (42, 409, "", version, pending, ",\"forceToken\":1", None, true),
+    (43, 409, "", version, held, proof, None, true),
+    (44, 409, "", version, "", "", None, true),
+    (45, 409, forced, version, "", "", None, true),
+    (46, 409, forced, version, pending, proof, Some(token), true),
+    (47, 409, "", "", "", "", None, false),
+    (48, 403, "", version, pending, proof, None, false),
+  ] {
+    let (id, status, force, expected_version, error_code, reply_token, expected_token, refresh) = row
+    let body = "\"s3\":[]" + force + expected_version
+    let params = "{\"station\":\"" + station + "\"," + body + "}"
+    guard base_codec::json_parse(params) is base_codec::JsonParseResult::Ok(parsed) else { panic("synthetic request must parse") }
+    if force != "" {
+      let doing = DoingTracker::new()
+      let _ = doing.start("copies.setSettings", parsed, 0L)
+      let projected = base_codec::json_stringify(doing.value(fn(_) { false }))
+      cc_calls_ops_must(projected.contains(station) && !projected.contains("forceRemoveToken") && !projected.contains(token), "doing must omit the token")
+    }
+    match ops_request("copies.setSettings", parsed) {
+      OpResult::Ok(r) => cc_calls_ops_must(base_codec::json_stringify(r.body.unwrap_or(base_codec::json_null())) == "{" + body + "}", "full requested array and version")
+      _ => panic("copies.setSettings must map to the station")
+    }
+    let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"copies.setSettings\",\"params\":" + params + "}")
+    let _ = rt.run_ready()
+    st.answer(status, "{\"error\":\"raw refusal\"" + error_code + reply_token + "}")
+    let _ = rt.run_ready()
+    guard frame_of(ops_frames(core), id) is Some(frame) else { panic("station refusal needs a reply") }
+    let wire = base_codec::json_stringify(frame)
+    cc_calls_ops_must(wire.contains("\"status\":" + status.to_string()), "refusal keeps its status")
+    cc_calls_ops_must(wire.contains("\"errorCode\"") == (status == 409 && error_code != ""), "coded conflict")
+    let error = base_codec::json_get(frame, "error").unwrap_or(base_codec::json_null())
+    match expected_token {
+      Some(t) => cc_calls_ops_must(proto_str(error, "forceToken") == Some(t), "cleanup conflict returns its token")
+      None => cc_calls_ops_must(base_codec::json_get(error, "forceToken").is_none(), "token must be absent")
+    }
+    let asked = st.next < st.seen.length() && st.seen[st.next] == "GET /overview"
+    cc_calls_ops_must(asked == refresh, "overview refresh for reply " + id.to_string())
+    if asked {
+      st.answer(200, "{\"profiles\":[],\"connects\":[]}")
+      let _ = rt.run_ready()
+    }
   }
 }
 
@@ -889,6 +965,57 @@ test "memory.put: asked of the station at once, never queued; answered as the st
   st.answer(409, "{\"error\":\"the file changed since it was read\"}")
   let _ = rt.run_ready()
   cc_calls_ops_must(err_code(frame_of(ops_frames(core), 42)) == "http_409", "409 told: " + err_code(frame_of(ops_frames(core), 42)))
+}
+
+/// The `error` of a failed frame: its message, and its `errorCode`'s key ("" where it has none).
+fn err_fields(f : Option[base_codec::Json]) -> (String, String) {
+  match f {
+    Some(j) => match base_codec::json_get(j, "error") {
+      Some(e) => {
+        let message = match base_codec::json_get(e, "message") { Some(base_codec::Json::Str(m)) => m; _ => "" }
+        let key = match base_codec::json_get(e, "errorCode") {
+          Some(c) => match base_codec::json_get(c, "key") { Some(base_codec::Json::Str(k)) => k; _ => "" }
+          None => ""
+        }
+        (message, key)
+      }
+      None => ("", "")
+    }
+    None => ("", "")
+  }
+}
+
+test "memory.put: a station's code of its refusal goes to the page with the words said in the viewer's language; no code, or a no-route one, goes none" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(true)
+  core.lang = "zh"
+  let station = OPS_WS + "/st1"
+  let ask = fn(id : Int, call : String) {
+    let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"" + call + "\",\"params\":{\"station\":\"" + station + "\",\"path\":\"skills/a/SKILL.md\",\"text\":\"x\"}}")
+    let _ = rt.run_ready()
+  }
+  ask(51, "memory.put")
+  st.answer(404, "{\"error\":\"no such skill\",\"errorCode\":{\"key\":\"station.refused.memory.skillGone\"}}")
+  let _ = rt.run_ready()
+  let frame = frame_of(ops_frames(core), 51)
+  let coded = err_fields(frame)
+  cc_calls_ops_must(coded.1 == "station.refused.memory.skillGone", "the code goes: " + coded.1)
+  cc_calls_ops_must(coded.0 == "这台 station 上已没有这个 Skill；请返回 Skill 列表", "said in zh: " + coded.0)
+  cc_calls_ops_must(err_code(frame) == "http_404", "its status told as before: " + err_code(frame))
+  // (a station from before codes: its words, no code)
+  ask(52, "memory.put")
+  st.answer(404, "{\"error\":\"no such skill\"}")
+  let _ = rt.run_ready()
+  let plain = err_fields(frame_of(ops_frames(core), 52))
+  cc_calls_ops_must(plain.0 == "no such skill" && plain.1 == "", "no code: " + plain.0 + " " + plain.1)
+  // (a no-route code is never kept: the page reads that as a station from before)
+  ask(53, "memory.put")
+  st.answer(404, "{\"error\":\"no route PUT /memory\",\"errorCode\":{\"key\":\"station.refused.noRoute\",\"args\":{\"method\":\"PUT\",\"path\":\"/memory\"}}}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(err_fields(frame_of(ops_frames(core), 53)).1 == "", "no route has no code")
 }
 
 test "signin.fill: an origin of white space alone is none, as ops.ts trims it: never sent to fill-for" {
@@ -930,6 +1057,8 @@ test "cloud op: workspace.enroll passes active UI language to cloud enrollments"
   core.lang = "ja"
   let _ = core.handle_wire("{\"id\":92,\"call\":\"workspace.enroll\",\"params\":{\"account\":\"u-alice\",\"workspace\":\"" + OPS_WS + "\",\"name\":\"mini\"}}")
   cc_calls_ops_must(asked.length() == 2 && asked[1].3 == "{\"name\":\"mini\",\"lang\":\"ja\"}", "enroll body updates with lang: " + asked[1].3)
+  let _ = core.handle_wire("{\"id\":93,\"call\":\"workspace.enroll\",\"params\":{\"account\":\"u-alice\",\"workspace\":\"" + OPS_WS + "\",\"name\":\"mini\",\"alone\":true,\"computer\":\"ab\"}}")
+  cc_calls_ops_must(asked.length() == 3 && asked[2].3.contains("\"alone\":true") && asked[2].3.contains("\"computer\":\"ab\""), "a computer joining by itself says so, and which: " + asked[2].3)
   let bare = base_codec::json_obj([("account", base_codec::json_str("u-alice")), ("workspace", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("box"))])
   match ops_request("workspace.enroll", bare) {
     OpResult::Ok(req) => {
@@ -937,5 +1066,90 @@ test "cloud op: workspace.enroll passes active UI language to cloud enrollments"
       cc_calls_ops_must(body == "{\"name\":\"box\",\"lang\":\"zh\"}", "direct ops_request defaults lang to zh: " + body)
     }
     _ => cc_calls_ops_must(false, "direct ops_request workspace.enroll failed")
+  }
+}
+
+test "chats.archived: a station's archive read a page at a time and answered as one list, never whole" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(true)
+  let station = OPS_WS + "/st1"
+  let _ = core.handle_wire("{\"id\":41,\"call\":\"chats.archived\",\"params\":{\"station\":\"" + station + "\"}}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(st.seen == ["GET /chats?archived=1&page="], "its first page: " + st.seen.length().to_string())
+  st.answer(200, "{\"rows\":[{\"id\":\"a\"},{\"id\":\"b\"}],\"next\":\"20:b\"}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(st.seen.length() == 2 && st.seen[1] == "GET /chats?archived=1&page=20%3Ab", "the next page by its cursor")
+  cc_calls_ops_must(frame_of(ops_frames(core), 41).is_none(), "nothing answered before its last page")
+  st.answer(200, "{\"rows\":[{\"id\":\"c\"}],\"next\":null}")
+  let _ = rt.run_ready()
+  match ok_value(frame_of(ops_frames(core), 41)) {
+    Some(v) => cc_calls_ops_must(base_codec::json_stringify(v) == "[{\"id\":\"a\"},{\"id\":\"b\"},{\"id\":\"c\"}]", "every page's rows as one list: " + base_codec::json_stringify(v))
+    None => cc_calls_ops_must(false, "expected ok for 41")
+  }
+  for s in st.seen { cc_calls_ops_must(s.contains("page="), "never the archive whole: " + s) }
+
+  // a cursor named again, and a refusal of a later page, answered as such
+  let _ = core.handle_wire("{\"id\":42,\"call\":\"chats.archived\",\"params\":{\"station\":\"" + station + "\"}}")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"rows\":[],\"next\":\"5:x\"}")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"rows\":[],\"next\":\"5:x\"}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(err_code(frame_of(ops_frames(core), 42)) == "bad_response", "a page naming a cursor already read")
+  let _ = core.handle_wire("{\"id\":43,\"call\":\"chats.archived\",\"params\":{\"station\":\"" + station + "\"}}")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"rows\":[{\"id\":\"a\"}],\"next\":\"9:a\"}")
+  let _ = rt.run_ready()
+  st.answer(403, "{\"code\":\"not_member\",\"error\":\"not yours\"}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(err_code(frame_of(ops_frames(core), 43)) == "not_member", "a later page's refusal")
+  core.stop()
+}
+
+test "chats.archived: a chat two pages name is answered once, where it came first" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(true)
+  let station = OPS_WS + "/st1"
+  let _ = core.handle_wire("{\"id\":51,\"call\":\"chats.archived\",\"params\":{\"station\":\"" + station + "\"}}")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"rows\":[{\"id\":\"a\"},{\"id\":\"b\",\"n\":1}],\"next\":\"20:b\"}")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"rows\":[{\"id\":\"b\",\"n\":2},{\"id\":\"c\"}],\"next\":null}")
+  let _ = rt.run_ready()
+  match ok_value(frame_of(ops_frames(core), 51)) {
+    Some(v) => cc_calls_ops_must(base_codec::json_stringify(v) == "[{\"id\":\"a\"},{\"id\":\"b\",\"n\":1},{\"id\":\"c\"}]", "once each, in order: " + base_codec::json_stringify(v))
+    None => cc_calls_ops_must(false, "expected ok for 51")
+  }
+  core.stop()
+}
+
+test "chats.archived: pages whose rows together pass the bound end too_long, asking no page more" {
+  let st = HeldStation::new()
+  let streams = streams_over(st.transport())
+  let got : Array[effect::Exit[HttpReply]] = []
+  // ("[" + 2 rows of 10 bytes + "," = 23 bytes: a bound of 30 takes the first page, not the second's row)
+  let rt = effect::Runtime::new()
+  let _ = rt.fork_quiet_named("archived-bound", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    archived_all_k(streams, [], fn() -> ReadCap { ReadCap::json() }, fn(ex : effect::Exit[HttpReply]) -> Unit {
+      got.push(ex)
+      fk(effect::Exit::Succeeded(()))
+    }, fn() -> Bool { true }, max_bytes=30)
+  })
+  let _ = rt.run_ready()
+  st.answer(200, "{\"rows\":[{\"id\":\"aaaa\"},{\"id\":\"bbbb\"}],\"next\":\"9:b\"}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(got.length() == 0 && st.seen.length() == 2, "the first page within the bound, the next asked")
+  st.answer(200, "{\"rows\":[{\"id\":\"cccc\"}],\"next\":\"8:c\"}")
+  let _ = rt.run_ready()
+  cc_calls_ops_must(got.length() == 1 && st.seen.length() == 2, "ended at once, no page more asked: " + st.seen.length().to_string())
+  match got[0] {
+    effect::Exit::Failed(effect::EffectError::Custom(why)) => cc_calls_ops_must(why == TOO_LONG, "too_long: " + why)
+    _ => cc_calls_ops_must(false, "expected too_long")
   }
 }

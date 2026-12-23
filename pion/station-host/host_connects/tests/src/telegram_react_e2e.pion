@@ -1,0 +1,114 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "station_sys"
+
+// A working thread's 👀 over a loopback stand-in for the Bot API (`STILLFAIL_TELEGRAM_API_URL`): the real `tg_api_stop` path
+// of `telegram_react_run` puts `setMessageReaction`'s fields as the shared vectors say (the chat and message as integers, the
+// reaction as one emoji or none), takes the 👀 off when the work ends, and is not asked again for a reaction Telegram refused
+// (400). Only a refused token (401) halts the connect's worker (`telegram_halt_began`'s halt), and a stopped connect asks
+// nothing. Event-driven: the stand-in tells each request on a channel as the run makes it.
+
+fn tgre_reply(w : World, fd : Int, status : String, body : String) -> Unit {
+  let _ = tcp_write(w, fd, "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+}
+
+// One connection: the token `2:` is refused as a reaction Telegram cannot take (400), `3:` as a token (401), the rest answered.
+fn tgre_serve(w : World, fd : Int, seen : Channel[String]) -> Unit {
+  let (path, _, body) = slack_e2e_read_http_req(w, fd)
+  let parts = path.split("/")
+  let token = if parts.length() >= 3 && parts[1].starts_with("bot") { parts[1].slice(3, parts[1].length()) } else { "" }
+  let method = if parts.length() >= 3 { parts[2] } else { "" }
+  let _ = seen.send(token + " " + method + " " + body.to_string())
+  if token.starts_with("2:") {
+    tgre_reply(w, fd, "400 Bad Request", "{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: REACTION_INVALID\"}")
+  } else if token.starts_with("3:") {
+    tgre_reply(w, fd, "401 Unauthorized", "{\"ok\":false,\"error_code\":401,\"description\":\"Unauthorized\"}")
+  } else {
+    tgre_reply(w, fd, "200 OK", "{\"ok\":true,\"result\":true}")
+  }
+  tcp_close(w, fd)
+}
+
+// The next request the stand-in saw, as `<token> <method> <body>`.
+fn tgre_next(seen : Channel[String]) -> String {
+  seen.recv().unwrap_or("none")
+}
+
+fn tgre_body_is(got : String, token : String, chat : String, message : String, on : Bool) -> Bool {
+  let head = token + " setMessageReaction {\"chat_id\":" + chat + ",\"message_id\":" + message + ",\"reaction\":"
+  if on { got.starts_with(head + "[{\"type\":\"emoji\",\"emoji\":\"") && got.ends_with("\"}]}") } else { got == head + "[]}" }
+}
+
+fn tgre_cases(w : World, seen : Channel[String]) -> Result[Unit, String] {
+  let stop = host_runtime::CancelToken::new()
+  // a 👀 on, and off when the work ends
+  if !host_connects::telegram_react_want("e1", "tg_-1001234", "tg_-1001234.t7", "42", "Working") { return Err("no run begun") }
+  host_connects::telegram_react_run(w, stop, "1:ok", "e1", "tg_-1001234", "tg_-1001234.t7")
+  let on = tgre_next(seen)
+  if !tgre_body_is(on, "1:ok", "-1001234", "42", true) { return Err("the 👀's request: " + on) }
+  if !host_connects::telegram_react_want("e1", "tg_-1001234", "tg_-1001234.t7", "", "") { return Err("the end begins no run") }
+  host_connects::telegram_react_run(w, stop, "1:ok", "e1", "tg_-1001234", "tg_-1001234.t7")
+  let off = tgre_next(seen)
+  if !tgre_body_is(off, "1:ok", "-1001234", "42", false) { return Err("the request that takes it off: " + off) }
+  // a reaction Telegram refuses (400): not asked again, nothing taken off, and the worker's halt is not given
+  let (gen2, halt2) = host_connects::telegram_halt_began("2:bad")
+  if !host_connects::telegram_react_want("e2", "tg_5", "tg_5", "42", "Working") { return Err("e2: no run begun") }
+  host_connects::telegram_react_run(w, stop, "2:bad", "e2", "tg_5", "tg_5")
+  let refused = tgre_next(seen)
+  if !tgre_body_is(refused, "2:bad", "5", "42", true) { return Err("e2's request: " + refused) }
+  if host_connects::telegram_react_want("e2", "tg_5", "tg_5", "42", "Working") { return Err("a refused 👀 was asked again") }
+  if host_connects::telegram_react_want("e2", "tg_5", "tg_5", "", "") { return Err("the end asked to take off a refused 👀") }
+  if host_runtime::cancelled(halt2) { return Err("a refused reaction (400) halted the worker") }
+  host_connects::telegram_halt_gone("2:bad", gen2)
+  // a token Telegram refuses (401): the worker halts
+  let (gen3, halt3) = host_connects::telegram_halt_began("3:revoked")
+  if !host_connects::telegram_react_want("e3", "tg_5", "tg_5", "42", "Working") { return Err("e3: no run begun") }
+  host_connects::telegram_react_run(w, stop, "3:revoked", "e3", "tg_5", "tg_5")
+  let revoked = tgre_next(seen)
+  if !tgre_body_is(revoked, "3:revoked", "5", "42", true) { return Err("e3's request: " + revoked) }
+  if !host_runtime::cancelled(halt3) { return Err("a refused token (401) did not halt the worker") }
+  host_connects::telegram_halt_gone("3:revoked", gen3)
+  // a stopped connect asks nothing
+  let stopped = host_runtime::CancelToken::new()
+  host_runtime::cancel(stopped)
+  if !host_connects::telegram_react_want("e4", "tg_5", "tg_5", "42", "Working") { return Err("e4: no run begun") }
+  host_connects::telegram_react_run(w, stopped, "1:ok", "e4", "tg_5", "tg_5")
+  // (the next request the stand-in sees is the sentinel's: nothing came of e4)
+  let after = host_connects::tg_api("1:ok", "getMe", base_codec::json_obj([]), report=false)
+  if after is Err(_) { return Err("the sentinel request failed") }
+  let sentinel = tgre_next(seen)
+  if !sentinel.starts_with("1:ok getMe") { return Err("a stopped connect's request went out: " + sentinel) }
+  Ok(())
+}
+
+fn test_telegram_react_e2e(w : World) -> Result[Unit, String] {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  if listener < 0 { return Err("tcp_listen failed") }
+  let port = tcp_local_port(w, listener)
+  let _ = setenv("STILLFAIL_TELEGRAM_API_URL".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+  let seen : Channel[String] = Channel::new(64)
+  let down = host_runtime::CancelToken::new()
+  let mut result : Result[Unit, String] = Ok(())
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(down) {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if host_runtime::cancelled(down) {
+          tcp_close(w, fd)
+          break
+        }
+        spawn(s, fn() -> Unit { tgre_serve(w, fd, seen) })
+      }
+    })
+    result = tgre_cases(w, seen)
+    host_runtime::cancel(down)
+    // (the accept loop's wait ends with a connection of its own)
+    let sentinel = tcp_connect(w, "127.0.0.1", port)
+    if sentinel >= 0 { tcp_close(w, sentinel) }
+  })
+  tcp_close(w, listener)
+  let _ = unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr())
+  result
+}

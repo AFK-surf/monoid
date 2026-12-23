@@ -1,0 +1,243 @@
+import "base_codec"
+import "effect"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn wm_start(core : ClientCore, st : String, kind : String, method : String, path : String, title : String = "Named") -> Unit {
+  let body = base_codec::json_obj([("n", base_codec::json_int(3)), ("title", base_codec::json_str(title))])
+  let req = OpRequest::{ method, path, body: Some(body), target: OpTarget::Station(st), fallback: None, effect: OpEffect::None }
+  let _ = batch_ok(core.local_outbox.apply_op(core.rt, req, "k1", kind, station=Some(st)))
+  let _ = core.rt.run_ready()
+}
+
+fn wm_answer(core : ClientCore, peer : ChStation, method : String, path : String, wm : String) -> Unit {
+  for i in 0..<peer.asked.length() {
+    let (m, p, _, reply) = peer.asked[i]
+    if !peer.answered[i] && m == method && p == path {
+      peer.answered[i] = true
+      reply(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("StillFail-Event", wm)], body: "{}".to_bytes() }))
+      let _ = core.rt.run_ready()
+      return
+    }
+  }
+  panic("missing request " + method + " " + path)
+}
+
+fn wm_change(core : ClientCore, peer : ChStation, st : String, kind : String, method : String, path : String, wm : String) -> Unit {
+  wm_start(core, st, kind, method, path)
+  wm_answer(core, peer, method, path, wm)
+}
+
+fn wm_row(core : ClientCore, id : String) -> Unit {
+  let _ = batch_ok(core.events.apply_sse_batch([wire::Event::{ ..flow_shared_event("k2", 8, id), id: Some(id) }]))
+}
+
+fn wm_marks() -> base_codec::Json {
+  b6e1a_cc_parse(#|{"selves":["a@example.com"],"reads":{},"pins":{},"hidden":[],"muted":[]}
+  )
+}
+
+test "row watermark: all row fields survive unrelated commits and restart until their event is committed" {
+  for item in [
+    ("chat.pin", "/sessions/k1/pin"), ("chat.hide", "/threads/7/hidden"), ("chat.mute", "/threads/7/muted"),
+    ("chat.keep", "/threads/7/keep"), ("decision.dismiss", "/threads/7/dismissed"), ("chat.rename", "/threads/7/title"),
+    ("chat.rename", "/sessions/k1/title"), ("decision.close", "/threads/7/closed-card"), ("chat.archive", "/threads/7/archive"),
+    ("chat.unarchive", "/threads/7/archive"),
+  ] {
+    let (kind, path) = item
+    let method = if kind == "chat.unarchive" { "DELETE" } else if kind == "chat.archive" || path == "/sessions/k1/title" { "POST" } else { "PUT" }
+    let (core, sim, peer, st) = b6e1a_cc_rig(effect::Runtime::new(), "wm-restart")
+    wm_change(core, peer, st, kind, method, path, "aaaa.51")
+    wm_row(core, "aaaa.50")
+    let kept = core.local_outbox.chat_overlays(st, None)
+    ch_must(kept.length() == 1 && kept[0].done_watermark == Some("aaaa.51"), "unrelated row " + kind)
+    let next = flow_archive_restart(sim, "wm-restart", st, ChStation::new())
+    let loaded = next.local_outbox.chat_overlays(st, None)
+    ch_must(loaded.length() == 1 && loaded[0].done_watermark == Some("aaaa.51") && loaded[0].done_reconcile_epoch == 0, "persisted " + kind)
+    wm_row(next, "aaaa.51")
+    ch_must(next.local_outbox.chat_overlays(st, None).length() == 0, "replay " + kind)
+  }
+}
+
+test "row watermark: rapid opposite writes retire only at the second head" {
+  for item in [("chat.pin", "/sessions/k1/pin", "PUT"), ("chat.archive", "/threads/7/archive", "POST"), ("chat.rename", "/threads/7/title", "PUT")] {
+    let (core, _, peer, st) = b6e1a_cc_rig(effect::Runtime::new(), "wm-rapid")
+    let (kind, path, method) = item
+    let second = if kind == "chat.rename" { "PUT" } else { "DELETE" }
+    wm_start(core, st, kind, method, path, title="A")
+    wm_start(core, st, kind, second, path, title="B")
+    wm_answer(core, peer, method, path, "aaaa.51")
+    wm_answer(core, peer, second, path, "aaaa.52")
+    wm_row(core, "aaaa.51")
+    let left = core.local_outbox.chat_overlays(st, None)
+    ch_must(left.length() == 1 && left[0].done_watermark == Some("aaaa.52"), "second survives " + kind)
+    if kind == "chat.archive" { ch_must(peer.count("GET", "/chats?shared=1&session=k1&thread=7") == 0, "no restore probe") }
+    wm_row(core, "aaaa.52")
+    ch_must(core.local_outbox.chat_overlays(st, None).length() == 0, "second committed " + kind)
+  }
+}
+
+test "row watermark: early events and no-ops settle at HTTP completion, including an overtaken thread rename" {
+  let (core, _, peer, st) = b6e1a_cc_rig(effect::Runtime::new(), "wm-first")
+  wm_start(core, st, "chat.rename", "PUT", "/threads/7/title")
+  wm_row(core, "aaaa.52")
+  wm_change(core, peer, st, "chat.rename", "POST", "/sessions/k1/title", "aaaa.52")
+  wm_answer(core, peer, "PUT", "/threads/7/title", "aaaa.51")
+  wm_change(core, peer, st, "chat.pin", "PUT", "/sessions/k1/pin", "aaaa.52")
+  ch_must(core.local_outbox.chat_overlays(st, None).length() == 0, "neither old nor no-op ACK leaves an overlay")
+}
+
+test "row watermark: a held shared row waits for marks, and an unpaid list waits for a successful retry" {
+  let (core, _, peer, st) = b6e1a_cc_rig(effect::Runtime::new(), "wm-held")
+  let ev = core.events
+  wm_change(core, peer, st, "chat.rename", "PUT", "/threads/7/title", "aaaa.51")
+  ev.marks_pending = true
+  wm_row(core, "aaaa.51")
+  ch_must(ev.shared_events.length() > 0 && core.local_outbox.chat_overlays(st, None).length() == 1, "held")
+  let _ = batch_ok(ev.apply_marks_to_db(wm_marks(), true))
+  ch_must(core.local_outbox.chat_overlays(st, None).length() == 0, "marks committed the row")
+  wm_change(core, peer, st, "chat.pin", "PUT", "/sessions/k1/pin", "aaaa.52")
+  let epoch = ev.heard_reading()
+  wm_row(core, "aaaa.52")
+  ch_must(core.local_outbox.chat_overlays(st, None).length() == 1, "busy")
+  for list in HEARD_LISTS { ev.heard_list_read(list, epoch, list != "chats") }
+  ch_must(core.local_outbox.chat_overlays(st, None).length() == 1, "owed")
+  ev.heard_list_read("chats", epoch, true)
+  ch_must(core.local_outbox.chat_overlays(st, None).length() == 0, "paid")
+}
+
+test "row watermark: only replay-end covers a filtered head, and a changed run requires a fresh read of the right domain" {
+  for marks_first in [true, false] {
+    let (core, _, peer, st) = b6e1a_cc_rig(effect::Runtime::new(), "wm-resume")
+    let ev = core.events
+    let box = core.local_outbox
+    wm_change(core, peer, st, "chat.pin", "PUT", "/sessions/k1/pin", "aaaa.55")
+    ev.woke.told_head = Some("aaaa.55")
+    wm_row(core, "aaaa.50")
+    ch_must(box.chat_overlays(st, None).length() == 1, "advertised head is not committed")
+    let _ = batch_ok(ev.apply_sse_batch([wire::Event::{ name: "replay-end", data: "{}", id: None }]))
+    ch_must(box.chat_overlays(st, None).length() == 0, "filtered replay")
+    let old = ev.reconcile_read_epoch()
+    wm_change(core, peer, st, "chat.pin", "DELETE", "/sessions/k1/pin", "aaaa.56")
+    wm_change(core, peer, st, "chat.rename", "PUT", "/threads/7/title", "aaaa.57")
+    wm_row(core, "bbbb.0")
+    let row = b6e1a_cc_parse(flow_shared_event("k1", 7, "Listed").data)
+    let reconcile = fn(marks : Bool, start : Option[Int]) -> Unit {
+      if marks {
+        let _ = batch_ok(ev.apply_marks_to_db(wm_marks(), true, marks_epoch=start))
+      } else {
+        let _ = batch_ok(ev.apply_snapshot(base_codec::json_arr([row]), shared_fence=Some("f"), archive_epoch=start))
+      }
+    }
+    reconcile(true, old)
+    reconcile(false, old)
+    ch_must(box.chat_overlays(st, None).length() == 2, "old reads cannot settle")
+    reconcile(marks_first, ev.reconcile_read_epoch())
+    let left = box.chat_overlays(st, None)
+    ch_must(left.length() == 1 && (left[0].op_kind == "chat.rename") == marks_first, "domains independent")
+    reconcile(!marks_first, ev.reconcile_read_epoch())
+    ch_must(box.chat_overlays(st, None).length() == 0, "both fresh")
+  }
+}
+
+test "row watermark: persisted heard covers a reply even before the next stream opens" {
+  let (core, sim, peer, st) = b6e1a_cc_rig(effect::Runtime::new(), "wm-covered")
+  wm_change(core, peer, st, "chat.pin", "PUT", "/sessions/k1/pin", "aaaa.51")
+  let _ = batch_ok(store::heard_put(core.db, CH_WS, st, "aaaa.52"))
+  let next = flow_archive_restart(sim, "wm-covered", st, ChStation::new())
+  ch_must(next.local_outbox.chat_overlays(st, None).length() == 0, "heard seed")
+}
+
+test "row watermark: a missed frame cannot confirm the current batch and a malformed acknowledgement retains row fallback" {
+  let (core, _, peer, st) = b6e1a_cc_rig(effect::Runtime::new(), "wm-missed")
+  wm_change(core, peer, st, "chat.pin", "PUT", "/sessions/k1/pin", "aaaa.51")
+  let _ = batch_ok(core.events.apply_sse_batch([wire::Event::{ name: "missed", data: "{}", id: Some("aaaa.51") }]))
+  ch_must(core.local_outbox.chat_overlays(st, None).length() == 1, "missed")
+  let (legacy, _, old, addr) = b6e1a_cc_rig(effect::Runtime::new(), "wm-bad")
+  wm_change(legacy, old, addr, "chat.pin", "PUT", "/sessions/k1/pin", "bad.-1")
+  legacy.local_outbox.settle_rows_changed(addr)
+  ch_must(legacy.local_outbox.chat_overlays(addr, None).length() == 0, "invalid header uses old station rules")
+}
+
+test "row watermark: the scheduler confirms persisted marks with a whole 304 after restart" {
+  let rt = effect::Runtime::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  let (db, peer, link) = smf_seeded(rt, shell, "wm-304", 3)
+  let prior = LocalOutbox::new(SMF_ST, db, link.ev.outbox, smf_transport(peer))
+  let raw = #|{"kind":"chat.pin","method":"PUT","path":"/sessions/k1/pin","session":"k1","chat":"k1","done":{"rev":3,"at":"aaaa.51"}}
+  batch_ok(prior.write_changing(SMF_ST, 17, Some(raw)))
+  let box = LocalOutbox::new(SMF_ST, db, link.ev.outbox, smf_transport(peer))
+  link.ev.woke.archive_outbox = Some(box)
+  ch_must(box.chat_overlays(SMF_ST, None).length() == 1, "persisted pin")
+  smf_fetch(rt, link)
+  ch_must(peer.log[1].1 == 304 && box.chat_overlays(SMF_ST, None).length() == 0, "whole 304")
+  db.close()
+}
+
+test "row watermark: the replay head confirms overlays while an overview after replay-end remains resumable" {
+  let rt = effect::Runtime::new()
+  let peer = ResumedStation::new()
+  let core = rs_core(rt, rs_open_db(rt, "wm-resumed-stream"), peer)
+  core.start()
+  let _ = rt.run_ready()
+  let first = peer.streams[0]
+  b6b1b2_stream_hello(first, 50)
+  let _ = rt.run_ready()
+  let box = core.local_outbox
+  let st = core.events.station
+  let raw = #|{"kind":"chat.rename","method":"PUT","path":"/threads/7/title","thread":7,"chat":"k1","title":"Named","done":{"rev":0,"at":"abcdef.55"}}
+  batch_ok(box.write_changing(st, 18, Some(raw)))
+  box.load_pending_and_changing()
+  (first.k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  rt.advance(3000)
+  let next = peer.streams[1]
+  ch_must(next.path.contains("since=abcdef.50"), "resumes the previous stream")
+  (next.on_headers)([("stillfail-resumed", "1"), ("stillfail-head", "abcdef.55"), ("stillfail-replay-end", "1")])
+  (next.on_chunk)("id: abcdef.51\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  ch_must(box.chat_overlays(st, None).length() == 1, "before replay-end")
+  (next.on_chunk)("event: replay-end\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  ch_must(box.chat_overlays(st, None).length() == 0, "replay covers the overlay")
+  ch_must(core.events.last_event_id == Some("abcdef.51") && core.events.cursor.since() == Some("abcdef.51"), "resume only from a received frame")
+  let _ = batch_ok(core.db.flush_soon())
+  ch_must(store::heard_read(core.db, core.events.workspace, core.events.heard_address()) == Some("abcdef.51"), "durable resume position")
+  (next.on_chunk)("id: abcdef.55\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  ch_must(core.events.last_event_id == Some("abcdef.55") && core.events.cursor.since() == Some("abcdef.55"), "overview received")
+  core.stop()
+}
+
+test "row watermark: a headerless unpin supersedes a watermarked pin before unrelated rows arrive" {
+  let (core, _, peer, st) = b6e1a_cc_rig(effect::Runtime::new(), "wm-mixed")
+  let path = "/sessions/k1/pin"
+  wm_change(core, peer, st, "chat.pin", "PUT", path, "aaaa.51")
+  wm_start(core, st, "chat.pin", "DELETE", path)
+  peer.answer("DELETE", path, 200, "{}")
+  let _ = core.rt.run_ready()
+  let left = core.local_outbox.chat_overlays(st, None)
+  ch_must(left.length() == 1 && left[0].http_method == "DELETE" && left[0].done_watermark.is_none(), "only unpin remains")
+  wm_row(core, "aaaa.50")
+  ch_must(core.local_outbox.chat_overlays(st, None).length() == 0, "old pin never reappears")
+  wm_change(core, peer, st, "chat.rename", "PUT", "/threads/7/title", "aaaa.52")
+  wm_start(core, st, "chat.rename", "POST", "/sessions/k1/title", title="Later")
+  peer.answer("POST", "/sessions/k1/title", 200, "{}")
+  let _ = core.rt.run_ready()
+  let named = core.local_outbox.chat_overlays(st, None)
+  ch_must(named.length() == 1 && named[0].http_method == "POST" && named[0].done_watermark.is_none(), "mixed-address rename")
+}
+
+test "row watermark: replay-end held for marks covers the overlay when marks commit without advancing the stream" {
+  let (core, _, peer, st) = b6e1a_cc_rig(effect::Runtime::new(), "wm-held-end")
+  wm_change(core, peer, st, "chat.rename", "PUT", "/threads/7/title", "aaaa.55")
+  let ev = core.events
+  ev.woke.told_head = Some("aaaa.55")
+  ev.marks_pending = true
+  wm_row(core, "aaaa.51")
+  let _ = batch_ok(ev.apply_sse_batch([wire::Event::{ name: "replay-end", data: "{}", id: None }]))
+  ch_must(core.local_outbox.chat_overlays(st, None).length() == 1, "held until marks")
+  let _ = batch_ok(ev.apply_marks_to_db(wm_marks(), true))
+  ch_must(core.local_outbox.chat_overlays(st, None).length() == 0 && ev.cursor.since() == Some("aaaa.51"), "held replay-end")
+}

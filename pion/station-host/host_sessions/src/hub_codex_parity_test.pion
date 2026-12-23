@@ -28,7 +28,7 @@ fn hc_make_turn(
     profile_home: "",
     model: "",
     effort: "",
-    instructions: "", skills_dir: None,
+    instructions: "", skills_dir: None, ws: "", share: None,
     data: "",
     key: key,
     turn: turn_id,
@@ -45,6 +45,13 @@ fn hc_make_turn(
     thread_id: thread_id,
     restarting: restarting,
     fresh: false,
+    started_ms: 0L,
+    first_output_ms: -1L,
+    last_event_ms: 0L,
+    retry_count: 0,
+    last_retry_error: "",
+    overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "",
+    live: codex_live_new(),
   }
 }
 

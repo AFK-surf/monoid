@@ -36,7 +36,7 @@ fn expire_phone_if_due(store : DevicesStore, rec : grant_proto::PhoneRequestReco
   let denied = grant_proto::PhoneRequestRecord::{ ..rec, status: grant_proto::GrantStatus::Denied, why: Some(why) }
   let owner_lc = ascii_lower(rec.owner)
   if store.settle_phone_request_atomic(denied, true, true, owner_lc, now_ms, None).is_err() { return false }
-  let _ = store.replay_card_outcomes(now_ms)
+  store.flush_card_outbox(event_subs, now_ms)
   emit_device_event(event_subs, DeviceEvent::{
     name: "adb-grant",
     data_json: phone_request_shown_json(store, denied),
@@ -45,6 +45,7 @@ fn expire_phone_if_due(store : DevicesStore, rec : grant_proto::PhoneRequestReco
     key: "adb-grant\u{0}" + rec.id,
   })
   if quiet { return true }
-  let _ = notify_session_host(store, rec.session, "Your request " + rec.id + " to debug " + rec.owner + "'s phone was refused (" + why + ").", now_ms)
+  // (adb/grants.ts `said`, told as `hub.notify` tells it: the agent's station notice, never an entry of its chat)
+  emit_phone_notice(store, event_subs, denied)
   true
 }

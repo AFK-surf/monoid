@@ -6,6 +6,7 @@ import "jscase"
 import "lock"
 import "sql_db"
 import "station_vault"
+import "station_sys"
 
 fn up_db() -> sql_db::Db {
   let db = match sql_db::Db::create("") {
@@ -223,7 +224,7 @@ test "parity(vault-rebox-index): builders_vault backfill_rebox bounded batches, 
 
 test "parity(vault-plain-read): two WAL connections see committed plain_put/plain_set_lasts changes and respect BEGIN snapshot isolation" {
   let suffix = match entropy(6) { Ok(b) => base_codec::hex_encode(b); Err(_) => "pr" }
-  let path = "/tmp/vault_parity_plain_read_" + suffix + ".sqlite"
+  let path = station_sys::tmpdir() + "/vault_parity_plain_read_" + suffix + ".sqlite"
   let db1 = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db1.exec("PRAGMA journal_mode=WAL; DROP TABLE IF EXISTS vault_plain; DROP TABLE IF EXISTS vault_plain_lasts;")
   let _ = db1.exec(schema())

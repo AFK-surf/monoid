@@ -207,6 +207,7 @@ describe("signed releases", () => {
         `STILLFAIL_ORIGIN=${origin}/stations`,
         "STILLFAIL_CHANNEL=beta",
         `STILLFAIL_RELEASE_SHA256=${SHA_A}`,
+        "STILLFAIL_RELEASE_BUILD=1310",
         `STILLFAIL_NODE_SHA256=${SHA_B}`,
         "STILLFAIL_INSTALL_LANG=zh",
       ]);
@@ -315,8 +316,6 @@ describe("signed releases", () => {
     // What `stillfail-station update` says is given to the installer only as stillfail-cli (pion/cli, one for every
     // platform: install.pion) lets it through: these six, and the data.
     const told = ["STILLFAIL_ORIGIN", "STILLFAIL_CHANNEL", "STILLFAIL_RELEASE_SHA256", "STILLFAIL_NODE_SHA256", "STILLFAIL_INSTALL_LANG", "STILLFAIL_ARCHIVE"];
-    const source = readFileSync(join(root, "pion", "cli", "packages", "main_cli", "src", "install.pion"), "utf8");
-    for (const key of told) assert.ok(source.includes(`"${key}"`), `pion/cli passes ${key} on`);
     const cli = process.env.STILLFAIL_CLI ?? "";
     assert.ok(cli !== "", "STILLFAIL_CLI names the station's stillfail-cli (node scripts/native.ts run cli -- …)");
     // As a release runs it: the launcher's plan, the installer it names run by sh with what the plan let through.

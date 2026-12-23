@@ -1,3 +1,4 @@
+import "words"
 // What a page's pickers show of what it gives them, 1:1 with `client/core-ts/src/chat-find.ts` (`findStart`,
 // `findStep`, `findPlace`, `findGo`: `chat.find.go`), `client/core-ts/src/relay-pick.ts` (`relayView`, `relayVia`,
 // `mentionView`, `readConnects`, `readPeople`: `chat.relayView`, `chat.relayMentions`) and
@@ -297,6 +298,7 @@ pub fn read_connects(v : base_codec::Json) -> Array[RelayConnect] {
       "feishu" => "feishu"
       "lark" => "lark"
       "weixin" => "weixin"
+      "telegram" => "telegram"
       "group" => "group"
       _ => "slack"
     }
@@ -833,7 +835,7 @@ fn cmd_group_title(lang : String, group : String) -> String {
 fn cmd_named(o : base_codec::Json, id : String, lang : String) -> Option[(String, String, String, Bool)] {
   match id {
     // non-ui: the words a typed query is matched against (`NAMED`'s `words`), never shown
-    "chat.relay" => return Some(("chat", i18n::tr(lang, "web-main.relay.action"), "relay slack feishu lark channel thread \u{63A5}\u{529B} jieli \u{9891}\u{9053}", false))
+    "chat.relay" => return Some(("chat", i18n::tr(lang, "web-main.relay.action"), "relay continue slack feishu lark channel thread \u{7EE7}\u{7EED} jixu \u{63A5}\u{529B} jieli \u{9891}\u{9053}", false))
     "update.page" => return Some(("update", i18n::tr(lang, "web-main.webUpdate.foundRefresh"), "update refresh", false))
     "update.app" => return Some(("update", i18n::tr(lang, "web-pages.version.updateTo", [("version", match pk_str(o, "version") {
       Some(v) => v
@@ -859,10 +861,10 @@ fn cmd_named(o : base_codec::Json, id : String, lang : String) -> Option[(String
   }
 }
 
-/// `find` (`commands.find`): of what is offered, those whose name, id or other words have what was typed (with nothing
-/// typed all but those only found by typing), by part, each in the order offered, each once.
+/// Rank whole groups by their best match. Ties keep the group and offer order.
 pub fn commands_find(query : String, offered : Array[base_codec::Json], lang : String) -> base_codec::Json {
-  let q = pk_lower(pk_trim(query))
+  let tokens = words::search_query_words(search_fold(query))
+  let q = tokens.join(" ")
   let seen : Array[String] = []
   let all : Array[(String, String, String, String, Bool)] = []
   for o in offered {
@@ -892,21 +894,23 @@ pub fn commands_find(query : String, offered : Array[base_codec::Json], lang : S
     seen.push(id)
     all.push((group, id, label, words, typed))
   }
-  let groups : Array[base_codec::Json] = []
+  let ranked : Array[(Int, base_codec::Json)] = []
   for group in CMD_GROUPS {
-    let commands : Array[base_codec::Json] = []
+    let matches : Array[(Int, base_codec::Json)] = []
     for c in all {
-      if c.0 != group {
-        continue
-      }
-      let found = if q != "" { pk_lower(c.2).contains(q) || pk_lower(c.1).contains(q) || pk_lower(c.3).contains(q) } else { !c.4 }
-      if found {
-        commands.push(base_codec::json_obj([("id", base_codec::json_str(c.1)), ("label", base_codec::json_str(c.2))]))
+      if c.0 != group { continue }
+      let score = if tokens.is_empty() { if c.4 { 0 } else { 1 } } else { words::cmd_match_score(tokens, q, c.2, c.1, c.3, folded_label=Some(search_fold(c.2))) }
+      if score > 0 {
+        matches.push((score, base_codec::json_obj([("id", base_codec::json_str(c.1)), ("label", base_codec::json_str(c.2))])))
       }
     }
-    if commands.length() > 0 {
-      groups.push(base_codec::json_obj([("group", base_codec::json_str(group)), ("title", base_codec::json_str(cmd_group_title(lang, group))), ("commands", base_codec::json_arr(commands))]))
-    }
+    if matches.is_empty() { continue }
+    let commands : Array[base_codec::Json] = []
+    let sorted = js_sort(matches, fn(a, b) { b.0 - a.0 })
+    for m in sorted { commands.push(m.1) }
+    ranked.push((sorted[0].0, base_codec::json_obj([("group", base_codec::json_str(group)), ("title", base_codec::json_str(cmd_group_title(lang, group))), ("commands", base_codec::json_arr(commands))])))
   }
+  let groups : Array[base_codec::Json] = []
+  for g in js_sort(ranked, fn(a, b) { b.0 - a.0 }) { groups.push(g.1) }
   base_codec::json_obj([("groups", base_codec::json_arr(groups))])
 }

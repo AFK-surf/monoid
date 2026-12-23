@@ -81,13 +81,9 @@ fn cold_public_roundtrip(w : World, root : String) -> Result[Unit, String] {
     })
     let r = host_upkeep::restore_workspace(w, mid_tok, data, mid_room, [mid_room])
     mid_done.store(1)
-    let slot = mid_res_slot.lock()
-    slot[0] = Some(r)
-    mid_res_slot.unlock()
+    mid_res_slot.with_lock(fn(slot) { slot[0] = Some(r) })
   })
-  let slot = mid_res_slot.lock()
-  let got_mid_err = match slot[0] { Some(Err(_)) => true; _ => false }
-  mid_res_slot.unlock()
+  let got_mid_err = mid_res_slot.with_lock(fn(slot) { match slot[0] { Some(Err(_)) => true; _ => false } })
   if saw_mid_write.load() != 1 { return Err("expected watcher to observe mid-unpack writes before cancelling") }
   if !got_mid_err { return Err("mid-unpack cancelled restore_workspace must return Err") }
   if station_sys::stat_raw_err(mid_room + "/workspace.tar.zst").is_err() { return Err("mid-unpack cancel must preserve source archive") }

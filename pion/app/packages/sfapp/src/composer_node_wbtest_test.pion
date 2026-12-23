@@ -498,3 +498,716 @@ test "made as nodes: chat.send failing with auth_stale restores draft (even when
   if !(sends.length() == 3) { panic("assert_eq failed at composer_node_wbtest.mbt:493") }
   if !(settings::text(Some(sends[2].params), "text") == "第一行") { panic("assert_eq failed at composer_node_wbtest.mbt:494") }
 }
+
+///|
+test "send after handover: a new thread in the open page must not be paired with the old station" {
+  let calls : Array[Made] = []
+  let t = fake_core(calls, over=fn(name, topic) {
+    guard name == "chat" && topic.value is Some(codec::Json::Object(raw)) else { return topic }
+    let chat = raw.copy()
+    chat.set("threadMoved", codec::Json::True)
+    chat.set("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(25.0, None))])))
+    sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(chat)) }
+  })
+  t.tap_text("发消息")
+  t.type_text("after move")
+  tap_send(t)
+  let sends = named(calls, "chat.send")
+  if sends.length() != 1 { panic("expected one send") }
+  let p = Some(sends[0].params)
+  if settings::text(p, "station") != "ws1/st1" || settings::text(p, "session") != "s-c1" || settings::field(p, "thread") is Some(_) {
+    panic("send must use the original station and session together")
+  }
+}
+
+///|
+/// How tall the composer's glass is drawn (the widest that holds send).
+fn cn_box_tall(t : ui::Tester) -> Double {
+  let send = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.send"))).rect
+  let (x, y) = (send.0 + send.2 / 2.0, send.1 + send.3 / 2.0)
+  let mut wide = 0.0
+  let mut tall = 0.0
+  for g in t.drawn_glass() {
+    if g.0 <= x && x <= g.0 + g.2 && g.1 <= y && y <= g.1 + g.3 && g.2 > wide {
+      wide = g.2
+      tall = g.3
+    }
+  }
+  tall
+}
+
+///|
+test "made as nodes: opened and let go whole though their first frame comes late, or reaches the screen late" {
+  let t = fake_core([], platform=0)
+  t.set_window_hz(0, 60.0)
+  t.run_for(ui::move_most_ms)
+  let near = fn(what : String, tall : Double, want : Double) {
+    if (tall - want).abs() > 1.0 {
+      panic("\{what}: \{dmath::format_double_shortest(tall)} tall, not \{dmath::format_double_shortest(want)}")
+    }
+  }
+  let open = cn_box_tall(t)
+  t.ctx().blur()
+  t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
+  let shut = cn_box_tall(t)
+  if !(open - shut > 30.0) { panic("opened \{dmath::format_double_shortest(open)}, let go \{dmath::format_double_shortest(shut)}") }
+  // (as a press puts the cursor in it, no frame drawn after)
+  let field = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1")).field
+  let press = fn() { collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { field.focus() }) }
+  for stall in [50.0, 200.0, 400.0] {
+    // (opened: the machine busy from the press till `stall` later)
+    press()
+    // (that frame itself 80 ms late to the screen, as the next is told: said before it, as what hears it runs ahead of
+    // the next one's own clock)
+    t.frame_late(80.0)
+    t.frame_at(t.time() + stall)
+    near("opened, its first frame \{stall.to_string()} ms on", cn_box_tall(t), shut)
+    let at = t.time()
+    t.frame_at(at + 80.0)
+    near("opened, its first frame late to the screen", cn_box_tall(t), shut)
+    t.frame_late(0.0)
+    t.frame_at(at + 80.0 + sfpages::composer_shape_ms / 4.0)
+    let quarter = cn_box_tall(t)
+    if !(quarter > shut + 10.0 && quarter < open - 2.0) { panic("a quarter on: \{dmath::format_double_shortest(quarter)} tall") }
+    t.frame_at(at + 80.0 + sfpages::composer_shape_ms)
+    near("opened", cn_box_tall(t), open)
+    t.run_for(ui::move_most_ms)
+    // (let go: its moment come due in a frame `stall` late)
+    t.ctx().blur()
+    t.frame_at(t.time() + sfpages::let_go_ms + stall)
+    near("let go, its frame \{stall.to_string()} ms late", cn_box_tall(t), open)
+    t.run_for(sfpages::composer_shape_ms * 2.0)
+    near("let go", cn_box_tall(t), shut)
+  }
+  // (its second frame so late that its first start would have it over: moved on by as much as one frame may be)
+  press()
+  t.frame_late(150.0)
+  t.frame_at(t.time() + 50.0)
+  near("opened, its second frame yet to come", cn_box_tall(t), shut)
+  t.frame_at(t.time() + sfpages::composer_shape_ms + 10.0)
+  t.frame_late(0.0)
+  let late = cn_box_tall(t)
+  if !(late > shut + 10.0 && late < open - 0.5) { panic("its second frame past its first end: \{dmath::format_double_shortest(late)} tall") }
+  t.run_for(ui::move_most_ms)
+  near("opened after it", cn_box_tall(t), open)
+  t.ctx().blur()
+  t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
+  // (the cursor come and gone, and the box let go, all before a frame drew any of it: a capsule in every frame after)
+  press()
+  t.ctx().blur()
+  t.frame_at(t.time() + sfpages::let_go_ms + 100.0)
+  let seen = t.time()
+  while t.time() < seen + sfpages::composer_shape_ms * 2.0 {
+    near("opened and let go unseen", cn_box_tall(t), shut)
+    t.frame()
+  }
+}
+
+///|
+/// The composer box's drawn `(x, y, w, h, radius)` enclosing the Send button (glass in default look, solid rect in Comma look).
+fn cn_composer_ground(t : ui::Tester) -> (Double, Double, Double, Double, Double) {
+  let send = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.send"))).rect
+  let cx = send.0 + send.2 * 0.5
+  let cy = send.1 + send.3 * 0.5
+  let mut best : Option[(Double, Double, Double, Double, Double)] = Option::None
+  let mut best_area = 1.0e18
+  for g in t.drawn_glass_corners() {
+    let (x, y, w, h, rad) = g
+    let area = w * h
+    if w > 200.0 && h >= 30.0 && x <= cx && cx <= x + w && y <= cy && cy <= y + h && area < best_area {
+      best = Some((x, y, w, h, rad))
+      best_area = area
+    }
+  }
+  match best {
+    Some(g) => g
+    Option::None => {
+      for rc in t.drawn_rect_corners() {
+        let (x, y, w, h, _, corners) = rc
+        let (tl, _, _, _) = corners
+        let area = w * h
+        if w > 200.0 && h >= 30.0 && x <= cx && cx <= x + w && y <= cy && cy <= y + h && area < best_area {
+          best = Some((x, y, w, h, tl))
+          best_area = area
+        }
+      }
+      collections::opt_unwrap(best)
+    }
+  }
+}
+
+///|
+test "made as nodes: composer expand and collapse interpolate drawn height and corner radius across intermediate frames" {
+  // 1. Touch phone (platform=2): shut capsule radius and open box corner are both 26pt in default look; check height.
+  let calls : Array[Made] = []
+  let t = fake_core(calls, platform=2)
+  if !(composed_field_made(t)) { panic("expected composer_node") }
+  let shut = cn_composer_ground(t)
+  // Expand (0 -> 1)
+  t.tap_text("发消息")
+  t.run_for(sfpages::composer_shape_ms * 0.25)
+  let e25 = cn_composer_ground(t)
+  t.run_for(sfpages::composer_shape_ms * 0.25)
+  let e50 = cn_composer_ground(t)
+  t.run_for(sfpages::composer_shape_ms * 0.5 + 32.0)
+  let open = cn_composer_ground(t)
+  if !(open.3 > shut.3 + 20.0) {
+    panic("expected open height > shut height + 20: shut=\{dmath::format_double_shortest(shut.3)} open=\{dmath::format_double_shortest(open.3)}")
+  }
+  if !(e25.3 > shut.3 + 2.0 && e25.3 < open.3 - 2.0) {
+    panic("expand height snapped at 25%: shut=\{dmath::format_double_shortest(shut.3)} e25=\{dmath::format_double_shortest(e25.3)} open=\{dmath::format_double_shortest(open.3)}")
+  }
+  if !(e50.3 > e25.3 && e50.3 < open.3 - 0.5) {
+    panic("expand height stalled at 50%: e25=\{dmath::format_double_shortest(e25.3)} e50=\{dmath::format_double_shortest(e50.3)} open=\{dmath::format_double_shortest(open.3)}")
+  }
+  // Collapse (1 -> 0) after let_go_ms
+  t.ctx().blur()
+  t.run_for(sfpages::let_go_ms)
+  t.run_for(sfpages::composer_shape_ms * 0.25)
+  let c25 = cn_composer_ground(t)
+  t.run_for(sfpages::composer_shape_ms * 0.25)
+  let c50 = cn_composer_ground(t)
+  t.run_for(sfpages::composer_shape_ms * 0.5 + 32.0)
+  let end = cn_composer_ground(t)
+  if !(c25.3 < open.3 - 2.0 && c25.3 > shut.3 + 2.0) {
+    panic("collapse height snapped at 25%: open=\{dmath::format_double_shortest(open.3)} c25=\{dmath::format_double_shortest(c25.3)} shut=\{dmath::format_double_shortest(shut.3)}")
+  }
+  if !(c50.3 < c25.3 && c50.3 > shut.3 + 0.5) {
+    panic("collapse height stalled at 50%: c25=\{dmath::format_double_shortest(c25.3)} c50=\{dmath::format_double_shortest(c50.3)} shut=\{dmath::format_double_shortest(shut.3)}")
+  }
+  if !((end.3 - shut.3).abs() < 1.0) {
+    panic("collapse did not settle to shut: end=\{dmath::format_double_shortest(end.3)} shut=\{dmath::format_double_shortest(shut.3)}")
+  }
+  // 2. Desktop (platform=0): capsule pill radius differs from expanded box corner; check both height and radius.
+  let d_calls : Array[Made] = []
+  let dt = fake_core(d_calls, platform=0)
+  let d_open0 = cn_composer_ground(dt)
+  dt.ctx().blur()
+  dt.run_for(sfpages::let_go_ms)
+  dt.run_for(sfpages::composer_shape_ms * 0.25)
+  let dc25 = cn_composer_ground(dt)
+  dt.run_for(sfpages::composer_shape_ms * 0.75 + 32.0)
+  let d_shut = cn_composer_ground(dt)
+  let r_lo = sf::dmin(d_shut.4, d_open0.4)
+  let r_hi = sf::dmax(d_shut.4, d_open0.4)
+  if !(r_hi - r_lo > 0.5) {
+    panic("expected desktop open/shut radii to differ: shut=\{dmath::format_double_shortest(d_shut.4)} open=\{dmath::format_double_shortest(d_open0.4)}")
+  }
+  if !(dc25.4 > r_lo + 0.1 && dc25.4 < r_hi - 0.1) {
+    panic("desktop collapse radius snapped: open=\{dmath::format_double_shortest(d_open0.4)} dc25=\{dmath::format_double_shortest(dc25.4)} shut=\{dmath::format_double_shortest(d_shut.4)}")
+  }
+  let d_send = collections::opt_unwrap(dt.query(.Button, label=sf::t("web-main.composer.send"))).rect
+  dt.tap(d_send.0 - 120.0, d_send.1 + d_send.3 / 2.0)
+  dt.run_for(sfpages::composer_shape_ms * 0.25)
+  let de25 = cn_composer_ground(dt)
+  dt.run_for(sfpages::composer_shape_ms * 0.75 + 32.0)
+  let d_open1 = cn_composer_ground(dt)
+  if !(de25.3 > d_shut.3 + 2.0 && de25.3 < d_open1.3 - 2.0) {
+    panic("desktop expand height snapped: shut=\{dmath::format_double_shortest(d_shut.3)} de25=\{dmath::format_double_shortest(de25.3)} open=\{dmath::format_double_shortest(d_open1.3)}")
+  }
+  if !(de25.4 > r_lo + 0.1 && de25.4 < r_hi - 0.1) {
+    panic("desktop expand radius snapped: shut=\{dmath::format_double_shortest(d_shut.4)} de25=\{dmath::format_double_shortest(de25.4)} open=\{dmath::format_double_shortest(d_open1.4)}")
+  }
+}
+
+///|
+test "made as nodes: rapid blur, refocus, blur cancels the first let_go timer" {
+  let calls : Array[Made] = []
+  let t = fake_core(calls, platform=0)
+  let open = cn_composer_ground(t)
+  let send = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.send"))).rect
+  // t=0: first blur arms let_go timer for t=300
+  t.ctx().blur()
+  t.run_for(sfpages::let_go_ms * 0.5)
+  // t=150: refocus, then immediately blur again (second timer should fire at t=450)
+  t.tap(send.0 - 120.0, send.1 + send.3 / 2.0)
+  t.draw()
+  let (refocused, _, _, _) = t.ime()
+  if !refocused { panic("expected composer refocused") }
+  t.ctx().blur()
+  // t=360: past first timer (300ms), well before second timer (450ms)
+  t.run_for(sfpages::let_go_ms * 0.7)
+  let still = cn_composer_ground(t)
+  if !((still.3 - open.3).abs() < 1.0 && (still.4 - open.4).abs() < 0.5) {
+    panic("stale let_go timer collapsed composer early: open=(\{dmath::format_double_shortest(open.3)}, \{dmath::format_double_shortest(open.4)}) still=(\{dmath::format_double_shortest(still.3)}, \{dmath::format_double_shortest(still.4)})")
+  }
+  // After second timer + morph duration, composer finishes collapsing
+  t.run_for(sfpages::let_go_ms * 0.4 + sfpages::composer_shape_ms + 32.0)
+  let shut = cn_composer_ground(t)
+  if !(shut.3 < open.3 - 20.0) {
+    panic("composer did not collapse after second let_go timer: open=\{dmath::format_double_shortest(open.3)} shut=\{dmath::format_double_shortest(shut.3)}")
+  }
+}
+
+///|
+test "made as nodes: direct tree.focus_to bypassing focus_told still animates expand" {
+  let calls : Array[Made] = []
+  let t = fake_core(calls, platform=2)
+  t.tap_text("发消息")
+  let (fid, _) = collections::opt_unwrap(ui::view_tree()).focused_now()
+  if fid is Option::None { panic("expected focused composer field node") }
+  t.ctx().blur()
+  t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms + 32.0)
+  let shut = cn_composer_ground(t)
+  // Direct tree.focus_to bypasses Ctx::focus_moved (matches non-current window path in tree_field.pion)
+  let ok = collections::opt_unwrap(ui::view_tree()).focus_to(fid)
+  if !ok { panic("focus_to returned false") }
+  t.run_for(sfpages::composer_shape_ms * 0.25)
+  let mid = cn_composer_ground(t)
+  t.run_for(sfpages::composer_shape_ms * 0.75 + 32.0)
+  let open = cn_composer_ground(t)
+  if !(open.3 > shut.3 + 20.0) {
+    panic("expected expand after direct focus_to: shut=\{dmath::format_double_shortest(shut.3)} open=\{dmath::format_double_shortest(open.3)}")
+  }
+  if !(mid.3 > shut.3 + 2.0 && mid.3 < open.3 - 2.0) {
+    panic("direct focus_to snapped expand instead of animating: shut=\{dmath::format_double_shortest(shut.3)} mid=\{dmath::format_double_shortest(mid.3)} open=\{dmath::format_double_shortest(open.3)}")
+  }
+}
+
+///|
+test "made as nodes: focus expand inside view::answering still animates morph" {
+  let calls : Array[Made] = []
+  let t = fake_core(calls, platform=2)
+  let shut = cn_composer_ground(t)
+  let w = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
+  view::answering(fn() {
+    signals::start_batch()
+    w.field.focus()
+    signals::end_batch()
+  })
+  t.run_for(sfpages::composer_shape_ms * 0.25)
+  let mid = cn_composer_ground(t)
+  t.run_for(sfpages::composer_shape_ms * 0.75 + 32.0)
+  let open = cn_composer_ground(t)
+  if !(open.3 > shut.3 + 20.0) {
+    panic("expected expand after answering focus: shut=\{dmath::format_double_shortest(shut.3)} open=\{dmath::format_double_shortest(open.3)}")
+  }
+  if !(mid.3 > shut.3 + 2.0 && mid.3 < open.3 - 2.0) {
+    panic("expand inside view::answering snapped instead of animating: shut=\{dmath::format_double_shortest(shut.3)} mid=\{dmath::format_double_shortest(mid.3)} open=\{dmath::format_double_shortest(open.3)}")
+  }
+  // Also check desktop (platform=0) where open and shut corner radii differ
+  let d_calls : Array[Made] = []
+  let dt = fake_core(d_calls, platform=0)
+  let d_open0 = cn_composer_ground(dt)
+  dt.ctx().blur()
+  dt.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms + 32.0)
+  let d_shut = cn_composer_ground(dt)
+  let dw = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
+  view::answering(fn() {
+    signals::start_batch()
+    dw.field.focus()
+    signals::end_batch()
+  })
+  dt.run_for(sfpages::composer_shape_ms * 0.25)
+  let d_mid = cn_composer_ground(dt)
+  let r_lo = sf::dmin(d_shut.4, d_open0.4)
+  let r_hi = sf::dmax(d_shut.4, d_open0.4)
+  if !(d_mid.3 > d_shut.3 + 2.0 && d_mid.3 < d_open0.3 - 2.0) {
+    panic("desktop expand height inside view::answering snapped: shut=\{dmath::format_double_shortest(d_shut.3)} mid=\{dmath::format_double_shortest(d_mid.3)} open=\{dmath::format_double_shortest(d_open0.3)}")
+  }
+  if !(r_hi - r_lo > 0.5 && d_mid.4 > r_lo + 0.1 && d_mid.4 < r_hi - 0.1) {
+    panic("desktop expand radius inside view::answering snapped: shut=\{dmath::format_double_shortest(d_shut.4)} mid=\{dmath::format_double_shortest(d_mid.4)} open=\{dmath::format_double_shortest(d_open0.4)}")
+  }
+}
+
+///|
+test "made as nodes: side_pane composer does not clobber main composer shown state or steal focus" {
+  new_run()
+  let src = sffixture::fixture("chat")
+  sf::set_words(sfbase::fill)
+  let main_shows = signals::signal(true)
+  let side_shows = signals::signal(false)
+  let r_main : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow" }
+  let r_side : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "侧对话", station_name: "Willow" }
+  let t = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.row(.Is(true), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    root.box(fn(m) {
+      m.width(.Is(Some(640.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      m.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      sfpages::chat_composer_node(m, src, r_main, shows=fn() { main_shows.get() }, tips=sf::window_tips())
+    }, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    root.box(fn(s) {
+      sfpages::side_pane(s)
+      s.width(.Is(Some(480.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      s.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      sfpages::chat_composer_node(s, src, r_side, shows=fn() { side_shows.get() }, tips=sf::window_tips())
+    }, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+  }, w=1120.0, h=400.0, platform=0, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
+  t.run_for(ui::move_most_ms)
+  let w_main = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
+  let w_side = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c2"))
+  if !w_main.field.focused() { panic("expected main composer initially focused") }
+  // Opening side chat moves global shown to s-c2 on main, clobbering main's shown
+  side_shows.set(true)
+  t.run_for(ui::move_most_ms)
+  // Now hide and re-show main while user is actively focused in side composer
+  w_side.field.focus()
+  t.draw()
+  if !w_side.field.focused() { panic("expected side composer focused") }
+  main_shows.set(false)
+  t.draw()
+  main_shows.set(true)
+  t.draw()
+  if !w_side.field.focused() {
+    panic("main composer re-showing stole focus because global shown was clobbered by side_pane")
+  }
+  if w_main.field.focused() {
+    panic("main composer wrongly re-acquired focus while side_pane composer stayed active")
+  }
+  // Blur side composer, then hide and re-show main: main's own draft (s-c1) was already shown,
+  // so main must NOT treat it as a newly arrived chat and steal focus (baseline clobbered global shown with s-c2).
+  t.ctx().blur()
+  t.draw()
+  main_shows.set(false)
+  t.draw()
+  main_shows.set(true)
+  t.draw()
+  if w_main.field.focused() {
+    panic("main composer wrongly re-acquired focus after blur because side_pane clobbered global shown")
+  }
+}
+
+///|
+test "made as nodes: failed focus_waits leaves no corner-radius and height desync" {
+  new_run()
+  let src = sffixture::fixture("chat")
+  sf::set_words(sfbase::fill)
+  // Desktop (platform=0): capsule and expanded box differ in both height and corner radius.
+  // Mount under an inert layer (`presses(false)`) while `composer_take_focus()` is pending in this window's slot so `focus_waits` cannot focus.
+  let t = ui::Tester::tree(fn(root) {
+    sfpages::composer_take_focus()
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.width(.Is(Some(640.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    root.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    root.box(fn(host) {
+      host.presses(.Is(false)) |> ignore
+      let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow" }
+      sfpages::chat_composer_node(host, src, r, shows=fn() { true }, tips=sf::window_tips())
+    }, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+  }, w=640.0, h=400.0, platform=0, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
+  t.draw()
+  let w = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
+  let focused_at_mount = w.field.focused()
+  let first_glass = fn(tr : ui::Tester) -> (Double, Double, Double, Double, Double) {
+    let mut best : Option[(Double, Double, Double, Double, Double)] = Option::None
+    let mut best_w = 0.0
+    for g in tr.drawn_glass_corners() {
+      if g.2 > best_w && g.3 >= 30.0 {
+        best = Some(g)
+        best_w = g.2
+      }
+    }
+    collections::opt_unwrap(best)
+  }
+  let initial = first_glass(t)
+  // Shut baseline without focus_waits
+  new_run()
+  let src2 = sffixture::fixture("chat")
+  sf::set_words(sfbase::fill)
+  let t2 = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.width(.Is(Some(640.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    root.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow" }
+    sfpages::chat_composer_node(root, src2, r, shows=fn() { true }, tips=sf::window_tips())
+  }, w=640.0, h=400.0, platform=0, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
+  t2.ctx().blur()
+  t2.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms + 32.0)
+  let shut = first_glass(t2)
+  if focused_at_mount {
+    panic("expected focus_waits under presses(false) not to acquire focus")
+  }
+  if (initial.3 - shut.3).abs() > 1.0 || (initial.4 - shut.4).abs() > 0.5 {
+    panic("initial height/radius desync when focus_waits fails: initial=(\{dmath::format_double_shortest(initial.3)}, \{dmath::format_double_shortest(initial.4)}) shut=(\{dmath::format_double_shortest(shut.3)}, \{dmath::format_double_shortest(shut.4)})")
+  }
+}
+
+///|
+test "made as nodes: quiet_focus on quote draft does not snap later quote-remove collapse" {
+  new_run()
+  let src = sffixture::fixture("chat")
+  sf::set_words(sfbase::fill)
+  let w = sfbase::writing(src, "ws1/st1:s-c1")
+  let q = codec::Json::Object(collections::ordered_map_from_array([
+    ("author", codec::Json::String("Alex")),
+    ("text", codec::Json::String("虚构引用内容用于验证意图不残留")),
+    ("ts", codec::Json::String("ts-stale-intent")),
+  ]))
+  sfbase::writing_quote(src, w, q)
+  let t = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.width(.Is(Some(640.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    root.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow" }
+    sfpages::chat_composer_node(root, src, r, shows=fn() { true }, tips=sf::window_tips())
+  }, w=640.0, h=400.0, platform=0, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
+  t.run_for(ui::move_most_ms)
+  let first_glass = fn(tr : ui::Tester) -> (Double, Double, Double, Double, Double) {
+    let mut best : Option[(Double, Double, Double, Double, Double)] = Option::None
+    let mut best_w = 0.0
+    for g in tr.drawn_glass_corners() {
+      if g.2 > best_w && g.3 >= 30.0 {
+        best = Some(g)
+        best_w = g.2
+      }
+    }
+    collections::opt_unwrap(best)
+  }
+  let open = first_glass(t)
+  // Blur with quote present: held_in is true so let_go does not overwrite next_intent.
+  t.ctx().blur()
+  t.run_for(sfpages::let_go_ms + 32.0)
+  // Dismiss the quote via its ✕ button without refocusing: must animate smoothly instead of snapping.
+  let rm = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.quote.remove"))).rect
+  t.tap(rm.0 + rm.2 / 2.0, rm.1 + rm.3 / 2.0)
+  t.run_for(sfpages::composer_shape_ms * 0.25)
+  let mid = first_glass(t)
+  t.run_for(sfpages::composer_shape_ms * 0.75 + 32.0)
+  let shut = first_glass(t)
+  if !(shut.3 < open.3 - 20.0) {
+    panic("expected collapse after removing final quote: open=\{dmath::format_double_shortest(open.3)} shut=\{dmath::format_double_shortest(shut.3)}")
+  }
+  if !(mid.3 < open.3 - 2.0 && mid.3 > shut.3 + 2.0) {
+    panic("stale QuietFocus intent snapped quote-remove collapse: open=\{dmath::format_double_shortest(open.3)} mid=\{dmath::format_double_shortest(mid.3)} shut=\{dmath::format_double_shortest(shut.3)}")
+  }
+}
+
+///|
+test "made as nodes: composer_take_focus(drafts) isolates exact drafts without prefix collision" {
+  new_run()
+  let src = sffixture::fixture("chat")
+  sf::set_words(sfbase::fill)
+  let c1_shows = signals::signal(true)
+  let c10_shows = signals::signal(true)
+  let c2_shows = signals::signal(false)
+  let r1 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "对话一", station_name: "Willow" }
+  let r10 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c10", title: "对话十", station_name: "Willow" }
+  let r2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "对话二", station_name: "Willow" }
+  let t = ui::Tester::tree(fn(root) {
+    // Call inside the tree builder because Tester::tree bumps the WindowSlot epoch and clears any pre-tree window entry.
+    sfpages::composer_take_focus(drafts="ws1/st1:s-c2")
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.row(.Is(true), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    root.box(fn(a) {
+      a.width(.Is(Some(260.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      a.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      sfpages::chat_composer_node(a, src, r1, shows=fn() { c1_shows.get() }, tips=sf::window_tips())
+    }, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    root.box(fn(a10) {
+      a10.width(.Is(Some(260.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      a10.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      sfpages::chat_composer_node(a10, src, r10, shows=fn() { c10_shows.get() }, tips=sf::window_tips())
+    }, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    root.box(fn(b) {
+      b.width(.Is(Some(260.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      b.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      sfpages::chat_composer_node(b, src, r2, shows=fn() { c2_shows.get() }, tips=sf::window_tips())
+    }, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+  }, w=780.0, h=400.0, platform=2, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
+  t.run_for(ui::move_most_ms)
+  let w1 = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
+  let w10 = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c10"))
+  let w2 = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c2"))
+  if w1.field.focused() {
+    panic("composer_take_focus(drafts=s-c2) wrongly focused s-c1")
+  }
+  // Focusing s-c1 must not clear the pending request for s-c2.
+  w1.field.focus()
+  t.run_for(ui::move_most_ms)
+  t.ctx().blur()
+  t.run_for(ui::move_most_ms)
+  // Showing s-c2 consumes its pending request and focuses it.
+  c2_shows.set(true)
+  t.run_for(ui::move_most_ms)
+  if !w2.field.focused() {
+    panic("pending composer_take_focus(drafts=s-c2) was dropped before s-c2 showed")
+  }
+  // Exact matching: targeting s-c1 must NOT focus s-c10.
+  t.ctx().blur()
+  t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
+  sfpages::composer_take_focus(drafts="ws1/st1:s-c1")
+  c10_shows.set(false)
+  t.draw()
+  c10_shows.set(true)
+  t.run_for(ui::move_most_ms)
+  if w10.field.focused() {
+    panic("composer_take_focus(drafts=s-c1) prefix-collided with s-c10")
+  }
+  // Consuming s-c1 leaves it unfocused on subsequent blur + re-show.
+  c1_shows.set(false)
+  t.draw()
+  c1_shows.set(true)
+  t.run_for(ui::move_most_ms)
+  if !w1.field.focused() {
+    panic("pending composer_take_focus(drafts=s-c1) was wrongly consumed by s-c10")
+  }
+  t.ctx().blur()
+  t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
+  c1_shows.set(false)
+  t.draw()
+  c1_shows.set(true)
+  t.run_for(ui::move_most_ms)
+  if w1.field.focused() {
+    panic("consumed composer_take_focus(drafts=s-c1) remained armed after blur")
+  }
+}
+
+///|
+test "made as nodes: composer.focus action and mounted shows toggle leave neither wanted nor focus_waits stale" {
+  // 1. Space (composer.focus) inside a single touch fake_core session focuses the composer without leaving wanted armed.
+  let t = fake_core([], platform=2)
+  t.run_for(ui::move_most_ms)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow" }
+  let w = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
+  t.ctx().blur()
+  t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
+  if w.field.focused() {
+    panic("expected composer unfocused after blur")
+  }
+  t.key(ui::key_of_char(' '))
+  t.run_for(ui::move_most_ms)
+  if !w.field.focused() {
+    panic("expected Space (composer.focus) to focus composer")
+  }
+  t.ctx().blur()
+  t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
+  // Switch away and back in the SAME Tester (no reset_globals): if wanted stayed armed, s-c1 would auto-focus on touch.
+  sfbase::open_page(.Settings)
+  t.run_for(ui::move_most_ms)
+  sfbase::open_page(.Chat(r))
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=sf::t("web-main.composer.send")) is Option::None {
+    panic("expected chat composer visible again after returning from Settings")
+  }
+  let w_back = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
+  if w_back.field.focused() {
+    panic("composer.focus left wanted armed and wrongly focused touch composer on return")
+  }
+  // 2. Focusing an already-mounted composer via shows() toggle must not leave cn.focus_waits stale on remount.
+  new_run()
+  let src2 = sffixture::fixture("chat")
+  sf::set_words(sfbase::fill)
+  let shows = signals::signal(true)
+  let mounted = signals::signal(true)
+  let t2 = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.width(.Is(Some(640.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    root.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    root.show(fn() { mounted.get() }, fn(host) {
+      host.width(.Is(Some(640.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      host.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      sfpages::chat_composer_node(host, src2, r, shows=fn() { shows.get() }, tips=sf::window_tips())
+    }, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+  }, w=640.0, h=400.0, platform=2, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
+  t2.run_for(ui::move_most_ms)
+  let w2 = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
+  let shut = cn_composer_ground(t2)
+  sfpages::composer_take_focus(drafts="ws1/st1:s-c1")
+  shows.set(false)
+  t2.draw()
+  shows.set(true)
+  t2.run_for(ui::move_most_ms)
+  if !w2.field.focused() {
+    panic("expected mounted composer to take focus when shows() flipped true with matching wanted")
+  }
+  t2.ctx().blur()
+  t2.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
+  mounted.set(false)
+  t2.draw()
+  mounted.set(true)
+  t2.run_for(ui::move_most_ms)
+  let remounted = cn_composer_ground(t2)
+  if w2.field.focused() || (remounted.3 - shut.3).abs() > 1.0 {
+    panic("stale cn.focus_waits expanded or focused remounted composer: focused=\{w2.field.focused()} shut=\{dmath::format_double_shortest(shut.3)} remounted=\{dmath::format_double_shortest(remounted.3)}")
+  }
+}
+
+///|
+test "made as nodes: side_pane composer collapses after resting and waking unfocused" {
+  let composer_boxes = fn(tr : ui::Tester) -> Array[(Double, Double, Double, Double, Double)] {
+    let out : Array[(Double, Double, Double, Double, Double)] = []
+    let rs = tr.drawn_rects()
+    for s in tr.semantics() {
+      if s.role == view::Role::TextField && !s.hidden && s.rect.1 > 400.0 {
+        let (x, y, w, h) = s.rect
+        let cx = x + w / 2.0
+        let cy = y + h / 2.0
+        let mut best_h = 0.0
+        for r in rs {
+          if r.0 <= cx && cx <= r.0 + r.2 && r.1 <= cy && cy <= r.1 + r.3 && r.2 >= w && r.3 >= 30.0 && r.3 < 260.0 {
+            best_h = r.3
+          }
+        }
+        if best_h > 0.0 {
+          out.push((x, y, w, h, best_h))
+        }
+      }
+    }
+    out
+  }
+  let wait_settle = sfpages::let_go_ms + sfpages::composer_shape_ms + 120.0
+  let r1 = side_parent()
+  let r2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" }
+  new_run()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let tp = (base.topic_read)(name, params)
+    comma_prefs(name, tp)
+  } }
+  sfbase::open_chat(r1)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
+  t.run_for(ui::move_most_ms)
+  sfdesk::side_chat_became(r1, r1)
+  t.run_for(ui::move_most_ms)
+  let both0 = composer_boxes(t)
+  if both0.length() != 2 {
+    panic("expected main and side composers for s-c1, got \{both0.length()}")
+  }
+  // Pick the rightmost field (the side pane composer).
+  let side0 = if both0[1].0 > both0[0].0 { both0[1] } else { both0[0] }
+  // Case 1: focus side composer, switch main chat away past let_go_ms so side rests while held=true, switch back, click list.
+  t.tap(side0.0 + side0.2 / 2.0, side0.1 + side0.3 / 2.0)
+  t.run_for(wait_settle)
+  let open1 = composer_boxes(t)
+  let side_open1 = if open1[1].0 > open1[0].0 { open1[1].4 } else { open1[0].4 }
+  if !(side_open1 > 62.0) {
+    panic("expected side composer expanded after focus: h=\{dmath::format_double_shortest(side_open1)}")
+  }
+  sfbase::open_chat(r2)
+  t.run_for(wait_settle)
+  sfbase::open_chat(r1)
+  t.run_for(wait_settle)
+  t.tap(560.0, 260.0)
+  t.run_for(wait_settle)
+  let after1 = composer_boxes(t)
+  if after1.length() != 2 {
+    panic("expected main and side composers after return, got \{after1.length()}")
+  }
+  for b in after1 {
+    if b.4 > 62.0 {
+      panic("composer stuck open after rest/wake (case 1): x=\{dmath::format_double_shortest(b.0)} h=\{dmath::format_double_shortest(b.4)}")
+    }
+  }
+  // Case 2: focus side composer, blur onto list (arms let_go), switch away BEFORE let_go fires, switch back, click list.
+  let side1 = if after1[1].0 > after1[0].0 { after1[1] } else { after1[0] }
+  t.tap(side1.0 + side1.2 / 2.0, side1.1 + side1.3 / 2.0)
+  t.run_for(wait_settle)
+  t.tap(560.0, 260.0)
+  t.run_for(sfpages::let_go_ms * 0.3)
+  sfbase::open_chat(r2)
+  t.run_for(wait_settle)
+  sfbase::open_chat(r1)
+  t.run_for(wait_settle)
+  t.tap(560.0, 260.0)
+  t.run_for(wait_settle)
+  let after2 = composer_boxes(t)
+  if after2.length() != 2 {
+    panic("expected main and side composers after return (case 2), got \{after2.length()}")
+  }
+  for b in after2 {
+    if b.4 > 62.0 {
+      panic("composer stuck open after mid-let_go rest/wake (case 2): x=\{dmath::format_double_shortest(b.0)} h=\{dmath::format_double_shortest(b.4)}")
+    }
+  }
+}

@@ -1,0 +1,336 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// The answers this station's reads give (comma_usage_cache.pion, comma_chats_cache.pion) shared by the Comma index
+// keeper's other stations' reads and its builder's local build (`CommaReadCache`): one answer made on either connection
+// serves the other with no statement of the reader run again, until what it was made of changes. And the writes a
+// busy station makes every second that change no answer (a Comma index's file, the store's tables no answer reads, a
+// connection's own settings) let neither cache go.
+
+fn rcc_words(w : World, dir : String) -> host_upkeep::Words { host_upkeep::config_lang(w, dir) }
+
+// A store with the 15-minute rollup and the usage span, three chats of the workspace w1 and two calls an hour apart.
+fn rcc_store(dir : String) -> sql_db::Db {
+  let writer = oc_store(dir, true)
+  for i in 1..<4 {
+    let n = i.to_string()
+    occ_run(writer, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s" + n + "','ember','s" + n + "','claude','cc','/w','s" + n + "',1,1,'w1')")
+    occ_run(writer, "INSERT INTO threads(id,surface,channel,thread_ts,title,home,created_at) VALUES(" + n + ",'chat','CHAT','" + n + ".1','Chat " + n + "','s" + n + "',1)")
+    occ_run(writer, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(" + n + ",'s" + n + "','ember',1)")
+    occ_run(writer, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(" + n + ",1,'message','" + n + ".1','person','p','hi'," + (1793491200000L + i.to_int64() * 50L).to_string() + ")")
+  }
+  writer
+}
+
+fn rcc_pragma(db : sql_db::Db, name : String, col : String) -> String {
+  match db.first("PRAGMA " + name, []) {
+    Ok(Some(r)) => base_codec::json_stringify(sql_db::row_val(r, col))
+    _ => ""
+  }
+}
+
+fn rcc_attach(dir : String) -> sql_db::Db {
+  match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+}
+
+// The statements `db` ran since `mark` that are the reader's (not the caches' own looks: the connection's version, the
+// usage's five keys, the schema).
+fn rcc_reader_ran(db : sql_db::Db, mark : sql_db::MeterMark) -> Array[String] {
+  let (ran, whole) = db.ran_since(mark)
+  debug_assert(whole, "the meter told all of it")
+  let sig = sql_db::fingerprint_of(USAGE_DB_SIG_SQL)
+  let out : Array[String] = []
+  for r in ran {
+    if r.fp == sig || r.text.contains("data_version") || r.text.contains("sqlite_master") || r.text.contains("schema_version") { continue }
+    out.push(r.text)
+  }
+  out
+}
+
+let RCC_NOW : Int64 = 1793491200000L + 25L * 3600000L
+
+// What another station asks of this one for a build of the workspace w1 at `now` (comma_station_rows, as its build
+// asks it over the mesh), answered by the keeper's `Read` (`keeper_peer_read`) on `reads`.
+fn rcc_peer(w : World, rc : CommaReadCache, reads : sql_db::Db, dir : String, now : Int64, now_ms : Int64) -> StationRows {
+  let words = rcc_words(w, dir)
+  match comma_station_rows(fn(op : String, args : base_codec::Json) -> Result[String, String] {
+    keeper_peer_read(rc, reads, dir, "w1", op, base_codec::json_stringify(args), words, now_ms)
+  }, None, comma_build_from(now, BUILD_SPAN_MS), now, true) {
+    Ok(r) => r
+    Err(e) => panic(e)
+  }
+}
+
+// What this station's own build of w1 reads of it at `now` on the builder's connection (`comma_build`, `usage`).
+fn rcc_local(w : World, rc : Option[CommaReadCache], conns : BuilderConns, dir : String, now : Int64) -> Unit {
+  match comma_build(w, dir, None, "w1", true, now, AtomicInt::new(0), conns=Some(conns), read_cache=rc) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+}
+
+fn rcc_store_conn(conns : BuilderConns, dir : String) -> sql_db::Db {
+  let mut got : Option[sql_db::Db] = None
+  let _ = comma_with_store(Some(conns), dir, fn(db : sql_db::Db) -> Result[Unit, String] { got = Some(db); Ok(()) })
+  match got { Some(d) => d; None => panic("no store connection") }
+}
+
+fn rcc_rows_text(r : StationRows) -> String {
+  let chats : Array[base_codec::Json] = []
+  for c in r.chats { chats.push(c) }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("usage", match r.usage { Some(u) => u; None => base_codec::json_null() }), ("chats", base_codec::json_arr(chats)),
+  ]))
+}
+
+// The order of the chats made first, as a build's first read of a store from before makes it (then not kept).
+fn rcc_prime(w : World, dir : String) -> Unit {
+  let d = rcc_attach(dir)
+  let _ = rcc_peer(w, CommaReadCache::new(), d, dir, RCC_NOW, 0L)
+  d.close()
+}
+
+test "comma-read-cache: the local build and other stations' reads share one answer either way, none read again" (w : World) {
+  station_sys::set_world(w)
+  let dir = occ_dir("rcc-share")
+  let writer = rcc_store(dir)
+  rcc_prime(w, dir)
+  // 1. The build first: other stations then read nothing of the reader on the keeper's connection.
+  let rc = CommaReadCache::new()
+  let conns = BuilderConns::new()
+  let reads = rcc_attach(dir)
+  // (the index made by a first build, then the build as every next one runs)
+  rcc_local(w, Some(rc), conns, dir, RCC_NOW)
+  rcc_local(w, Some(rc), conns, dir, RCC_NOW)
+  let (usage_kept, chats_kept) = rc.counts()
+  debug_assert(usage_kept == 1 && chats_kept == 1, "the build's answers kept: " + usage_kept.to_string() + " " + chats_kept.to_string())
+  let mark = reads.meter_mark()
+  let shared = rcc_peer(w, rc, reads, dir, RCC_NOW + 1000L, clock_now_ms(w))
+  debug_assert(rcc_reader_ran(reads, mark).length() == 0, "no statement of the reader on the keeper's: " + rcc_reader_ran(reads, mark).join(" | "))
+  // (byte for byte what the reader says now, read straight on a connection of its own)
+  let fresh = rcc_attach(dir)
+  let straight = rcc_peer(w, CommaReadCache::new(), fresh, dir, RCC_NOW + 1000L, clock_now_ms(w))
+  debug_assert(rcc_rows_text(shared) == rcc_rows_text(straight), "as read straight")
+  debug_assert(shared.chats.length() == 3, "the three chats")
+  // 2. Other stations first: the build then reads nothing of the reader on the builder's connection.
+  let rc2 = CommaReadCache::new()
+  let conns2 = BuilderConns::new()
+  let _ = rcc_peer(w, rc2, fresh, dir, RCC_NOW, clock_now_ms(w))
+  let store = rcc_store_conn(conns2, dir)
+  let mark2 = store.meter_mark()
+  rcc_local(w, Some(rc2), conns2, dir, RCC_NOW + 2000L)
+  debug_assert(rcc_reader_ran(store, mark2).length() == 0, "no statement of the reader on the builder's: " + rcc_reader_ran(store, mark2).join(" | "))
+  // 3. Without the shared cache the build reads it all (what the cache spares).
+  let conns3 = BuilderConns::new()
+  let store3 = rcc_store_conn(conns3, dir)
+  let mark3 = store3.meter_mark()
+  rcc_local(w, None, conns3, dir, RCC_NOW + 2000L)
+  debug_assert(rcc_reader_ran(store3, mark3).length() > 0, "uncached, the reader runs")
+  conns.close()
+  conns2.close()
+  conns3.close()
+  reads.close()
+  fresh.close()
+  writer.close()
+  occ_rm(dir)
+}
+
+test "comma-read-cache: the local build's keys are other stations' keys, field for field" (w : World) {
+  station_sys::set_world(w)
+  let dir = occ_dir("rcc-keys")
+  let writer = rcc_store(dir)
+  rcc_prime(w, dir)
+  let rc = CommaReadCache::new()
+  let conns = BuilderConns::new()
+  // (the index made by a first build, then the build as every next one runs)
+  rcc_local(w, Some(rc), conns, dir, RCC_NOW)
+  rcc_local(w, Some(rc), conns, dir, RCC_NOW)
+  let reads = rcc_attach(dir)
+  let _ = rcc_peer(w, rc, reads, dir, RCC_NOW + 5000L, clock_now_ms(w))
+  // (the peer's asks found the build's keys: nothing more kept)
+  let (u, c) = rc.counts()
+  debug_assert(u == 1 && c == 1, "one answer of each, shared: " + u.to_string() + " " + c.to_string())
+  conns.close()
+  reads.close()
+  writer.close()
+  occ_rm(dir)
+}
+
+test "comma-read-cache: a write of what an answer is made of, a people file or the window past is read again at once" (w : World) {
+  station_sys::set_world(w)
+  let dir = occ_dir("rcc-moved")
+  let writer = rcc_store(dir)
+  rcc_prime(w, dir)
+  let writes = [
+    "UPDATE threads SET title = 'Renamed' WHERE id = 2",
+    "UPDATE sessions SET model = 'm2' WHERE key = 's1'",
+    "INSERT INTO turns(id,session_key,kind,started_at,thread) VALUES('t9','s1','message',5,1)",
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','1.2','person','p','again',1793491200900)",
+    "INSERT INTO reads(viewer,thread,n,at) VALUES('v1',1,1,7)",
+  ]
+  for sql in writes {
+    let rc = CommaReadCache::new()
+    let conns = BuilderConns::new()
+    let reads = rcc_attach(dir)
+    rcc_local(w, Some(rc), conns, dir, RCC_NOW)
+    occ_run(writer, sql)
+    let mark = reads.meter_mark()
+    let got = rcc_peer(w, rc, reads, dir, RCC_NOW, clock_now_ms(w))
+    let ran = rcc_reader_ran(reads, mark)
+    debug_assert(ran.length() > 0, "read again after " + sql)
+    let fresh = rcc_attach(dir)
+    debug_assert(rcc_rows_text(got) == rcc_rows_text(rcc_peer(w, CommaReadCache::new(), fresh, dir, RCC_NOW, clock_now_ms(w))), "as read straight after " + sql)
+    fresh.close()
+    conns.close()
+    reads.close()
+  }
+  // (a call counted: the usage read again, its rows grown)
+  let rc = CommaReadCache::new()
+  let conns = BuilderConns::new()
+  let reads = rcc_attach(dir)
+  rcc_local(w, Some(rc), conns, dir, RCC_NOW)
+  oc_call(writer, "c", 1793491200000L + 3L * 3600000L, "s3", "ann@x")
+  let got = rcc_peer(w, rc, reads, dir, RCC_NOW, clock_now_ms(w))
+  match got.usage { Some(u) => debug_assert(oc_rows(base_codec::json_stringify(u)) == 3, "the third call: " + base_codec::json_stringify(u)); None => panic("no usage") }
+  // (a people file changed: both read again)
+  rcc_local(w, Some(rc), conns, dir, RCC_NOW)
+  debug_assert(station_sys::write_file_atomic(dir + "/slack-names.json", "{\"U1\":\"Ann\"}".to_bytes()), "slack-names.json")
+  let mark = reads.meter_mark()
+  let _ = rcc_peer(w, rc, reads, dir, RCC_NOW, clock_now_ms(w))
+  debug_assert(rcc_reader_ran(reads, mark).length() > 0, "read again after a people file changed")
+  // (this process's commit to a table no answer reads, on another connection: the build's chats stand within the
+  // window and past it, the file's stamp alone looked at)
+  let t0 = clock_now_ms(w)
+  rcc_local(w, Some(rc), conns, dir, RCC_NOW)
+  occ_run(writer, "INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at) VALUES('cc', '{}', 1)")
+  let within = reads.meter_mark()
+  let _ = rcc_peer(w, rc, reads, dir, RCC_NOW, t0 + 1000L)
+  debug_assert(rcc_reader_ran(reads, within).length() == 0, "within the window: " + rcc_reader_ran(reads, within).join(" | "))
+  let past = reads.meter_mark()
+  let kept_past = rcc_peer(w, rc, reads, dir, RCC_NOW, t0 + 60000L)
+  debug_assert(rcc_reader_ran(reads, past).length() == 0, "past the window, no other process wrote: " + rcc_reader_ran(reads, past).join(" | "))
+  let fresh_past = rcc_attach(dir)
+  debug_assert(rcc_rows_text(kept_past) == rcc_rows_text(rcc_peer(w, CommaReadCache::new(), fresh_past, dir, RCC_NOW, t0 + 60000L)), "as read straight past the window")
+  fresh_past.close()
+  // (another process's commit, which no write generation here tells: past the window the chats are read again)
+  occ_external(dir, "UPDATE threads SET title='Outside' WHERE id=2")
+  let outside = reads.meter_mark()
+  let got_outside = rcc_peer(w, rc, reads, dir, RCC_NOW, t0 + 120000L)
+  debug_assert(rcc_reader_ran(reads, outside).length() > 0, "past the window, another process wrote: read again")
+  let fresh_outside = rcc_attach(dir)
+  debug_assert(rcc_rows_text(got_outside) == rcc_rows_text(rcc_peer(w, CommaReadCache::new(), fresh_outside, dir, RCC_NOW, t0 + 120000L)), "as read straight after another process wrote")
+  fresh_outside.close()
+  conns.close()
+  reads.close()
+  writer.close()
+  occ_rm(dir)
+}
+
+test "comma-read-cache: a Comma index's writes, the store's tables no answer reads and connection settings let no answer go" (w : World) {
+  station_sys::set_world(w)
+  let dir = occ_dir("rcc-noise")
+  let writer = rcc_store(dir)
+  rcc_prime(w, dir)
+  comma_indexes_dir(dir)
+  let idb = match comma_open_index_db(comma_index_path(dir, "w1"), 500) { Ok(d) => d; Err(e) => panic(e) }
+  let _ = match RevIndex::open(idb, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  let _ = match RevIndex::open(idb, "task_index") { Ok(i) => i; Err(e) => panic(e) }
+  let rc = CommaReadCache::new()
+  let reads = rcc_attach(dir)
+  let home = ""
+  let _ = rcc_peer(w, rc, reads, dir, RCC_NOW, clock_now_ms(w))
+  let _ = owned_live_project_and_tag_counts_at(reads, home, "w1", clock_now_ms(w))
+  let gens = (sql_db::outflow_chats_write_gen(), sql_db::projects_live_write_gen(), sql_db::mesh_announcements_write_gen(), sql_db::thread_ws_write_gen(), sql_db::job_ws_write_gen(), sql_db::jobs_schedule_write_gen())
+  // (as a busy station does every second: its index's rows held and written, its other tables, its connections' settings)
+  for i in 0..<5 {
+    let n = i.to_string()
+    occ_run(idb, "INSERT OR REPLACE INTO stats_index(key,source,kind,rev,json,removed) VALUES('k" + n + "','s','stat'," + n + ",'{}',0)")
+    occ_run(idb, "DELETE FROM stats_index WHERE key = 'k" + n + "'")
+    occ_run(idb, "INSERT OR REPLACE INTO task_index(key,source,kind,rev,json,removed) VALUES('t" + n + "','s','task'," + n + ",'{}',0)")
+    occ_run(idb, "INSERT OR REPLACE INTO meta(key,value) VALUES('rev','" + n + "')")
+    occ_run(writer, "INSERT OR REPLACE INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s1','r" + n + "','cc',1,'claude')")
+    occ_run(writer, "INSERT OR REPLACE INTO opened_chats(child_station,child,parent_station,parent,key,created_at) VALUES('st','c" + n + "','st','s1','k',1)")
+    debug_assert(reads.set_read_pragmas() is Ok(_) && writer.set_busy_timeout_ms(5000) is Ok(_) && idb.set_cache_size_kib(16384) is Ok(_), "settings")
+  }
+  let again = comma_open_index_db(comma_index_path(dir, "w1"), 500)
+  match again { Ok(d) => d.close(); Err(e) => panic(e) }
+  let now_gens = (sql_db::outflow_chats_write_gen(), sql_db::projects_live_write_gen(), sql_db::mesh_announcements_write_gen(), sql_db::thread_ws_write_gen(), sql_db::job_ws_write_gen(), sql_db::jobs_schedule_write_gen())
+  debug_assert(now_gens == gens, "no shared write generation moved")
+  let mark = reads.meter_mark()
+  let _ = owned_live_project_and_tag_counts_at(reads, home, "w1", clock_now_ms(w))
+  let _ = rcc_peer(w, rc, reads, dir, RCC_NOW, clock_now_ms(w))
+  let ran = rcc_reader_ran(reads, mark)
+  // (the chats answered from the cache; the usage, whose store moved on, by its five keys alone)
+  debug_assert(ran.length() == 0, "nothing read again: " + ran.join(" | "))
+  idb.close()
+  reads.close()
+  writer.close()
+  occ_rm(dir)
+}
+
+test "comma-read-cache: the keeper's and the builder's store connections read with the read connection's pragmas" (w : World) {
+  station_sys::set_world(w)
+  let dir = occ_dir("rcc-pragmas")
+  let writer = rcc_store(dir)
+  let conns = BuilderConns::new()
+  let reads = match keeper_reads_attach(dir) { Ok(d) => d; Err(e) => panic(e.message) }
+  for db in [reads, rcc_store_conn(conns, dir)] {
+    debug_assert(wr_pragma(db, "cache_size") == "-16384", "a 16 MiB page cache: " + wr_pragma(db, "cache_size"))
+    debug_assert(wr_pragma(db, "temp_store") == "2", "temporary b-trees in memory: " + wr_pragma(db, "temp_store"))
+    debug_assert(wr_pragma(db, "query_only") == "0", "never query_only: a store from before is made on as it is read")
+  }
+  conns.close()
+  reads.close()
+  writer.close()
+  occ_rm(dir)
+}
+
+test "comma-read-cache: a connection's settings move no shared write generation, a PRAGMA through exec moves them all" (w : World) {
+  station_sys::set_world(w)
+  let dir = occ_dir("rcc-gens")
+  let writer = rcc_store(dir)
+  let db = rcc_attach(dir)
+  let gens = fn() -> (Int, Int, Int, Int, Int, Int, Int, Int) {
+    (sql_db::outflow_chats_write_gen(), sql_db::projects_live_write_gen(), sql_db::mesh_announcements_write_gen(), sql_db::thread_ws_write_gen(), sql_db::job_ws_write_gen(), sql_db::jobs_schedule_write_gen(), sql_db::opened_view_write_gen(), sql_db::usage_15m_hist_gen())
+  }
+  // (a read of a pragma SQLite calls read-only moves nothing)
+  for q in ["PRAGMA data_version", "PRAGMA schema_version", "PRAGMA busy_timeout", "PRAGMA cache_size"] {
+    let a = gens()
+    let _ = db.first(q, [])
+    debug_assert(gens() == a, "read " + q)
+  }
+  let before = gens()
+  let t0 = db.table_generation("threads")
+  debug_assert(db.set_read_pragmas() is Ok(_) && db.set_writer_pragmas() is Ok(_) && db.set_cache_size_kib(8192) is Ok(_), "cache")
+  debug_assert(db.set_busy_timeout_ms(1234) is Ok(_) && db.set_journal_wal() is Ok(_), "busy, journal")
+  // (WAL asked of a file another connection holds open: it stays as it was, asked and not required)
+  debug_assert(db.set_query_only(true) is Ok(_) && db.set_read_pragmas(query_only=true) is Ok(_), "query only")
+  debug_assert(gens() == before && db.table_generation("threads") == t0, "nothing moved")
+  debug_assert(wr_pragma(db, "cache_size") == "-16384" && wr_pragma(db, "temp_store") == "2" && wr_pragma(db, "query_only") == "1", "read pragmas")
+  debug_assert(rcc_pragma(db, "busy_timeout", "timeout") == "1234", "busy timeout")
+  debug_assert(db.set_query_only(false) is Ok(_) && wr_pragma(db, "query_only") == "0", "query only let go")
+  debug_assert(db.set_writer_pragmas() is Ok(_) && wr_pragma(db, "cache_size") == "-32768" && wr_pragma(db, "wal_autocheckpoint") == "10000", "writer pragmas")
+  debug_assert(db.set_cache_size_kib(0) is Err(_) && db.set_busy_timeout_ms(-1) is Err(_), "no cache of 0 KiB, no busy timeout below 0")
+  // (told the query observer word for word, as through `Db::exec`, and still moving nothing)
+  let told : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit { told.push(sql) }))
+  let quiet = gens()
+  debug_assert(db.set_busy_timeout_ms(0) is Ok(_) && db.set_busy_timeout_ms(4321) is Ok(_), "busy timeouts")
+  db.set_query_observer(None)
+  debug_assert(told == ["PRAGMA busy_timeout = 0", "PRAGMA busy_timeout = 4321"], "observed: " + told.join(" | "))
+  debug_assert(gens() == quiet, "observed setters move nothing")
+  let mid = gens()
+  debug_assert(db.exec("PRAGMA user_version=1") is Ok(_), "user_version")
+  let (c0, p0, m0, t0g, j0, s0, o0, u0) = mid
+  let (c1, p1, m1, t1g, j1, s1, o1, u1) = gens()
+  // (the live projects', the opened chats view's and past usage groups' move before and after the commit that may change
+  // them)
+  debug_assert(c1 == c0 + 1 && p1 == p0 + 2 && m1 == m0 + 1 && t1g == t0g + 1 && j1 == j0 + 1 && s1 == s0 + 1 && o1 == o0 + 2 && u1 == u0 + 2 && db.table_generation("threads") > t0, "Db::exec moves them all")
+  db.close()
+  debug_assert(db.set_read_pragmas() is Err(_) && db.set_busy_timeout_ms(1) is Err(_), "a closed connection is refused")
+  writer.close()
+  occ_rm(dir)
+}

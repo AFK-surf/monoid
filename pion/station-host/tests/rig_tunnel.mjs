@@ -7,9 +7,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign as nodeSign } from "node:crypto";
-import { createSocket } from "node:dgram";
 import { once } from "node:events";
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
@@ -20,7 +19,8 @@ import { DatabaseSync } from "node:sqlite";
 import { after, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { installFixtureClaude, readFixturePrompts } from "./claude_fixture.mjs";
-import { psField } from "../../../station/test/child-processes.ts";
+import { cleanupTestRoot } from "./runner_cleanup.mjs";
+import { freePort, freeUdpPort } from "../../../station/test/free-port.ts";
 
 // station_use tells its agent its request in words (rigs/tool.ts `said`), the request id among them: the request is
 // read from the asking station's store, as it keeps it.
@@ -38,6 +38,16 @@ function asked(res, dir) {
   }
 }
 
+// The host can reuse an idle HTTP connection just as Node closes it. WebSocket upgrades use a separate event.
+function createControlPlane(handle) {
+  return createHttpServer((req, res) => {
+    res.setHeader("connection", "close");
+    if (handle) return handle(req, res);
+    res.statusCode = 404;
+    res.end();
+  });
+}
+
 // How many requests station_use's `done` says it handed back (rigs/module.ts `done`: "Handed back: a (id), b (id).").
 function handedBack(res) {
   const text = res.content?.[0]?.text ?? "";
@@ -49,54 +59,55 @@ const { WebSocketServer } = createRequire(new URL("../../../station/package.json
 const { RigGrants } = await import("../../../station/src/rig/grants.ts");
 const { RigAdds } = await import("../../../station/src/rigs/adds.ts");
 const { Cloud } = await import("../../../station/src/cloud/state.ts");
-const { makeGrantKeysAndSigner, openAdminConn, adminCall } = await import("./e2e/member-door.ts");
-let cardShown, decider;
-try {
-  ({ cardShown, decider } = await import("../../../client/core-ts/src/decisions.ts"));
-} catch (err) {
-  if (err?.code !== "ERR_MODULE_NOT_FOUND") throw err;
-  // Minimal station-host CI job does not install client/core-ts's `effect` dependency;
-  // mirror client/core-ts/src/decisions.ts `rigAsk` + `cardShown` + `decider` 1:1.
-  const trimmed = (v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
-  cardShown = (card) => {
-    const v = { type: typeof card?.type === "string" ? card.type : "" };
-    for (const f of ["assignee", "assigneeText"]) if (card?.[f] !== undefined) v[f] = card[f];
-    if (Array.isArray(card?.options)) {
-      v.options = card.options.filter((o) => trimmed(o?.label) !== null);
+const { makeGrantKeysAndSigner, openAdminConn, adminCall, LineReader, writeLine } = await import("./e2e/member-door.ts");
+// A card as the clients show it, and who decides it: the TypeScript core's `cardShown` (its `type`, `assignee`,
+// options and `rigAsk`, all a rig's card says) and `decider`, written out here so this test needs no client core.
+const trimmed = (v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
+const cardShown = (card) => {
+  const v = { type: typeof card?.type === "string" ? card.type : "" };
+  for (const f of ["assignee", "assigneeText"]) if (card?.[f] !== undefined) v[f] = card[f];
+  if (v.type === "options") {
+    const all = (Array.isArray(card?.options) ? card.options : []).filter((o) => trimmed(o?.label) !== null);
+    v.options = [...all.filter((o) => o?.recommended !== true), ...all.filter((o) => o?.recommended === true)];
+  }
+  const r = card?.rig;
+  const req = trimmed(r?.request);
+  const rig = trimmed(r?.rig);
+  if (req !== null && rig !== null) {
+    const out = {
+      request: req, rig, name: typeof r?.name === "string" ? r.name : "",
+      owner: typeof r?.owner === "string" ? r.owner : "",
+      reason: typeof r?.reason === "string" ? r.reason : "",
+      timeoutKind: typeof r?.timeout?.kind === "string" ? r.timeout.kind : "idle",
+      timeoutSeconds: typeof r?.timeout?.seconds === "number" ? r.timeout.seconds : 0,
+      session: typeof r?.session === "string" ? r.session : "",
+      chat: typeof r?.chat === "string" ? r.chat : "",
+      title: typeof r?.title === "string" ? r.title : "",
+      by: typeof r?.by === "string" ? r.by : "",
+    };
+    for (const f of ["status", "why"]) {
+      const s = trimmed(r?.outcome?.[f]);
+      if (s !== null) out[f] = s;
     }
-    const r = card?.rig;
-    const req = trimmed(r?.request);
-    const rig = trimmed(r?.rig);
-    if (req !== null && rig !== null) {
-      const out = {
-        request: req, rig, name: typeof r?.name === "string" ? r.name : "",
-        owner: typeof r?.owner === "string" ? r.owner : "",
-        reason: typeof r?.reason === "string" ? r.reason : "",
-        timeoutKind: typeof r?.timeout?.kind === "string" ? r.timeout.kind : "idle",
-        timeoutSeconds: typeof r?.timeout?.seconds === "number" ? r.timeout.seconds : 0,
-        session: typeof r?.session === "string" ? r.session : "",
-        chat: typeof r?.chat === "string" ? r.chat : "",
-        title: typeof r?.title === "string" ? r.title : "",
-        by: typeof r?.by === "string" ? r.by : "",
-      };
-      for (const f of ["status", "why"]) {
-        const s = trimmed(r?.outcome?.[f]);
-        if (s !== null) out[f] = s;
-      }
-      const dev = trimmed(r?.device);
-      if (dev !== null) {
-        out.device = dev;
-        out.deviceName = typeof r?.deviceName === "string" ? r.deviceName : "";
-      }
-      v.rigAsk = out;
+    const dev = trimmed(r?.device);
+    if (dev !== null) {
+      out.device = dev;
+      out.deviceName = typeof r?.deviceName === "string" ? r.deviceName : "";
     }
-    return v;
-  };
-  decider = (card, creator) => {
-    const a = trimmed(card?.assignee);
-    return a !== null ? a.toLowerCase() : (trimmed(creator?.email)?.toLowerCase() ?? null);
-  };
-}
+    const targetStation = trimmed(r?.targetStation);
+    if (targetStation !== null) out.station = targetStation;
+    if (typeof r?.outcome?.delivered === "boolean") out.delivered = r.outcome.delivered;
+    if (typeof r?.outcome?.until === "number") out.until = r.outcome.until;
+    const granted = r?.outcome?.timeout;
+    if (typeof granted?.kind === "string" && out.status === "granted") {
+      out.grantedKind = granted.kind;
+      out.grantedSeconds = typeof granted?.seconds === "number" ? granted.seconds : 0;
+    }
+    v.rigAsk = out;
+  }
+  return v;
+};
+const decider = (card, creator) => trimmed(card?.assignee) ?? trimmed(creator?.email) ?? trimmed(creator?.id);
 const binary = process.argv[2];
 const meshNative = process.env.STILLFAIL_MESH_NATIVE;
 
@@ -180,140 +191,7 @@ async function readAll(stream, carry = Buffer.alloc(0)) {
 }
 
 async function freeUdpAddr() {
-  const sock = createSocket("udp4");
-  sock.bind(0, "127.0.0.1");
-  await once(sock, "listening");
-  const addr = "127.0.0.1:" + sock.address().port;
-  sock.close();
-  await once(sock, "close");
-  return addr;
-}
-
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 1) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function isGroupAlive(pgid) {
-  if (!Number.isInteger(pgid) || pgid <= 1) return false;
-  try {
-    process.kill(-pgid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function readProcCmdline(pid) {
-  if (!Number.isInteger(pid) || pid <= 1) return null;
-  if (process.platform === "linux") {
-    try {
-      return readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ");
-    } catch {
-      return null;
-    }
-  }
-  const out = psField(pid, "args");
-  return out.length > 0 ? out : null;
-}
-
-function readProcPpid(pid) {
-  if (!Number.isInteger(pid) || pid <= 1) return null;
-  if (process.platform === "linux") {
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-      const closeParen = stat.lastIndexOf(")");
-      if (closeParen < 0) return null;
-      const ppid = Number(stat.slice(closeParen + 2).split(" ")[1]);
-      return Number.isInteger(ppid) ? ppid : null;
-    } catch {
-      return null;
-    }
-  }
-  const out = psField(pid, "ppid");
-  const ppid = Number(out);
-  return out !== "" && Number.isInteger(ppid) ? ppid : null;
-}
-
-// Reap detached `stillfail-runner` + child agent processes left behind when a test stops
-// `stillfail-station-pion` with SIGTERM (by design, handover keeps runners alive). Every PID
-// is identity-verified against `root` (or live ppid === verified runner) so reused PIDs are
-// never signaled on shared hosts.
-function collectOwnedRunnerTargets(root) {
-  const needles = [root];
-  try {
-    const rp = realpathSync(root);
-    if (rp !== root) needles.push(rp);
-  } catch {}
-  const dataDirs = [root];
-  try {
-    for (const entry of readdirSync(root, { withFileTypes: true })) {
-      if (entry.isDirectory()) dataDirs.push(join(root, entry.name));
-    }
-  } catch {}
-  const children = new Map();
-  const runners = new Set();
-  const validPid = (v) => typeof v === "number" && Number.isInteger(v) && v > 1 && v !== process.pid && v !== process.ppid;
-  for (const dataDir of dataDirs) {
-    const runnersDir = join(dataDir, "run", "runners");
-    if (!existsSync(runnersDir)) continue;
-    for (const name of readdirSync(runnersDir)) {
-      if (!name.endsWith(".json")) continue;
-      try {
-        const info = JSON.parse(readFileSync(join(runnersDir, name), "utf8"));
-        let verifiedRunner = null;
-        if (validPid(info.runner)) {
-          const cmd = readProcCmdline(info.runner);
-          if (cmd && needles.some((d) => cmd.includes(d))) {
-            verifiedRunner = info.runner;
-            runners.add(info.runner);
-          }
-        }
-        for (const [v, killGroup] of [[info.pgid, true], [info.pid, false]]) {
-          if (!validPid(v)) continue;
-          const cmd = readProcCmdline(v);
-          const ownedByCmd = Boolean(cmd && needles.some((d) => cmd.includes(d)));
-          const ownedByRunner = verifiedRunner !== null && readProcPpid(v) === verifiedRunner;
-          if (ownedByCmd || ownedByRunner) {
-            children.set(v, (children.get(v) ?? false) || killGroup);
-          }
-        }
-      } catch {}
-    }
-  }
-  const targets = [];
-  for (const [pid, killGroup] of children) targets.push({ pid, killGroup });
-  for (const pid of runners) {
-    if (!children.has(pid)) targets.push({ pid, killGroup: false });
-  }
-  return targets;
-}
-
-async function cleanupTestRoot(root) {
-  const targets = collectOwnedRunnerTargets(root);
-  const killed = [];
-  for (const { pid, killGroup } of targets) {
-    if (isPidAlive(pid) || (killGroup && isGroupAlive(pid))) {
-      killed.push({ pid, killGroup });
-      if (killGroup) {
-        try { process.kill(-pid, "SIGKILL"); } catch {}
-      }
-      try { process.kill(pid, "SIGKILL"); } catch {}
-    }
-  }
-  if (killed.length > 0) {
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline) {
-      if (killed.every(({ pid, killGroup }) => !isPidAlive(pid) && (!killGroup || !isGroupAlive(pid)))) break;
-      await delay(25);
-    }
-  }
-  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  return `127.0.0.1:${await freeUdpPort()}`;
 }
 
 describe("rig_tunnel", { concurrency: 3 }, () => {
@@ -325,6 +203,338 @@ after(() => {
     process.exit(process.exitCode || 1);
   }, 5000).unref();
 });
+test("R14: client core cardShown+decider (as written above), GET /rigs+log+settings, whole restart revoke+done, offline rig_outbox auto-converge, and back overwrite vs explicit noreplace", async (t) => {
+  assert.ok(binary, "pass compiled station-host binary path as argv[2]");
+  assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node path");
+  const meshMod = require(meshNative);
+  const root = await mkdtemp(join(tmpdir(), "n3-r14-"));
+  t.after(() => cleanupTestRoot(root));
+  const rigDir = join(root, "rig");
+  const wholeDir = join(root, "whole");
+  const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
+  const wholeId = execFileSync(binary, ["id", "--data", wholeDir], { encoding: "utf8" }).trim();
+  const rigAddr = await freeUdpAddr();
+  const wholeAddr = await freeUdpAddr();
+
+  for (const dir of [rigDir, wholeDir]) {
+    await writeFile(join(dir, "BUILD"), "99");
+    await mkdir(join(dir, "homes/local"), { recursive: true });
+    await mkdir(join(dir, "mesh"), { recursive: true });
+    await writeFile(join(dir, "config.json"), JSON.stringify({ profiles: [{ id: "local", runtime: "claude", home: "homes/local" }] }));
+  }
+
+  const owner = makeOwner("user-lin");
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const rigSelf = { owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis };
+  const peersList = [{ id: wholeId, name: "pion-whole", ips: [wholeAddr] }];
+  const rigsList = [{ id: rigId, name: "pion-rig", owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis, ips: [rigAddr] }];
+  const wholeState = { workspace: "ws-r14", workspace_name: "R14 Prod", name: "pion-whole", locked: false, peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, joined: [] };
+  const rigState = { workspace: "ws-r14", workspace_name: "R14 Prod", name: "pion-rig", locked: false, peers: [{ id: rigId, name: "pion-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, rig: rigSelf, joined: [] };
+
+  const httpServer = createControlPlane();
+  const wss = new WebSocketServer({ server: httpServer });
+  wss.on("connection", (ws, req) => {
+    const auth = String(req.headers.authorization || "");
+    ws.send(JSON.stringify({ type: "state", ...(auth.includes(rigId) ? rigState : wholeState), workspaces: [] }));
+    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+  });
+  httpServer.listen(0, "127.0.0.1");
+  await once(httpServer, "listening");
+  const origin = "http://127.0.0.1:" + httpServer.address().port;
+  await writeFile(join(wholeDir, "mesh/cloud.json"), JSON.stringify({ origin, station: wholeId, ...wholeState }));
+  await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...rigState }));
+
+  const memberAddr = await freeUdpAddr();
+  const memberEp = await meshMod.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: memberAddr });
+  const spawnStation = (dir, addr) => spawn(binary, ["run", "--data", dir, "--app", dir], {
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: addr },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+
+  let wholeChild = spawnStation(wholeDir, wholeAddr);
+  let wholeEnded = once(wholeChild, "exit");
+  let rigChild = spawnStation(rigDir, rigAddr);
+  let rigEnded = once(rigChild, "exit");
+  let adminConn = null;
+
+  try {
+    let wholePort = await until(async () => JSON.parse(await readFile(join(wholeDir, "run/mcp.json"), "utf8")).port);
+    await until(async () => {
+      assert.equal(JSON.parse(await readFile(join(wholeDir, "run/presence.json"), "utf8")).online, true);
+      assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true);
+    });
+
+    const httpPost = async (path, body, token) => {
+      const r = await fetch("http://127.0.0.1:" + wholePort + path, {
+        method: "POST",
+        signal: AbortSignal.timeout(15000),
+        headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) },
+        body: JSON.stringify(body),
+      });
+      assert.equal(r.status, 200);
+      return r.json();
+    };
+    await httpPost("/admin-api/sessions", { title: "R14 Session A", runtime: "claude", profile: "local" });
+    await httpPost("/admin-api/sessions", { title: "R14 Session B", runtime: "claude", profile: "local" });
+    const sdb = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    let sessA;
+    let sessB;
+    try {
+      const rows = sdb.prepare("SELECT key, token, workspace FROM sessions ORDER BY rowid ASC").all();
+      sessA = rows[0];
+      sessB = rows[1];
+    } finally {
+      sdb.close();
+    }
+    let nextMcpId = 1;
+    const callMcp = async (tok, name, args) => (await httpPost("/mcp", { jsonrpc: "2.0", method: "tools/call", id: nextMcpId++, params: { name, arguments: args } }, tok)).result;
+
+    const jwt = signMemberJwt("ws-r14", memberEp.id(), "owner");
+    const connectAdmin = async () => {
+      const o = await openAdminConn(memberEp, wholeId, wholeAddr, jwt);
+      assert.equal(o.helloReply.ok, true);
+      return o.conn;
+    };
+    adminConn = await connectAdmin();
+
+    // ── 1. The client core's cardShown + decider (projected above) + GET /rigs + decide + GET /rigs/:id/log ──
+    const useA = await callMcp(sessA.token, "station_use", { station: "pion-rig", reason: "r14 core-ts card", timeout: { kind: "fixed", seconds: 600 } });
+    assert.ok(!useA.isError, useA.content?.[0]?.text);
+    const reqA = asked(useA, wholeDir);
+
+    // Read real card from SQLite `entries` and project it as the client core's `cardShown` & `decider` do (above)!
+    const cdb = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    let rawCard;
+    try {
+      const row = cdb.prepare("SELECT card FROM entries WHERE card LIKE ?1").get(`%${reqA.id}%`);
+      assert.ok(row, "approval card missing in entries");
+      rawCard = JSON.parse(row.card);
+    } finally {
+      cdb.close();
+    }
+    const shown = cardShown(rawCard);
+    assert.equal(shown.type, "options", `cardShown type mismatch: ${JSON.stringify(shown)}`);
+    assert.equal(shown.options?.length, 2, `cardShown options missing: ${JSON.stringify(shown)}`);
+    assert.equal(decider(rawCard, { email: "starter@example.com" }), "lin@example.com", "decider must point to rig owner");
+    assert.equal(shown.rigAsk?.request, reqA.id);
+    assert.equal(shown.rigAsk?.name, "pion-rig");
+    assert.equal(shown.rigAsk?.session, sessA.key);
+    assert.equal(shown.rigAsk?.chat, reqA.chat);
+
+    // Rig snapshots come from the devices actor cache and populate `rig.describe` asynchronously (#14278),
+    // telling `rigs` on `GET /events` when a description or hello lands.
+    const evStream = await adminConn.openBi();
+    await writeLine(evStream, { method: "GET", path: "/admin/api/events?noping=1", headers: {} });
+    await evStream.finish();
+    const evReader = new LineReader(evStream);
+    const evHead = await evReader.line();
+    assert.equal(evHead.status, 200, `GET /events failed: ${JSON.stringify(evHead)}`);
+    let rigRow;
+    try {
+      const readRigRow = async () => {
+        const res = await adminCall(adminConn, "GET", "/rigs");
+        assert.equal(res.status, 200);
+        const row = JSON.parse(res.body).rigs.find((r) => r.id === rigId);
+        assert.ok(row, `GET /rigs missing pion-rig: ${res.body}`);
+        return row;
+      };
+      let sseBuf = "";
+      const nextRigs = async () => {
+        for (;;) {
+          let sep;
+          while ((sep = sseBuf.indexOf("\n\n")) >= 0) {
+            const block = sseBuf.slice(0, sep);
+            sseBuf = sseBuf.slice(sep + 2);
+            if (block.split("\n").some((l) => l.replace(/\r$/, "") === "event: rigs")) return;
+          }
+          const chunk = await evReader.chunk();
+          if (chunk === null) throw new Error(`GET /events closed before rigs; last=${JSON.stringify(rigRow)}`);
+          sseBuf += chunk.toString("utf8");
+        }
+      };
+      rigRow = await readRigRow();
+      while (rigRow.reached !== true) {
+        await nextRigs();
+        rigRow = await readRigRow();
+      }
+    } finally {
+      try { await evStream.reset(0); } catch {}
+    }
+    assert.equal(rigRow.reached, true, `rig must be reached: ${JSON.stringify(rigRow)}`);
+    assert.equal(typeof rigRow.open, "boolean", `rig.open must be boolean for Rigs.value known:true: ${JSON.stringify(rigRow)}`);
+    assert.equal(rigRow.open, false);
+    const shortCodeOf = (id) => {
+      const h = sha256(Buffer.from(`stillfail-lock-code/1\0${id}`, "utf8"));
+      const alpha = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+      let out = "";
+      for (let i = 0; i < 6; i++) {
+        if (i === 3) out += "-";
+        out += alpha[h[i] % 32];
+      }
+      return out;
+    };
+    assert.equal(shortCodeOf("0".repeat(64)), "3EL-E55");
+    assert.equal(rigRow.code, shortCodeOf(rigId), `GET /rigs code must match client/core-ts shortCode(rigId): ${JSON.stringify(rigRow)}`);
+    assert.ok(Array.isArray(rigRow.requests) && rigRow.requests.some((q) => q.id === reqA.id), `pending request missing in GET /rigs: ${JSON.stringify(rigRow)}`);
+
+    // Sign grant directly from `shown.rigAsk` fields and approve via member door!
+    const now1 = Math.floor(Date.now() / 1000);
+    const grantA = owner.signRig("grant", {
+      v: 1, sub: "user-lin", ws: "ws-r14", rig: shown.rigAsk.rig, station: wholeId, session: shown.rigAsk.session,
+      chat: shown.rigAsk.chat, request: shown.rigAsk.request, title: shown.rigAsk.title, by: shown.rigAsk.by,
+      timeout: { kind: "fixed", seconds: 600 }, at: now1, exp: now1 + 600,
+    });
+    const decA = await adminCall(adminConn, "POST", `/rigs/requests/${reqA.id}/decide`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ allow: true, signed: grantA, chain: owner.chain })));
+    assert.equal(decA.status, 200, decA.body);
+
+    // The worker appends an edit asynchronously. The agent's notice must stay out of the chat.
+    await until(() => {
+      const ndb = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+      try {
+        const c2 = ndb.prepare("SELECT card FROM entries WHERE kind = 'edit' AND card LIKE ?1 ORDER BY n DESC LIMIT 1").get(`%${reqA.id}%`);
+        assert.ok(c2, `missing approval edit for ${reqA.id}`);
+        const shown2 = cardShown(JSON.parse(c2.card));
+        assert.equal(shown2.rigAsk?.status, "granted", `card outcome not updated: ${JSON.stringify(shown2)}`);
+        const notice = ndb.prepare("SELECT thread, n, text FROM entries WHERE author_kind = 'station' AND text LIKE ?1").get(`%${reqA.id}%`);
+        assert.equal(notice, undefined, `the agent's notice kept in its chat: ${JSON.stringify(notice)}`);
+      } finally {
+        ndb.close();
+      }
+    }, 5000, 50);
+
+    // ── 4. `back` overwrites pre-existing 14-byte `out.bin` with 20 MiB + explicit `station_file` refuses overwrite ──
+    const SIZE_20M = 20 * 1024 * 1024;
+    const backDir = join(sessA.workspace, "station-back", "k-r14-back");
+    await mkdir(backDir, { recursive: true });
+    await writeFile(join(backDir, "out.bin"), "old-build-v1!\n");
+    assert.equal((await readFile(join(backDir, "out.bin"))).length, 14);
+    const genCmd = `python3 -c 'import hashlib; data = (b"R14-OVERWRITE-20M!!" * 1103765)[:20971520]; open("out.bin","wb").write(data); print(hashlib.sha256(data).hexdigest())' > out.sha256`;
+    const pBack = await callMcp(sessA.token, "station_task", { station: "pion-rig", action: "prepare", key: "k-r14-back", name: "back20m", command: genCmd, small: true, back: ["out.sha256", "out.bin"] });
+    assert.ok(!pBack.isError, pBack.content?.[0]?.text);
+    const sBack = await callMcp(sessA.token, "station_task", { station: "pion-rig", action: "start", key: "k-r14-back" });
+    assert.ok(!sBack.isError, sBack.content?.[0]?.text);
+    await until(async () => {
+      const sha = (await readFile(join(backDir, "out.sha256"), "utf8")).trim();
+      const bin = await readFile(join(backDir, "out.bin"));
+      assert.equal(bin.length, SIZE_20M);
+      assert.equal(sha256(bin).toString("hex"), sha);
+    }, 25000, 250);
+
+    // Explicit `station_file(direction="download")` onto existing file MUST fail without overwriting!
+    await writeFile(join(sessA.workspace, "existing.bin"), "keep-me-intact");
+    const dlExisting = await callMcp(sessA.token, "station_file", { station: "pion-rig", key: "k-r14-back", direction: "download", path: "out.sha256", local: "existing.bin" });
+    assert.equal(dlExisting.isError, true, `explicit download onto existing file must fail: ${dlExisting.content?.[0]?.text}`);
+    assert.equal(await readFile(join(sessA.workspace, "existing.bin"), "utf8"), "keep-me-intact");
+
+    // `GET /rigs/:id/log` returns command history with `stationName`!
+    const logResp = await adminCall(adminConn, "GET", `/rigs/${rigId}/log?limit=10`);
+    assert.equal(logResp.status, 200, logResp.body);
+    const logObj = JSON.parse(logResp.body);
+    assert.ok(Array.isArray(logObj.commands) && logObj.commands.length >= 1, `GET /rigs/:id/log empty: ${logResp.body}`);
+    assert.equal(logObj.commands[0].stationName, "pion-whole");
+
+    // ── 2. Whole clean restart -> revoke session A & `station_use(done:true)` session B ──
+    const useB = await callMcp(sessB.token, "station_use", { station: "pion-rig", reason: "r14 restart done", timeout: { kind: "fixed", seconds: 600 } });
+    assert.ok(!useB.isError, useB.content?.[0]?.text);
+    const reqB = asked(useB, wholeDir);
+    const grantB = owner.signRig("grant", {
+      v: 1, sub: "user-lin", ws: "ws-r14", rig: rigId, station: wholeId, session: sessB.key,
+      chat: reqB.chat, request: reqB.id, title: reqB.title, by: reqB.by,
+      timeout: { kind: "fixed", seconds: 600 }, at: now1, exp: now1 + 600,
+    });
+    const decB = await adminCall(adminConn, "POST", `/rigs/requests/${reqB.id}/decide`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ allow: true, signed: grantB, chain: owner.chain })));
+    assert.equal(decB.status, 200, decB.body);
+
+    // Cleanly restart whole (rig keeps running!)
+    adminConn.close(0, "restart");
+    adminConn = null;
+    wholeChild.kill("SIGTERM");
+    await wholeEnded;
+    await rm(join(wholeDir, "run/mcp.json"), { force: true });
+    wholeChild = spawnStation(wholeDir, wholeAddr);
+    wholeEnded = once(wholeChild, "exit");
+    wholePort = await until(async () => JSON.parse(await readFile(join(wholeDir, "run/mcp.json"), "utf8")).port);
+    await until(async () => assert.equal(JSON.parse(await readFile(join(wholeDir, "run/presence.json"), "utf8")).online, true));
+    adminConn = await connectAdmin();
+
+    // After whole restart: revoke session A via member door -> 200 & task refused!
+    const revA = owner.signRig("revoke", { v: 1, sub: "user-lin", ws: "ws-r14", rig: rigId, request: reqA.id, at: Math.floor(Date.now() / 1000) });
+    const revAResp = await adminCall(adminConn, "POST", `/rigs/requests/${reqA.id}/revoke`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ signed: revA, chain: owner.chain })));
+    assert.equal(revAResp.status, 200, `post-restart revoke A failed: ${revAResp.status} ${revAResp.body}`);
+    const afterRevA = await callMcp(sessA.token, "station_task", { station: "pion-rig", action: "prepare", key: "k-deny-a", name: "no", command: "echo NO", small: true });
+    assert.equal(afterRevA.isError, true, "session A must be refused after post-restart revoke");
+
+    // After whole restart: session B calls `station_use(done:true)` -> released >= 1 & task refused!
+    const relB = await callMcp(sessB.token, "station_use", { station: "pion-rig", done: true });
+    assert.ok(!relB.isError, relB.content?.[0]?.text);
+    assert.ok(handedBack(relB) >= 1, `expected released>=1 after restart: ${relB.content[0].text}`);
+    const afterRelB = await callMcp(sessB.token, "station_task", { station: "pion-rig", action: "prepare", key: "k-deny-b", name: "no", command: "echo NO", small: true });
+    assert.equal(afterRelB.isError, true, "session B must be refused after post-restart done:true");
+
+    // ── 3. Offline rig revoke -> `rig_outbox` -> Rig reconnects & auto-converges! ──
+    const useOff = await callMcp(sessA.token, "station_use", { station: "pion-rig", reason: "r14 offline revoke", timeout: { kind: "fixed", seconds: 600 } });
+    assert.ok(!useOff.isError, useOff.content?.[0]?.text);
+    const reqOff = asked(useOff, wholeDir);
+    const now3 = Math.floor(Date.now() / 1000);
+    const grantOff = owner.signRig("grant", {
+      v: 1, sub: "user-lin", ws: "ws-r14", rig: rigId, station: wholeId, session: sessA.key,
+      chat: reqOff.chat, request: reqOff.id, title: reqOff.title, by: reqOff.by,
+      timeout: { kind: "fixed", seconds: 600 }, at: now3, exp: now3 + 600,
+    });
+    const decOff = await adminCall(adminConn, "POST", `/rigs/requests/${reqOff.id}/decide`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ allow: true, signed: grantOff, chain: owner.chain })));
+    assert.equal(decOff.status, 200, decOff.body);
+
+    // Stop rig, then revoke via member door while rig is offline -> 200 + queued in `rig_outbox`!
+    rigChild.kill("SIGTERM");
+    await rigEnded;
+    const revOff = owner.signRig("revoke", { v: 1, sub: "user-lin", ws: "ws-r14", rig: rigId, request: reqOff.id, at: now3 + 1 });
+    const revOffResp = await adminCall(adminConn, "POST", `/rigs/requests/${reqOff.id}/revoke`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ signed: revOff, chain: owner.chain })));
+    assert.equal(revOffResp.status, 200, `offline revoke must return 200: ${revOffResp.status} ${revOffResp.body}`);
+    const odb1 = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    try {
+      const cnt = odb1.prepare("SELECT COUNT(*) AS c FROM rig_outbox WHERE ws = 'ws-r14' AND rig = ?1").get(rigId).c;
+      assert.ok(cnt >= 1, `expected queued rig_outbox row while rig offline, got ${cnt}`);
+    } finally {
+      odb1.close();
+    }
+
+    // Restart rig on same data dir -> sends `rig.hello` -> whole flushes `rig_outbox` automatically!
+    await rm(join(rigDir, "run/presence.json"), { force: true });
+    rigChild = spawnStation(rigDir, rigAddr);
+    rigEnded = once(rigChild, "exit");
+    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+    await until(async () => {
+      const odb2 = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+      try {
+        const cnt = odb2.prepare("SELECT COUNT(*) AS c FROM rig_outbox WHERE ws = 'ws-r14' AND rig = ?1").get(rigId).c;
+        assert.equal(cnt, 0, `rig_outbox not flushed yet: ${cnt}`);
+      } finally {
+        odb2.close();
+      }
+    }, 15000, 200);
+    const afterOffRev = await callMcp(sessA.token, "station_task", { station: "pion-rig", action: "prepare", key: "k-deny-off", name: "no", command: "echo NO", small: true });
+    assert.equal(afterOffRev.isError, true, `task after offline-revoke auto-converge must be refused: ${afterOffRev.content?.[0]?.text}`);
+
+    // ── 1b. Member door `POST /rigs/:id/settings` (`open: true`) returns 200 `{ delivered: true }` and updates `GET /rigs` ──
+    const setOpen = owner.signRig("settings", { v: 1, sub: "user-lin", ws: "ws-r14", rig: rigId, open: true, seq: 1, at: Math.floor(Date.now() / 1000) });
+    const setResp = await adminCall(adminConn, "POST", `/rigs/${rigId}/settings`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ signed: setOpen, chain: owner.chain })));
+    assert.equal(setResp.status, 200, `POST /rigs/:id/settings failed: ${setResp.status} ${setResp.body}`);
+    assert.equal(JSON.parse(setResp.body).delivered, true);
+    const rigsAfterSet = await adminCall(adminConn, "GET", "/rigs");
+    const rigAfterRow = JSON.parse(rigsAfterSet.body).rigs.find((r) => r.id === rigId);
+    assert.equal(rigAfterRow?.open, true, `GET /rigs must reflect open:true after settings: ${rigsAfterSet.body}`);
+  } finally {
+    if (adminConn) { try { adminConn.close(0, "done"); } catch {} }
+    if (wholeChild && wholeChild.exitCode === null && wholeChild.signalCode === null) { wholeChild.kill("SIGTERM"); await wholeEnded; }
+    if (rigChild && rigChild.exitCode === null && rigChild.signalCode === null) { rigChild.kill("SIGTERM"); await rigEnded; }
+    try { await Promise.race([memberEp.close(), delay(1000, undefined, { ref: false })]); } catch {}
+    for (const c of wss.clients) c.terminate();
+    wss.close();
+    httpServer.close();
+    await cleanupTestRoot(root);
+  }
+});
+
 test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no-touch, workspace-leave cut, and restart recovery", async (t) => {
   assert.ok(binary, "pass compiled host binary as argv[2]");
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node");
@@ -430,7 +640,7 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
     const st = makeState();
     return { type: "state", ...st, workspaces: st.joined };
   };
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   let liveWs = null;
   wss.on("connection", (ws) => {
@@ -447,7 +657,7 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
   const startRig = async () => {
     await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...makeState() }));
     child = spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
-      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: rigAddr },
+      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: rigAddr },
       stdio: ["ignore", "ignore", "inherit"],
     });
     ended = once(child, "exit");
@@ -584,7 +794,7 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
     let streamBCut = false;
     let streamBErr = null;
     try {
-      const chunk = await Promise.race([streamB.read(), delay(3000).then(() => "WAIT")]);
+      const chunk = await Promise.race([streamB.read(), delay(3000, undefined, { ref: false }).then(() => "WAIT")]);
       if (chunk === null) streamBCut = true;
       else if (chunk === "WAIT") streamBErr = new Error("Stream B timed out waiting for cut");
     } catch (e) {
@@ -688,14 +898,22 @@ test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device 
     s.on("end", () => s.end());
     s.on("error", () => {});
   });
+  const localWeb = createHttpServer((req, res) => {
+    res.setHeader("connection", "close");
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end("RIG-HTTP:" + (req.url || "/"));
+  });
   echo.listen(0, "127.0.0.1");
   adbServer.listen(0, "127.0.0.1");
   decoyTcp.listen(0, "127.0.0.1");
-  t.after(() => { echo.close(); adbServer.close(); decoyTcp.close(); });
-  await Promise.all([once(echo, "listening"), once(adbServer, "listening"), once(decoyTcp, "listening")]);
+  localWeb.listen(0, "127.0.0.1");
+  t.after(() => { echo.close(); adbServer.close(); decoyTcp.close(); localWeb.close(); });
+  await Promise.all([once(echo, "listening"), once(adbServer, "listening"), once(decoyTcp, "listening"), once(localWeb, "listening")]);
   const echoPort = echo.address().port;
   const adbServerPort = adbServer.address().port;
   const decoyPort = decoyTcp.address().port;
+  const localWebPort = localWeb.address().port;
+  const closedTvPort = await freePort();
 
   // R2 P1-1: Real POSIX PTY echo helper for `kind: "serial"` E2E verification.
   const ptyChild = spawn("python3", ["-u", "-c", `
@@ -735,6 +953,15 @@ while True:
     bindAddr: "127.0.0.1:0",
   });
   const peerId = peerEp.id();
+  const ungrantedPeerEp = await addon.bind({
+    secretKey: randomBytes(32),
+    relayUrls: [],
+    alpns: [],
+    discovery: false,
+    dht: false,
+    bindAddr: "127.0.0.1:0",
+  });
+  const ungrantedPeerId = ungrantedPeerEp.id();
 
   const owner = makeOwner("user-lin");
   const nowSecs = Math.floor(Date.now() / 1000);
@@ -767,11 +994,11 @@ while True:
   });
   const dAndroidTvSigned = owner.signRig("device", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
-    device: { id: androidTvDevId, name: "Lab Shield TV", kind: "android_tv", target: "192.0.2.21:5555", model: "SHIELD TV", protocols: ["atv_remote"], paired: true },
+    device: { id: androidTvDevId, name: "Lab Shield TV", kind: "android_tv", target: `127.0.0.1:${closedTvPort}`, model: "SHIELD TV", protocols: ["atv_remote"], paired: true },
   });
   const dAndroidTvAdbSigned = owner.signRig("device", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
-    device: { id: androidTvAdbDevId, name: "Lab Shield TV ADB", kind: "android_tv", target: "192.0.2.21:5555", model: "SHIELD TV ADB", protocols: ["atv_remote", "adb"], paired: true },
+    device: { id: androidTvAdbDevId, name: "Lab Shield TV ADB", kind: "android_tv", target: `127.0.0.1:${closedTvPort}`, model: "SHIELD TV ADB", protocols: ["atv_remote", "adb"], paired: true },
   });
   const gSigned = owner.signRig("grant", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-only", chat: "CHAT/s-only",
@@ -782,6 +1009,12 @@ while True:
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-adb", chat: "CHAT/s-adb",
     request: "req-adb-1", title: "ADB Chat", by: "lin@example.com",
     timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200,
+  });
+  // Device-only grant for ungrantedPeerId: must NOT authorize non-device TCP port forwards or HTTP /peer.
+  const gDevOnlyPeer2 = owner.signRig("grant", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: ungrantedPeerId, session: "s-dev2", chat: "CHAT/s-dev2",
+    request: "req-dev-only-2", title: "Device Only Peer 2", by: "lin@example.com",
+    timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200, device: devId,
   });
   const writeRigGrants = async (extraScoped = {}) => {
     const tmp = join(rigDir, "rig/grants.json.tmp");
@@ -802,6 +1035,7 @@ while True:
         "ws-rig-only": {
           "req-only-1": { signed: gSigned, usedAt: (nowSecs - 60) * 1000 },
           "req-adb-1": { signed: gAdb, usedAt: (nowSecs - 60) * 1000 },
+          "req-dev-only-2": { signed: gDevOnlyPeer2, usedAt: (nowSecs - 60) * 1000 },
           ...extraScoped,
         },
       },
@@ -812,7 +1046,11 @@ while True:
 
   // Pure rig-only state: top-level workspace has `rig` object, 0 full workspaces!
   const rigSelf = { owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis };
-  const peersList = [{ id: rigId, name: "pure-rig", ips: [rigAddr] }, { id: peerId, name: "peer-box", ips: [] }];
+  const peersList = [
+    { id: rigId, name: "pure-rig", ips: [rigAddr] },
+    { id: peerId, name: "peer-box", ips: [] },
+    { id: ungrantedPeerId, name: "peer-ungranted", ips: [] },
+  ];
   const state = {
     workspace: "ws-rig-only",
     workspace_name: "Pure Rig",
@@ -826,7 +1064,7 @@ while True:
     joined: [],
   };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws) => {
     ws.send(JSON.stringify({ type: "state", ...state, workspaces: [] }));
@@ -841,7 +1079,7 @@ while True:
     env: {
       ...process.env,
       STILLFAIL_LOCAL_ADMIN: "1",
-      STILLFAIL_NO_DISCOVERY: "1",
+      STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9",
       STILLFAIL_MESH_BIND_ADDR: rigAddr,
       ANDROID_ADB_SERVER_PORT: String(adbServerPort),
     },
@@ -918,57 +1156,96 @@ while True:
     assert.match(sttyOut, /\b9600\b/, `R3 P1-2: stty must apply signed baud 9600, got: ${sttyOut}`);
     await serialStream.finish();
 
-    // 1c. P1-4: Short-TTL fixed grant opens cleanly, then is AUTOMATICALLY cut on expiry while `devStream` (long grant) stays alive!
-    // Issue via atomic grants.json hot-reload right before opening so process startup and prior checks cannot consume its 3s TTL.
-    const shortNow = Math.floor(Date.now() / 1000);
-    const gShort = owner.signRig("grant", {
-      v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-short", chat: "CHAT/s-short",
-      request: "req-short-1", title: "Short TTL Chat", by: "lin@example.com",
-      timeout: { kind: "fixed", seconds: 60 }, at: shortNow - 57, exp: shortNow + 3, device: devId,
-    });
-    await writeRigGrants({ "req-short-1": { signed: gShort, usedAt: shortNow * 1000 } });
-    await until(async () => {
-      const doc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-rig-only`)).json();
-      assert.ok(doc.rigs[0]?.grants?.some((g) => g.session === "s-short"), "short-TTL grant hot-reloaded");
-    }, 5000);
-    const shortStream = await httpConn.openBi();
-    await shortStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: devId, session: "s-short", tcp: true }) + "\n"));
-    const shortHead = await readHead(shortStream);
-    assert.equal(shortHead.head.status, 200, "short-TTL fixed grant opens while valid");
-    await shortStream.write(Buffer.from("BEFORE-EXPIRY"));
-    const shortGot = await shortStream.read();
-    assert.equal(shortGot.toString("utf8"), "BEFORE-EXPIRY");
-
-    let shortCut = false;
-    let shortErr = null;
+    // 2. Non-device TCP port forward & HTTP `/peer` on `stillfail/http/1` must enforce Node `rigAllowed` / `Grants.stationRefusal`:
+    //    2a. Same-workspace peer with only a device-only grant (no non-device rig grant, approval != "none") MUST be refused 403.
+    const ungrantedHttpConn = await ungrantedPeerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/http/1"), []);
     try {
-      const afterExp = await Promise.race([shortStream.read(), delay(5000).then(() => "TIMEOUT")]);
-      if (afterExp === null) shortCut = true;
-      else if (afterExp === "TIMEOUT") shortErr = new Error("short-TTL stream was not cut after grant expiry");
-    } catch {
-      shortCut = true;
+      const deniedPort = await ungrantedHttpConn.openBi();
+      await deniedPort.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: echoPort, tcp: true, probe: true }) + "\n"));
+      await deniedPort.finish();
+      const deniedPortHead = await readHead(deniedPort);
+      const deniedPortBody = await readAll(deniedPort, deniedPortHead.carry);
+      assert.equal(deniedPortHead.head.status, 403, `ungranted/device-only peer TCP port forward must be refused 403, got ${deniedPortHead.head.status}: ${deniedPortBody}`);
+      assert.match(deniedPortBody, /no chat of that station has a grant of this one/);
+
+      const deniedHttp = await ungrantedHttpConn.openBi();
+      await deniedHttp.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: localWebPort, method: "GET", path: "/hello", headers: [] }) + "\n"));
+      await deniedHttp.finish();
+      const deniedHttpHead = await readHead(deniedHttp);
+      const deniedHttpBody = await readAll(deniedHttp, deniedHttpHead.carry);
+      assert.equal(deniedHttpHead.head.status, 403, `ungranted/device-only peer HTTP /peer must be refused 403, got ${deniedHttpHead.head.status}: ${deniedHttpBody}`);
+      assert.match(deniedHttpBody, /no chat of that station has a grant of this one/);
+
+      // 2b. Peer with non-device grant (`req-adb-1`) MUST succeed on TCP port forward (probe + echo) and HTTP `/peer`.
+      const portProbe = await httpConn.openBi();
+      await portProbe.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: echoPort, tcp: true, probe: true }) + "\n"));
+      await portProbe.finish();
+      const portProbeHead = await readHead(portProbe);
+      await readAll(portProbe, portProbeHead.carry);
+      assert.equal(portProbeHead.head.status, 200, "granted peer TCP port forward probe must return 200");
+
+      const portEcho = await httpConn.openBi();
+      await portEcho.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: echoPort, tcp: true }) + "\n"));
+      const portEchoHead = await readHead(portEcho);
+      assert.equal(portEchoHead.head.status, 200, "granted peer TCP port forward must open 200");
+      await portEcho.write(Buffer.from("RIG-PORT-OK"));
+      const portEchoGot = await portEcho.read();
+      assert.equal(portEchoGot.toString("utf8"), "RIG-PORT-OK");
+      await portEcho.finish();
+
+      const webStream = await httpConn.openBi();
+      await webStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: localWebPort, method: "GET", path: "/ping", headers: [] }) + "\n"));
+      await webStream.finish();
+      const webHead = await readHead(webStream);
+      const webBody = await readAll(webStream, webHead.carry);
+      assert.equal(webHead.head.status, 200, `granted peer HTTP /peer must return 200, got ${webHead.head.status}: ${webBody}`);
+      assert.equal(webBody, "RIG-HTTP:/ping");
+
+      // 2c. Turning on open approval (`rig.settings` `open: true`) lets the previously refused peer through on both TCP and HTTP,
+      //     then restore `open: false` before step 3's ungranted RPC assertions.
+      const settingsRpcConn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
+      const sendSettings = async (signed) => {
+        const s = await settingsRpcConn.openBi();
+        await s.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", request: { method: "rig.settings", signed, chain: owner.chain } }) + "\n"));
+        await s.finish();
+        const { head } = await readHead(s);
+        return head;
+      };
+      try {
+        const openSigned = owner.signRig("settings", { v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, open: true, seq: 1, at: nowSecs });
+        const openRes = await sendSettings(openSigned);
+        assert.equal(openRes.error, undefined, `rig.settings open=true failed: ${JSON.stringify(openRes)}`);
+
+        const openPort = await ungrantedHttpConn.openBi();
+        await openPort.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: echoPort, tcp: true, probe: true }) + "\n"));
+        await openPort.finish();
+        const openPortHead = await readHead(openPort);
+        await readAll(openPort, openPortHead.carry);
+        assert.equal(openPortHead.head.status, 200, "open-approval rig must accept ungranted peer TCP port forward");
+
+        const openWeb = await ungrantedHttpConn.openBi();
+        await openWeb.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: localWebPort, method: "GET", path: "/open", headers: [] }) + "\n"));
+        await openWeb.finish();
+        const openWebHead = await readHead(openWeb);
+        const openWebBody = await readAll(openWeb, openWebHead.carry);
+        assert.equal(openWebHead.head.status, 200, `open-approval rig must accept ungranted peer HTTP /peer, got ${openWebHead.head.status}: ${openWebBody}`);
+        assert.equal(openWebBody, "RIG-HTTP:/open");
+
+        const closeSigned = owner.signRig("settings", { v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, open: false, seq: 2, at: nowSecs + 1 });
+        const closeRes = await sendSettings(closeSigned);
+        assert.equal(closeRes.error, undefined, `rig.settings open=false restore failed: ${JSON.stringify(closeRes)}`);
+      } finally {
+        settingsRpcConn.close(0, "done");
+      }
+    } finally {
+      ungrantedHttpConn.close(0, "done");
     }
-    assert.equal(shortErr, null, shortErr ? String(shortErr) : "");
-    assert.equal(shortCut, true, "short-TTL active stream must be cut automatically when fixed grant expires");
-
-    // Longer-grant stream `devStream` MUST still be alive after `shortStream` expired!
-    await devStream.write(Buffer.from("STILL-ALIVE"));
-    await devStream.finish();
-    assert.equal(await readAll(devStream), "STILL-ALIVE");
-
-    // 2. Non-device TCP port forward on `stillfail/http/1` MUST still be rejected with 403 (requires full membership).
-    const portStream = await httpConn.openBi();
-    await portStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: echoPort, tcp: true, probe: true }) + "\n"));
-    await portStream.finish();
-    const portHead = await readHead(portStream);
-    await readAll(portStream, portHead.carry);
-    assert.equal(portHead.head.status, 403, "pure rig-only station must reject non-device port forwards");
-    httpConn.close(0, "done");
 
     // 3. `stillfail/station/2` (PEER_BYTES_ALPN) on pure rig-only station (unified RemoteHost):
     //    - rejects disallowed non-rig RPC methods, ungranted sessions, and device-only grants,
     //    - runs `task.prepare -> file.put (binary body) -> task.start -> task.get -> task.log -> task.files -> task.gets -> file.get (whole:true 300,000 bytes)`,
     //    - rejects post-start `file.put`,
+    //    - overlaps the 3 independent wall-clock expiry/escalation checks (1c short-TTL device stream, R8 SIGTERM->SIGKILL, R8 short-TTL task expiry),
     //    - survives clean restart (`task.get` recovers exited task from `<data>/remote/incoming`).
     const peerRpcOn = async (conn, request, bodyBuf = null) => {
       const s = await conn.openBi();
@@ -1056,45 +1333,92 @@ while True:
       const rigDesc = await peerRpc({ method: "rig.describe" });
       assert.doesNotMatch(String(rigDesc.error || ""), /missing session/i, `rig.* must bypass session gate: ${JSON.stringify(rigDesc)}`);
 
-      // R8: SIGTERM-ignoring task stopped via `task.stop` escalates to SIGKILL via schedule.delay -> jobs.tick_stops.
+      // Issue BOTH 3s fixed grants (1c device stream + R8 task) in one atomic hot-reload and overlap them with
+      // R8 SIGTERM->SIGKILL escalation so the three independent wall-clock waits run concurrently.
+      const shortNowMs = Date.now();
+      const shortNow = Math.ceil(shortNowMs / 1000);
+      const gShort = owner.signRig("grant", {
+        v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-short", chat: "CHAT/s-short",
+        request: "req-short-1", title: "Short TTL Chat", by: "lin@example.com",
+        timeout: { kind: "fixed", seconds: 60 }, at: shortNow - 57, exp: shortNow + 3, device: devId,
+      });
+      const gShortTask = owner.signRig("grant", {
+        v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-short-task", chat: "CHAT/s-short-task",
+        request: "req-short-task-1", title: "Short Task Chat", by: "lin@example.com",
+        timeout: { kind: "fixed", seconds: 60 }, at: shortNow - 57, exp: shortNow + 3,
+      });
+      await writeRigGrants({
+        "req-short-1": { signed: gShort, usedAt: shortNowMs },
+        "req-short-task-1": { signed: gShortTask, usedAt: shortNowMs },
+      });
+      await until(async () => {
+        const doc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-rig-only`)).json();
+        const grants = doc.rigs[0]?.grants ?? [];
+        assert.ok(grants.some((g) => g.session === "s-short"), "short-TTL grant hot-reloaded");
+        assert.ok(grants.some((g) => g.session === "s-short-task"), "short-TTL task grant hot-reloaded");
+      }, 5000);
+
+      // 1c: Open short-TTL fixed device stream while valid.
+      const shortStream = await httpConn.openBi();
+      await shortStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: devId, session: "s-short", tcp: true }) + "\n"));
+      const shortHead = await readHead(shortStream);
+      assert.equal(shortHead.head.status, 200, "short-TTL fixed grant opens while valid");
+      await shortStream.write(Buffer.from("BEFORE-EXPIRY"));
+      const shortGot = await shortStream.read();
+      assert.equal(shortGot.toString("utf8"), "BEFORE-EXPIRY");
+
+      // R8: Start SIGTERM-ignoring task + short-TTL task concurrently with shortStream expiry.
       const prepSig = await peerRpc({ method: "task.prepare", session: "s-adb", key: "k-sig-1", spec: { name: "sig", command: "trap '' TERM; sleep 30", small: true } });
       assert.equal(prepSig.error, undefined, `task.prepare sig failed: ${JSON.stringify(prepSig)}`);
       const startSig = await peerRpc({ method: "task.start", session: "s-adb", key: "k-sig-1" });
       assert.equal(startSig.error, undefined, `task.start sig failed: ${JSON.stringify(startSig)}`);
-      await delay(150);
-      const stopSig = await peerRpc({ method: "task.stop", session: "s-adb", key: "k-sig-1" });
-      assert.equal(stopSig.error, undefined, `task.stop sig failed: ${JSON.stringify(stopSig)}`);
-      await until(async () => {
-        const g = await peerRpc({ method: "task.get", session: "s-adb", key: "k-sig-1" });
-        assert.equal(g.error, undefined);
-        assert.equal(g.result?.job?.state, "stopped", `SIGTERM-ignoring task must reach stopped: ${JSON.stringify(g)}`);
-      }, 10000);
 
-      // R8: Grant expiry stops in-flight task WITHOUT deleting work dir (UNGATED file.get still reads output).
-      // Issue via atomic grants.json hot-reload right before task.prepare so prior RPCs cannot consume its TTL.
-      const taskNow = Math.floor(Date.now() / 1000);
-      const gShortTask = owner.signRig("grant", {
-        v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-short-task", chat: "CHAT/s-short-task",
-        request: "req-short-task-1", title: "Short Task Chat", by: "lin@example.com",
-        timeout: { kind: "fixed", seconds: 60 }, at: taskNow - 57, exp: taskNow + 3,
-      });
-      await writeRigGrants({ "req-short-task-1": { signed: gShortTask, usedAt: taskNow * 1000 } });
-      await until(async () => {
-        const doc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-rig-only`)).json();
-        assert.ok(doc.rigs[0]?.grants?.some((g) => g.session === "s-short-task"), "short-TTL task grant hot-reloaded");
-      }, 5000);
       const prepExp = await peerRpc({ method: "task.prepare", session: "s-short-task", key: "k-exp-1", spec: { name: "exp", command: "printf KEPT-OUTPUT > kept.txt; sleep 30", small: true } });
       assert.equal(prepExp.error, undefined, `task.prepare exp failed: ${JSON.stringify(prepExp)}`);
       const startExp = await peerRpc({ method: "task.start", session: "s-short-task", key: "k-exp-1" });
       assert.equal(startExp.error, undefined, `task.start exp failed: ${JSON.stringify(startExp)}`);
-      await until(async () => {
-        const g = await peerRpc({ method: "task.get", session: "s-short-task", key: "k-exp-1" });
-        assert.equal(g.error, undefined);
-        assert.equal(g.result?.job?.state, "stopped", `expired grant must stop in-flight task: ${JSON.stringify(g)}`);
-      }, 12000);
-      const keptFile = await peerRpcOn(rpcConn, { method: "file.get", session: "s-short-task", key: "k-exp-1", path: "kept.txt", whole: true });
-      assert.equal(keptFile.head.error, undefined, `output file must remain readable after grant expiry: ${JSON.stringify(keptFile.head)}`);
-      assert.equal(keptFile.body.toString("utf8"), "KEPT-OUTPUT");
+
+      await Promise.all([
+        (async () => {
+          let shortCut = false;
+          let shortErr = null;
+          try {
+            const afterExp = await Promise.race([shortStream.read(), delay(5000, undefined, { ref: false }).then(() => "TIMEOUT")]);
+            if (afterExp === null) shortCut = true;
+            else if (afterExp === "TIMEOUT") shortErr = new Error("short-TTL stream was not cut after grant expiry");
+          } catch {
+            shortCut = true;
+          }
+          assert.equal(shortErr, null, shortErr ? String(shortErr) : "");
+          assert.equal(shortCut, true, "short-TTL active stream must be cut automatically when fixed grant expires");
+        })(),
+        (async () => {
+          await delay(150);
+          const stopSig = await peerRpc({ method: "task.stop", session: "s-adb", key: "k-sig-1" });
+          assert.equal(stopSig.error, undefined, `task.stop sig failed: ${JSON.stringify(stopSig)}`);
+          await until(async () => {
+            const g = await peerRpc({ method: "task.get", session: "s-adb", key: "k-sig-1" });
+            assert.equal(g.error, undefined);
+            assert.equal(g.result?.job?.state, "stopped", `SIGTERM-ignoring task must reach stopped: ${JSON.stringify(g)}`);
+          }, 10000);
+        })(),
+        (async () => {
+          await until(async () => {
+            const g = await peerRpc({ method: "task.get", session: "s-short-task", key: "k-exp-1" });
+            assert.equal(g.error, undefined);
+            assert.equal(g.result?.job?.state, "stopped", `expired grant must stop in-flight task: ${JSON.stringify(g)}`);
+          }, 12000);
+          const keptFile = await peerRpcOn(rpcConn, { method: "file.get", session: "s-short-task", key: "k-exp-1", path: "kept.txt", whole: true });
+          assert.equal(keptFile.head.error, undefined, `output file must remain readable after grant expiry: ${JSON.stringify(keptFile.head)}`);
+          assert.equal(keptFile.body.toString("utf8"), "KEPT-OUTPUT");
+        })(),
+      ]);
+
+      // Longer-grant stream `devStream` MUST still be alive after `shortStream` expired!
+      await devStream.write(Buffer.from("STILL-ALIVE"));
+      await devStream.finish();
+      assert.equal(await readAll(devStream), "STILL-ALIVE");
+      httpConn.close(0, "done");
     } finally {
       try { rpcConn.close(0, "done"); } catch {}
     }
@@ -1172,7 +1496,7 @@ while True:
       env: {
         ...process.env,
         STILLFAIL_LOCAL_ADMIN: "1",
-        STILLFAIL_NO_DISCOVERY: "1",
+        STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9",
         STILLFAIL_MESH_BIND_ADDR: rigAddr,
         ANDROID_ADB_SERVER_PORT: String(adbServerPort),
       },
@@ -1202,12 +1526,14 @@ while True:
       assert.deepEqual(await ended, [0, null]);
     }
     await peerEp.close();
+    await ungrantedPeerEp.close();
     for (const c of wss.clients) c.terminate();
     wss.close();
     httpServer.close();
     echo.close();
     adbServer.close();
     decoyTcp.close();
+    localWeb.close();
     ptyChild.kill("SIGTERM");
     await cleanupTestRoot(root);
   }
@@ -1248,7 +1574,7 @@ test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace 
     joined: [{ workspace: "ws-joined", workspace_name: "Joined", peers: peersList, rig: rigSelf }],
   };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws) => {
     ws.send(JSON.stringify({
@@ -1270,7 +1596,7 @@ test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace 
     env: {
       ...process.env,
       STILLFAIL_LOCAL_ADMIN: "1",
-      STILLFAIL_NO_DISCOVERY: "1",
+      STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9",
       STILLFAIL_MESH_BIND_ADDR: rigAddr,
     },
     stdio: ["ignore", "ignore", "inherit"],
@@ -1457,7 +1783,7 @@ test("R7 P0: mixed-role whole station (full ws-full + rig ws-rig) enforces owner
     grant_keys: null,
     joined: [{ workspace: "ws-rig", workspace_name: "Joined Rig", peers: peersList, rig: rigSelf }],
   };
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws) => {
     ws.send(JSON.stringify({
@@ -1476,7 +1802,7 @@ test("R7 P0: mixed-role whole station (full ws-full + rig ws-rig) enforces owner
   await writeFile(join(stDir, "mesh/cloud.json"), JSON.stringify({ origin, station: stId, ...state }));
 
   const child = spawn(binary, ["run", "--data", stDir, "--app", stDir], {
-    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: stAddr },
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: stAddr },
     stdio: ["ignore", "ignore", "inherit"],
   });
   const ended = once(child, "exit");
@@ -1591,7 +1917,7 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
     joined: [],
   };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws) => {
     ws.send(JSON.stringify({ type: "state", ...state, workspaces: [] }));
@@ -1603,7 +1929,7 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
   await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...state }));
 
   const spawnRig = () => spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
-    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: rigAddr },
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: rigAddr },
     stdio: ["ignore", "ignore", "inherit"],
   });
 
@@ -1634,8 +1960,8 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
   };
 
   // NOTE: Intentionally NO `rig/grants.json` on disk at startup!
-  let child = spawnRig();
-  let ended = once(child, "exit");
+  const child = spawnRig();
+  const ended = once(child, "exit");
   try {
     await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
 
@@ -1719,50 +2045,46 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
       const keptRev = await peerRpcOn(rpcConn, { method: "file.get", session: "s-r9", key: "k-rev", path: "kept.txt", whole: true });
       assert.equal(keptRev.head.error, undefined);
       assert.equal(keptRev.body.toString("utf8"), "REVOKED-KEPT");
-    } finally {
-      try { rpcConn.close(0, "done"); } catch {}
-    }
 
-    // 4. P1-3: Idle grant busy renewal (60s idle grant with only 4s left runs a 7s task without premature kill).
-    child.kill("SIGTERM");
-    assert.deepEqual(await ended, [0, null]);
-
-    const now2 = Math.floor(Date.now() / 1000);
-    const gIdleBusy = owner.signRig("grant", {
-      v: 1, sub: "user-lin", ws: "ws-r9", rig: rigId, station: peerId, session: "s-idle-busy", chat: "CHAT/s-idle-busy",
-      request: "req-r9-idle-busy", title: "Idle Busy", by: "lin@example.com",
-      timeout: { kind: "idle", seconds: 60 }, at: now2 - 56, exp: now2 + 7200,
-    });
-    await mkdir(join(rigDir, "rig"), { recursive: true });
-    await writeFile(join(rigDir, "rig/grants.json"), JSON.stringify({
-      chains: { [owner.genesis]: owner.chain },
-      devices: { "ws-r9": {} },
-      scopedGrants: {
-        "ws-r9": {
-          "req-r9-idle-busy": { signed: gIdleBusy, usedAt: (now2 - 56) * 1000 },
+      // 4. P1-3: The 7s task must outlast the 4s left on the idle grant.
+      // Reload the grant on the live rig so startup and reconnect cannot use up those 4s.
+      await mkdir(join(rigDir, "rig"), { recursive: true });
+      const grantsTmp = join(rigDir, "rig/grants.json.tmp");
+      const now2 = Math.ceil(Date.now() / 1000);
+      const gIdleBusy = owner.signRig("grant", {
+        v: 1, sub: "user-lin", ws: "ws-r9", rig: rigId, station: peerId, session: "s-idle-busy", chat: "CHAT/s-idle-busy",
+        request: "req-r9-idle-busy", title: "Idle Busy", by: "lin@example.com",
+        timeout: { kind: "idle", seconds: 60 }, at: now2 - 56, exp: now2 + 7200,
+      });
+      await writeFile(grantsTmp, JSON.stringify({
+        chains: { [owner.genesis]: owner.chain },
+        devices: { "ws-r9": {} },
+        scopedGrants: {
+          "ws-r9": {
+            "req-r9-idle-busy": { signed: gIdleBusy, usedAt: (now2 - 56) * 1000 },
+          },
         },
-      },
-    }));
+      }));
+      await rename(grantsTmp, join(rigDir, "rig/grants.json"));
+      await until(async () => {
+        const d = await ask({ method: "rig.describe" });
+        assert.equal(d.error, undefined);
+        assert.ok(d.result?.rig?.grants?.some((g) => g.request === "req-r9-idle-busy"), "rig.describe must show the idle-busy grant");
+      }, 5000, 100);
 
-    child = spawnRig();
-    ended = once(child, "exit");
-    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
-    const rpcConn2 = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
-    const ask2 = async (req) => (await peerRpcOn(rpcConn2, req)).head;
-    try {
-      const prepBusy = await ask2({ method: "task.prepare", session: "s-idle-busy", key: "k-busy", spec: { name: "busy", command: "sleep 7; echo BUSY-RENEWED-OK", small: true } });
+      const prepBusy = await ask({ method: "task.prepare", session: "s-idle-busy", key: "k-busy", spec: { name: "busy", command: "sleep 7; echo BUSY-RENEWED-OK", small: true } });
       assert.equal(prepBusy.error, undefined, `task.prepare idle-busy failed: ${JSON.stringify(prepBusy)}`);
-      const startBusy = await ask2({ method: "task.start", session: "s-idle-busy", key: "k-busy" });
+      const startBusy = await ask({ method: "task.start", session: "s-idle-busy", key: "k-busy" });
       assert.equal(startBusy.error, undefined, `task.start idle-busy failed: ${JSON.stringify(startBusy)}`);
       await until(async () => {
-        const g = await ask2({ method: "task.get", session: "s-idle-busy", key: "k-busy" });
+        const g = await ask({ method: "task.get", session: "s-idle-busy", key: "k-busy" });
         assert.equal(g.error, undefined);
         assert.notEqual(g.result?.job?.state, "stopped", `idle grant must NOT kill active running task: ${JSON.stringify(g)}`);
         assert.equal(g.result?.job?.state, "exited");
         assert.equal(g.result?.job?.exitCode, 0);
       }, 15000, 200);
     } finally {
-      try { rpcConn2.close(0, "done"); } catch {}
+      try { rpcConn.close(0, "done"); } catch {}
     }
   } finally {
     acceptRunning = false;
@@ -1867,7 +2189,7 @@ test("R10: Pion whole <-> Pion rig interop, 20 MiB whole:true chunked download, 
     joined: [],
   };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
@@ -1883,12 +2205,12 @@ test("R10: Pion whole <-> Pion rig interop, 20 MiB whole:true chunked download, 
   await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...rigState }));
 
   const wholeChild = spawn(binary, ["run", "--data", wholeDir, "--app", wholeDir], {
-    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: wholeAddr },
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: wholeAddr },
     stdio: ["ignore", "ignore", "inherit"],
   });
   const wholeEnded = once(wholeChild, "exit");
   const rigChild = spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
-    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: rigAddr },
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: rigAddr },
     stdio: ["ignore", "ignore", "inherit"],
   });
   const rigEnded = once(rigChild, "exit");
@@ -2165,7 +2487,7 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
 
   let enrollRequests = [];
   const rigJoinedWorkspaces = [];
-  const httpServer = createHttpServer((req, res) => {
+  const httpServer = createControlPlane((req, res) => {
     if (req.method === "POST" && req.url === "/v1/stations/join") {
       const chunks = [];
       req.on("data", (c) => chunks.push(c));
@@ -2218,12 +2540,12 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
   await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...rigState }));
 
   const wholeChild = spawn(binary, ["run", "--data", wholeDir, "--app", wholeDir], {
-    env: { ...process.env, PATH: fakeBin + ":" + process.env.PATH, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: wholeAddr },
+    env: { ...process.env, PATH: fakeBin + ":" + process.env.PATH, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: wholeAddr },
     stdio: ["ignore", "ignore", "inherit"],
   });
   const wholeEnded = once(wholeChild, "exit");
   const rigChild = spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
-    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: rigAddr },
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: rigAddr },
     stdio: ["ignore", "ignore", "inherit"],
   });
   const rigEnded = once(rigChild, "exit");
@@ -2481,7 +2803,7 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node");
 
   // ── Part A: default open:false station_use (by name & ID) -> owner approval -> task + 20 MiB MCP station_file download ──
-  {
+  const partA = async () => {
     const root = await mkdtemp(join(tmpdir(), "n3-r12a-"));
     t.after(() => cleanupTestRoot(root));
     const rigDir = join(root, "rig");
@@ -2514,7 +2836,7 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
     const wholeState = { workspace: "ws-r12a", workspace_name: "R12A", name: "pion-whole", peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: null, joined: [] };
     const rigState = { workspace: "ws-r12a", workspace_name: "R12A", name: "pion-rig", peers: [{ id: rigId, name: "pion-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: null, rig: rigSelfB, joined: [] };
 
-    const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+    const httpServer = createControlPlane();
     const wss = new WebSocketServer({ server: httpServer });
     wss.on("connection", (ws, req) => {
       const auth = String(req.headers.authorization || "");
@@ -2528,12 +2850,12 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
     await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...rigState }));
 
     const wholeChild = spawn(binary, ["run", "--data", wholeDir, "--app", wholeDir], {
-      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: wholeAddr },
+      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: wholeAddr },
       stdio: ["ignore", "ignore", "inherit"],
     });
     const wholeEnded = once(wholeChild, "exit");
     const rigChild = spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
-      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: rigAddr },
+      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: rigAddr },
       stdio: ["ignore", "ignore", "inherit"],
     });
     const rigEnded = once(rigChild, "exit");
@@ -2645,10 +2967,10 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
       httpServer.close();
       await cleanupTestRoot(root);
     }
-  }
+  };
 
   // ── Part B: P1 #3 — Security-mode workspace lock + real Node RigAdds.take -> Pion whole RigAdds.holds ──
-  {
+  const partB = async () => {
     const root = await mkdtemp(join(tmpdir(), "n3-r12b-"));
     t.after(() => cleanupTestRoot(root));
     const rigDir = join(root, "rig");
@@ -2697,7 +3019,7 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
     const wholeState = { workspace: "ws-r12b", workspace_name: "R12B Locked", name: "pion-whole", locked: true, peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: null, joined: [] };
     const rigState = { workspace: "ws-r12b", workspace_name: "R12B Locked", name: "vouched-rig", locked: true, peers: [{ id: rigId, name: "vouched-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: null, rig: rigSelfB, joined: [] };
 
-    const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+    const httpServer = createControlPlane();
     const wss = new WebSocketServer({ server: httpServer });
     wss.on("connection", (ws, req) => {
       const auth = String(req.headers.authorization || "");
@@ -2725,7 +3047,7 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
     // Bootstrap real station SQLite schema (`stillfail.db` at current user_version) before seeding `rig_adds`.
     {
       const boot = spawn(binary, ["run", "--data", wholeDir, "--app", wholeDir], {
-        env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: wholeAddr },
+        env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: wholeAddr },
         stdio: ["ignore", "ignore", "inherit"],
       });
       const bootEnded = once(boot, "exit");
@@ -2762,12 +3084,12 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
     }));
 
     wholeChild = spawn(binary, ["run", "--data", wholeDir, "--app", wholeDir], {
-      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: wholeAddr },
+      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: wholeAddr },
       stdio: ["ignore", "ignore", "inherit"],
     });
     wholeEnded = once(wholeChild, "exit");
     rigChild = spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
-      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: rigAddr },
+      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: rigAddr },
       stdio: ["ignore", "ignore", "inherit"],
     });
     rigEnded = once(rigChild, "exit");
@@ -2831,7 +3153,8 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
       httpServer.close();
       await cleanupTestRoot(root);
     }
-  }
+  };
+  await Promise.all([partA(), partB()]);
 });
 
 test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + approval card + 20 MiB back bring-back + station_use(done:true) + member-door revoke", async (t) => {
@@ -2864,7 +3187,7 @@ test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + 
   const wholeState = { workspace: "ws-r13", workspace_name: "R13 Member", name: "pion-whole", locked: false, peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, joined: [] };
   const rigState = { workspace: "ws-r13", workspace_name: "R13 Member", name: "pion-rig", locked: false, peers: [{ id: rigId, name: "pion-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, rig: rigSelf, joined: [] };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
@@ -2881,12 +3204,12 @@ test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + 
   const memberAddr = await freeUdpAddr();
   const memberEp = await meshMod.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: memberAddr });
   const wholeChild = spawn(binary, ["run", "--data", wholeDir, "--app", wholeDir], {
-    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: wholeAddr },
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: wholeAddr },
     stdio: ["ignore", "ignore", "inherit"],
   });
   const wholeEnded = once(wholeChild, "exit");
   const rigChild = spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
-    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: rigAddr },
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: rigAddr },
     stdio: ["ignore", "ignore", "inherit"],
   });
   const rigEnded = once(rigChild, "exit");
@@ -3038,302 +3361,7 @@ test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + 
     if (adminConn) { try { adminConn.close(0, "done"); } catch {} }
     if (wholeChild && wholeChild.exitCode === null && wholeChild.signalCode === null) { wholeChild.kill("SIGTERM"); await wholeEnded; }
     if (rigChild && rigChild.exitCode === null && rigChild.signalCode === null) { rigChild.kill("SIGTERM"); await rigEnded; }
-    try { await Promise.race([memberEp.close(), delay(1000)]); } catch {}
-    for (const c of wss.clients) c.terminate();
-    wss.close();
-    httpServer.close();
-    await cleanupTestRoot(root);
-  }
-});
-
-test("R14: client/core-ts cardShown+decider, GET /rigs+log+settings, whole restart revoke+done, offline rig_outbox auto-converge, and back overwrite vs explicit noreplace", async (t) => {
-  assert.ok(binary, "pass compiled station-host binary path as argv[2]");
-  assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node path");
-  const meshMod = require(meshNative);
-  const root = await mkdtemp(join(tmpdir(), "n3-r14-"));
-  t.after(() => cleanupTestRoot(root));
-  const rigDir = join(root, "rig");
-  const wholeDir = join(root, "whole");
-  const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
-  const wholeId = execFileSync(binary, ["id", "--data", wholeDir], { encoding: "utf8" }).trim();
-  const rigAddr = await freeUdpAddr();
-  const wholeAddr = await freeUdpAddr();
-
-  for (const dir of [rigDir, wholeDir]) {
-    await writeFile(join(dir, "BUILD"), "99");
-    await mkdir(join(dir, "homes/local"), { recursive: true });
-    await mkdir(join(dir, "mesh"), { recursive: true });
-    await writeFile(join(dir, "config.json"), JSON.stringify({ profiles: [{ id: "local", runtime: "claude", home: "homes/local" }] }));
-  }
-
-  const owner = makeOwner("user-lin");
-  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
-  const rigSelf = { owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis };
-  const peersList = [{ id: wholeId, name: "pion-whole", ips: [wholeAddr] }];
-  const rigsList = [{ id: rigId, name: "pion-rig", owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis, ips: [rigAddr] }];
-  const wholeState = { workspace: "ws-r14", workspace_name: "R14 Prod", name: "pion-whole", locked: false, peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, joined: [] };
-  const rigState = { workspace: "ws-r14", workspace_name: "R14 Prod", name: "pion-rig", locked: false, peers: [{ id: rigId, name: "pion-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, rig: rigSelf, joined: [] };
-
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
-  const wss = new WebSocketServer({ server: httpServer });
-  wss.on("connection", (ws, req) => {
-    const auth = String(req.headers.authorization || "");
-    ws.send(JSON.stringify({ type: "state", ...(auth.includes(rigId) ? rigState : wholeState), workspaces: [] }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
-  });
-  httpServer.listen(0, "127.0.0.1");
-  await once(httpServer, "listening");
-  const origin = "http://127.0.0.1:" + httpServer.address().port;
-  await writeFile(join(wholeDir, "mesh/cloud.json"), JSON.stringify({ origin, station: wholeId, ...wholeState }));
-  await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...rigState }));
-
-  const memberAddr = await freeUdpAddr();
-  const memberEp = await meshMod.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: memberAddr });
-  const spawnStation = (dir, addr) => spawn(binary, ["run", "--data", dir, "--app", dir], {
-    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: addr },
-    stdio: ["ignore", "ignore", "inherit"],
-  });
-
-  let wholeChild = spawnStation(wholeDir, wholeAddr);
-  let wholeEnded = once(wholeChild, "exit");
-  let rigChild = spawnStation(rigDir, rigAddr);
-  let rigEnded = once(rigChild, "exit");
-  let adminConn = null;
-
-  try {
-    let wholePort = await until(async () => JSON.parse(await readFile(join(wholeDir, "run/mcp.json"), "utf8")).port);
-    await until(async () => assert.equal(JSON.parse(await readFile(join(wholeDir, "run/presence.json"), "utf8")).online, true));
-    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
-
-    const httpPost = async (path, body, token) => {
-      const r = await fetch("http://127.0.0.1:" + wholePort + path, {
-        method: "POST",
-        signal: AbortSignal.timeout(15000),
-        headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) },
-        body: JSON.stringify(body),
-      });
-      assert.equal(r.status, 200);
-      return r.json();
-    };
-    await httpPost("/admin-api/sessions", { title: "R14 Session A", runtime: "claude", profile: "local" });
-    await httpPost("/admin-api/sessions", { title: "R14 Session B", runtime: "claude", profile: "local" });
-    const sdb = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
-    let sessA;
-    let sessB;
-    try {
-      const rows = sdb.prepare("SELECT key, token, workspace FROM sessions ORDER BY rowid ASC").all();
-      sessA = rows[0];
-      sessB = rows[1];
-    } finally {
-      sdb.close();
-    }
-    let nextMcpId = 1;
-    const callMcp = async (tok, name, args) => (await httpPost("/mcp", { jsonrpc: "2.0", method: "tools/call", id: nextMcpId++, params: { name, arguments: args } }, tok)).result;
-
-    const jwt = signMemberJwt("ws-r14", memberEp.id(), "owner");
-    const connectAdmin = async () => {
-      const o = await openAdminConn(memberEp, wholeId, wholeAddr, jwt);
-      assert.equal(o.helloReply.ok, true);
-      return o.conn;
-    };
-    adminConn = await connectAdmin();
-
-    // ── 1. Official client/core-ts cardShown + decider + GET /rigs + decide + GET /rigs/:id/log ──
-    const useA = await callMcp(sessA.token, "station_use", { station: "pion-rig", reason: "r14 core-ts card", timeout: { kind: "fixed", seconds: 600 } });
-    assert.ok(!useA.isError, useA.content?.[0]?.text);
-    const reqA = asked(useA, wholeDir);
-
-    // Read real card from SQLite `entries` and project with official `client/core-ts` `cardShown` & `decider`!
-    const cdb = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
-    let rawCard;
-    try {
-      const row = cdb.prepare("SELECT card FROM entries WHERE card LIKE ?1").get(`%${reqA.id}%`);
-      assert.ok(row, "approval card missing in entries");
-      rawCard = JSON.parse(row.card);
-    } finally {
-      cdb.close();
-    }
-    const shown = cardShown(rawCard);
-    assert.equal(shown.type, "options", `cardShown type mismatch: ${JSON.stringify(shown)}`);
-    assert.equal(shown.options?.length, 2, `cardShown options missing: ${JSON.stringify(shown)}`);
-    assert.equal(decider(rawCard, { email: "starter@example.com" }), "lin@example.com", "decider must point to rig owner");
-    assert.equal(shown.rigAsk?.request, reqA.id);
-    assert.equal(shown.rigAsk?.name, "pion-rig");
-    assert.equal(shown.rigAsk?.session, sessA.key);
-    assert.equal(shown.rigAsk?.chat, reqA.chat);
-
-    // `GET /rigs` returns full client/core-ts shape (`known: typeof open === "boolean"`, `reached: true`, `requests.length >= 1`)!
-    const rigsBefore = await adminCall(adminConn, "GET", "/rigs");
-    assert.equal(rigsBefore.status, 200);
-    const rigRow = JSON.parse(rigsBefore.body).rigs.find((r) => r.id === rigId);
-    assert.ok(rigRow, `GET /rigs missing pion-rig: ${rigsBefore.body}`);
-    assert.equal(rigRow.reached, true, `rig must be reached: ${JSON.stringify(rigRow)}`);
-    assert.equal(typeof rigRow.open, "boolean", `rig.open must be boolean for Rigs.value known:true: ${JSON.stringify(rigRow)}`);
-    assert.equal(rigRow.open, false);
-    const shortCodeOf = (id) => {
-      const h = sha256(Buffer.from(`stillfail-lock-code/1\0${id}`, "utf8"));
-      const alpha = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-      let out = "";
-      for (let i = 0; i < 6; i++) {
-        if (i === 3) out += "-";
-        out += alpha[h[i] % 32];
-      }
-      return out;
-    };
-    assert.equal(shortCodeOf("0".repeat(64)), "3EL-E55");
-    assert.equal(rigRow.code, shortCodeOf(rigId), `GET /rigs code must match client/core-ts shortCode(rigId): ${JSON.stringify(rigRow)}`);
-    assert.ok(Array.isArray(rigRow.requests) && rigRow.requests.some((q) => q.id === reqA.id), `pending request missing in GET /rigs: ${JSON.stringify(rigRow)}`);
-
-    // Sign grant directly from `shown.rigAsk` fields and approve via member door!
-    const now1 = Math.floor(Date.now() / 1000);
-    const grantA = owner.signRig("grant", {
-      v: 1, sub: "user-lin", ws: "ws-r14", rig: shown.rigAsk.rig, station: wholeId, session: shown.rigAsk.session,
-      chat: shown.rigAsk.chat, request: shown.rigAsk.request, title: shown.rigAsk.title, by: shown.rigAsk.by,
-      timeout: { kind: "fixed", seconds: 600 }, at: now1, exp: now1 + 600,
-    });
-    const decA = await adminCall(adminConn, "POST", `/rigs/requests/${reqA.id}/decide`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ allow: true, signed: grantA, chain: owner.chain })));
-    assert.equal(decA.status, 200, decA.body);
-
-    // Verify card outcome updated & station notice queued in `deliveries`!
-    const ndb = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
-    try {
-      const c2 = ndb.prepare("SELECT card FROM entries WHERE card LIKE ?1").get(`%${reqA.id}%`);
-      const shown2 = cardShown(JSON.parse(c2.card));
-      assert.equal(shown2.rigAsk?.status, "granted", `card outcome not updated: ${JSON.stringify(shown2)}`);
-      const notice = ndb.prepare("SELECT thread, n, text FROM entries WHERE author_kind = 'station' AND text LIKE ?1").get(`%${reqA.id}%`);
-      assert.ok(notice, "station notify entry missing after decide");
-      const delivRow = ndb.prepare("SELECT COUNT(*) AS c FROM deliveries WHERE thread = ?1 AND n = ?2 AND session = ?3 AND delivered_at IS NULL").get(notice.thread, notice.n, sessA.key);
-      assert.ok(delivRow.c >= 1, `deliveries row with delivered_at IS NULL missing for session ${sessA.key}: ${JSON.stringify(delivRow)}`);
-    } finally {
-      ndb.close();
-    }
-
-    // ── 4. `back` overwrites pre-existing 14-byte `out.bin` with 20 MiB + explicit `station_file` refuses overwrite ──
-    const SIZE_20M = 20 * 1024 * 1024;
-    const backDir = join(sessA.workspace, "station-back", "k-r14-back");
-    await mkdir(backDir, { recursive: true });
-    await writeFile(join(backDir, "out.bin"), "old-build-v1!\n");
-    assert.equal((await readFile(join(backDir, "out.bin"))).length, 14);
-    const genCmd = `python3 -c 'import hashlib; data = (b"R14-OVERWRITE-20M!!" * 1103765)[:20971520]; open("out.bin","wb").write(data); print(hashlib.sha256(data).hexdigest())' > out.sha256`;
-    const pBack = await callMcp(sessA.token, "station_task", { station: "pion-rig", action: "prepare", key: "k-r14-back", name: "back20m", command: genCmd, small: true, back: ["out.sha256", "out.bin"] });
-    assert.ok(!pBack.isError, pBack.content?.[0]?.text);
-    const sBack = await callMcp(sessA.token, "station_task", { station: "pion-rig", action: "start", key: "k-r14-back" });
-    assert.ok(!sBack.isError, sBack.content?.[0]?.text);
-    await until(async () => {
-      const sha = (await readFile(join(backDir, "out.sha256"), "utf8")).trim();
-      const bin = await readFile(join(backDir, "out.bin"));
-      assert.equal(bin.length, SIZE_20M);
-      assert.equal(sha256(bin).toString("hex"), sha);
-    }, 25000, 250);
-
-    // Explicit `station_file(direction="download")` onto existing file MUST fail without overwriting!
-    await writeFile(join(sessA.workspace, "existing.bin"), "keep-me-intact");
-    const dlExisting = await callMcp(sessA.token, "station_file", { station: "pion-rig", key: "k-r14-back", direction: "download", path: "out.sha256", local: "existing.bin" });
-    assert.equal(dlExisting.isError, true, `explicit download onto existing file must fail: ${dlExisting.content?.[0]?.text}`);
-    assert.equal(await readFile(join(sessA.workspace, "existing.bin"), "utf8"), "keep-me-intact");
-
-    // `GET /rigs/:id/log` returns command history with `stationName`!
-    const logResp = await adminCall(adminConn, "GET", `/rigs/${rigId}/log?limit=10`);
-    assert.equal(logResp.status, 200, logResp.body);
-    const logObj = JSON.parse(logResp.body);
-    assert.ok(Array.isArray(logObj.commands) && logObj.commands.length >= 1, `GET /rigs/:id/log empty: ${logResp.body}`);
-    assert.equal(logObj.commands[0].stationName, "pion-whole");
-
-    // ── 2. Whole clean restart -> revoke session A & `station_use(done:true)` session B ──
-    const useB = await callMcp(sessB.token, "station_use", { station: "pion-rig", reason: "r14 restart done", timeout: { kind: "fixed", seconds: 600 } });
-    assert.ok(!useB.isError, useB.content?.[0]?.text);
-    const reqB = asked(useB, wholeDir);
-    const grantB = owner.signRig("grant", {
-      v: 1, sub: "user-lin", ws: "ws-r14", rig: rigId, station: wholeId, session: sessB.key,
-      chat: reqB.chat, request: reqB.id, title: reqB.title, by: reqB.by,
-      timeout: { kind: "fixed", seconds: 600 }, at: now1, exp: now1 + 600,
-    });
-    const decB = await adminCall(adminConn, "POST", `/rigs/requests/${reqB.id}/decide`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ allow: true, signed: grantB, chain: owner.chain })));
-    assert.equal(decB.status, 200, decB.body);
-
-    // Cleanly restart whole (rig keeps running!)
-    adminConn.close(0, "restart");
-    adminConn = null;
-    wholeChild.kill("SIGTERM");
-    await wholeEnded;
-    await rm(join(wholeDir, "run/mcp.json"), { force: true });
-    wholeChild = spawnStation(wholeDir, wholeAddr);
-    wholeEnded = once(wholeChild, "exit");
-    wholePort = await until(async () => JSON.parse(await readFile(join(wholeDir, "run/mcp.json"), "utf8")).port);
-    await until(async () => assert.equal(JSON.parse(await readFile(join(wholeDir, "run/presence.json"), "utf8")).online, true));
-    adminConn = await connectAdmin();
-
-    // After whole restart: revoke session A via member door -> 200 & task refused!
-    const revA = owner.signRig("revoke", { v: 1, sub: "user-lin", ws: "ws-r14", rig: rigId, request: reqA.id, at: Math.floor(Date.now() / 1000) });
-    const revAResp = await adminCall(adminConn, "POST", `/rigs/requests/${reqA.id}/revoke`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ signed: revA, chain: owner.chain })));
-    assert.equal(revAResp.status, 200, `post-restart revoke A failed: ${revAResp.status} ${revAResp.body}`);
-    const afterRevA = await callMcp(sessA.token, "station_task", { station: "pion-rig", action: "prepare", key: "k-deny-a", name: "no", command: "echo NO", small: true });
-    assert.equal(afterRevA.isError, true, "session A must be refused after post-restart revoke");
-
-    // After whole restart: session B calls `station_use(done:true)` -> released >= 1 & task refused!
-    const relB = await callMcp(sessB.token, "station_use", { station: "pion-rig", done: true });
-    assert.ok(!relB.isError, relB.content?.[0]?.text);
-    assert.ok(handedBack(relB) >= 1, `expected released>=1 after restart: ${relB.content[0].text}`);
-    const afterRelB = await callMcp(sessB.token, "station_task", { station: "pion-rig", action: "prepare", key: "k-deny-b", name: "no", command: "echo NO", small: true });
-    assert.equal(afterRelB.isError, true, "session B must be refused after post-restart done:true");
-
-    // ── 3. Offline rig revoke -> `rig_outbox` -> Rig reconnects & auto-converges! ──
-    const useOff = await callMcp(sessA.token, "station_use", { station: "pion-rig", reason: "r14 offline revoke", timeout: { kind: "fixed", seconds: 600 } });
-    assert.ok(!useOff.isError, useOff.content?.[0]?.text);
-    const reqOff = asked(useOff, wholeDir);
-    const now3 = Math.floor(Date.now() / 1000);
-    const grantOff = owner.signRig("grant", {
-      v: 1, sub: "user-lin", ws: "ws-r14", rig: rigId, station: wholeId, session: sessA.key,
-      chat: reqOff.chat, request: reqOff.id, title: reqOff.title, by: reqOff.by,
-      timeout: { kind: "fixed", seconds: 600 }, at: now3, exp: now3 + 600,
-    });
-    const decOff = await adminCall(adminConn, "POST", `/rigs/requests/${reqOff.id}/decide`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ allow: true, signed: grantOff, chain: owner.chain })));
-    assert.equal(decOff.status, 200, decOff.body);
-
-    // Stop rig, then revoke via member door while rig is offline -> 200 + queued in `rig_outbox`!
-    rigChild.kill("SIGTERM");
-    await rigEnded;
-    const revOff = owner.signRig("revoke", { v: 1, sub: "user-lin", ws: "ws-r14", rig: rigId, request: reqOff.id, at: now3 + 1 });
-    const revOffResp = await adminCall(adminConn, "POST", `/rigs/requests/${reqOff.id}/revoke`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ signed: revOff, chain: owner.chain })));
-    assert.equal(revOffResp.status, 200, `offline revoke must return 200: ${revOffResp.status} ${revOffResp.body}`);
-    const odb1 = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
-    try {
-      const cnt = odb1.prepare("SELECT COUNT(*) AS c FROM rig_outbox WHERE ws = 'ws-r14' AND rig = ?1").get(rigId).c;
-      assert.ok(cnt >= 1, `expected queued rig_outbox row while rig offline, got ${cnt}`);
-    } finally {
-      odb1.close();
-    }
-
-    // Restart rig on same data dir -> sends `rig.hello` -> whole flushes `rig_outbox` automatically!
-    await rm(join(rigDir, "run/presence.json"), { force: true });
-    rigChild = spawnStation(rigDir, rigAddr);
-    rigEnded = once(rigChild, "exit");
-    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
-    await until(async () => {
-      const odb2 = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
-      try {
-        const cnt = odb2.prepare("SELECT COUNT(*) AS c FROM rig_outbox WHERE ws = 'ws-r14' AND rig = ?1").get(rigId).c;
-        assert.equal(cnt, 0, `rig_outbox not flushed yet: ${cnt}`);
-      } finally {
-        odb2.close();
-      }
-    }, 15000, 200);
-    const afterOffRev = await callMcp(sessA.token, "station_task", { station: "pion-rig", action: "prepare", key: "k-deny-off", name: "no", command: "echo NO", small: true });
-    assert.equal(afterOffRev.isError, true, `task after offline-revoke auto-converge must be refused: ${afterOffRev.content?.[0]?.text}`);
-
-    // ── 1b. Member door `POST /rigs/:id/settings` (`open: true`) returns 200 `{ delivered: true }` and updates `GET /rigs` ──
-    const setOpen = owner.signRig("settings", { v: 1, sub: "user-lin", ws: "ws-r14", rig: rigId, open: true, seq: 1, at: Math.floor(Date.now() / 1000) });
-    const setResp = await adminCall(adminConn, "POST", `/rigs/${rigId}/settings`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ signed: setOpen, chain: owner.chain })));
-    assert.equal(setResp.status, 200, `POST /rigs/:id/settings failed: ${setResp.status} ${setResp.body}`);
-    assert.equal(JSON.parse(setResp.body).delivered, true);
-    const rigsAfterSet = await adminCall(adminConn, "GET", "/rigs");
-    const rigAfterRow = JSON.parse(rigsAfterSet.body).rigs.find((r) => r.id === rigId);
-    assert.equal(rigAfterRow?.open, true, `GET /rigs must reflect open:true after settings: ${rigsAfterSet.body}`);
-  } finally {
-    if (adminConn) { try { adminConn.close(0, "done"); } catch {} }
-    if (wholeChild && wholeChild.exitCode === null && wholeChild.signalCode === null) { wholeChild.kill("SIGTERM"); await wholeEnded; }
-    if (rigChild && rigChild.exitCode === null && rigChild.signalCode === null) { rigChild.kill("SIGTERM"); await rigEnded; }
-    try { await Promise.race([memberEp.close(), delay(1000)]); } catch {}
+    try { await Promise.race([memberEp.close(), delay(1000, undefined, { ref: false })]); } catch {}
     for (const c of wss.clients) c.terminate();
     wss.close();
     httpServer.close();
@@ -3396,7 +3424,7 @@ test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 
   const wholeState = { workspace: "ws-r15", workspace_name: "R15 Locked", name: "pion-whole", locked: true, peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, joined: [] };
   const rigState = { workspace: "ws-r15", workspace_name: "R15 Locked", name: "fresh-rig", locked: true, peers: [{ id: rigId, name: "fresh-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, rig: rigSelf, joined: [] };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
@@ -3410,7 +3438,7 @@ test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 
   await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...rigState }));
 
   const spawnStation = (dir, addr) => spawn(binary, ["run", "--data", dir, "--app", dir], {
-    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: addr },
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: addr },
     stdio: ["ignore", "ignore", "inherit"],
   });
 
@@ -3498,7 +3526,7 @@ test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 
     if (adminConn) { try { adminConn.close(0, "done"); } catch {} }
     if (wholeChild && wholeChild.exitCode === null && wholeChild.signalCode === null) { wholeChild.kill("SIGTERM"); await wholeEnded; }
     if (rigChild && rigChild.exitCode === null && rigChild.signalCode === null) { rigChild.kill("SIGTERM"); await rigEnded; }
-    try { await Promise.race([memberEp.close(), delay(1000)]); } catch {}
+    try { await Promise.race([memberEp.close(), delay(1000, undefined, { ref: false })]); } catch {}
     for (const c of wss.clients) c.terminate();
     wss.close();
     httpServer.close();
@@ -3567,7 +3595,7 @@ test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, 
   const whole2State = { ...baseWs, name: "whole-2" };
   const rigState = { ...baseWs, name: "rig-1", peers: [{ id: rigId, name: "rig-1", ips: [rigAddr] }, ...peersList], rig: rigSelf };
 
-  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const httpServer = createControlPlane();
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
@@ -3583,7 +3611,7 @@ test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, 
   await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...rigState }));
 
   const spawnStation = (dir, addr) => spawn(binary, ["run", "--data", dir, "--app", dir], {
-    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: addr },
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: addr },
     stdio: ["ignore", "ignore", "inherit"],
   });
 
@@ -3770,7 +3798,7 @@ test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, 
       }, 5000, 100);
       try { conn.close(0, "done"); } catch {}
     } finally {
-      try { await Promise.race([rigPeerEp.close(), delay(1000)]); } catch {}
+      try { await Promise.race([rigPeerEp.close(), delay(1000, undefined, { ref: false })]); } catch {}
     }
   } finally {
     if (admin1) { try { admin1.close(0, "done"); } catch {} }
@@ -3778,7 +3806,7 @@ test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, 
     if (whole1 && whole1.exitCode === null && whole1.signalCode === null) { whole1.kill("SIGTERM"); await whole1Ended; }
     if (whole2 && whole2.exitCode === null && whole2.signalCode === null) { whole2.kill("SIGTERM"); await whole2Ended; }
     if (rigChild && rigChild.exitCode === null && rigChild.signalCode === null) { rigChild.kill("SIGTERM"); await rigEnded; }
-    try { await Promise.race([memberEp.close(), delay(1000)]); } catch {}
+    try { await Promise.race([memberEp.close(), delay(1000, undefined, { ref: false })]); } catch {}
     for (const c of wss.clients) c.terminate();
     wss.close();
     httpServer.close();

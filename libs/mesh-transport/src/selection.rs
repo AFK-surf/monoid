@@ -92,7 +92,11 @@ enum GateOutcome {
     Rejected,
     Armed,
     Observing,
-    Stalled,
+    /// At least one side has no new RTT sample since the last compared snapshot.
+    Stalled {
+        current_stalled: bool,
+        next_stalled: bool,
+    },
     Ready,
 }
 
@@ -103,6 +107,10 @@ struct Gate<T, S> {
     since: u64,
     cooldown: u64,
     touched: u64,
+    /// Probes actually sent on the stalled current path during this observation window. Two
+    /// unanswered probes bound the current RTT from below (`choose_observed` escape valve).
+    current_probe_first_at: Option<u64>,
+    current_probe_second_at: Option<u64>,
 }
 impl<T: Eq + Clone, S: Eq + Clone> Gate<T, S> {
     fn new(now: u64) -> Self {
@@ -112,11 +120,25 @@ impl<T: Eq + Clone, S: Eq + Clone> Gate<T, S> {
             since: now,
             cooldown: 0,
             touched: now,
+            current_probe_first_at: None,
+            current_probe_second_at: None,
         }
     }
     fn reset(&mut self) {
         self.candidate = None;
         self.compared = None;
+        self.clear_current_probes();
+    }
+    fn clear_current_probes(&mut self) {
+        self.current_probe_first_at = None;
+        self.current_probe_second_at = None;
+    }
+    fn note_current_probe(&mut self, now: u64) {
+        if self.current_probe_first_at.is_none() {
+            self.current_probe_first_at = Some(now);
+        } else if self.current_probe_second_at.is_none() {
+            self.current_probe_second_at = Some(now);
+        }
     }
     #[cfg(test)]
     fn consider(
@@ -184,14 +206,21 @@ impl<T: Eq + Clone, S: Eq + Clone> Gate<T, S> {
             self.candidate = Some(candidate);
             self.compared = Some((current, next));
             self.since = now;
+            self.clear_current_probes();
             return GateOutcome::Armed;
         }
         let (old_current, old_next) = self.compared.as_ref().unwrap();
         // Repeated snapshots and PATH_RESPONSE estimates cannot advance evidence.
-        if current.sequence == old_current.sequence || next.sequence == old_next.sequence {
-            return GateOutcome::Stalled;
+        let current_stalled = current.sequence == old_current.sequence;
+        let next_stalled = next.sequence == old_next.sequence;
+        if current_stalled || next_stalled {
+            return GateOutcome::Stalled {
+                current_stalled,
+                next_stalled,
+            };
         }
         self.compared = Some((current, next));
+        self.clear_current_probes();
         if now.saturating_sub(self.since) >= observation_ms {
             GateOutcome::Ready
         } else {
@@ -228,9 +257,8 @@ struct Activity<T, S> {
 /// only yields when a non-stale measured alternative exists, and any new inbound
 /// authenticated frame clears staleness at once.
 #[derive(Clone, Debug)]
-struct PathLiveness<T, S> {
+struct PathLiveness<S> {
     connection: S,
-    path: T,
     generation: u64,
     rx_frames: u64,
     last_rx_at: u64,
@@ -238,11 +266,10 @@ struct PathLiveness<T, S> {
     last_tx: u64,
     touched: u64,
 }
-impl<T, S> PathLiveness<T, S> {
-    fn new(connection: S, path: T, generation: u64, traffic: Traffic, now: u64) -> Self {
+impl<S> PathLiveness<S> {
+    fn new(connection: S, generation: u64, traffic: Traffic, now: u64) -> Self {
         Self {
             connection,
-            path,
             generation,
             rx_frames: traffic.rx_frames,
             last_rx_at: now,
@@ -281,9 +308,8 @@ impl<T, S> PathLiveness<T, S> {
 /// Used to penalize lossy low-RTT paths so pure RTT never traps a connection on a relay
 /// or cross-border route that is dropping packets.
 #[derive(Clone, Debug)]
-struct PathQuality<T, S> {
+struct PathQuality<S> {
     connection: S,
-    path: T,
     generation: u64,
     last_tx: u64,
     last_lost: u64,
@@ -297,11 +323,10 @@ struct PathQuality<T, S> {
     prev_congestion: u64,
     touched: u64,
 }
-impl<T, S> PathQuality<T, S> {
-    fn new(connection: S, path: T, generation: u64, traffic: Traffic, now: u64) -> Self {
+impl<S> PathQuality<S> {
+    fn new(connection: S, generation: u64, traffic: Traffic, now: u64) -> Self {
         Self {
             connection,
-            path,
             generation,
             last_tx: traffic.tx_datagrams,
             last_lost: traffic.lost_packets,
@@ -652,12 +677,163 @@ impl<T: Eq + Clone, S: Eq + Clone> Recovery<T, S> {
     }
 }
 
+/// An entry kept per (connection, path) in a `PathTable`.
+trait Tracked<S> {
+    fn connection(&self) -> &S;
+    fn touched(&self) -> u64;
+}
+impl<S> Tracked<S> for PathLiveness<S> {
+    fn connection(&self) -> &S {
+        &self.connection
+    }
+    fn touched(&self) -> u64 {
+        self.touched
+    }
+}
+impl<S> Tracked<S> for PathQuality<S> {
+    fn connection(&self) -> &S {
+        &self.connection
+    }
+    fn touched(&self) -> u64 {
+        self.touched
+    }
+}
+
+/// Per-(connection, path) entries bucketed by path: connections carry no hash, but each path has only a few of them,
+/// so a lookup costs one hash and a short scan rather than a scan of every tracked path. `seq` keeps insertion order,
+/// so capacity eviction breaks `touched` ties as a list in insertion order would.
+#[derive(Debug)]
+struct PathTable<T, E> {
+    by_path: HashMap<T, Vec<(u64, E)>>,
+    len: usize,
+    seq: u64,
+}
+impl<T: Eq + Hash + Clone, E> PathTable<T, E> {
+    fn new() -> Self {
+        Self {
+            by_path: HashMap::new(),
+            len: 0,
+            seq: 0,
+        }
+    }
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.len
+    }
+    fn get<S: Eq>(&self, connection: &S, path: &T) -> Option<&E>
+    where
+        E: Tracked<S>,
+    {
+        self.by_path
+            .get(path)?
+            .iter()
+            .find(|(_, e)| e.connection() == connection)
+            .map(|(_, e)| e)
+    }
+    fn get_mut<S: Eq>(&mut self, connection: &S, path: &T) -> Option<&mut E>
+    where
+        E: Tracked<S>,
+    {
+        self.by_path
+            .get_mut(path)?
+            .iter_mut()
+            .find(|(_, e)| e.connection() == connection)
+            .map(|(_, e)| e)
+    }
+    /// Drops this peer's paths absent from `activities` and other peers' entries idle for `LIVENESS_IDLE_MS`, refreshes
+    /// the active ones, then adds the new ones; at `cap`, the least recently touched entry of another peer makes room,
+    /// and with none a new entry is not kept.
+    fn update<S: Eq>(
+        &mut self,
+        activities: &[Activity<T, S>],
+        connections: &[S],
+        now: u64,
+        cap: usize,
+        observe: impl Fn(&mut E, &Activity<T, S>),
+        create: impl Fn(&Activity<T, S>) -> E,
+    ) where
+        E: Tracked<S>,
+    {
+        let mut active: HashMap<&T, Vec<&S>> = HashMap::new();
+        for act in activities
+            .iter()
+            .filter(|a| connections.contains(&a.connection))
+        {
+            active.entry(&act.path).or_default().push(&act.connection);
+        }
+        let mut len = 0;
+        self.by_path.retain(|path, entries| {
+            let here = active.get(path);
+            entries.retain(|(_, e)| {
+                if connections.contains(e.connection()) {
+                    here.is_some_and(|c| c.contains(&e.connection()))
+                } else {
+                    now.saturating_sub(e.touched()) < LIVENESS_IDLE_MS
+                }
+            });
+            len += entries.len();
+            !entries.is_empty()
+        });
+        self.len = len;
+        // Refresh existing active entries before capacity eviction inspects `touched`.
+        for act in activities
+            .iter()
+            .filter(|a| connections.contains(&a.connection))
+        {
+            if let Some(entry) = self.get_mut(&act.connection, &act.path) {
+                observe(entry, act);
+            }
+        }
+        for act in activities
+            .iter()
+            .filter(|a| connections.contains(&a.connection))
+        {
+            if self.get(&act.connection, &act.path).is_some() {
+                continue;
+            }
+            if self.len >= cap && !self.evict_oldest_absent(connections) {
+                continue;
+            }
+            self.seq += 1;
+            self.by_path
+                .entry(act.path.clone())
+                .or_default()
+                .push((self.seq, create(act)));
+            self.len += 1;
+        }
+    }
+    /// Removes the least recently touched entry not on `connections` (only when full, so its scan is not per select).
+    fn evict_oldest_absent<S: Eq>(&mut self, connections: &[S]) -> bool
+    where
+        E: Tracked<S>,
+    {
+        let Some((path, seq)) = self
+            .by_path
+            .iter()
+            .flat_map(|(path, entries)| entries.iter().map(move |(seq, e)| (path, *seq, e)))
+            .filter(|(_, _, e)| !connections.contains(e.connection()))
+            .min_by_key(|(_, seq, e)| (e.touched(), *seq))
+            .map(|(path, seq, _)| (path.clone(), seq))
+        else {
+            return false;
+        };
+        if let Some(entries) = self.by_path.get_mut(&path) {
+            entries.retain(|(s, _)| *s != seq);
+            if entries.is_empty() {
+                self.by_path.remove(&path);
+            }
+        }
+        self.len -= 1;
+        true
+    }
+}
+
 #[derive(Debug)]
 struct Policy<T, S> {
     gates: HashMap<T, Gate<T, S>>,
     recovery: Vec<Recovery<T, S>>,
-    liveness: Vec<PathLiveness<T, S>>,
-    quality: Vec<PathQuality<T, S>>,
+    liveness: PathTable<T, PathLiveness<S>>,
+    quality: PathTable<T, PathQuality<S>>,
     probes: Vec<ProbeState<T, S>>,
 }
 impl<T: Eq + Hash + Clone, S: Eq + Clone> Policy<T, S> {
@@ -665,8 +841,8 @@ impl<T: Eq + Hash + Clone, S: Eq + Clone> Policy<T, S> {
         Self {
             gates: HashMap::new(),
             recovery: Vec::new(),
-            liveness: Vec::new(),
-            quality: Vec::new(),
+            liveness: PathTable::new(),
+            quality: PathTable::new(),
             probes: Vec::new(),
         }
     }
@@ -681,58 +857,14 @@ impl<T: Eq + Hash + Clone, S: Eq + Clone> Policy<T, S> {
         // `Selector` is shared across remote peers while `connections` only names the peer
         // in this `select` call. Drop absent paths for this peer immediately, and expire
         // other peers or closed connections by idle age.
-        self.liveness.retain(|entry| {
-            if connections.contains(&entry.connection) {
-                activities
-                    .iter()
-                    .any(|a| a.connection == entry.connection && a.path == entry.path)
-            } else {
-                now.saturating_sub(entry.touched) < LIVENESS_IDLE_MS
-            }
-        });
-        // Refresh existing active entries before capacity eviction inspects `touched`.
-        for act in activities {
-            if !connections.contains(&act.connection) {
-                continue;
-            }
-            if let Some(entry) = self
-                .liveness
-                .iter_mut()
-                .find(|e| e.connection == act.connection && e.path == act.path)
-            {
-                entry.observe(act.generation, act.traffic, now);
-            }
-        }
-        for act in activities {
-            if !connections.contains(&act.connection)
-                || self
-                    .liveness
-                    .iter()
-                    .any(|e| e.connection == act.connection && e.path == act.path)
-            {
-                continue;
-            }
-            if self.liveness.len() >= MAX_LIVENESS {
-                if let Some((oldest, _)) = self
-                    .liveness
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, e)| !connections.contains(&e.connection))
-                    .min_by_key(|(_, e)| e.touched)
-                {
-                    self.liveness.remove(oldest);
-                } else {
-                    continue;
-                }
-            }
-            self.liveness.push(PathLiveness::new(
-                act.connection.clone(),
-                act.path.clone(),
-                act.generation,
-                act.traffic,
-                now,
-            ));
-        }
+        self.liveness.update(
+            activities,
+            connections,
+            now,
+            MAX_LIVENESS,
+            |entry, act| entry.observe(act.generation, act.traffic, now),
+            |act| PathLiveness::new(act.connection.clone(), act.generation, act.traffic, now),
+        );
     }
     /// Selected paths are shared per remote peer. A tuple is stale only when at least
     /// one active connection observes it and every active connection on it is tracked
@@ -750,11 +882,7 @@ impl<T: Eq + Hash + Clone, S: Eq + Clone> Policy<T, S> {
             .filter(|a| &a.path == path && connections.contains(&a.connection))
         {
             any = true;
-            let Some(entry) = self
-                .liveness
-                .iter()
-                .find(|e| e.connection == act.connection && e.path == act.path)
-            else {
+            let Some(entry) = self.liveness.get(&act.connection, &act.path) else {
                 return false;
             };
             if !entry.is_stale(now) {
@@ -764,62 +892,18 @@ impl<T: Eq + Hash + Clone, S: Eq + Clone> Policy<T, S> {
         any
     }
     fn update_quality(&mut self, activities: &[Activity<T, S>], connections: &[S], now: u64) {
-        self.quality.retain(|entry| {
-            if connections.contains(&entry.connection) {
-                activities
-                    .iter()
-                    .any(|a| a.connection == entry.connection && a.path == entry.path)
-            } else {
-                now.saturating_sub(entry.touched) < LIVENESS_IDLE_MS
-            }
-        });
-        for act in activities {
-            if !connections.contains(&act.connection) {
-                continue;
-            }
-            if let Some(entry) = self
-                .quality
-                .iter_mut()
-                .find(|e| e.connection == act.connection && e.path == act.path)
-            {
-                entry.observe(act.generation, act.traffic, now);
-            }
-        }
-        for act in activities {
-            if !connections.contains(&act.connection)
-                || self
-                    .quality
-                    .iter()
-                    .any(|e| e.connection == act.connection && e.path == act.path)
-            {
-                continue;
-            }
-            if self.quality.len() >= MAX_QUALITY {
-                if let Some((oldest, _)) = self
-                    .quality
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, e)| !connections.contains(&e.connection))
-                    .min_by_key(|(_, e)| e.touched)
-                {
-                    self.quality.remove(oldest);
-                } else {
-                    continue;
-                }
-            }
-            self.quality.push(PathQuality::new(
-                act.connection.clone(),
-                act.path.clone(),
-                act.generation,
-                act.traffic,
-                now,
-            ));
-        }
+        self.quality.update(
+            activities,
+            connections,
+            now,
+            MAX_QUALITY,
+            |entry, act| entry.observe(act.generation, act.traffic, now),
+            |act| PathQuality::new(act.connection.clone(), act.generation, act.traffic, now),
+        );
     }
     fn quality_penalty_us(&self, connection: &S, path: &T, now: u64) -> u64 {
         self.quality
-            .iter()
-            .find(|e| &e.connection == connection && &e.path == path)
+            .get(connection, path)
             .map_or(0, |e| e.penalty_us(now))
     }
     fn effective_us(&self, candidate: &Candidate<T, S>, now: u64) -> u64 {
@@ -830,14 +914,12 @@ impl<T: Eq + Hash + Clone, S: Eq + Clone> Policy<T, S> {
     }
     fn is_path_severely_degraded(&self, connection: &S, path: &T, now: u64) -> bool {
         self.quality
-            .iter()
-            .find(|e| &e.connection == connection && &e.path == path)
+            .get(connection, path)
             .is_some_and(|e| e.is_severely_degraded(now))
     }
     fn is_path_clean(&self, connection: &S, path: &T, now: u64) -> bool {
         self.quality
-            .iter()
-            .find(|e| &e.connection == connection && &e.path == path)
+            .get(connection, path)
             .is_none_or(|e| e.is_clean(now))
     }
     /// Pure decision step. The adapter supplies a monotonic elapsed time and selectable paths.
@@ -940,21 +1022,24 @@ impl<T: Eq + Hash + Clone, S: Eq + Clone> Policy<T, S> {
         sample: &Sample<S>,
         connections: &[S],
         now: u64,
-    ) {
+    ) -> bool {
         let target = ProbeTarget {
             connection: sample.connection.clone(),
             path: path.clone(),
             generation: sample.generation,
         };
+        // Already queued this round: an earlier `try_send` sent it (for example a recovery probe).
         if probes.contains(&target) {
-            return;
+            return true;
         }
         let Some(idx) = self.ensure_probe_state(path, sample, connections, now) else {
-            return;
+            return false;
         };
         if self.probes[idx].try_send(now) {
             probes.push(target);
+            return true;
         }
+        false
     }
     fn collect_recovery_probes(
         &mut self,
@@ -964,7 +1049,7 @@ impl<T: Eq + Hash + Clone, S: Eq + Clone> Policy<T, S> {
     ) -> Vec<ProbeTarget<T, S>> {
         let mut probes = Vec::new();
         for (path, sample) in pending {
-            self.maybe_request_probe(&mut probes, path, sample, connections, now);
+            let _ = self.maybe_request_probe(&mut probes, path, sample, connections, now);
         }
         probes
     }
@@ -1149,17 +1234,37 @@ impl<T: Eq + Hash + Clone, S: Eq + Clone> Policy<T, S> {
                         .checked_add(current_kind.margin(p.kind, current_eff_us))
                         .is_some_and(|required| required <= current_eff_us)
             })
-            .min_by_key(|(_, p)| (self.effective_us(p, now), p.sample.rtt_us));
-        let Some((i, next)) = eligible else {
+            .collect::<Vec<_>>();
+        let best = eligible
+            .iter()
+            .min_by_key(|(_, p)| (self.effective_us(p, now), p.sample.rtt_us))
+            .copied();
+        let Some((i, next)) = best else {
             self.reset(current);
             let probes = self.collect_recovery_probes(&recovery_pending, connections, now);
             return (None, probes);
         };
-        // Still rank different network paths. A genuinely faster eligible path starts
-        // its own observation, while another sample of this candidate keeps its sources.
+        // Still rank different network paths, but with hysteresis: another eligible path
+        // replaces the pinned candidate (restarting its observation) only when it beats the
+        // pinned candidate by the full directional margin. Backup relays a few milliseconds
+        // apart must not keep restarting each other's observation window.
         let (i, next) = match pinned {
-            Some((_, index, pinned_next)) if pinned_next.path == next.path => (index, pinned_next),
-            _ => (i, next),
+            Some((_, index, pinned_next)) => {
+                let pinned_eff = self.effective_us(pinned_next, now);
+                eligible
+                    .iter()
+                    .filter(|(_, p)| {
+                        p.path != pinned_next.path
+                            && self
+                                .effective_us(p, now)
+                                .checked_add(pinned_next.kind.margin(p.kind, pinned_eff))
+                                .is_some_and(|required| required <= pinned_eff)
+                    })
+                    .min_by_key(|(_, p)| (self.effective_us(p, now), p.sample.rtt_us))
+                    .copied()
+                    .unwrap_or((index, pinned_next))
+            }
+            None => (i, next),
         };
         // Capacity exhaustion keeps a working path, but never blocks the failure branch above.
         if !self.gates.contains_key(current_path) && self.gates.len() >= MAX_TRACKED {
@@ -1194,6 +1299,7 @@ impl<T: Eq + Hash + Clone, S: Eq + Clone> Policy<T, S> {
             observation_ms,
         );
         let gate_since = gate.since;
+        let current_probe_second_at = gate.current_probe_second_at;
         match outcome {
             GateOutcome::Rejected => {
                 let probes = self.collect_recovery_probes(&recovery_pending, connections, now);
@@ -1209,27 +1315,59 @@ impl<T: Eq + Hash + Clone, S: Eq + Clone> Policy<T, S> {
                 let probes = self.collect_recovery_probes(&recovery_pending, connections, now);
                 (None, probes)
             }
-            GateOutcome::Stalled => {
+            GateOutcome::Stalled {
+                current_stalled,
+                next_stalled,
+            } => {
+                // Escape valve: two probes actually sent on the stalled current path, the second
+                // unanswered for at least `PROBE_MIN_INTERVAL_MS`, prove the current RTT is at
+                // least that elapsed time. Sporadic late frames keep such a path from going stale,
+                // so without this bound a slow current path would hold the gate stalled forever
+                // while a freshly advancing candidate waits.
+                if current_stalled
+                    && !next_stalled
+                    && now.saturating_sub(gate_since) >= observation_ms
+                    && let Some(second_at) = current_probe_second_at
+                    && let Some(elapsed_ms) = now.checked_sub(second_at)
+                    && elapsed_ms >= PROBE_MIN_INTERVAL_MS
+                {
+                    let proven_floor_us = elapsed_ms.saturating_mul(1_000);
+                    if next_eff_us
+                        .checked_add(current_kind.margin(next_kind, proven_floor_us))
+                        .is_some_and(|required| required <= proven_floor_us)
+                    {
+                        self.switched(current, &paths[i], paths, connections, now);
+                        return (Some(i), Vec::new());
+                    }
+                }
                 let mut probes = self.collect_recovery_probes(&recovery_pending, connections, now);
                 if now
                     .saturating_sub(gate_since)
                     .saturating_add(PROBE_MIN_INTERVAL_MS)
                     >= observation_ms
                 {
-                    self.maybe_request_probe(
-                        &mut probes,
-                        current_path,
-                        &current_sample,
-                        connections,
-                        now,
-                    );
-                    self.maybe_request_probe(
-                        &mut probes,
-                        &next_path,
-                        &next_sample,
-                        connections,
-                        now,
-                    );
+                    // Probe only the side whose evidence stalled: an advancing side needs none.
+                    if current_stalled
+                        && self.maybe_request_probe(
+                            &mut probes,
+                            current_path,
+                            &current_sample,
+                            connections,
+                            now,
+                        )
+                        && let Some(gate) = self.gates.get_mut(current_path)
+                    {
+                        gate.note_current_probe(now);
+                    }
+                    if next_stalled {
+                        let _ = self.maybe_request_probe(
+                            &mut probes,
+                            &next_path,
+                            &next_sample,
+                            connections,
+                            now,
+                        );
+                    }
                 }
                 (None, probes)
             }
@@ -3031,7 +3169,7 @@ mod stale_path_tests {
         let kept = [observed(1, 1, 1, Transit, 10_000, 2, 2, 2)];
         let _ = step(&mut policy, Some((1, Transit)), &kept, &[1], 500);
         assert_eq!(policy.liveness.len(), 1);
-        assert_eq!(policy.liveness[0].path, 1);
+        assert!(policy.liveness.get(&1, &1).is_some());
 
         // Other peers stay within LIVENESS_IDLE_MS, are LRU-evicted at MAX_LIVENESS, and expire once idle.
         for peer in 2..=(MAX_LIVENESS as u64 + 40) {
@@ -3049,8 +3187,84 @@ mod stale_path_tests {
             1_000 + (MAX_LIVENESS as u64 + 40) + LIVENESS_IDLE_MS,
         );
         assert_eq!(policy.liveness.len(), 1);
-        assert_eq!(policy.liveness[0].connection, 1);
-        assert_eq!(policy.liveness[0].path, 1);
+        assert!(policy.liveness.get(&1, &1).is_some());
+    }
+
+    #[test]
+    fn full_liveness_table_refreshes_evicts_and_judges_stale_by_lookup() {
+        fn act(
+            connection: u64,
+            path: u64,
+            rx_frames: u64,
+            tx_datagrams: u64,
+        ) -> Activity<u64, u64> {
+            Activity {
+                path,
+                connection,
+                generation: 1,
+                traffic: Traffic {
+                    rx_frames,
+                    tx_datagrams,
+                    lost_packets: 0,
+                    congestion_events: 0,
+                },
+            }
+        }
+        // Several connections share each path, so lookups scan a path's bucket, not the whole table.
+        let path_of = |connection: u64| connection % 7;
+        let mut policy: Policy<u64, u64> = Policy::new();
+        for c in 1..=MAX_LIVENESS as u64 {
+            policy.update_liveness(&[act(c, path_of(c), 1, 1)], &[c], c);
+        }
+        assert_eq!(policy.liveness.len(), MAX_LIVENESS);
+
+        // A refresh moves connection 1 off the eviction front; the next insert evicts connection 2, then 3.
+        policy.update_liveness(&[act(1, path_of(1), 1, 1)], &[1], 1_000);
+        policy.update_liveness(&[act(600, path_of(600), 1, 1)], &[600], 1_001);
+        assert_eq!(policy.liveness.len(), MAX_LIVENESS);
+        assert!(policy.liveness.get(&1, &path_of(1)).is_some());
+        assert!(policy.liveness.get(&2, &path_of(2)).is_none());
+        assert!(policy.liveness.get(&600, &path_of(600)).is_some());
+        policy.update_liveness(&[act(601, path_of(601), 1, 1)], &[601], 1_002);
+        assert!(policy.liveness.get(&3, &path_of(3)).is_none());
+        assert_eq!(policy.liveness.len(), MAX_LIVENESS);
+
+        // Stale once no frame came for STALE_PATH_MS while STALE_TX_MIN datagrams went out; an untracked one is not.
+        let quiet = act(10, path_of(10), 1, 1 + STALE_TX_MIN);
+        policy.update_liveness(std::slice::from_ref(&quiet), &[10], 10 + STALE_PATH_MS);
+        assert!(policy.is_tuple_stale(
+            &path_of(10),
+            std::slice::from_ref(&quiet),
+            &[10],
+            10 + STALE_PATH_MS
+        ));
+        let fresh = act(11, path_of(11), 2, 1 + STALE_TX_MIN);
+        policy.update_liveness(std::slice::from_ref(&fresh), &[11], 11 + STALE_PATH_MS);
+        assert!(!policy.is_tuple_stale(
+            &path_of(11),
+            std::slice::from_ref(&fresh),
+            &[11],
+            11 + STALE_PATH_MS
+        ));
+        let gone = act(2, path_of(2), 1, 1 + STALE_TX_MIN);
+        assert!(!policy.is_tuple_stale(&path_of(2), &[gone], &[2], 2 + STALE_PATH_MS));
+        assert_eq!(policy.liveness.len(), MAX_LIVENESS);
+
+        // Full of one peer's own paths: nothing of another peer to evict, so a new path is not kept.
+        let mut own: Policy<u64, u64> = Policy::new();
+        let all: Vec<_> = (0..MAX_LIVENESS as u64).map(|p| act(1, p, 1, 1)).collect();
+        own.update_liveness(&all, &[1], 0);
+        assert_eq!(own.liveness.len(), MAX_LIVENESS);
+        let mut more = all.clone();
+        more.push(act(1, MAX_LIVENESS as u64, 1, 1));
+        own.update_liveness(&more, &[1], 1);
+        assert_eq!(own.liveness.len(), MAX_LIVENESS);
+        assert!(own.liveness.get(&1, &(MAX_LIVENESS as u64)).is_none());
+        // Dropping one of its paths makes room at the next select.
+        own.update_liveness(&more[1..], &[1], 2);
+        assert_eq!(own.liveness.len(), MAX_LIVENESS);
+        assert!(own.liveness.get(&1, &0).is_none());
+        assert!(own.liveness.get(&1, &(MAX_LIVENESS as u64)).is_some());
     }
 
     #[test]
@@ -4282,5 +4496,215 @@ mod probe_tests {
             13_000,
         );
         assert_eq!(p.quality_penalty_us(&1, &1, 13_000), 0);
+    }
+
+    /// One tick where every listed path still receives frames (never stale). Each entry is
+    /// `(path, kind, rtt_us, sequence)` on connection 1 with generation == path.
+    fn tick(
+        policy: &mut Policy<u64, u64>,
+        current: (u64, Kind),
+        entries: &[(u64, Kind, u64, u64)],
+        now: u64,
+    ) -> (Option<u64>, Vec<ProbeTarget<u64, u64>>) {
+        let frames = 10 + now / 100;
+        let items: Vec<_> = entries
+            .iter()
+            .map(|&(id, kind, us, seq)| observed(id, 1, id, kind, us, seq, frames, frames))
+            .collect();
+        step_probes(policy, Some(current), &items, &[1], now)
+    }
+
+    #[test]
+    fn backup_relay_jitter_keeps_observation_and_switches_on_time() {
+        for (low, high) in [(274_000, 276_000), (297_000, 300_000)] {
+            let mut policy = Policy::new();
+            for sec in 0..=3u64 {
+                let now = sec * 1_000;
+                // Two backup relays swap places by a few milliseconds every tick.
+                let (a, b) = if sec % 2 == 0 { (low, high) } else { (high, low) };
+                let (chosen, _) = tick(
+                    &mut policy,
+                    (1, Transit),
+                    &[
+                        (1, Transit, 4_524_000, 1 + sec),
+                        (2, Transit, a, 1 + sec),
+                        (3, Transit, b, 1 + sec),
+                    ],
+                    now,
+                );
+                assert_eq!(policy.gates.get(&1).map_or(0, |g| g.since), 0, "since reset at {now}");
+                assert_eq!(chosen, (now == OBSERVE_MS).then_some(2), "{low}/{high} at {now}");
+                if chosen.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_full_margin_challenger_preempts_the_pinned_candidate() {
+        // (challenger kind, challenger rtt, preempts, observation after preemption)
+        for (kind, rtt, preempts, observation) in [
+            (Transit, 240_000, true, OBSERVE_MS),
+            (Transit, 241_000, false, OBSERVE_MS),
+            (Direct, 285_000, true, DIRECT_OBSERVE_MS),
+            (Direct, 286_000, false, DIRECT_OBSERVE_MS),
+        ] {
+            let mut policy = Policy::new();
+            let (chosen, _) = tick(
+                &mut policy,
+                (1, Transit),
+                &[(1, Transit, 4_524_000, 1), (2, Transit, 300_000, 1)],
+                0,
+            );
+            assert_eq!(chosen, None);
+            let expected_at = if preempts { 1_000 + observation } else { OBSERVE_MS };
+            let expected_path = if preempts { 3 } else { 2 };
+            let mut switched = None;
+            for sec in 1..=10u64 {
+                let now = sec * 1_000;
+                let (chosen, _) = tick(
+                    &mut policy,
+                    (1, Transit),
+                    &[
+                        (1, Transit, 4_524_000, 1 + sec),
+                        (2, Transit, 300_000, 1 + sec),
+                        (3, kind, rtt, sec),
+                    ],
+                    now,
+                );
+                if sec == 1 {
+                    let since = policy.gates.get(&1).unwrap().since;
+                    assert_eq!(since, if preempts { 1_000 } else { 0 }, "{kind:?} {rtt}");
+                }
+                if let Some(path) = chosen {
+                    switched = Some((path, now));
+                    break;
+                }
+            }
+            assert_eq!(switched, Some((expected_path, expected_at)), "{kind:?} {rtt}");
+        }
+    }
+
+    #[test]
+    fn stalled_current_does_not_spend_the_advanced_candidates_probe_budget() {
+        let mut policy = Policy::new();
+        for sec in 0..=4u64 {
+            // The candidate advanced once after arming (t=1s), then waits; the current never advances.
+            let next_seq = if sec == 0 { 1 } else { 2 };
+            let (chosen, probes) = tick(
+                &mut policy,
+                (1, Transit),
+                &[(1, Transit, 4_524_000, 1), (2, Transit, 274_000, next_seq)],
+                sec * 1_000,
+            );
+            assert_eq!(chosen, None);
+            assert!(!probes.iter().any(|p| p.path == 2), "sec {sec} probed the candidate: {probes:?}");
+            let expected = match sec {
+                2 | 4 => vec![target(1, 1, 1)],
+                _ => vec![],
+            };
+            assert_eq!(probes, expected, "sec {sec}");
+        }
+        assert!(
+            policy
+                .probes
+                .iter()
+                .find(|e| e.path == 2)
+                .is_none_or(|e| e.remaining == PROBE_BUDGET_MAX)
+        );
+    }
+
+    /// Runs a slow current path (sporadic frames keep it live, RTT samples frozen) against an
+    /// advancing candidate and returns the switch time. `reply` may answer a current probe.
+    fn escape_run(
+        policy: &mut Policy<u64, u64>,
+        current_us: u64,
+        next_us: u64,
+        next_advances: bool,
+        until: u64,
+        mut reply: impl FnMut(u64) -> Option<u64>,
+    ) -> (Option<u64>, Vec<u64>) {
+        let mut current = (1u64, current_us);
+        let mut current_probes = Vec::new();
+        for sec in 0..=until {
+            let now = sec * 1_000;
+            if let Some(us) = reply(now) {
+                current = (current.0 + 1, us);
+            }
+            let next_seq = if next_advances { 1 + sec } else { 1 };
+            let (chosen, probes) = tick(
+                policy,
+                (1, Transit),
+                &[(1, Transit, current.1, current.0), (2, Transit, next_us, next_seq)],
+                now,
+            );
+            if probes.contains(&target(1, 1, 1)) {
+                current_probes.push(now);
+            }
+            if let Some(path) = chosen {
+                assert_eq!(path, 2);
+                assert!(probes.is_empty());
+                return (Some(now), current_probes);
+            }
+        }
+        (None, current_probes)
+    }
+
+    #[test]
+    fn two_unanswered_current_probes_escape_a_slow_live_current() {
+        // One probe (t=2s) never switches; the second (t=4s) unanswered for 1s proves >= 1s.
+        let mut policy = Policy::new();
+        let (at, sent) = escape_run(&mut policy, 4_524_000, 274_000, true, 20, |_| None);
+        assert_eq!(sent, vec![2_000, 4_000]);
+        assert_eq!(at, Some(5_000));
+
+        // 14.3 s vs 2.9 s needs a proven floor of 2.931 s / 0.8 = 3.664 s after the second probe.
+        let mut policy = Policy::new();
+        let (at, sent) = escape_run(&mut policy, 14_271_000, 2_931_000, true, 20, |_| None);
+        assert_eq!(sent, vec![2_000, 4_000, 6_000]);
+        assert_eq!(at, Some(8_000));
+    }
+
+    #[test]
+    fn answered_second_probe_with_a_low_rtt_never_escapes() {
+        let mut policy = Policy::new();
+        let (at, sent) = escape_run(&mut policy, 4_524_000, 274_000, true, 20, |now| {
+            (now == 5_000).then_some(20_000)
+        });
+        assert_eq!(at, None);
+        assert_eq!(sent, vec![2_000, 4_000]);
+        assert!(policy.gates.get(&1).is_none_or(|g| g.candidate.is_none()));
+    }
+
+    #[test]
+    fn escape_needs_two_probes_actually_sent() {
+        let mut policy = Policy::new();
+        let (at, _) = tick(
+            &mut policy,
+            (1, Transit),
+            &[(1, Transit, 4_524_000, 1), (2, Transit, 274_000, 1)],
+            0,
+        );
+        assert_eq!(at, None);
+        // The current path's budget is in backoff: no probe goes out, so nothing proves a floor.
+        let entry = policy.probes.iter_mut().find(|e| e.path == 1).unwrap();
+        entry.remaining = 0;
+        entry.backoff_until = 60_000;
+        let (at, sent) = escape_run(&mut policy, 4_524_000, 274_000, true, 30, |_| None);
+        assert_eq!(at, None);
+        assert!(sent.is_empty());
+        let gate = policy.gates.get(&1).unwrap();
+        assert_eq!(gate.current_probe_first_at, None);
+        assert_eq!(gate.since, 0);
+    }
+
+    #[test]
+    fn stalled_candidate_blocks_the_escape() {
+        let mut policy = Policy::new();
+        let (at, sent) = escape_run(&mut policy, 4_524_000, 274_000, false, 30, |_| None);
+        assert_eq!(at, None);
+        assert_eq!(sent.first(), Some(&2_000));
+        assert!(sent.len() >= 2);
     }
 }

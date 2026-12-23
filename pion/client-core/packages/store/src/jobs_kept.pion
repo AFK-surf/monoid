@@ -55,7 +55,7 @@ pub fn sql_job_close_anew() -> String {
 
 /// A job of station `station` over now, its row written anew in burst `b` and counted (`#close`).
 pub fn job_close_in_burst(b : sql::Burst, count : ClosedJobsCount, station : String, id : String) -> sql::SqlResult[Unit] {
-  match b.run(sql_job_close_anew(), params=[base_codec::json_str(station), base_codec::json_str(id)]) {
+  match b.run_typed(sql_job_close_anew(), params=[sql::SqlParam::Text(station), sql::SqlParam::Text(id)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       count.wrote(1)
@@ -66,48 +66,41 @@ pub fn job_close_in_burst(b : sql::Burst, count : ClosedJobsCount, station : Str
 
 /// The ids of station `station`'s open jobs of session `session` (`closeSessionJobs`' `found`).
 pub fn open_jobs_of_session(b : sql::Burst, station : String, session : String) -> sql::SqlResult[Array[String]] {
-  match b.all("SELECT id FROM job WHERE station = ? AND open = 1 AND session = ?", params=[
-    base_codec::json_str(station),
-    base_codec::json_str(session),
-  ]) {
+  let out : Array[String] = []
+  match b.query_each("SELECT id FROM job WHERE station = ? AND open = 1 AND session = ?", [sql::SqlParam::Text(station), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> Bool {
+    out.push(r.col_text(0))
+    true
+  }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[String] = []
-      for r in rows {
-        out.push(sql::col_text(r, 0))
-      }
-      sql::SqlResult::Ok(out)
-    }
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
   }
 }
 
 /// A job as held, of its row (`db.job`): none where no row is held or it is not JSON.
 pub fn job_held(db : sql::Sql, station : String, id : String) -> Option[base_codec::Json] {
-  match db.all("SELECT json FROM job WHERE station = ? AND id = ?", params=[base_codec::json_str(station), base_codec::json_str(id)]) {
-    sql::SqlResult::Ok(rows) => if rows.length() > 0 {
-      match base_codec::json_parse(sql::col_text(rows[0], 0)) {
-        base_codec::JsonParseResult::Ok(j) => Some(j)
-        _ => None
-      }
-    } else {
-      None
+  match row_typed(db, "SELECT json FROM job WHERE station = ? AND id = ?", [sql::SqlParam::Text(station), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Ok(Some(text)) =>
+    match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(j) => Some(j)
+      _ => None
     }
     _ => None
   }
 }
 
-fn kept_num(rows : Array[Array[base_codec::Json]]) -> Option[Int64] {
-  if rows.length() == 0 || rows[0].length() == 0 {
-    return None
+/// The first column of the first row `q` reads, where it is a number (by its exact digits).
+fn kept_num(db : sql::Sql, q : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Option[Int64]] {
+  match row_typed(db, q, params, fn(r : sql::SqlRow) -> Option[Int64] { r.col_opt_int64(0) }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(v) => sql::SqlResult::Ok(v.unwrap_or(None))
   }
-  match rows[0][0] {
-    base_codec::Json::Num(n, repr) =>
-    match base_codec::parse_int64_str(repr) {
-      Some(v) => Some(v)
-      None => Some(n.to_int64())
-    }
-    _ => None
-  }
+}
+
+/// A closed job `closed_past` found: its `rowid` and owner.
+pub struct ClosedFound {
+  pub rowid : Int64
+  pub station : String
+  pub id : String
 }
 
 /// What a step of letting go came to (`pruneClosed`): the `rowid` it reached, or none left past those kept.
@@ -120,43 +113,53 @@ pub enum PruneStep {
 /// looks at: the oldest first, of those after `after` (the `rowid` the step before reached), at most `most`; none
 /// where none is left past them. Its reads walk the table's own order from either end, no index, and stop at once: of
 /// a database within them, one short look, and nothing written.
-pub fn closed_past(db : sql::Sql, after : Int64, most : Int) -> sql::SqlResult[Option[Array[Array[base_codec::Json]]]] {
+pub fn closed_past(db : sql::Sql, after : Int64, most : Int) -> sql::SqlResult[Option[Array[ClosedFound]]] {
   // (a newer core's database, held read-only: nothing let go of)
   if db.is_read_only() {
     return sql::SqlResult::Ok(None)
   }
-  let edge = match db.all("SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIMIT 1 OFFSET ?", params=[base_codec::json_int(CLOSED_JOBS_KEPT - 1)]) {
+  let edge = match kept_num(db, "SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIMIT 1 OFFSET ?", [sql::SqlParam::Int(CLOSED_JOBS_KEPT - 1)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => match kept_num(rows) {
-      Some(v) => v
-      None => return sql::SqlResult::Ok(None)
-    }
+    sql::SqlResult::Ok(Some(v)) => v
+    sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
   }
-  match db.all("SELECT rowid, station, id FROM job NOT INDEXED WHERE rowid > ? AND rowid < ? AND open = 0 ORDER BY rowid LIMIT ?", params=[
-    base_codec::json_int64(after),
-    base_codec::json_int64(edge),
-    base_codec::json_int(most),
-  ]) {
+  match rows_typed(db, "SELECT rowid, station, id FROM job NOT INDEXED WHERE rowid > ? AND rowid < ? AND open = 0 ORDER BY rowid LIMIT ?", [
+    sql::SqlParam::Int64(after),
+    sql::SqlParam::Int64(edge),
+    sql::SqlParam::Int(most),
+  ], fn(r : sql::SqlRow) -> ClosedFound { ClosedFound::{ rowid: r.col_int64(0), station: r.col_text(1), id: r.col_text(2) } }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.length() == 0 { None } else { Some(rows) })
   }
 }
 
 /// `pruneClosed`: those `closed_past` found let go of, sparing those `spared` (shown), in a step of the caller's own
-/// (`maint_prune`): the `rowid` it reached.
-pub fn prune_found(db : sql::Sql, found : Array[Array[base_codec::Json]], spared : (String, String) -> Bool) -> sql::SqlResult[Int64] {
+/// (`maint_prune`): the `rowid` it reached. One statement lets go of them all (a step's 200 rows by one `DELETE` each
+/// took 199 statements on a phone), one row by its key, none none.
+pub fn prune_found(db : sql::Sql, found : Array[ClosedFound], spared : (String, String) -> Bool) -> sql::SqlResult[Int64] {
+  let gone : Array[Int64] = []
   for r in found {
-    if spared(sql::col_text(r, 1), sql::col_text(r, 2)) {
-      continue
-    }
-    match db.run("DELETE FROM job WHERE rowid = ?", params=[r[0]]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+    if !spared(r.station, r.id) {
+      gone.push(r.rowid)
     }
   }
-  match kept_num([found[found.length() - 1]]) {
-    Some(v) => sql::SqlResult::Ok(v)
-    None => sql::SqlResult::Ok(0L)
+  let res = if gone.length() == 1 {
+    db.run_typed("DELETE FROM job WHERE rowid = ?", params=[sql::SqlParam::Int64(gone[0])])
+  } else if gone.length() > 1 {
+    let sb = StringBuilder::new()
+    sb.write_string("[")
+    for i in 0..<gone.length() {
+      if i > 0 { sb.write_string(",") }
+      sb.write_string(gone[i].to_string())
+    }
+    sb.write_string("]")
+    db.run_typed("DELETE FROM job WHERE rowid IN (SELECT value FROM json_each(?))", params=[sql::SqlParam::Text(sb.to_string())])
+  } else {
+    sql::SqlResult::Ok(0)
+  }
+  match res {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(found[found.length() - 1].rowid)
   }
 }
 
@@ -176,8 +179,8 @@ pub fn prune_closed_jobs(db : sql::Sql, after : Int64, most : Int, spared : (Str
 }
 
 fn room_one(db : sql::Sql, q : String) -> Int64 {
-  match db.all(q) {
-    sql::SqlResult::Ok(rows) => match kept_num(rows) { Some(v) => v; None => 0L }
+  match kept_num(db, q, []) {
+    sql::SqlResult::Ok(Some(v)) => v
     _ => 0L
   }
 }
@@ -198,7 +201,7 @@ pub fn give_back_room_step(db : sql::Sql, pages : Int, min_free : Int64) -> Bool
   if room_one(db, "PRAGMA auto_vacuum") != 2L {
     let _ = db.exec("PRAGMA auto_vacuum = INCREMENTAL")
     let _ = db.exec("VACUUM")
-    let _ = db.all("PRAGMA wal_checkpoint(TRUNCATE)")
+    room_checkpoint(db)
     return false
   }
   let before = freelist_pages(db)
@@ -211,9 +214,16 @@ pub fn give_back_room_step(db : sql::Sql, pages : Int, min_free : Int64) -> Bool
     return true
   }
   if after < before {
-    let _ = db.all("PRAGMA wal_checkpoint(TRUNCATE)")
+    room_checkpoint(db)
   }
   false
+}
+
+/// The pages given back written home (`PRAGMA wal_checkpoint(TRUNCATE)`), the WAL then owing no quiet checkpoint.
+fn room_checkpoint(db : sql::Sql) -> Unit {
+  if db.wal_checkpoint("PRAGMA wal_checkpoint(TRUNCATE)") is sql::WalCheckpoint::Complete(_) {
+    db.clear_wal_dirty_writes()
+  }
 }
 
 /// A job read for its card (`Data.set` of `job`: `putJob(station, job, false)`), written as one over, its row anew
@@ -221,35 +231,37 @@ pub fn give_back_room_step(db : sql::Sql, pages : Int, min_free : Int64) -> Bool
 pub fn job_put_shown(db : sql::Sql, count : ClosedJobsCount, station : String, job : base_codec::Json) -> sql::SqlResult[Unit] {
   let id = match base_codec::json_get(job, "id") {
     Some(base_codec::Json::Str(s)) => s
-    Some(base_codec::Json::Num(_, repr)) => repr
+    Some(base_codec::Json::Num(n, repr)) => base_codec::json_num_repr(n, repr)
     _ => return sql::SqlResult::Ok(())
   }
   let session = match base_codec::json_get(job, "session") {
-    Some(base_codec::Json::Str(s)) => base_codec::json_str(s)
-    _ => base_codec::json_null()
+    Some(base_codec::Json::Str(s)) => sql::SqlParam::Text(s)
+    _ => sql::SqlParam::Null
   }
   let json = base_codec::json_stringify(job)
   let burst = sql::Burst::new(db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
-    let was = match b.all("SELECT ord, json, chat, open FROM job WHERE station = ? AND id = ?", params=[base_codec::json_str(station), base_codec::json_str(id)]) {
+    // (its order and chat kept as they are held, bound back as read)
+    let held : Array[(sql::SqlParam, Bool, sql::SqlParam)] = []
+    match b.query_each("SELECT ord, json, chat, open FROM job WHERE station = ? AND id = ?", [sql::SqlParam::Text(station), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> Bool {
+      held.push((param_as_read(r, 0), r.col_text(1) == json && r.col_int(3) == 0, param_as_read(r, 2)))
+      false
+    }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(rows[0]) } else { None }
+      sql::SqlResult::Ok(_) => ()
     }
-    match was {
-      Some(r) => if sql::col_text(r, 1) == json && sql::col_int(r, 3) == 0 {
-        return sql::SqlResult::Ok(false)
-      }
-      None => ()
+    if held.length() > 0 && held[0].1 {
+      return sql::SqlResult::Ok(false)
     }
-    let ord = match was { Some(r) => r[0]; None => base_codec::json_int(0) }
-    let chat = match was { Some(r) => r[2]; None => base_codec::json_null() }
-    match b.run("INSERT OR REPLACE INTO job (station, id, session, open, ord, chat, json) VALUES (?, ?, ?, 0, ?, ?, ?)", params=[
-      base_codec::json_str(station),
-      base_codec::json_str(id),
+    let ord = if held.length() > 0 { held[0].0 } else { sql::SqlParam::Int(0) }
+    let chat = if held.length() > 0 { held[0].2 } else { sql::SqlParam::Null }
+    match b.run_typed("INSERT OR REPLACE INTO job (station, id, session, open, ord, chat, json) VALUES (?, ?, ?, 0, ?, ?, ?)", params=[
+      sql::SqlParam::Text(station),
+      sql::SqlParam::Text(id),
       session,
       ord,
       chat,
-      base_codec::json_str(json),
+      sql::SqlParam::Text(json),
     ]) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)

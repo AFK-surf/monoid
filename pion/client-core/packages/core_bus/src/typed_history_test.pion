@@ -1,0 +1,91 @@
+// An agent's history read typed (typed_history.pion): each item's fields as the app reads them, the item kept as said,
+// the head without `items`, and an item said again unchanged taken as the one read before.
+
+fn th_item(key : String, body : String) -> String {
+  "{\"key\":\"" + key + "\",\"entries\":[1,2],\"body\":{\"kind\":\"text\",\"content\":{\"text\":\"" + body + "\"}}}"
+}
+
+fn th_value(items : Array[String], head : String) -> String {
+  "{\"loaded\":true," + head + ",\"items\":[" + items.join(",") + "]}"
+}
+
+test "history items read every field the steps read, as the app reads them" {
+  let text = "{\"more\":true,\"items\":[],\"phase\":{\"state\":\"x\"},\"items\":[" +
+  "{\"key\":\"a\",\"key\":\"k1\",\"work\":true,\"turn\":{\"time\":\"10:00\",\"time\":\"10:01\"},\"entries\":[3,7],\"body\":{\"kind\":\"received\",\"content\":{\"messages\":[1]}}}," +
+  "{\"key\":5,\"work\":\"yes\",\"turn\":null,\"entries\":[1],\"body\":{\"kind\":\"received\",\"content\":{\"messages\":[]}}}," +
+  "{\"key\":\"k3\",\"work\":true,\"work\":false,\"turn\":{},\"entries\":[1,\"2\"],\"body\":7}," +
+  "{\"key\":\"k4\",\"turn\":{\"time\":3},\"entries\":[1,2,3],\"entries\":[4.9,8]}," +
+  "{\"key\":\"k5\",\"turn\":\"t\",\"turn\":{\"time\":\"T\"},\"entries\":[1,2],\"entries\":null}," +
+  "5,null]}"
+  let v = typed_history_from_base(vi_base(text), None)
+  if !bus_json_equal(v.head, from_base(vi_base("{\"more\":true,\"phase\":{\"state\":\"x\"}}"))) { panic("head") }
+  if v.items.length() != 7 { panic("items") }
+  let a = v.items[0]
+  if a.key != "k1" || !a.work || !a.has_turn || a.turn_time != "10:01" || !a.has_entries || a.entries_from != 3 || a.entries_to != 7 || a.body_kind != "received" || !a.body_messages { panic("first") }
+  let b = v.items[1]
+  if b.key != "" || b.work || b.has_turn || b.turn_time != "" || b.has_entries || b.body_kind != "received" || b.body_messages { panic("odd types") }
+  let c = v.items[2]
+  if c.key != "k3" || c.work || !c.has_turn || c.turn_time != "" || c.has_entries || c.body_kind != "" { panic("replaced, no time") }
+  let d = v.items[3]
+  if !d.has_turn || d.turn_time != "" || !d.has_entries || d.entries_from != 4 || d.entries_to != 8 { panic("number time, last entries") }
+  let e = v.items[4]
+  if !e.has_turn || e.turn_time != "T" || e.has_entries { panic("last turn, null entries") }
+  for x in [v.items[5], v.items[6]] {
+    if x.key != "" || x.work || x.has_turn || x.has_entries || x.body_kind != "" { panic("no object") }
+  }
+  if !bus_json_equal(v.items[5].raw, from_base(vi_base("5"))) || !bus_json_equal(v.items[6].raw, BusJson::Null) { panic("raw kept") }
+  if !bus_json_equal(a.raw, from_base(vi_base("{\"key\":\"a\",\"key\":\"k1\",\"work\":true,\"turn\":{\"time\":\"10:00\",\"time\":\"10:01\"},\"entries\":[3,7],\"body\":{\"kind\":\"received\",\"content\":{\"messages\":[1]}}}"))) { panic("raw as said") }
+}
+
+test "history items said again unchanged are the ones read before, a changed one never" {
+  let read = fn(items : Array[String], prev : Option[TypedHistoryView]) { typed_history_from_base(vi_base(th_value(items, "\"more\":false")), prev) }
+  let a = read([th_item("k1", "one"), th_item("k2", "two"), th_item("k3", "three")], None)
+  // (a page before put above, one after put under, the last changed)
+  let b = read([th_item("k0", "zero"), th_item("k1", "one"), th_item("k2", "two"), th_item("k3", "THREE"), th_item("k4", "four")], Some(a))
+  if !physical_equal(b.items[1], a.items[0]) || !physical_equal(b.items[2], a.items[1]) { panic("unchanged kept") }
+  if physical_equal(b.items[3], a.items[2]) || b.items[3].key != "k3" { panic("changed read again") }
+  if typed_history_same(a, b) { panic("different") }
+  let c = read([th_item("k0", "zero"), th_item("k1", "one"), th_item("k2", "two"), th_item("k3", "THREE"), th_item("k4", "four")], Some(b))
+  for i in 0..<5 { if !physical_equal(c.items[i], b.items[i]) { panic("all kept " + i.to_string()) } }
+  if !typed_history_same(b, c) { panic("same") }
+  // (the same key twice, and an empty one twice: each taken only where its JSON is the same)
+  let d = read([th_item("k1", "one"), th_item("k1", "uno"), th_item("", "x"), th_item("", "y")], Some(a))
+  if !physical_equal(d.items[0], a.items[0]) || physical_equal(d.items[1], a.items[0]) || bus_json_equal(d.items[1].raw, d.items[0].raw) { panic("same key twice") }
+  let e = read([th_item("k1", "uno"), th_item("k1", "one"), th_item("", "y"), th_item("", "x")], Some(d))
+  if !physical_equal(e.items[1], d.items[0]) || physical_equal(e.items[0], d.items[0]) || !physical_equal(e.items[3], d.items[2]) || physical_equal(e.items[2], d.items[2]) { panic("first of a key") }
+  // (a field nested deep in an item, a field of the head, an item more: each told)
+  let nested = read([th_item("k1", "one"), th_item("k2", "two"), "{\"key\":\"k3\",\"body\":{\"content\":{\"a\":[{\"b\":1}]}}}"], Some(a))
+  let nested2 = read([th_item("k1", "one"), th_item("k2", "two"), "{\"key\":\"k3\",\"body\":{\"content\":{\"a\":[{\"b\":2}]}}}"], Some(nested))
+  if typed_history_same(nested, nested2) || !physical_equal(nested2.items[0], a.items[0]) { panic("nested") }
+  let more = typed_history_from_base(vi_base(th_value([th_item("k1", "one"), th_item("k2", "two"), th_item("k3", "three")], "\"more\":true")), Some(a))
+  if typed_history_same(a, more) || !physical_equal(more.items[2], a.items[2]) { panic("head") }
+  if typed_history_same(a, read([th_item("k1", "one"), th_item("k2", "two")], Some(a))) { panic("fewer") }
+  // (the same JSON not kept from before: the same too)
+  if !typed_history_same(a, read([th_item("k1", "one"), th_item("k2", "two"), th_item("k3", "three")], None)) { panic("same anew") }
+}
+
+test "history items the router kept as they were are taken at once, those moved or changed by their JSON" {
+  let item = fn(key : String, body : String) { vi_base(th_item(key, body)) }
+  let k1 = item("k1", "one")
+  let k2 = item("k2", "two")
+  let k3 = item("k3", "three")
+  let value = fn(xs : Array[base_codec::Json]) { base_codec::Json::Obj([("items", base_codec::Json::Arr(xs))]) }
+  let was = value([k1, k2, k3])
+  let a = typed_history_from_base(was, None)
+  // (the router's kept items as they were, one moved, one said anew, one changed)
+  let next = value([k2, k1, item("k3", "three"), item("k4", "four")])
+  let b = typed_history_from_base(next, Some(a), was=was)
+  if !physical_equal(b.items[0], a.items[1]) || !physical_equal(b.items[1], a.items[0]) || !physical_equal(b.items[2], a.items[2]) { panic("kept") }
+  let c = typed_history_from_base(value([k2, k1, item("k3", "THREE")]), Some(b), was=next)
+  if !physical_equal(c.items[0], b.items[0]) || physical_equal(c.items[2], b.items[2]) || c.items[2].key != "k3" { panic("changed") }
+  if typed_history_same(b, c) || !typed_history_same(c, typed_history_from_base(value([k2, k1, item("k3", "THREE")]), None)) { panic("same") }
+}
+
+test "history entries that are no numbers read as none, as their JSON says null" {
+  let inf = 1.0 / 0.0
+  for xs in [[inf, 2.0], [1.0, 0.0 / 0.0]] {
+    let it = base_codec::json_obj([("key", base_codec::json_str("k")), ("entries", base_codec::Json::Arr([base_codec::Json::Num(xs[0], ""), base_codec::Json::Num(xs[1], "")]))])
+    let v = typed_history_from_base(base_codec::json_obj([("items", base_codec::Json::Arr([it]))]), None)
+    if v.items[0].has_entries || v.items[0].entries_from != 0 { panic("non-finite entries") }
+  }
+}

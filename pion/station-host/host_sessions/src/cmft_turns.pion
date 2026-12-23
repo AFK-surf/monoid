@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "host_runtime"
 import "sql_db"
+import "station_common"
 import "station_connects"
 import "station_tools"
 
@@ -90,14 +91,14 @@ fn max64(a : Int64, b : Int64) -> Int64 { if a > b { a } else { b } }
 fn delta64(end : Int64, start : Int64) -> Int64 { if end > start { end - start } else { 0L } }
 
 fn CmftState::notify(self : CmftState, owner : TurnOwner, connect_id : String, method : String, params : base_codec::Json) -> Unit {
-  let _ = owner.comma_bridge.send_outbound(connect_id, host_connects::CommaOutboundCmd::Notify(method, base_codec::json_stringify(params)))
+  let _ = owner.comma_bridge.try_send_outbound(connect_id, host_connects::CommaOutboundCmd::Notify(method, base_codec::json_stringify(params)))
 }
 
 fn cmft_flush_usage_on(state : CmftState, bridge : host_connects::CommaBridge, connect_id : String) -> Unit {
   let q = match state.pending_usage.get(connect_id) { Some(xs) if xs.length() > 0 => xs; _ => return }
   let mut sent = 0
   while sent < q.length() {
-    match bridge.send_outbound(connect_id, host_connects::CommaOutboundCmd::Notify("cmft.usage", q[sent])) {
+    match bridge.try_send_outbound(connect_id, host_connects::CommaOutboundCmd::Notify("cmft.usage", q[sent])) {
       Ok(_) => sent = sent + 1
       Err(_) => break
     }
@@ -116,7 +117,7 @@ fn cmft_send_usage_on(state : CmftState, bridge : host_connects::CommaBridge, co
   cmft_flush_usage_on(state, bridge, connect_id)
   let has_pending = match state.pending_usage.get(connect_id) { Some(xs) => xs.length() > 0; None => false }
   if !has_pending {
-    match bridge.send_outbound(connect_id, host_connects::CommaOutboundCmd::Notify("cmft.usage", raw)) {
+    match bridge.try_send_outbound(connect_id, host_connects::CommaOutboundCmd::Notify("cmft.usage", raw)) {
       Ok(_) => return
       Err(_) => ()
     }
@@ -139,15 +140,24 @@ fn CmftState::flush_pending_usage(self : CmftState, owner : TurnOwner, connect_i
 
 fn CmftState::flush_all_pending_usage(self : CmftState, owner : TurnOwner) -> Unit {
   for cid in self.pending_usage.keys() { cmft_flush_usage_on(self, owner.comma_bridge, cid) }
+  // (a turn's last draft its connect could not take, sent as it can: host_connects comma_notices.pion keeps it after)
+  for key in self.pending_idle.keys() {
+    let (cid, raw) = self.pending_idle[key]
+    if owner.comma_bridge.try_send_outbound(cid, host_connects::CommaOutboundCmd::Notify("cmft.draft", raw)) is Ok(_) { let _ = self.pending_idle.remove(key) }
+  }
 }
 
 fn CmftState::draft(self : CmftState, owner : TurnOwner, t : CmftTurn, status : String, preview : String, at : Int64, step : Option[(String, String)]) -> Unit {
   if t.suppress { return }
   let (name, id) = step.unwrap_or(("", ""))
-  self.notify(owner, t.connect_id, "cmft.draft", station_connects::build_cmft_draft_payload(station_connects::CmftDraftUpdate::{
+  let raw = base_codec::json_stringify(station_connects::build_cmft_draft_payload(station_connects::CmftDraftUpdate::{
     thread_key: t.thread_key, chat_key: t.key, project_id: t.project_id, agent_id: t.agent_id, cft_session_id: t.cft_session_id,
     conversation_id: t.conversation_id, status, preview, at_ms: at, step_name: name, step_id: id,
   }))
+  // (a newer draft of the session's in place of an `idle` still unsent; an `idle` its connect could not take kept)
+  let _ = self.pending_idle.remove(t.key)
+  let sent = owner.comma_bridge.try_send_outbound(t.connect_id, host_connects::CommaOutboundCmd::Notify("cmft.draft", raw)) is Ok(_)
+  if !sent && status == "idle" && self.pending_idle.length() < CMFT_USAGE_PENDING_CAP { self.pending_idle.set(t.key, (t.connect_id, raw)) }
 }
 
 struct CmftPrepared {
@@ -173,7 +183,7 @@ fn cmft_prepare_turn(db : sql_db::Db, state : CmftState, key : String) -> Result
 
 /// `onTurnStarted` core: uses the single-read `CmftPrepared` snapshot directly with zero second query to
 /// `cloud_channel_sessions` or `usage_totals`.
-fn cmft_turn_started_on(db : sql_db::Db, state : CmftState, bridge : host_connects::CommaBridge, key : String, row : Map[String, base_codec::Json], prepared : Option[CmftPrepared], now : Int64, now_mono : Int64) -> Unit {
+fn cmft_turn_started_on(db : sql_db::Db, state : CmftState, bridge : host_connects::CommaBridge, key : String, row : Map[String, base_codec::Json], prepared : Option[CmftPrepared], now : Int64, now_mono : Int64, emit_initial_draft : Bool = true) -> Unit {
   if state.turns.contains(key) { return }
   let prep = match prepared { Some(p) => p; None => return }
   let cc = prep.cc
@@ -208,18 +218,34 @@ fn cmft_turn_started_on(db : sql_db::Db, state : CmftState, bridge : host_connec
     heartbeat_at: now_mono + CMFT_DRAFT_HEARTBEAT_MS,
   }
   state.turns.set(key, t)
-  if !t.suppress {
+  let _ = state.pending_idle.remove(key)
+  if emit_initial_draft && !t.suppress {
     let payload = station_connects::build_cmft_draft_payload(station_connects::CmftDraftUpdate::{
       thread_key: t.thread_key, chat_key: t.key, project_id: t.project_id, agent_id: t.agent_id, cft_session_id: t.cft_session_id,
       conversation_id: t.conversation_id, status: "working", preview: "", at_ms: now, step_name: "", step_id: "",
     })
-    let _ = bridge.send_outbound(t.connect_id, host_connects::CommaOutboundCmd::Notify("cmft.draft", base_codec::json_stringify(payload)))
+    let _ = bridge.try_send_outbound(t.connect_id, host_connects::CommaOutboundCmd::Notify("cmft.draft", base_codec::json_stringify(payload)))
   }
 }
 
 /// `onTurnStarted`: session `key` began running (its turn of `kind`).
 fn cmft_turn_started(w : World, db : sql_db::Db, owner : TurnOwner, key : String, row : Map[String, base_codec::Json], prepared : Option[CmftPrepared]) -> Unit {
   cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, row, prepared, owner.wall_ms(w), owner.mono_ms())
+}
+
+/// Reattaches CMFT turn tracking (`cmft.draft`, `cmft.usage`, `_meta.source_message_ids`) for a turn adopted
+/// across a hot handover without emitting a blank initial `working` draft that would clobber live preview text.
+fn cmft_adopt_running_turn_at(db : sql_db::Db, owner : TurnOwner, key : String, row : Map[String, base_codec::Json], now : Int64, now_mono : Int64) -> Unit {
+  if !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) { return }
+  if owner.cmft.turns.contains(key) { return }
+  match cmft_prepare_turn(db, owner.cmft, key) {
+    Ok(Some(prep)) => cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, row, Some(prep), now, now_mono, emit_initial_draft=false)
+    _ => ()
+  }
+}
+
+fn cmft_adopt_running_turn(w : World, db : sql_db::Db, owner : TurnOwner, key : String, row : Map[String, base_codec::Json]) -> Unit {
+  cmft_adopt_running_turn_at(db, owner, key, row, owner.wall_ms(w), owner.mono_ms())
 }
 
 /// `onLiveMessage`: a step of session `key`'s turn (`{type:"step",event}`).
@@ -485,7 +511,7 @@ fn cmft_turns_delay_on(state : CmftState, now_mono : Int64) -> Int64 {
     let d = delta64(state.baseline_retry_mono, now_mono)
     if best < 0L || d < best { best = d }
   }
-  if state.pending_usage.length() > 0 && (best < 0L || 1000L < best) { best = 1000L }
+  if (state.pending_usage.length() > 0 || state.pending_idle.length() > 0) && (best < 0L || 1000L < best) { best = 1000L }
   best
 }
 
@@ -493,13 +519,37 @@ fn cmft_turns_delay(owner : TurnOwner, now_mono : Int64) -> Int64 {
   cmft_turns_delay_on(owner.cmft, now_mono)
 }
 
-/// Whether runtime tool `tool` (`mcp__stillfail__cft__reply`, `mcp__sf-cft__reply`, `stillfail.cft__reply`,
-/// `cft__reply`) is one of the session's own MCP servers' (cmft.ts `isSessionServerTool`), its Claude mount's display
-/// shortened for a long name (`sf-<display>`).
+/// Whether runtime tool `tool` (`mcp__stillfail__cft__reply`, `mcp__sf-cft__reply`, Pi's `mcp__sf_cft__reply`,
+/// `stillfail.cft__reply`, `cft__reply`) is one of the session's own MCP servers' (cmft.ts `isSessionServerTool`), its
+/// Claude mount's display shortened for a long name (`sf-<display>`).
 fn is_session_server_tool(tool : String, servers : Array[String]) -> Bool {
+  // (a Pi mount's tool, `mcp__sf_<…>` or `mcp__sfx_<…>`: its mount segment alone, exactly `pi_mount_name` of the
+  // server or of its shortened display, so a server named `sf_cft` is never another's `mcp__sf_cft__…`)
+  let pi = tool.starts_with("mcp__sf_") || tool.starts_with("mcp__sfx_")
+  let mount = if pi {
+    let rest = tool.to_bytes()
+    let mut end = -1
+    let mut i = 5
+    while i + 1 < rest.length() {
+      if rest[i].to_int() == 95 && rest[i + 1].to_int() == 95 {
+        end = i
+        break
+      }
+      i = i + 1
+    }
+    if end < 0 { return false }
+    station_common::slice_bytes_str(rest, 5, end)
+  } else {
+    ""
+  }
   for s in servers {
+    if pi {
+      if mount == station_tools::pi_mount_name(s) || mount == station_tools::pi_mount_name(station_tools::mount_display_name(s)) { return true }
+      continue
+    }
     let p = s + "__"
-    if tool.starts_with(p) || tool.contains("__" + p) || tool.contains("__sf-" + p) || tool.contains("__sf-" + station_tools::mount_display_name(s) + "__") || tool.contains("." + p) { return true }
+    let display = station_tools::mount_display_name(s)
+    if tool.starts_with(p) || tool.contains("__" + p) || tool.contains("__sf-" + p) || tool.contains("__sf-" + display + "__") || tool.contains("." + p) { return true }
   }
   false
 }

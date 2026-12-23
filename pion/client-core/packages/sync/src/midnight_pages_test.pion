@@ -1,0 +1,117 @@
+// A chat's outline made again at midnight (`arm_chat_outline_midnight_wake`, its pages a task of their own,
+// `pages-midnight`): a page subscribed between the midnight's timer and that task, which arms the next midnight, never
+// keeps the pages that read the day from being made again; the core stopped or the account gone between them, none is.
+
+import "effect"
+
+fn mp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("midnight_pages_test failed: " + msg)
+  }
+}
+
+/// A core on a host's clock (`now[0]`, a minute before a UTC midnight) showing chat 7's outline (subscription 91), its
+/// one message a minute old ("今天"), and a task waiting for that midnight armed before it, so the host's turn at
+/// midnight runs that task first and gives way before `pages-midnight` (`tick_while` asked after each task).
+fn mp_shown(now : Array[Int64], acct : String) -> (effect::Runtime, ClientCore, String, Int64) {
+  let day = 86400000L
+  let midnight = (1800000000000L / day + 1L) * day
+  now[0] = midnight - 60000L
+  let rt = effect::Runtime::live(fn() -> Int64 { now[0] })
+  let at = (midnight - 120000L).to_string()
+  let (core, _sim, _st, station) = b6e1a_things_core(rt, [
+    (1, "{\"thread\":7,\"n\":1,\"kind\":\"message\",\"ts\":\"1.0\",\"authorKind\":\"person\",\"author\":\"me@example.com\",\"text\":\"hello\",\"at\":" + at + "}"),
+  ], acct)
+  let _ = rt.tick_while(fn() -> Bool { true })
+  let _ = rt.fork_quiet_named("first-at-midnight", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    effect::sleep_k((midnight - now[0]).to_int(), done)
+  })
+  // (begun, so its wait is armed before the outline's midnight)
+  let _ = rt.tick_while(fn() -> Bool { true })
+  let first = b6e1a_ct_wire(core, "{\"id\":91,\"subscribe\":{\"topic\":\"chatOutline\",\"station\":\"" + station + "\",\"thread\":7}}")
+  mp_must(first.contains("今天"), "the message is today's: " + first)
+  let _ = rt.tick_while(fn() -> Bool { true })
+  let _ = core.drain_pending_wire_events()
+  (rt, core, station, midnight)
+}
+
+/// What subscription `id` was told since the events were last drained (all of them drained).
+fn mp_said(core : ClientCore, id : Int) -> Array[String] {
+  let out : Array[String] = []
+  for ev in core.drain_pending_wire_events() {
+    if ev.0.contains("\"id\":" + id.to_string() + ",") {
+      out.push(ev.0)
+    }
+  }
+  out
+}
+
+/// To midnight: its timer fired and the task before it run, `pages-midnight` left for the next turn.
+fn mp_to_midnight(rt : effect::Runtime, core : ClientCore, now : Array[Int64], midnight : Int64) -> Unit {
+  now[0] = midnight + 10L
+  let ran : Array[String] = []
+  let _ = rt.tick_while(fn() -> Bool {
+    ran.push(rt.last_task_name())
+    false
+  })
+  mp_must(ran.join(",") == "first-at-midnight", "the task armed first ran first: " + ran.join(","))
+  mp_must(core.chat_page_reads.outline_midnight_at == 0L, "the midnight's timer fired")
+  mp_must(mp_said(core, 91).length() == 0, "nothing made yet: pages-midnight waits")
+}
+
+test "midnight pages: a page subscribed before pages-midnight runs never keeps the outline from saying yesterday" {
+  let now = [0L]
+  let (rt, core, station, midnight) = mp_shown(now, "acct-mp-1")
+  let turn = core.chat_page_reads.outline_midnight_turn
+  mp_to_midnight(rt, core, now, midnight)
+  // The app subscribes another outline meanwhile: it arms the next midnight (a later turn).
+  let other = b6e1a_ct_wire(core, "{\"id\":92,\"subscribe\":{\"topic\":\"chatOutline\",\"station\":\"" + station + "\",\"thread\":7}}")
+  mp_must(other.contains("昨天"), "the new page reads the new day: " + other)
+  mp_must(core.chat_page_reads.outline_midnight_turn == turn + 1, "the next midnight armed")
+  let _ = rt.tick_while(fn() -> Bool { true })
+  let said = mp_said(core, 91)
+  mp_must(said.length() == 1 && said[0].contains("昨天"), "the first page said yesterday: " + said.join(" | "))
+  // The midnight after: made again once more, by the wake the new page armed.
+  now[0] = midnight + 86400000L + 10L
+  let _ = rt.tick_while(fn() -> Bool { true })
+  let next = mp_said(core, 91)
+  mp_must(next.length() == 1 && !next[0].contains("昨天") && !next[0].contains("今天"), "two days on: " + next.join(" | "))
+}
+
+test "midnight pages: the core stopped or the account gone before pages-midnight runs, nothing is made" {
+  let now = [0L]
+  let (rt, core, _station, midnight) = mp_shown(now, "acct-mp-2")
+  mp_to_midnight(rt, core, now, midnight)
+  core.stop()
+  let _ = rt.tick_while(fn() -> Bool { true })
+  mp_must(mp_said(core, 91).length() == 0, "nothing said after the stop")
+  let now2 = [0L]
+  let (rt2, core2, _station2, midnight2) = mp_shown(now2, "acct-mp-3")
+  mp_to_midnight(rt2, core2, now2, midnight2)
+  core2.clear_account_scoped_runtime_state()
+  let _ = rt2.tick_while(fn() -> Bool { true })
+  mp_must(mp_said(core2, 91).length() == 0, "nothing said of the account gone")
+}
+
+test "midnight pages: the core started after the outline was read keeps its midnight, read again the same day" {
+  let now = [0L]
+  let (rt, core, _station, midnight) = mp_shown(now, "acct-mp-4")
+  // Started after the page read what is kept (a start moves the run, keeps the reads and the wake armed of them).
+  core.start()
+  let _ = rt.tick_while(fn() -> Bool { true })
+  let _ = core.drain_pending_wire_events()
+  // Read again the same day: the midnight it would arm is the one armed.
+  match core.router.refresh_sub(91L) {
+    Some(_) => ()
+    None => ()
+  }
+  let _ = core.drain_pending_wire_events()
+  now[0] = midnight + 10L
+  let _ = rt.tick_while(fn() -> Bool { true })
+  let said = mp_said(core, 91)
+  mp_must(said.length() == 1 && said[0].contains("昨天"), "said yesterday at midnight: " + said.join(" | "))
+  now[0] = midnight + 86400000L + 10L
+  let _ = rt.tick_while(fn() -> Bool { true })
+  let next = mp_said(core, 91)
+  mp_must(next.length() == 1 && !next[0].contains("昨天") && !next[0].contains("今天"), "the midnight after: " + next.join(" | "))
+}

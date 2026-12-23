@@ -73,20 +73,20 @@ fn to_interface(iface: netdev::Interface) -> Interface {
 
 /// Enumerates the machine's network interfaces and assembles the [`State`].
 pub(super) async fn get_state() -> State {
-    // stillfail: offload Windows interface enumeration (`GetAdaptersAddresses` / `SendARP`) off
-    // async worker threads and reuse its `default` flag instead of re-enumerating via WMI.
+    // stillfail: offload Windows interface enumeration (`GetAdaptersAddresses`) off async worker
+    // threads, and take the default route's interface from the same list (`windows.rs`).
     #[cfg(target_os = "windows")]
-    let raw = tokio::task::spawn_blocking(netdev::interface::get_interfaces)
-        .await
-        .unwrap_or_default();
+    let (raw, best_route) = tokio::task::spawn_blocking(|| {
+        (netdev::interface::get_interfaces(), super::windows::best_route())
+    })
+    .await
+    .unwrap_or_default();
     #[cfg(not(target_os = "windows"))]
     let raw = netdev::interface::get_interfaces();
     let local_addresses = local_addresses(&raw);
     #[cfg(target_os = "windows")]
-    let default_from_raw = raw
-        .iter()
-        .find(|iface| iface.default)
-        .map(|iface| iface.name.clone());
+    let default_route_interface =
+        best_route.and_then(|route| super::windows::name_of(&raw, route.index));
 
     let mut interfaces = std::collections::HashMap::new();
     let mut have_v6 = false;
@@ -107,11 +107,6 @@ pub(super) async fn get_state() -> State {
         interfaces.insert(iface.name().to_string(), iface);
     }
 
-    #[cfg(target_os = "windows")]
-    let default_route_interface = match default_from_raw {
-        Some(name) => Some(name),
-        None => super::default_route_interface().await,
-    };
     #[cfg(not(target_os = "windows"))]
     let default_route_interface = super::default_route_interface().await;
 
@@ -126,11 +121,12 @@ pub(super) async fn get_state() -> State {
     }
 }
 
-/// The shared home-router lookup for linux, android and windows.
+/// The shared home-router lookup for linux and android.
 ///
 /// BSD platforms do not use this as `netdev` cannot yet determine their default
-/// gateway, so they provide their own implementation.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))]
+/// gateway, so they provide their own implementation; windows reads its routing
+/// table (`windows.rs`), as netdev's gateway lookup there sends ARP.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(super) fn home_router() -> Option<super::HomeRouter> {
     let gateway = netdev::get_default_gateway().ok()?;
     let gateway = gateway
@@ -188,6 +184,7 @@ fn is_usable_v6(ip: &IpAddr) -> bool {
 }
 
 /// The local IP address of this machine, as reported by `netdev`.
+#[cfg(not(target_os = "windows"))]
 pub(super) fn local_ip() -> Option<IpAddr> {
     netdev::net::ip::get_local_ipaddr()
 }

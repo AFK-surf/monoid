@@ -107,3 +107,21 @@ test("a device whose credential the station refuses is told why, and its connect
   await settle();
   assert.deepEqual(lines.map((l) => [l.level, l.message]), [["INFO", "connection ended"]]);
 });
+
+test("a pure-rig station closes member connections immediately with station_removed", async (t) => {
+  const mesh = memoryMesh();
+  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+  const [at, device] = await Promise.all([bind(), bind()]);
+  const data = mkdtempSync(join(tmpdir(), "mesh-rig-removed-"));
+  const rig = { owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: "c".repeat(64) };
+  writeState(data, { origin: "o", station: at.id(), workspace: WS, workspace_name: "Team", name: "n1", relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [], revocations: [], rig });
+  const cloud = new Cloud(data);
+  const running = Effect.runFork(Effect.scoped(accept(at, { serve: (conn) => serve({ cloud, admin: undefined as unknown as Admin, up: () => true }, conn), closing: "station stopping" })));
+  t.after(async () => {
+    await Effect.runPromise(Fiber.interrupt(running));
+    cloud.close();
+    await Promise.all([at.close(), device.close()]);
+  });
+  const conn = await device.connect({ id: at.id() }, ALPN);
+  assert.equal(await given(conn.closed(), "pure-rig station_removed close"), "station_removed");
+});

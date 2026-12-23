@@ -33,7 +33,7 @@ pub let toast_ms : Double = sf::toast_ms
 pub let toast_action_ms : Double = sf::toast_action_ms
 
 // origin: app.mbt:1472:5:36:36
-pub let launch_intro_ms : Double = 900.0
+pub let launch_intro_ms : Double = 750.0
 
 // origin: app.mbt:1476:5:38:38
 pub let launch_rest_scale : Double = 5.0
@@ -41,8 +41,8 @@ pub let launch_rest_scale : Double = 5.0
 // origin: app.mbt:1492:1:34:34
 let launch_intro : motion::Way = motion::Way::new(1.0)
 
-// origin: app.mbt:1498:1:51:51
-let launch_intro_active : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+// monoid-process-global: Monotonic cold-start launch intro lifecycle (Pending -> Active -> Leaving -> Spent) for this process run.
+let launch_intro_phase : signals::Signal[LaunchIntroPhase] = signals::signal(LaunchIntroPhase::Pending, same=fn(a, b) { a == b })
 
 // origin: app.mbt:1530:1:26:26
 let splash_pi : Double = 3.141592653589793
@@ -93,7 +93,13 @@ let first_splash_grace_ms : Double = 200.0
 let first_splash_suppressed : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // origin: app.mbt:2606:5:36:36
-pub let splash_leave_ms : Double = 220.0
+pub let splash_leave_ms : Double = 360.0
+
+// Brief Android SplashScreenView handoff window (ms, ~40-75ms / 2-4 frames after system splash lift)
+// so the centered 56dp mark hands off with 0px jump and core shaders (`ui_heavy`, `glyph`, `post`,
+// `frosted`) finish uncontested background pre-linking before exit without a perceptible motionless
+// pause; the hollow-eye expanding exit animation itself runs for `splash_leave_ms = 360.0` (>= 300ms).
+pub let splash_min_ms : Double = 170.0
 
 // origin: app.mbt:2684:1:32:44
 let first_from : signals::Ref[Double] = signals::ref_new(-1.0)
@@ -117,6 +123,16 @@ pub let first_page_timing : signals::Ref[Option[(Double, Double, Bool, Bool) -> 
 /// came after: told once a process, how long from the splash and when the workspace came into view (src/stillfail's
 /// reports, client.metric `first_page_ready`), first_page_node's.
 pub let first_page_ready_timing : signals::Ref[Option[(Double, Double) -> Unit]] = signals::ref_new(Option::None)
+
+// Phone bottom-sheet notification chat drawer state (reset in app.pion:reset).
+let notice_drawer_serial : signals::Ref[Int] = signals::ref_new(0)
+let notice_drawer_open : signals::Ref[Option[(Int, signals::Signal[Option[sfbase::ChatRef]])]] = signals::ref_new(Option::None)
+let side_sheet_open : signals::Ref[Int] = signals::ref_new(0)
+let notice_drawer_chat : ui::WindowSlot[Option[sfbase::ChatRef]] = ui::WindowSlot::new(fn() { Option::None }, same=fn(a, b) { a == b })
+let init_notice_drawer : Unit = {
+  ui::window_kept_ref(notice_drawer_open, fn() { Option::None })
+  ui::window_kept_ref(side_sheet_open, fn() { 0 })
+}
 
 /// Whether the first page was shown as `first_page_ms` ran out before what it shows was answered, and waits to tell
 /// when it is (first_page_ready_timing).
@@ -554,12 +570,6 @@ let history_placed : collections::OrderedMap[String, Bool] = collections::ordere
 // origin: history.mbt:64:1:41:60
 let history_short : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
-// origin: history.mbt:223:1:32:32
-let note_red : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger)
-
-// origin: history.mbt:227:1:34:34
-let note_amber : ui::TextStyle = ui::text_style(size=.Meta, color=.WarnInk)
-
 // origin: history.mbt:232:1:32:32
 let details_label_w : Double = 76.0
 
@@ -621,8 +631,7 @@ let nav_key_side : Double = 34.0
 // origin: home.mbt:29:1:39:51
 let home_sheet_at_start : signals::Ref[Bool] = signals::ref_new(false)
 
-// origin: home.mbt:33:1:29:29
-let home_ws_mark : Double = 20.0
+let find_at_start : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
 
 // origin: home_node.mbt:539:1:33:33
 let home_bell_dot_at : Double = 5.0
@@ -647,7 +656,8 @@ fn review_bar_at() -> ui::Style {
 
 // origin: review_bar_node.pion (on to the next: its words and a chevron, on the pointer's ground pressed)
 fn review_bar_key() -> ui::Style {
-  css_kept("row h=S8 pl=S3 pr=S2_5 gap=S0_5 radius=Full align=ACenter")
+  let base = css_kept("row h=S8 pl=S3 pr=S2_5 gap=S0_5 radius=Full align=ACenter")
+  if sf::comma_look_now() { base.then(ui::style(radius=.Exact(sf::comma_control_corner - review_bar_pad))) } else { base }
 }
 
 // origin: review_bar_node.pion
@@ -665,9 +675,6 @@ let review_bar_key_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Me
 fn home_bell_dot() -> ui::Style {
   css_kept("w=S2 h=S2 radius=Full")
 }
-
-// origin: home_node.mbt:543:1:30:30
-let home_ws_dot_x : Double = 6.0
 
 // origin: home_node.mbt:547:5:41:41
 pub let first_reveal_fade_ms : Double = 220.0
@@ -1028,12 +1035,12 @@ fn info_rule_box() -> ui::Style {
 
 // origin: sheets.mbt:575:1:33:33
 fn info_flat_row() -> ui::Style {
-  css_kept("row w=Full min_h=S11 py=S1 px=S1 gap=S3 align=ACenter")
+  css_kept("row w=Full py=S1 px=S1 gap=S3 align=ACenter")
 }
 
 // origin: sheets.mbt:579:1:39:39
 fn info_flat_agent_row() -> ui::Style {
-  css_kept("row w=Full min_h=S11 p=S2 gap=S3 align=AStart")
+  css_kept("row w=Full p=S2 gap=S3 align=AStart")
 }
 
 // origin: sheets.mbt:635:1:34:34
@@ -1051,7 +1058,7 @@ let info_title : ui::TextStyle = ui::text_style(size=.Title, weight=.Bold, color
 
 // origin: sheets.mbt:830:1:31:31
 fn info_rename() -> ui::Style {
-  css_kept("w=S8 h=S8 radius=Full align=ACenter justify=JCenter")
+  style_kept("info_rename", fn() { ui::css("w=S8 h=S8 align=ACenter justify=JCenter").then(ui::style(radius=sf::icon_key_radius())) })
 }
 
 // origin: sheets.mbt:833:1:33:33
@@ -1109,7 +1116,7 @@ let agent_title_name : ui::TextStyle = ui::text_style(size=.Title, weight=.Bold,
 
 // origin: sheets.mbt:1350:1:30:30
 fn agent_stop() -> ui::Style {
-  css_kept("row min_h=S8 px=S3_5 py=S1 gap=S1_5 radius=Full align=ACenter")
+  style_kept("agent_stop", fn() { ui::css("row min_h=S8 px=S3_5 py=S1 gap=S1_5 align=ACenter").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: sheets.mbt:1353:1:29:29
@@ -1174,6 +1181,12 @@ let job_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.F
 
 // origin: sheets.mbt:1810:1:36:36
 let job_name_off : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Muted, wrap=false, w=.Cut)
+
+let colab_gpu_row_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=true)
+
+let colab_gpu_row_meta : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=true)
+
+let colab_gpu_row_usage : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, tabular=true)
 
 // origin: sheets.mbt:1815:1:29:29
 fn jobs_none() -> ui::Style {
@@ -1274,30 +1287,12 @@ let job_code_line : Double = 17.0
 
 // origin: sheets.mbt:2798:1:31:31
 fn job_notices() -> ui::Style {
-  css_kept("w=Full gap=S3")
+  css_kept("w=Full")
 }
 
 // origin: sheets.mbt:2802:1:34:34
 fn job_no_notices() -> ui::Style {
   css_kept("px=S5 py=S2")
-}
-
-// origin: sheets.mbt:2807:1:30:30
-fn job_notice() -> ui::Style {
-  css_kept("row w=Full gap=S2_5")
-}
-
-// origin: sheets.mbt:2810:1:28:28
-let job_clock_w : Double = 48.0
-
-// origin: sheets.mbt:2814:1:36:36
-fn job_notice_words() -> ui::Style {
-  css_kept("w=Full")
-}
-
-// origin: sheets.mbt:2819:1:28:28
-fn job_last() -> ui::Style {
-  css_kept("w=Full gap=S0_5")
 }
 
 // origin: sheets.mbt:2822:1:33:33
@@ -1337,11 +1332,26 @@ let job_stop_h : Double = 46.0
 
 // origin: sheets.mbt:2857:1:28:28
 fn job_stop() -> ui::Style {
-  style_kept("job_stop", fn() { ui::css("row w=Full radius=Full py=S2 gap=S1_5 align=ACenter justify=JCenter").then(ui::style(min_h=.Fixed(job_stop_h))) })
+  style_kept("job_stop", fn() { ui::css("row w=Full py=S2 gap=S1_5 align=ACenter justify=JCenter").then(ui::style(min_h=.Fixed(job_stop_h), radius=sf::word_key_radius())) })
 }
 
 // origin: sheets.mbt:2860:1:29:29
 let job_stop_ink : Double = 0.12
+
+/// A schedule's keys under its head: a row, 8 apart, 12 under the head; each half of it, its ground the words' ink at 6%.
+fn job_schedule_keys() -> ui::Style {
+  css_kept("row w=Full gap=S2")
+}
+
+fn job_schedule_keys_at() -> ui::Style {
+  css_kept("w=Full pb=S3")
+}
+
+fn job_schedule_key() -> ui::Style {
+  style_kept("job_schedule_key", fn() { ui::css("row py=S2 gap=S1_5 align=ACenter justify=JCenter").then(ui::style(min_h=.Fixed(job_stop_h), radius=sf::word_key_radius())) })
+}
+
+let job_schedule_key_ink : Double = 0.06
 
 // origin: sheets.mbt:2863:1:30:30
 let job_stop_spin : Double = 14.0
@@ -1365,11 +1375,11 @@ let info_pull_title : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=f
 
 // origin: sheets.mbt:2954:1:31:31
 fn info_opener() -> ui::Style {
-  css_kept("row w=Full min_h=S11 gap=S1_5 align=ACenter")
+  css_kept("row w=Full gap=S1_5 align=ACenter")
 }
 
 // origin: sheets.mbt:2958:1:41:41
-let info_opener_words : ui::TextStyle = ui::text_style(size=.Body, color=.AccentText, wrap=false, w=.Cut)
+let info_opener_words : ui::TextStyle = ui::text_style(size=.Ui, color=.AccentText, wrap=false, w=.Cut)
 
 // origin: sheets.mbt:2963:1:41:41
 let info_opened_title : ui::TextStyle = ui::text_style(size=.Body, color=.Fg, wrap=false, w=.Full)
@@ -1431,10 +1441,13 @@ let init_app : Unit = {
   }
   // an agent's card's jobs (sfpages): the chat's services and jobs as the screen shows them
   sfbase::chat_jobs_open.v = fn(src, r, w) {
+    if !sfbase::jobs_allowed_at(r.station) {
+      return
+    }
     if sf::layout(w) is sf::Layout::Small {
       open_chat_jobs(src, r)
     } else {
-      sfdesk::open_jobs_pop()
+      sfdesk::side_tab_open(src, r, "jobs")
     }
   }
   // the library's run begun by the app's own reset where one was said by hand since a Tester last began (new_run): that

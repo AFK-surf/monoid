@@ -14,8 +14,78 @@ import "station_sys"
 // (host_main `take_back.pion`). Only into a station with no chat of its own. Its failure is in the copies' history.
 // From an S3 target (`s3:<id>`) each object is read and opened as the S3 worker sealed it (copies_s3_level.pion).
 
-// Whether a restore is under way here (copies.ts `#restoring` without an error).
-let RESTORING : Mutex[Array[String]] = Mutex::new([])
+// Restore progress per station data directory (copies.ts `Restoring`).
+struct RestoringState {
+  origin : String
+  mut name : String
+  workspace : String
+  gen : String
+  mut from : String
+  mut done : Int
+  mut total : Int
+  mut error : Option[String]
+  mut reason : Option[String]
+  mut restart : Bool
+}
+
+let RESTORING : Mutex[Map[String, RestoringState]] = Mutex::new(Map::new())
+
+fn restoring_for_overview(data : String, ws : String) -> base_codec::Json {
+  RESTORING.with_lock(fn(m) {
+    match m.get(data) {
+      Some(r) if r.workspace == ws => base_codec::json_obj([
+        ("origin", base_codec::json_str(r.origin)),
+        ("name", base_codec::json_str(r.name)),
+        ("workspace", base_codec::json_str(r.workspace)),
+        ("gen", base_codec::json_str(r.gen)),
+        ("from", base_codec::json_str(r.from)),
+        ("done", base_codec::json_int(r.done)),
+        ("total", base_codec::json_int(r.total)),
+        ("error", match r.error { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
+        ("reason", match r.reason { Some(rs) => base_codec::json_str(rs); None => base_codec::json_null() }),
+        ("restart", base_codec::json_bool(r.restart)),
+      ])
+      _ => base_codec::json_null()
+    }
+  })
+}
+
+fn restoring_set_from(data : String, from : String) -> Unit {
+  RESTORING.with_lock(fn(m) {
+    if let Some(r) = m.get(data) { r.from = from }
+  })
+}
+
+fn restoring_set_plan(data : String, name : String, total : Int) -> Unit {
+  RESTORING.with_lock(fn(m) {
+    if let Some(r) = m.get(data) {
+      r.name = name
+      r.total = total
+      r.done = 0
+    }
+  })
+}
+
+fn restoring_advance(data : String) -> Unit {
+  RESTORING.with_lock(fn(m) {
+    if let Some(r) = m.get(data) { r.done = r.done + 1 }
+  })
+}
+
+fn restoring_set_restart(data : String, needs_manual_restart : Bool) -> Unit {
+  RESTORING.with_lock(fn(m) {
+    if let Some(r) = m.get(data) { r.restart = needs_manual_restart }
+  })
+}
+
+fn restoring_set_error(data : String, reason : String, why : String) -> Unit {
+  RESTORING.with_lock(fn(m) {
+    if let Some(r) = m.get(data) {
+      r.error = Some(why)
+      r.reason = Some(reason)
+    }
+  })
+}
 
 fn restore_dir(data : String) -> String { data + "/restore" }
 
@@ -49,35 +119,36 @@ fn copy_object(data : String, plane : host_mesh::PlaneInbox, stop : AtomicInt, h
   }
 }
 
-// The S3 target `id` of config.json's `backup`, its client and its key, wired to the copies handle's cancel token.
-fn s3_source(w : World, data : String, id : String, stop : host_runtime::CancelToken) -> Option[(station_replica::S3Client, Bytes, station_replica::NormalizedS3Target)] {
+// The S3 target `id` of config.json's `backup`, its client, sink, and its key, wired to the copies handle's cancel token.
+fn s3_source(w : World, data : String, id : String, stop : host_runtime::CancelToken) -> Result[Option[(station_replica::S3Client, station_replica::ReplicaSink, Bytes, station_replica::NormalizedS3Target)], String] {
   for t in station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null())).s3 {
     if t.id != id { continue }
-    let client = station_replica::S3Client::new(t, fn() -> Int64 { clock_now_ms(w) }, fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] { s3_send(w, stop, method, url, headers, b) })
-    return Some((client, base_codec::hex_decode(t.encryption_key).unwrap_or(Bytes::new(0)), t))
+    let now_fn = fn() -> Int64 { clock_now_ms(w) }
+    let send_fn = fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] { s3_send(w, stop, method, url, headers, b) }
+    let client = station_replica::S3Client::new(t, now_fn, send_fn)
+    let sink = station_replica::sink_for_target(t, client, now_fn, send_fn, abort_send=Some(fn() { host_runtime::cancelled(stop) }))?
+    return Ok(Some((client, sink, base_codec::hex_decode(t.encryption_key).unwrap_or(Bytes::new(0)), t)))
   }
-  None
+  Ok(None)
 }
 
-// One object of `origin`'s copy in the S3 target, opened (s3.ts `S3Place.read`): a batch of `gen`, its head, or a file
-// (`gen` empty) by its hash. None where the target keeps none; distinguishes "offline" from "error" (auth/decrypt/HTTP).
-fn s3_object(client : station_replica::S3Client, key : Bytes, prefix : String, ws : String, origin : String, gen : String, name : String) -> Result[Option[Bytes], (String, String)] {
-  let base = station_replica::s3_known_base(prefix, key, ws, origin)
-  let (logical, remote, ctx_origin) = if gen == "" { ("files/" + name, "files/" + station_replica::s3_file_tag(key, name), origin) }
-  else if name == "head.json" { ("head/" + gen, "head/" + gen, station_replica::s3_origin_tag(key, origin)) }
-  else { ("log/" + gen + "/" + name, "log/" + gen + "/" + name, origin) }
-  let sealed = match client.object_request("GET", base + remote + ".enc", Map::new(), Bytes::new(0)) {
-    Ok(b) => b
-    Err(NotFound) => return Ok(None)
-    Err(Offline) => return Err(("offline", "S3 request failed or timed out"))
-    Err(Auth) => return Err(("error", "S3 refused the credentials. Check the access keys and bucket permissions."))
-    Err(HttpError(status, _)) => return Err(("error", "S3 HTTP " + status.to_string()))
-    Err(ProtocolError(_)) => return Err(("error", "Invalid S3 response"))
+fn live_read_catalog(client : station_replica::S3Client, ws : String, origin : String, data : String, sink : Option[station_replica::ReplicaSink] = None) -> Result[Catalog,String] {
+  let read = if data == "" { None } else { Some(catalog_read(None,client.target,ws,origin,data=data)?) }
+  Catalog::open(client,ws,origin,None,read=read,sink=sink)
+}
+
+fn live_restore(client : station_replica::S3Client, ws : String, origin : String, gen : String, data : String = "", sink : Option[station_replica::ReplicaSink] = None) -> Result[(LiveView,LiveHead),String] {
+  let cat = live_read_catalog(client,ws,origin,data,sink=sink)?
+  let view = LiveView::new(client,ws,origin,cat)?
+  let key = match cat.get("h:"+gen)? {
+    Some("-") => return Err("The S3 copy has retired")
+    Some(k) => live_key(cat,"head",k)?
+    None => view.base+"head/"+gen+".enc"
   }
-  match station_replica::sfb1_open(key, station_replica::Sfb1Context::{ws:ws,origin:ctx_origin,logical_path:logical}, sealed) {
-    Ok(b) => Ok(Some(b))
-    Err(e) => Err(("error", "cannot open " + logical + " of the S3 copy: " + e))
-  }
+  if cat.get("g:"+gen)?.is_some() && live_ledger(cat) == "" { return Err("Missing S3 deletion ledger") }
+  let head = view.read_head(gen,key)?
+  cat.check_read()?
+  Ok((view,head))
 }
 
 fn write_part(path : String, bytes : Bytes) -> Result[Unit, String] {
@@ -86,25 +157,50 @@ fn write_part(path : String, bytes : Bytes) -> Result[Unit, String] {
 
 // POST /copies/restore from a station (copies.ts `restore`): refused at once where the names are not a copy's, the station
 // has chats of its own, a restore is under way, or a staged `ready.json` is already waiting for restart (409), else begun (202).
-pub fn CopiesHandle::restore_begins(self : CopiesHandle, data : String, ws : String, origin : String, gen : String) -> Result[Unit, String] {
-  restore_reserve(data, ws, origin, gen)
+pub fn CopiesHandle::restore_begins(self : CopiesHandle, data : String, ws : String, origin : String, gen : String, from~ : String = "") -> Result[Unit, String] {
+  match restore_reserve(data, ws, origin, gen, from=from) {
+    Ok(_) => {
+      self.overview_state.notify_change()
+      Ok(())
+    }
+    Err(e) => Err(e)
+  }
 }
 
-fn restore_reserve(data : String, ws : String, origin : String, gen : String) -> Result[Unit, String] {
+fn restore_reserve(data : String, ws : String, origin : String, gen : String, from~ : String = "") -> Result[Unit, String] {
   if !station_replica::is_station(origin) || !station_replica::is_gen(gen) || !station_replica::is_workspace(ws) { return Err("not a copy's name") }
   if has_chats(data) { return Err("this station has chats of its own: a copy is taken back only into a new one") }
-  let r = RESTORING.lock()
-  if r.length() > 0 { RESTORING.unlock(); return Err("a restore is under way") }
-  if station_sys::read_file_strict(ready_file(data)).is_ok() { RESTORING.unlock(); return Err("a restore is already staged and waiting for restart") }
-  r.push(origin)
-  RESTORING.unlock()
-  Ok(())
+  RESTORING.with_lock(fn(m) {
+    match m.get(data) {
+      Some(cur) if cur.error is None => Err("a restore is under way")
+      _ => if station_sys::read_file_strict(ready_file(data)).is_ok() {
+        Err("a restore is already staged and waiting for restart")
+      } else {
+        m.set(data, RestoringState::{
+          origin: origin,
+          name: "",
+          workspace: ws,
+          gen: gen,
+          from: from,
+          done: 0,
+          total: 0,
+          error: None,
+          reason: None,
+          restart: false,
+        })
+        Ok(())
+      }
+    }
+  })
 }
 
 // The copy brought (copies.ts `#bring`), after `restore_begins` said it may; `restart` asks for the start that puts it
-// in. On success, RESTORING stays held until the station restarts (preventing a second restore from clobbering `copy/`
-// while `ready.json` awaits restart). On failure, RESTORING is released and the failure is kept in history.
+// in. On success, RESTORING[data] stays held until the station restarts (preventing a second restore from clobbering
+// `copy/` while `ready.json` awaits restart) and records `restart: true` when `restart()` returns false. On failure,
+// RESTORING[data] records `error` and `reason` (matching Node `copies.ts`) so overview shows the failure while allowing
+// a retry on the same `data`.
 pub fn CopiesHandle::restore_bring(self : CopiesHandle, w : World, data : String, plane : host_mesh::PlaneInbox, here : String, ws : String, origin : String, gen : String, from : String, from_name : String, restart : () -> Bool) -> Unit {
+  restoring_set_from(data, from)
   let r = self.bring(w, data, plane, here, ws, origin, gen, from, restart)
   match r {
     Ok(_) => ()
@@ -112,32 +208,61 @@ pub fn CopiesHandle::restore_bring(self : CopiesHandle, w : World, data : String
       io_eprintln(w, "copies: a copy not brought (" + origin + " from " + from + "): " + why)
       let is_s3 = from.starts_with("s3:")
       let _ = self.history.record(ws, clock_now_ms(w), "restore", if is_s3 { "s3" } else { "station" }, if is_s3 { from.slice(3, from.length()) } else { from }, from_name, false, (0, 0, 0, 0L), reason, Some(why))
-      let m = RESTORING.lock()
-      m.clear()
-      RESTORING.unlock()
+      restoring_set_error(data, reason, why)
+      self.overview_state.notify_change()
     }
   }
 }
 
-fn CopiesHandle::bring(self : CopiesHandle, w : World, data : String, plane : host_mesh::PlaneInbox, here : String, ws : String, origin : String, gen : String, from : String, restart : () -> Bool) -> Result[Unit, (String, String)] {
+fn CopiesHandle::bring(self : CopiesHandle, w : World, data : String, plane : host_mesh::PlaneInbox, here : String, ws : String, origin : String, gen : String, from : String, restart : () -> Bool, retry : Bool = true) -> Result[Unit, (String, String)] {
   let gone = fn(why : String) -> (String, String) { ("gone", why) }
   // (where it is read from: an S3 target's, this station's own copies, another station's)
-  let s3 = if from.starts_with("s3:") { match s3_source(w, data, from.slice(3, from.length()), self.stop_token) { Some(x) => Some(x); None => return Err(gone("S3 target " + from.slice(3, from.length()) + " is not configured")) } } else { None }
+  let s3 = if from.starts_with("s3:") {
+    match s3_source(w, data, from.slice(3, from.length()), self.stop_token) {
+      Ok(Some(x)) => Some(x)
+      Ok(None) => return Err(gone("S3 target " + from.slice(3, from.length()) + " is not configured"))
+      Err(e) => return Err(("error", e))
+    }
+  } else { None }
+  let source = match s3 {
+    Some((client,sink,_,_)) => match live_restore(client,ws,origin,gen,data=data,sink=Some(sink)) {
+      Ok(src) => Some(src)
+      Err(e) => return Err(("error",e))
+    }
+    None => None
+  }
   let get = fn(g : String, name : String) -> Result[Option[Bytes], (String, String)] {
-    match s3 {
-      Some((client, key, t)) => s3_object(client, key, t.prefix, ws, origin, g, name)
+    match source {
+      Some((view,h)) => match view.read(h,g,name) {
+        Ok(v) => Ok(v)
+        Err(e) => Err((if e == "S3 request failed or timed out" { "offline" } else { "error" },e))
+      }
       None => copy_object(data, plane, self.stop, here, ws, from, origin, g, name)
     }
   }
+  let check = fn() -> Result[Unit,String] {
+    match source {
+      Some((view,h)) => {
+        let fresh = live_read_catalog(view.client,ws,origin,data,sink=Some(view.cat.sink))?
+        let expected = if h.legacy { None } else { Some(h.key) }
+        if live_revision(view.cat) != live_revision(fresh) || fresh.get("h:"+gen)? != expected { return Err("The S3 copy changed. Restore it again.") }
+        if h.legacy && view.read_head(gen,h.key)?.digest != h.digest { return Err("The S3 copy changed. Restore it again.") }
+        fresh.check_read()?
+        view.cat.check_read()?
+      }
+      None => ()
+    }
+    Ok(())
+  }
   let mut head : Option[station_replica::Head] = None
-  // (every file an S3 target keeps is asked of it: what it lacks is left out as a missing one)
-  let all_files = s3.is_some()
+  let mut all_files = false
   let held_files : Map[String, Bool] = Map::new()
-  match s3 {
-    Some((client, key, t)) => match s3_object(client, key, t.prefix, ws, origin, gen, "head.json") {
-      Ok(Some(b)) => match base_codec::json_parse(b.to_string()) { Ok(j) => match station_replica::as_head(j) { Some(h) if h.workspace == ws && h.origin == origin && h.gen == gen => head = Some(h); _ => () }; Err(_) => () }
-      Ok(None) => ()
-      Err(e) => return Err(e)
+  match source {
+    Some((_,h)) => {
+      head = Some(h.head)
+      all_files = !h.has_file_meta
+      for hash in h.meta.keys() { held_files.set(hash,true) }
+      for hash in h.chunks.keys() { held_files.set(hash,true) }
     }
     None => {
       let held = if from == here { kept_held(kept_root(real_data(data)), ws, origin) } else {
@@ -148,21 +273,43 @@ fn CopiesHandle::bring(self : CopiesHandle, w : World, data : String, plane : ho
     }
   }
   let head = match head { Some(h) => h; None => return Err(gone("that copy is not kept there")) }
-  match stage_restore_copy(data, ws, origin, gen, from, head, all_files, held_files, get) {
+  let live_source = match source {
+    Some((view,h)) if !head.partial => Some(base_codec::json_obj([
+      ("origin",base_codec::json_str(origin)),("owner",base_codec::json_str(here)),("workspace",base_codec::json_str(ws)),
+      ("target",base_codec::json_str(view.client.target.id)),("scope",base_codec::json_str(delete_target_scope(view.client.target))),
+      ("gen",base_codec::json_str(gen)),("key",base_codec::json_str(h.key)),("digest",base_codec::json_str(h.digest)),
+    ]))
+    _ => None
+  }
+  match stage_restore_copy(data, ws, origin, gen, from, head, all_files, held_files, get,check=check,
+    catalog=match source { Some((view,_)) => Some(view.cat); None => None },live_source=live_source,
+    on_plan=fn() -> Unit { self.overview_state.notify_change() },
+    on_progress=fn() -> Unit { self.overview_state.notify_change_throttled() }) {
     Ok(_) => ()
     Err((reason, why)) => {
       match remove_tree_under_root(data, copy_dir(data)) {
-        Ok(_) => return Err((reason, why))
+        Ok(_) => {
+          match source {
+            Some((view,_)) if retry => match live_read_catalog(view.client,ws,origin,data,sink=Some(view.cat.sink)) {
+              Ok(fresh) if live_revision(view.cat) != live_revision(fresh) => return self.bring(w,data,plane,here,ws,origin,gen,from,restart,retry=false)
+              _ => ()
+            }
+            _ => ()
+          }
+          return Err((reason, why))
+        }
         Err(clean_err) => return Err((reason, why + "; cleanup failed: " + clean_err))
       }
     }
   }
   // (no launcher to start it again: it is taken back as the station next starts, copies.ts `restart: true`)
-  let _ = restart()
+  let restarted = restart()
+  restoring_set_restart(data, !restarted)
+  self.overview_state.notify_change()
   Ok(())
 }
 
-fn stage_restore_copy(data : String, ws : String, origin : String, gen : String, from : String, head : station_replica::Head, all_files : Bool, held_files : Map[String, Bool], get : (String, String) -> Result[Option[Bytes], (String, String)]) -> Result[Unit, (String, String)] {
+fn stage_restore_copy(data : String, ws : String, origin : String, gen : String, from : String, head : station_replica::Head, all_files : Bool, held_files : Map[String, Bool], get : (String, String) -> Result[Option[Bytes], (String, String)], check : () -> Result[Unit,String] = fn() { Ok(()) }, catalog : Option[Catalog] = None, live_source : Option[base_codec::Json] = None, on_plan~ : () -> Unit = fn() { () }, on_progress~ : () -> Unit = fn() { () }) -> Result[Unit, (String, String)] {
   let gone = fn(why : String) -> (String, String) { ("gone", why) }
   let failed = fn(why : String) -> (String, String) { ("error", why) }
   let dir = copy_dir(data)
@@ -190,6 +337,15 @@ fn stage_restore_copy(data : String, ws : String, origin : String, gen : String,
     }
     None => match head.transcript_files { Some(t) => { for k in t.keys() { transcripts.set(k, t[k]) } }; None => () }
   }
+  let mut files_wanted = 0
+  for hash in head.files.keys() { if all_files || held_files.contains(hash) { files_wanted += 1 } }
+  let light_files = head.light()
+  let mut light_wanted = 0
+  for hash in light_files.keys() { if !head.files.contains(hash) && (all_files || held_files.contains(hash)) { light_wanted += 1 } }
+  let mut transcript_wanted = 0
+  for hash in transcripts.keys() { if !head.files.contains(hash) && (all_files || held_files.contains(hash)) { transcript_wanted += 1 } }
+  restoring_set_plan(data, head.name, head.batches.length() + files_wanted + light_wanted + transcript_wanted)
+  on_plan()
   for b in head.batches {
     if !station_replica::is_batch(b) { return Err(failed("unsafe restored batch name in head.batches: " + b)) }
     let bytes = match get(gen, b) { Ok(Some(x)) => x; Ok(None) => return Err(gone("that copy is not kept there")); Err(e) => return Err(e) }
@@ -197,6 +353,8 @@ fn stage_restore_copy(data : String, ws : String, origin : String, gen : String,
     let parts = b.split("-")
     if parts.length() < 3 || !crypto::sha256_hex(bytes).starts_with(parts[2].slice(0, 8)) { return Err(failed("restored batch sha256 prefix mismatch for " + b)) }
     match write_part(dir + "/" + gen + "/log/" + b, bytes) { Ok(_) => (); Err(e) => return Err(failed(e)) }
+    restoring_advance(data)
+    on_progress()
   }
   // (a chat's file missing or changed there is left out, as a transcript chunk is: the chats come back all the same)
   let bring_file = fn(hash : String) -> Result[Unit, (String, String)] {
@@ -207,12 +365,358 @@ fn stage_restore_copy(data : String, ws : String, origin : String, gen : String,
       Err(e) => Err(e)
     }
   }
-  for hash in head.files.keys() { bring_file(hash)? }
-  for hash in transcripts.keys() { if !head.files.contains(hash) && (all_files || held_files.contains(hash)) { bring_file(hash)? } }
+  for hash in head.files.keys() { if all_files || held_files.contains(hash) { bring_file(hash)?; restoring_advance(data); on_progress() } }
+  for hash in light_files.keys() { if !head.files.contains(hash) && (all_files || held_files.contains(hash)) { bring_file(hash)?; restoring_advance(data); on_progress() } }
+  for hash in transcripts.keys() { if !head.files.contains(hash) && (all_files || held_files.contains(hash)) { bring_file(hash)?; restoring_advance(data); on_progress() } }
   match write_part(dir + "/" + gen + "/head.json", station_replica::head_to_bytes(head)) { Ok(_) => (); Err(e) => return Err(failed(e)) }
   // (still no chat of its own as it is about to be put in)
   if has_chats(data) { return Err(("notEmpty", "this station has chats of its own: a copy is taken back only into a new one")) }
-  let ready = base_codec::json_obj([("origin", base_codec::json_str(origin)), ("workspace", base_codec::json_str(ws)), ("gen", base_codec::json_str(gen)), ("name", base_codec::json_str(head.name)), ("from", base_codec::json_str(from))])
+  let fields = [("origin", base_codec::json_str(origin)), ("workspace", base_codec::json_str(ws)), ("gen", base_codec::json_str(gen)), ("name", base_codec::json_str(head.name)), ("from", base_codec::json_str(from))]
+  match catalog {
+    Some(cat) => match stage_live_filter(cat,dir+"/"+gen) {
+      Ok(Some(f)) => fields.push(("liveFilter",f))
+      Ok(None) => ()
+      Err(e) => return Err(failed(e))
+    }
+    None => ()
+  }
+  if let Some(info) = live_source { fields.push(("liveSource",info)) }
+  match check() { Ok(_) => (); Err(e) => return Err(failed(e)) }
+  let ready = base_codec::json_obj(fields)
   match write_part(ready_file(data), base_codec::json_stringify(ready).to_bytes()) { Ok(_) => (); Err(e) => return Err(failed(e)) }
   Ok(())
+}
+
+fn decode_replica_list_answer(ans : host_mesh::PeerAnswer) -> Option[Array[base_codec::Json]] {
+  let raw_bytes = match ans.bytes() { Some(b) => b; None => return None }
+  let enc = jstr(ans.json(), "encoding")
+  let bytes = if enc == "" {
+    if raw_bytes.length() > PLACE_MOST { return None }
+    raw_bytes
+  } else if enc == "zstd" {
+    match replica_zstd_decompress_bounded(raw_bytes, PLACE_MOST) {
+      Ok(plain) => plain
+      Err(_) => return None
+    }
+  } else {
+    return None
+  }
+  match base_codec::json_parse(bytes.to_string()) {
+    Ok(Arr(origins)) => Some(origins)
+    _ => None
+  }
+}
+
+fn is_hex_tag_32(s : String) -> Bool {
+  if s.length() != 32 { return false }
+  for i in 0..<32 {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    if !ok { return false }
+  }
+  true
+}
+
+fn live_get_raw_bounded(
+  client : station_replica::S3Client,
+  sink : station_replica::ReplicaSink,
+  key : String,
+  limit : Int,
+) -> Result[Option[Bytes], String] {
+  let raw = match sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => {
+      let size = match (sink.head_object)(key) {
+        Ok(Some(n)) => n
+        Ok(None) => return Ok(None)
+        Err(e) => return Err(s3_error_text(e))
+      }
+      if size < 0L || size > limit.to_int64() { return Err("S3 copy object exceeds size bound") }
+      live_sink_get_bounded(sink, key)
+    }
+    station_replica::ReplicaSinkKind::ByoS3 => client.object_request("GET", key, Map::new(), Bytes::new(0))
+  }
+  match raw {
+    Ok(bytes) => if bytes.length() > limit { Err("S3 copy object exceeds size bound") } else { Ok(Some(bytes)) }
+    Err(NotFound) => Ok(None)
+    Err(e) => Err(s3_error_text(e))
+  }
+}
+
+// Discover restorable S3 heads across both legacy `head/*.enc` and catalog `origin.enc` + `h:*` layouts
+// (station/src/replica/live-restore.ts `liveOrigins`).
+fn live_origins_s3(
+  client : station_replica::S3Client,
+  sink : station_replica::ReplicaSink,
+  target : station_replica::NormalizedS3Target,
+  ws : String,
+  data : String,
+  stop : AtomicInt,
+) -> Result[Array[station_replica::Head], String] {
+  if !station_replica::is_workspace(ws) { return Ok([]) }
+  let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
+  if key.length() != 32 { return Err("Invalid S3 copy key") }
+  let ws_base = (if target.prefix != "" { target.prefix + "/" } else { "" }) + station_replica::s3_ws_tag(key, ws) + "/"
+  let keys = live_list(sink, ws_base)?
+  let origins : Map[String, String] = Map::new()
+  for physical in keys {
+    if stop.load() != 0 { break }
+    if !physical.starts_with(ws_base) { continue }
+    let rel = physical.slice(ws_base.length(), physical.length())
+    let parts = rel.split("/")
+    if parts.length() < 2 || parts.length() > 3 { continue }
+    let tag = parts[0]
+    if !is_hex_tag_32(tag) || origins.contains(tag) { continue }
+    let object_kind = parts[1]
+    let mut found_origin = ""
+    if object_kind == "origin.enc" && parts.length() == 2 {
+      if let Ok(Some(enc)) = live_get_raw_bounded(client, sink, physical, 1024) {
+        let ctx = station_replica::Sfb1Context::{ ws: ws, origin: tag, logical_path: "origin" }
+        if let Ok(plain) = station_replica::sfb1_open(key, ctx, enc) {
+          found_origin = plain.to_string()
+        }
+      }
+    } else if object_kind == "head" && parts.length() == 3 && parts[2].ends_with(".enc") {
+      let gen = parts[2].slice(0, parts[2].length() - 4)
+      if station_replica::is_gen(gen) {
+        if let Ok(Some(enc)) = live_get_raw_bounded(client, sink, physical, 268435456) {
+          let ctx = station_replica::Sfb1Context::{ ws: ws, origin: tag, logical_path: "head/" + gen }
+          if let Ok(plain) = station_replica::sfb1_open(key, ctx, enc) {
+            if let Ok(j) = base_codec::json_parse(plain.to_string()) {
+              if let Some(h) = station_replica::as_head(j) {
+                found_origin = h.origin
+              }
+            }
+          }
+        }
+      }
+    }
+    if found_origin != "" && station_replica::is_station(found_origin) && station_replica::s3_origin_tag(key, found_origin) == tag {
+      origins.set(tag, found_origin)
+    }
+  }
+  let out : Array[station_replica::Head] = []
+  let cats : Array[Catalog] = []
+  for tag in station_replica::sort_strings(origins.keys()) {
+    if stop.load() != 0 { break }
+    let origin = origins[tag]
+    let cat = live_read_catalog(client, ws, origin, data, sink=Some(sink))?
+    let view = LiveView::new(client, ws, origin, cat)?
+    let gens = view.generations()?
+    let available : Map[String, LiveHead] = Map::new()
+    for gen in gens.keys() {
+      match view.read_head(gen, gens[gen]) {
+        Ok(lh) => available.set(gen, lh)
+        Err(_) => ()
+      }
+    }
+    let _ = live_head_objects(available)?
+    cats.push(cat)
+    for gen in available.keys() {
+      let h = available[gen].head
+      if h.batches.length() > 0 { out.push(h) }
+    }
+  }
+  for cat in cats { cat.check_read()? }
+  Ok(out)
+}
+
+// Discover restorable copies for an empty station in `ws` (station/src/replica/copies.ts `restorable` & `look`).
+fn discover_restorable(
+  w : World,
+  data : String,
+  plane : host_mesh::PlaneInbox,
+  stop : AtomicInt,
+  stop_token : host_runtime::CancelToken,
+  here : String,
+  ws : String,
+  peers : ImmArray[String],
+  accept_copies : Bool,
+  known_formerly : ImmArray[String],
+  on_formerly : (Array[String]) -> Unit,
+) -> Array[base_codec::Json] {
+  let found : Map[String, (station_replica::Head, Array[(String, base_codec::Json)])] = Map::new()
+  let add = fn(head : station_replica::Head, key : String, item : base_codec::Json) -> Unit {
+    if head.origin == here { return }
+    match found.get(head.origin) {
+      None => found.set(head.origin, (head, [(key, item)]))
+      Some((was, from)) => {
+        let newer = gen_made(head.gen) > gen_made(was.gen) || (head.gen == was.gen && head.to > was.to)
+        if newer {
+          found.set(head.origin, (head, [(key, item)]))
+        } else if head.gen == was.gen && head.to == was.to {
+          let mut exists = false
+          for f in from { if f.0 == key { exists = true; break } }
+          if !exists { from.push((key, item)) }
+        }
+      }
+    }
+  }
+  let taken : Map[String, Bool] = Map::new()
+  for f in formerly_of(data) { taken.set(f, true) }
+  for i in 0..<known_formerly.length() { taken.set(known_formerly[i], true) }
+  let there : Map[String, Bool] = Map::new()
+  let formerly_json : Array[base_codec::Json] = []
+  for f in formerly_of(data) { formerly_json.push(base_codec::json_str(f)) }
+
+  for i in 0..<peers.length() {
+    if stop.load() != 0 { break }
+    let s = peers[i]
+    if s == here || s == "" { continue }
+    let hello_req = base_codec::json_obj([
+      ("method", base_codec::json_str("replica.hello")),
+      ("workspace", base_codec::json_str(ws)),
+      ("formerly", base_codec::json_arr(formerly_json)),
+      ("acceptCopies", base_codec::json_bool(accept_copies)),
+    ])
+    match ask_place(plane, stop, ws, s, hello_req, None) {
+      Ok(ans) => {
+        there.set(s, true)
+        let heard = json_strings(jget(ans.json(), "formerly"))
+        on_formerly(heard)
+        for f in heard { taken.set(f, true) }
+        let list_req = req("replica.list", ws, here, [("whole", base_codec::json_bool(true)), ("acceptEncoding", base_codec::json_str("zstd"))])
+        match ask_place(plane, stop, ws, s, list_req, None) {
+          Ok(list_ans) => match decode_replica_list_answer(list_ans) {
+            Some(origins) => {
+              let pname = peer_name_in(w, data, ws, s)
+              let item = base_codec::json_obj([("station", base_codec::json_str(s)), ("name", base_codec::json_str(pname))])
+              for o in origins {
+                match jget(o, "heads") {
+                  Arr(hs) => {
+                    for hj in hs {
+                      if let Some(h) = station_replica::as_head(hj) {
+                        if h.workspace == ws && h.batches.length() > 0 {
+                          add(h, "station:" + s, item)
+                        }
+                      }
+                    }
+                  }
+                  _ => ()
+                }
+              }
+            }
+            None => ()
+          }
+          Err(_) => ()
+        }
+      }
+      Err(_) => ()
+    }
+  }
+
+  let cfg = station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
+  for t in cfg.s3 {
+    if stop.load() != 0 { break }
+    match s3_source(w, data, t.id, stop_token) {
+      Ok(Some((client, sink, _, target))) => {
+        if let Ok(heads) = live_origins_s3(client, sink, target, ws, data, stop) {
+          let item = base_codec::json_obj([("s3", base_codec::json_str(t.id)), ("name", base_codec::json_str(t.name))])
+          for h in heads {
+            add(h, "s3:" + t.id, item)
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+
+  if here != "" {
+    match kept_origins(kept_root(real_data(data)), ws) {
+      Arr(origins) => {
+        let hname = peer_name_in(w, data, ws, here)
+        let item = base_codec::json_obj([("station", base_codec::json_str(here)), ("name", base_codec::json_str(hname))])
+        for o in origins {
+          match jget(o, "heads") {
+            Arr(hs) => {
+              for hj in hs {
+                if let Some(h) = station_replica::as_head(hj) {
+                  if h.workspace == ws && h.batches.length() > 0 {
+                    add(h, "station:" + here, item)
+                  }
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+
+  for f in taken.keys() { let _ = found.remove(f) }
+  for f in there.keys() { let _ = found.remove(f) }
+
+  let out : Array[base_codec::Json] = []
+  for origin in station_replica::sort_strings(found.keys()) {
+    let (head, from) = found[origin]
+    let from_items : Array[base_codec::Json] = []
+    for f in from { from_items.push(f.1) }
+    let display = if head.name != "" { head.name } else { peer_name_in(w, data, ws, head.origin) }
+    out.push(base_codec::json_obj([
+      ("station", base_codec::json_str(head.origin)),
+      ("name", base_codec::json_str(display)),
+      ("gen", base_codec::json_str(head.gen)),
+      ("made", base_codec::json_int64(head.made)),
+      ("to", base_codec::json_int64(head.to)),
+      ("chats", base_codec::json_int(head.chats)),
+      ("messages", base_codec::json_int(head.messages)),
+      ("bytes", base_codec::json_int64(head.bytes)),
+      ("from", base_codec::json_arr(from_items)),
+    ]))
+  }
+  out
+}
+
+fn CopiesHandle::run_look(self : CopiesHandle, w : World, data : String, plane : host_mesh::PlaneInbox, ws : String, gen : Int64, here : String, peers : ImmArray[String]) -> Unit {
+  if self.stop.load() != 0 { return }
+  let started = self.overview_state.state.with_lock(fn(st) {
+    if !st.empty || st.look_latest_gen.get(ws) != Some(gen) { return false }
+    let (prev_copies, prev_at) = match st.restorable.get(ws) {
+      Some(raw) => match base_codec::json_parse(raw) {
+        Ok(j) => (
+          match jget(j, "copies") { Arr(cs) => base_codec::json_arr(cs); _ => base_codec::json_arr([]) },
+          match jget(j, "at") { Num(n, _) => n.to_int64(); _ => 0L },
+        )
+        Err(_) => (base_codec::json_arr([]), 0L)
+      }
+      None => (base_codec::json_arr([]), 0L)
+    }
+    st.restorable.set(ws, base_codec::json_stringify(base_codec::json_obj([
+      ("copies", prev_copies),
+      ("at", base_codec::json_int64(prev_at)),
+      ("looking", base_codec::json_bool(true)),
+    ])))
+    true
+  })
+  if !started { return }
+  self.overview_state.notify_change()
+
+  let accept_copies = accepts_others(data) && !disk_low_now(data, self)
+  let known_formerly = self.overview_state.all_heard_formerly()
+  let copies = discover_restorable(
+    w,
+    data,
+    plane,
+    self.stop,
+    self.stop_token,
+    here,
+    ws,
+    peers,
+    accept_copies,
+    known_formerly,
+    fn(heard : Array[String]) -> Unit { let _ = self.overview_state.record_formerly(heard) },
+  )
+  if self.stop.load() != 0 { return }
+  let now = clock_now_ms(w)
+  let wrote = self.overview_state.state.with_lock(fn(st) {
+    if !st.empty || st.look_latest_gen.get(ws) != Some(gen) { return false }
+    st.restorable.set(ws, base_codec::json_stringify(base_codec::json_obj([
+      ("copies", base_codec::json_arr(copies)),
+      ("at", base_codec::json_int64(now)),
+      ("looking", base_codec::json_bool(false)),
+    ])))
+    true
+  })
+  if wrote { self.overview_state.notify_change() }
 }

@@ -6,7 +6,6 @@ import { rowsMadeWith } from "../src/read/views.ts";
 
 const base = {
   connects: [{ id: "ds", kind: "slack", slack: { botName: "ember", botToken: "xoxb-1" } }],
-  automaticDecisions: { completion: { enabled: false } },
   profiles: [{ id: "cc", runtime: "claude", home: "homes/cc" }],
 };
 
@@ -19,10 +18,10 @@ test("a profile added, shared or edited leaves what the chat list is made with a
   assert.equal(rowsMadeWith({ ...base, connects: [{ ...base.connects[0]!, slack: { botName: "ember", botToken: "xoxb-2" } }] }), before);
 });
 
-test("a connect added, removed or renamed, or the archive review turned on, changes it", () => {
+test("a connect added, removed or renamed changes it", () => {
   const before = rowsMadeWith(base);
   assert.notEqual(rowsMadeWith({ ...base, connects: [...base.connects, { id: "fs", kind: "feishu" }] }), before);
   assert.notEqual(rowsMadeWith({ ...base, connects: [] }), before);
   assert.notEqual(rowsMadeWith({ ...base, connects: [{ ...base.connects[0]!, slack: { botName: "flint" } }] }), before);
-  assert.notEqual(rowsMadeWith({ ...base, automaticDecisions: { completion: { enabled: true } } }), before);
+  assert.equal(rowsMadeWith({ ...base, automaticDecisions: { completion: { enabled: true } } }), before, "the archive review is gone");
 });

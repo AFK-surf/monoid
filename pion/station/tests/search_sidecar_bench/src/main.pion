@@ -1,0 +1,1464 @@
+// Standalone real-SQLite verification, 100k shadow parity, and `--release` AB/BA benchmark harness
+// for `builders_search::search_sidecar`.
+//
+// Usage:
+//   search_sidecar_bench unit <dir> [corrupt_file]
+//   search_sidecar_bench parity <dir> [query_count]
+//   search_sidecar_bench bench <dir>
+
+import "base_codec"
+import "builders_search"
+import "host_shim"
+import "sql_db"
+import "sqlite_ffi"
+
+fn assert_true(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("ASSERT FAILED: " + msg)
+  }
+}
+
+fn ok_db[T](r : Result[T, sql_db::SqlError], ctx : String) -> T {
+  match r {
+    Ok(v) => v
+    Err(e) => panic(ctx + ": " + e.message)
+  }
+}
+
+fn ok_str[T](r : Result[T, String], ctx : String) -> T {
+  match r {
+    Ok(v) => v
+    Err(e) => panic(ctx + ": " + e)
+  }
+}
+
+fn init_prod_main_schema(db : sql_db::Db, with_att_table : Bool = true) -> Unit {
+  ok_db(db.set_journal_wal(), "wal")
+  ok_db(db.set_synchronous_normal(), "sync normal")
+  ok_db(
+    db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      tx.exec(
+        "CREATE TABLE IF NOT EXISTS threads (id INTEGER PRIMARY KEY, surface TEXT NOT NULL, channel TEXT NOT NULL, title TEXT, created_at INTEGER NOT NULL)",
+      )?
+      tx.exec(
+        "CREATE TABLE IF NOT EXISTS entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, attachments TEXT, quotes TEXT, declared TEXT, at INTEGER NOT NULL, client TEXT, profile TEXT, runtime TEXT, options TEXT, card TEXT, proposal TEXT, from_bot INTEGER, letter TEXT, agent_identity TEXT, PRIMARY KEY (thread, n))",
+      )?
+      tx.exec(
+        "CREATE INDEX IF NOT EXISTS entries_said ON entries (thread, n, author_kind, author, letter) WHERE kind = 'message' AND letter IS NULL",
+      )?
+      tx.exec(
+        "CREATE INDEX IF NOT EXISTS entries_edits ON entries (thread, target, n) WHERE target IS NOT NULL",
+      )?
+      tx.exec(
+        "CREATE INDEX IF NOT EXISTS entries_letters ON entries (thread, n) WHERE letter IS NOT NULL",
+      )?
+      if with_att_table {
+        tx.exec(
+          "CREATE TABLE IF NOT EXISTS attachment_changes (rev INTEGER PRIMARY KEY AUTOINCREMENT, thread INTEGER NOT NULL, letter INTEGER NOT NULL, n INTEGER NOT NULL, UNIQUE(thread, letter, n))",
+        )?
+        tx.exec(
+          "CREATE TRIGGER IF NOT EXISTS attachment_changes_entries AFTER UPDATE OF attachments ON entries WHEN OLD.attachments IS NOT NEW.attachments BEGIN INSERT INTO attachment_changes(thread, letter, n) VALUES(NEW.thread, 0, NEW.n) ON CONFLICT(thread, letter, n) DO UPDATE SET rev = excluded.rev; END",
+        )?
+      }
+      Ok(())
+    }),
+    "init schema",
+  )
+}
+
+fn insert_entry(
+  db : sql_db::Db,
+  thread : Int64,
+  n : Int64,
+  kind : String,
+  target : sql_db::SqlArg,
+  text : String,
+  att : String,
+  at : Int64,
+) -> Unit {
+  let _ = ok_db(
+    db.run_args(
+      "INSERT INTO entries(thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(?1, ?2, ?3, ?4, 'person', 'lin@example.com', ?5, ?6, ?7)",
+      [
+        sql_db::SqlArg::I64(thread),
+        sql_db::SqlArg::I64(n),
+        sql_db::SqlArg::Str(kind),
+        target,
+        sql_db::SqlArg::Str(text),
+        sql_db::SqlArg::Str(att),
+        sql_db::SqlArg::I64(at),
+      ],
+    ),
+    "insert_entry",
+  )
+}
+
+fn const_epoch(v : Int64) -> (sql_db::Db) -> Result[Int64, String] {
+  fn(_db : sql_db::Db) -> Result[Int64, String] { Ok(v) }
+}
+
+fn build_all_sidecar(
+  main_db : sql_db::Db,
+  sidecar_db : sql_db::Db,
+  batch_rows : Int = 256,
+  epoch : Int64 = 0L,
+) -> (Int, Int, Int) {
+  let builder = builders_search::SidecarIndexBuilder::new()
+  let mut steps = 0
+  let mut total_entries = 0
+  let mut total_att = 0
+  let read_ep = const_epoch(epoch)
+  while true {
+    steps = steps + 1
+    match builder.step(main_db, sidecar_db, batch_rows, read_ep) {
+      builders_search::SidecarStepResult::Progress(ne, na) => {
+        total_entries = total_entries + ne
+        total_att = total_att + na
+      }
+      builders_search::SidecarStepResult::Done(ne, na) => {
+        total_entries = total_entries + ne
+        total_att = total_att + na
+        break
+      }
+      builders_search::SidecarStepResult::LegacyUnsupported => panic("unexpected LegacyUnsupported")
+      builders_search::SidecarStepResult::NeedsRebuild(r) => panic("unexpected NeedsRebuild: " + r)
+      builders_search::SidecarStepResult::Conflict(r) => panic("unexpected Conflict: " + r)
+      builders_search::SidecarStepResult::Error(e) => panic("build error: " + e)
+    }
+  }
+  (steps, total_entries, total_att)
+}
+
+fn extract_doc_body(text_opt : Option[String], att_opt : Option[String]) -> Option[String] {
+  let text = match text_opt { Some(s) => s; None => "" }
+  let files : Array[String] = []
+  match att_opt {
+    Some(att_s) => {
+      if att_s != "" && att_s != "[]" {
+        match base_codec::json_parse(att_s) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+            for i in 0..<xs.length() {
+              match base_codec::json_get(xs[i], "name") {
+                Some(base_codec::Json::Str(n)) => if n != "" { files.push(n) }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  if text.trim() == "" && files.length() == 0 {
+    return None
+  }
+  if files.length() > 0 {
+    let sb = StringBuilder::new()
+    sb.write_string(text)
+    for i in 0..<files.length() {
+      sb.write_string("\n")
+      sb.write_string(files[i])
+    }
+    Some(sb.to_string())
+  } else {
+    Some(text)
+  }
+}
+
+fn candidate_covers(c : builders_search::SidecarCandidates, thread : Int64, n_int_opt : Option[Int64]) -> Bool {
+  match c.threads.get(thread) {
+    None => false
+    Some(builders_search::ThreadCandidate::AllBlocks) => true
+    Some(builders_search::ThreadCandidate::Blocks(bs)) => {
+      let n = match n_int_opt {
+        Some(v) if v >= 0L => v
+        _ => return false
+      }
+      let blk = n / 64L
+      // Binary search sorted unique block list.
+      let mut lo = 0
+      let mut hi = bs.length() - 1
+      while lo <= hi {
+        let mid = (lo + hi) / 2
+        let mv = bs[mid]
+        if mv == blk {
+          return true
+        } else if mv < blk {
+          lo = mid + 1
+        } else {
+          hi = mid - 1
+        }
+      }
+      false
+    }
+  }
+}
+
+fn query_hits_exact(
+  main_db : sql_db::Db,
+  sidecar_db : sql_db::Db,
+  query : String,
+  epoch : Int64 = 0L,
+) -> (Array[String], String) {
+  let words = builders_search::terms(query)
+  builders_search::with_sidecar_candidates(main_db, sidecar_db, words, const_epoch(epoch), fn(lookup : builders_search::SidecarLookup) -> (Array[String], String) {
+    let hits : Array[String] = []
+    match lookup {
+      builders_search::SidecarLookup::Fallback(r) => {
+        let all_msgs = load_truth_messages(main_db)
+        for i in 0..<all_msgs.length() {
+          let m = all_msgs[i]
+          if builders_search::has(m.body, words) {
+            hits.push(m.key)
+          }
+        }
+        (hits, "fallback:" + r)
+      }
+      builders_search::SidecarLookup::Candidates(c) => {
+        assert_true(!main_db.autocommit(), "with_sidecar_candidates must hold main_db snapshot")
+        let all_msgs = load_truth_messages(main_db)
+        for i in 0..<all_msgs.length() {
+          let m = all_msgs[i]
+          if candidate_covers(c, m.thread, m.n_int) && builders_search::has(m.body, words) {
+            hits.push(m.key)
+          }
+        }
+        (hits, "indexed")
+      }
+    }
+  })
+}
+
+struct TruthMsg {
+  key : String
+  thread : Int64
+  thread_ok : Bool
+  n_int : Option[Int64]
+  body : String
+}
+
+fn load_truth_messages(db : sql_db::Db) -> Array[TruthMsg] {
+  // Exact mirror of production SQLite `last_edits_cte` / `MAX(n)` (no `Double` precision loss).
+  let out : Array[TruthMsg] = []
+  let _ = ok_db(
+    db.each_row_args(
+      "WITH ed AS MATERIALIZED (SELECT thread, target, MAX(n) AS en FROM entries WHERE target IS NOT NULL GROUP BY thread, target) SELECT m.thread, m.n, CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments FROM entries m LEFT JOIN ed ON ed.thread = m.thread AND ed.target = m.n LEFT JOIN entries e ON e.thread = m.thread AND e.n = ed.en WHERE m.kind = 'message'",
+      [],
+      fn(cur : sql_db::RowCursor) -> Unit {
+        let t_opt = cur.strict_i64(0)
+        let n_opt = cur.strict_i64(1)
+        let ek = cur.col_type(0).to_string() + ":" + cur.str(0) + "|" + cur.col_type(1).to_string() + ":" + cur.str(1)
+        match extract_doc_body(cur.opt_str(2), cur.opt_str(3)) {
+          Some(body) => {
+            let t_val = match t_opt { Some(v) => v; None => -1L }
+            out.push(TruthMsg::{
+              key: ek,
+              thread: t_val,
+              thread_ok: t_opt.is_some(),
+              n_int: n_opt,
+              body,
+            })
+          }
+          None => ()
+        }
+      },
+    ),
+    "load truth messages",
+  )
+  out
+}
+
+fn count_hits(db : sql_db::Db, query : String) -> Int {
+  let words = builders_search::terms(query)
+  let msgs = load_truth_messages(db)
+  let mut c = 0
+  for i in 0..<msgs.length() {
+    if builders_search::has(msgs[i].body, words) { c = c + 1 }
+  }
+  c
+}
+
+fn expect_fallback(main_db : sql_db::Db, sidecar_db : sql_db::Db, query : String, epoch : Int64, want_prefix : String) -> Unit {
+  let words = builders_search::terms(query)
+  match builders_search::query_sidecar_candidates(main_db, sidecar_db, words, const_epoch(epoch)) {
+    builders_search::SidecarLookup::Fallback(r) => {
+      assert_true(r.starts_with(want_prefix), "expected fallback '" + want_prefix + "', got '" + r + "'")
+    }
+    builders_search::SidecarLookup::Candidates(_) => {
+      panic("expected fallback '" + want_prefix + "', got Candidates")
+    }
+  }
+}
+
+fn run_unit(dir : String, corrupt_path : String) -> Unit {
+  host_shim::write_stdout_line("[unit] start dir=" + dir)
+
+  // 1. sql_db isolation & zero-boxing BLOB/strict_i64/SqlArg/pragma checks.
+  let main_path = dir + "/unit_main.db"
+  let sc_path = dir + "/unit_sidecar.db"
+  let main_db = ok_db(sql_db::Db::create(main_path, 250), "create main")
+  init_prod_main_schema(main_db, true)
+  assert_true(sql_db::file_id_of(main_path).is_some(), "file_id_of returns Some")
+  let sv_before = ok_db(main_db.schema_version_i64(), "sv before")
+
+  let sc_w = ok_str(builders_search::open_sidecar_writer(sc_path, main_path), "open writer")
+  assert_true(sc_w.is_isolated_shared_writes(), "writer isolated")
+
+  // Seed Unicode, CJK, Kelvin, dotted I, accented Latin, attachments, edits, non-message rows.
+  ok_db(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      insert_entry(tx, 1L, 0L, "message", sql_db::SqlArg::Null, "Hello World from Alpha", "[]", 1000L)
+      insert_entry(tx, 1L, 1L, "message", sql_db::SqlArg::Null, "分布式锁设计方案", "[]", 1001L)
+      insert_entry(tx, 1L, 2L, "message", sql_db::SqlArg::Null, "全文搜索索引优化", "[]", 1002L)
+      insert_entry(tx, 1L, 3L, "message", sql_db::SqlArg::Null, "mix a锁 and 锁a token", "[]", 1003L)
+      insert_entry(tx, 1L, 4L, "message", sql_db::SqlArg::Null, "Keyboard test", "[]", 1004L)
+      insert_entry(tx, 1L, 5L, "message", sql_db::SqlArg::Null, "İstanbul café naïve", "[]", 1005L)
+      insert_entry(tx, 1L, 6L, "message", sql_db::SqlArg::Null, "see attached", "[{\"name\":\"architecture_spec.pdf\"},{\"name\":\"设计方案.md\"}]", 1006L)
+      insert_entry(tx, 1L, 7L, "message", sql_db::SqlArg::Null, "obsoleteword to replace", "[]", 1007L)
+      insert_entry(tx, 1L, 200L, "edit", sql_db::SqlArg::I64(7L), "replacedword brandnew", "[{\"name\":\"edited_att.txt\"}]", 1008L)
+      insert_entry(tx, 1L, 201L, "event", sql_db::SqlArg::Null, "ignored event payload", "[]", 1009L)
+      Ok(())
+    }),
+    "seed main",
+  )
+
+  let ch_before = main_db.total_changes()
+  let g_search_before = sql_db::search_threads_write_gen()
+  let g_outflow_before = sql_db::outflow_chats_write_gen()
+  let g_opened_before = sql_db::opened_view_write_gen()
+  let (_, ne, _) = build_all_sidecar(main_db, sc_w, 4, 0L)
+  assert_true(main_db.total_changes() == ch_before, "sidecar build did not write main_db")
+  assert_true(ne == 10, "built all 10 entries: " + ne.to_string())
+  assert_true(sql_db::search_threads_write_gen() == g_search_before, "isolated write kept search_threads_write_gen")
+  assert_true(sql_db::outflow_chats_write_gen() == g_outflow_before, "isolated write kept outflow_chats_write_gen")
+  assert_true(sql_db::opened_view_write_gen() == g_opened_before, "isolated write kept opened_view_write_gen")
+
+  // Verify zero-boxing 517B BLOB round-trip on sidecar.
+  let test_blob = Bytes::new(517)
+  test_blob[0] = 0x02 as Byte
+  test_blob[512] = 0xA5 as Byte
+  test_blob[516] = 0x5A as Byte
+  let _ = ok_db(sc_w.run_args("CREATE TABLE IF NOT EXISTS _blob_chk (id INTEGER PRIMARY KEY, b BLOB NOT NULL)", []), "blob chk create")
+  let _ = ok_db(sc_w.run_args("INSERT INTO _blob_chk(id, b) VALUES(?1, ?2)", [sql_db::SqlArg::I64(1L), sql_db::SqlArg::Blob(test_blob)]), "blob chk insert")
+  let mut got_blob_len = -1
+  let mut got_b0 = -1
+  let mut got_b512 = -1
+  let mut got_b516 = -1
+  ok_db(
+    sc_w.each_row_args("SELECT b FROM _blob_chk WHERE id = ?1", [sql_db::SqlArg::I64(1L)], fn(cur : sql_db::RowCursor) -> Unit {
+      let b = cur.blob(0)
+      got_blob_len = b.length()
+      got_b0 = b[0].to_int() & 0xFF
+      got_b512 = b[512].to_int() & 0xFF
+      got_b516 = b[516].to_int() & 0xFF
+    }),
+    "blob chk select",
+  )
+  assert_true(got_blob_len == 517 && got_b0 == 0x02 && got_b512 == 0xA5 && got_b516 == 0x5A, "blob round-trip intact")
+  let _ = ok_db(sc_w.run_args("DROP TABLE _blob_chk", []), "blob chk drop")
+
+  // Verify strict_i64 rejects FLOAT 1.5 and TEXT '1'.
+  let mut strict_chk_ok = false
+  ok_db(
+    sc_w.each_row_args("SELECT 42, 1.5, '1', NULL", [], fn(cur : sql_db::RowCursor) -> Unit {
+      strict_chk_ok = cur.strict_i64(0) == Some(42L) && cur.strict_i64(1).is_none() && cur.strict_i64(2).is_none() && cur.strict_i64(3).is_none()
+    }),
+    "strict_i64 chk",
+  )
+  assert_true(strict_chk_ok, "strict_i64 accepts only COL_INTEGER")
+
+  // Open reader and verify PRAGMAs + Unicode + attachments + edits.
+  let sc_r = ok_str(builders_search::open_sidecar_reader(sc_path), "open reader")
+  assert_true(sc_r.is_isolated_shared_writes(), "reader isolated")
+  let mut w_jm = ""
+  let mut w_sync = -1L
+  let mut w_cache = 0L
+  let mut w_temp = -1L
+  let mut w_mmap = -1L
+  ok_db(sc_w.each_row_args("PRAGMA journal_mode", [], fn(c : sql_db::RowCursor) -> Unit { w_jm = c.str(0) }), "w jm")
+  ok_db(sc_w.each_row_args("PRAGMA synchronous", [], fn(c : sql_db::RowCursor) -> Unit { w_sync = c.raw_i64(0) }), "w sync")
+  ok_db(sc_w.each_row_args("PRAGMA cache_size", [], fn(c : sql_db::RowCursor) -> Unit { w_cache = c.raw_i64(0) }), "w cache")
+  ok_db(sc_w.each_row_args("PRAGMA temp_store", [], fn(c : sql_db::RowCursor) -> Unit { w_temp = c.raw_i64(0) }), "w temp")
+  ok_db(sc_w.each_row_args("PRAGMA mmap_size", [], fn(c : sql_db::RowCursor) -> Unit { w_mmap = c.raw_i64(0) }), "w mmap")
+  assert_true(w_jm == "wal" && w_sync == 1L && w_cache == -8192L && w_temp == 2L && w_mmap == 0L, "writer pragmas")
+  let mut r_cache = 0L
+  let mut r_temp = -1L
+  let mut r_mmap = -1L
+  let mut r_qo = -1L
+  ok_db(sc_r.each_row_args("PRAGMA cache_size", [], fn(c : sql_db::RowCursor) -> Unit { r_cache = c.raw_i64(0) }), "r cache")
+  ok_db(sc_r.each_row_args("PRAGMA temp_store", [], fn(c : sql_db::RowCursor) -> Unit { r_temp = c.raw_i64(0) }), "r temp")
+  ok_db(sc_r.each_row_args("PRAGMA mmap_size", [], fn(c : sql_db::RowCursor) -> Unit { r_mmap = c.raw_i64(0) }), "r mmap")
+  ok_db(sc_r.each_row_args("PRAGMA query_only", [], fn(c : sql_db::RowCursor) -> Unit { r_qo = c.raw_i64(0) }), "r qo")
+  assert_true(r_cache == -4096L && r_temp == 2L && r_mmap == 0L && r_qo == 1L, "reader pragmas")
+  let queries = [
+    ("hello", 1),
+    ("锁", 2),
+    ("搜索", 1),
+    ("a锁", 1),
+    ("锁a", 1),
+    ("key", 1),
+    ("İstanbul", 1),
+    ("café", 1),
+    ("architecture_spec.pdf", 1),
+    ("设计方案.md", 1),
+    ("attached architecture_spec", 1),
+    ("replacedword", 1),
+    ("edited_att.txt", 1),
+    ("obsoleteword", 0),
+    ("missingtermxyz", 0),
+  ]
+  for i in 0..<queries.length() {
+    let (q, want_hits) = queries[i]
+    let (hits, tag) = query_hits_exact(main_db, sc_r, q, 0L)
+    assert_true(tag == "indexed", "query '" + q + "' must be indexed, got " + tag)
+    assert_true(hits.length() == want_hits, "query '" + q + "' hits=" + hits.length().to_string() + " want=" + want_hits.to_string())
+  }
+
+  assert_true(main_db.total_changes() == ch_before, "sidecar queries did not write main_db")
+
+  // Verify live delta tail (unindexed message + edit + attachment_changes).
+  insert_entry(main_db, 2L, 128L, "message", sql_db::SqlArg::Null, "freshdeltaunique", "[]", 2000L)
+  insert_entry(main_db, 1L, 202L, "edit", sql_db::SqlArg::I64(0L), "editedalphaunique", "[]", 2001L)
+  let _ = ok_db(
+    main_db.run_args(
+      "UPDATE entries SET attachments = ?1 WHERE thread = 1 AND n = 2",
+      [sql_db::SqlArg::Str("[{\"name\":\"liveattupdate.docx\"}]")],
+    ),
+    "update attachment",
+  )
+  for dq in [("freshdeltaunique", 1), ("editedalphaunique", 1), ("liveattupdate.docx", 1)] {
+    let (hits, tag) = query_hits_exact(main_db, sc_r, dq.0, 0L)
+    assert_true(tag == "indexed", "delta query '" + dq.0 + "' indexed, got " + tag)
+    assert_true(hits.length() == dq.1, "delta query '" + dq.0 + "' hit mismatch")
+  }
+  // Catch up builder with delta + attachment_changes, re-verify.
+  let (_, ne2, na2) = build_all_sidecar(main_db, sc_w, 256, 0L)
+  assert_true(ne2 == 2 && na2 == 1, "catchup ne=" + ne2.to_string() + " na=" + na2.to_string())
+  for dq in [("freshdeltaunique", 1), ("editedalphaunique", 1), ("liveattupdate.docx", 1)] {
+    let (hits, tag) = query_hits_exact(main_db, sc_r, dq.0, 0L)
+    assert_true(tag == "indexed" && hits.length() == dq.1, "post-catchup query '" + dq.0 + "'")
+  }
+
+  // Verify main DB untouched by sidecar build/query (schema_version unchanged).
+  assert_true(ok_db(main_db.schema_version_i64(), "sv after") == sv_before, "main schema_version unchanged")
+
+  // 2. Overflow MAX_GRAMS_PER_BLOCK = 16384 (both single-batch and cross-batch).
+  let ov_main = ok_db(sql_db::Db::create(dir + "/ov_main.db", 250), "ov main")
+  init_prod_main_schema(ov_main, false)
+  ok_db(
+    ov_main.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      // Build distinct base-36 3-char tokens (36^3 = 46,656) producing >= 18,000 distinct 3-byte grams in thread 1 block 0.
+      let alnum = "abcdefghijklmnopqrstuvwxyz0123456789"
+      let sb = StringBuilder::new()
+      for i in 0..<18000 {
+        sb.write_byte(alnum[i % 36] as Byte)
+        sb.write_byte(alnum[(i / 36) % 36] as Byte)
+        sb.write_byte(alnum[(i / 1296) % 36] as Byte)
+        sb.write_byte(32 as Byte)
+      }
+      insert_entry(tx, 1L, 0L, "message", sql_db::SqlArg::Null, sb.to_string(), "[]", 100L)
+      insert_entry(tx, 1L, 1L, "message", sql_db::SqlArg::Null, "needleoverflowblock", "[]", 101L)
+      // Cross-batch overflow in thread 2 block 0 (2 disjoint messages, each >= 10,000 unique grams, combined >= 20,000 > 16,384).
+      let sb1 = StringBuilder::new()
+      let sb2 = StringBuilder::new()
+      for i in 0..<10000 {
+        sb1.write_byte(alnum[i % 36] as Byte)
+        sb1.write_byte(alnum[(i / 36) % 36] as Byte)
+        sb1.write_byte(alnum[(i / 1296) % 36] as Byte)
+        sb1.write_byte(32 as Byte)
+        let j = i + 10000
+        sb2.write_byte(alnum[j % 36] as Byte)
+        sb2.write_byte(alnum[(j / 36) % 36] as Byte)
+        sb2.write_byte(alnum[(j / 1296) % 36] as Byte)
+        sb2.write_byte(32 as Byte)
+      }
+      insert_entry(tx, 2L, 0L, "message", sql_db::SqlArg::Null, sb1.to_string(), "[]", 102L)
+      insert_entry(tx, 2L, 1L, "message", sql_db::SqlArg::Null, sb2.to_string() + " needlecrossbatch", "[]", 103L)
+      Ok(())
+    }),
+    "seed overflow",
+  )
+  let ov_sc_path = dir + "/ov_sc.db"
+  let ov_w = ok_str(builders_search::open_sidecar_writer(ov_sc_path, dir + "/ov_main.db"), "ov writer")
+  let _ = build_all_sidecar(ov_main, ov_w, 1, 0L)
+  let mut ov_unidx_count = 0
+  ok_db(
+    ov_w.each_row_args("SELECT COUNT(*) FROM blocks WHERE unindexed = 1", [], fn(cur : sql_db::RowCursor) -> Unit {
+      ov_unidx_count = cur.raw_i64(0).to_int()
+    }),
+    "count unindexed",
+  )
+  assert_true(ov_unidx_count == 2, "both single-batch and cross-batch blocks marked unindexed=1, got " + ov_unidx_count.to_string())
+  let ov_r = ok_str(builders_search::open_sidecar_reader(ov_sc_path), "ov reader")
+  let (ov_h1, ov_t1) = query_hits_exact(ov_main, ov_r, "needleoverflowblock", 0L)
+  let (ov_h2, ov_t2) = query_hits_exact(ov_main, ov_r, "needlecrossbatch", 0L)
+  assert_true(ov_t1 == "indexed" && ov_h1.length() == 1, "overflow block 0 FN")
+  assert_true(ov_t2 == "indexed" && ov_h2.length() == 1, "cross-batch overflow 0 FN")
+  let _ = ov_r.close()
+  let _ = ov_w.close()
+  let _ = ov_main.close()
+
+  // 3. Non-integer / negative n, target, and NULL-target edit -> unindexed_threads + 0 FN.
+  let ni_main = ok_db(sql_db::Db::create(dir + "/ni_main.db", 250), "ni main")
+  init_prod_main_schema(ni_main, false)
+  let _ = ok_db(ni_main.run_args("INSERT INTO entries(thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(10, 1.5, 'message', NULL, 'person', 'a', 'floatnneedle', '[]', 1)", []), "float n")
+  let _ = ok_db(ni_main.run_args("INSERT INTO entries(thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(11, -2, 'message', NULL, 'person', 'a', 'negnneedle', '[]', 2)", []), "neg n")
+  let _ = ok_db(ni_main.run_args("INSERT INTO entries(thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(12, 0, 'message', NULL, 'person', 'a', 'orig', '[]', 3)", []), "t12 orig")
+  let _ = ok_db(ni_main.run_args("INSERT INTO entries(thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(12, 1, 'edit', 0.5, 'person', 'a', 'floattgt', '[]', 4)", []), "float target")
+  let _ = ok_db(ni_main.run_args("INSERT INTO entries(thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(13, 0, 'message', NULL, 'person', 'a', 'orig', '[]', 5)", []), "t13 orig")
+  let _ = ok_db(ni_main.run_args("INSERT INTO entries(thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(13, 1, 'edit', NULL, 'person', 'a', 'nulltgtedit', '[]', 6)", []), "null target edit")
+  let _ = ok_db(ni_main.run_args("INSERT INTO entries(thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(14, 0, 'message', NULL, 'person', 'a', 'orig', '[]', 7)", []), "t14 orig")
+  let _ = ok_db(ni_main.run_args("INSERT INTO entries(thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(14, 1, 'edit', -1, 'person', 'a', 'negtgt', '[]', 8)", []), "neg target")
+  let ni_sc_path = dir + "/ni_sc.db"
+  let ni_w = ok_str(builders_search::open_sidecar_writer(ni_sc_path, dir + "/ni_main.db"), "ni w")
+  let _ = build_all_sidecar(ni_main, ni_w, 256, 0L)
+  let mut ut_cnt = 0
+  ok_db(ni_w.each_row_args("SELECT COUNT(*) FROM unindexed_threads", [], fn(cur : sql_db::RowCursor) -> Unit { ut_cnt = cur.raw_i64(0).to_int() }), "ut cnt")
+  assert_true(ut_cnt == 5, "all 5 weird threads recorded in unindexed_threads, got " + ut_cnt.to_string())
+  let ni_r = ok_str(builders_search::open_sidecar_reader(ni_sc_path), "ni r")
+  for tq in ["floatnneedle", "negnneedle", "nulltgtedit"] {
+    let words = builders_search::terms(tq)
+    match builders_search::query_sidecar_candidates(ni_main, ni_r, words, const_epoch(0L)) {
+      builders_search::SidecarLookup::Candidates(c) => {
+        assert_true(c.all_block_threads == 5, "all 5 unindexed threads included as AllBlocks")
+      }
+      builders_search::SidecarLookup::Fallback(r) => panic("expected Candidates for unindexed_threads, got " + r)
+    }
+  }
+  let _ = ni_r.close()
+  let _ = ni_w.close()
+  let _ = ni_main.close()
+
+  // 4. All fail-open cases.
+  // 4a. short_query
+  expect_fallback(main_db, sc_r, "db", 0L, "short_query")
+  expect_fallback(main_db, sc_r, "a", 0L, "short_query")
+  expect_fallback(main_db, sc_r, "db a", 0L, "short_query")
+  // 4b. epoch_changed
+  expect_fallback(main_db, sc_r, "hello", 1L, "epoch_changed")
+  // 4c. not_ready (genuine ready=0 from partial step) & corrupt_meta (mutated format_version without meta_crc update).
+  let nr_main = ok_db(sql_db::Db::create(dir + "/nr_main.db", 250), "nr main")
+  init_prod_main_schema(nr_main, false)
+  insert_entry(nr_main, 1L, 0L, "message", sql_db::SqlArg::Null, "hello partial", "[]", 1L)
+  let nr_sc_path = dir + "/nr_sc.db"
+  let nr_w = ok_str(builders_search::open_sidecar_writer(nr_sc_path, dir + "/nr_main.db"), "nr w")
+  let nr_b = builders_search::SidecarIndexBuilder::new()
+  match nr_b.step(nr_main, nr_w, 1, const_epoch(0L)) {
+    builders_search::SidecarStepResult::Progress(1, 0) => ()
+    _ => panic("expected Progress(1, 0) leaving ready=0")
+  }
+  let nr_r = ok_str(builders_search::open_sidecar_reader(nr_sc_path), "nr r")
+  expect_fallback(nr_main, nr_r, "hello", 0L, "not_ready")
+  let _ = nr_r.close()
+  let _ = nr_w.close()
+  let _ = nr_main.close()
+  let _ = ok_db(sc_w.run_args("UPDATE meta SET value = '99' WHERE key = 'format_version'", []), "bad fv")
+  expect_fallback(main_db, sc_r, "hello", 0L, "corrupt_meta")
+  let _ = ok_db(sc_w.run_args("UPDATE meta SET value = '1' WHERE key = 'format_version'", []), "restore fv")
+  // 4d. file_id_changed (open another file at same schema, check against sc_r)
+  let other_main = ok_db(sql_db::Db::create(dir + "/other_main.db", 250), "other main")
+  init_prod_main_schema(other_main, true)
+  expect_fallback(other_main, sc_r, "hello", 0L, "file_id_changed")
+  let _ = other_main.close()
+  // 4e. anchor_changed (delete last row and reinsert different row at same rowid)
+  let mut max_rid = 0L
+  ok_db(main_db.each_row_args("SELECT MAX(rowid) FROM entries", [], fn(cur : sql_db::RowCursor) -> Unit { max_rid = cur.raw_i64(0) }), "max rid")
+  let _ = ok_db(main_db.run_args("DELETE FROM entries WHERE rowid = ?1", [sql_db::SqlArg::I64(max_rid)]), "del last")
+  let _ = ok_db(
+    main_db.run_args(
+      "INSERT INTO entries(rowid, thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(?1, 99, 1, 'message', NULL, 'person', 'x', 'reinserted', '[]', 9999)",
+      [sql_db::SqlArg::I64(max_rid)],
+    ),
+    "reinsert same rowid",
+  )
+  expect_fallback(main_db, sc_r, "hello", 0L, "anchor_changed")
+  let _ = sc_r.close()
+  let _ = sc_w.close()
+  let _ = main_db.close()
+
+  // Dedicated VACUUM test.
+  let vac_main = ok_db(sql_db::Db::create(dir + "/vac_main.db", 250), "vac main")
+  init_prod_main_schema(vac_main, true)
+  insert_entry(vac_main, 1L, 0L, "message", sql_db::SqlArg::Null, "vacuumtestword", "[]", 100L)
+  let vac_sc_path = dir + "/vac_sc.db"
+  let vac_w = ok_str(builders_search::open_sidecar_writer(vac_sc_path, dir + "/vac_main.db"), "vac w")
+  let _ = build_all_sidecar(vac_main, vac_w, 256, 0L)
+  let vac_r = ok_str(builders_search::open_sidecar_reader(vac_sc_path), "vac r")
+  let sv_pre = ok_db(vac_main.schema_version_i64(), "sv pre")
+  ok_db(vac_main.exec("VACUUM"), "vacuum")
+  let sv_post = ok_db(vac_main.schema_version_i64(), "sv post")
+  assert_true(sv_post != sv_pre, "VACUUM bumped schema_version")
+  expect_fallback(vac_main, vac_r, "vacuumtestword", 0L, "schema_changed")
+  let _ = vac_r.close()
+  let _ = vac_w.close()
+  let _ = vac_main.close()
+
+  // 4g. delta_too_large (2049 rows) & att_delta_too_large (513 rows).
+  let dl_main = ok_db(sql_db::Db::create(dir + "/dl_main.db", 250), "dl main")
+  init_prod_main_schema(dl_main, true)
+  insert_entry(dl_main, 1L, 0L, "message", sql_db::SqlArg::Null, "deltabaseword", "[]", 100L)
+  let dl_sc_path = dir + "/dl_sc.db"
+  let dl_w = ok_str(builders_search::open_sidecar_writer(dl_sc_path, dir + "/dl_main.db"), "dl w")
+  let _ = build_all_sidecar(dl_main, dl_w, 256, 0L)
+  let dl_r = ok_str(builders_search::open_sidecar_reader(dl_sc_path), "dl r")
+  ok_db(
+    dl_main.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 1..<2050 {
+        insert_entry(tx, 1L, i.to_int64(), "message", sql_db::SqlArg::Null, "bulk", "[]", 100L + i.to_int64())
+      }
+      Ok(())
+    }),
+    "bulk 2049",
+  )
+  expect_fallback(dl_main, dl_r, "deltabaseword", 0L, "delta_too_large")
+  let _ = build_all_sidecar(dl_main, dl_w, 256, 0L)
+  ok_db(
+    dl_main.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 1..<514 {
+        let _ = tx.run_args(
+          "UPDATE entries SET attachments = ?1 WHERE thread = 1 AND n = ?2",
+          [sql_db::SqlArg::Str("[{\"name\":\"a" + i.to_string() + ".txt\"}]"), sql_db::SqlArg::I64(i.to_int64())],
+        )?
+      }
+      Ok(())
+    }),
+    "bulk 513 att",
+  )
+  expect_fallback(dl_main, dl_r, "deltabaseword", 0L, "att_delta_too_large")
+  let _ = dl_r.close()
+  let _ = dl_w.close()
+  let _ = dl_main.close()
+
+  // 4h. legacy_said unsupported (real schema: view `legacy_said` + table `legacy_said_meta`).
+  // Check both: (1) uninitialized sidecar on legacy DB returns LegacyUnsupported on step and fails open on query;
+  // (2) already-ready sidecar on a DB that later gains legacy_said returns Fallback("legacy") inside main snapshot.
+  let leg_main = ok_db(sql_db::Db::create(dir + "/leg_main.db", 250), "leg main")
+  init_prod_main_schema(leg_main, false)
+  insert_entry(leg_main, 1L, 0L, "message", sql_db::SqlArg::Null, "hello legacy", "[]", 1L)
+  let leg_w = ok_str(builders_search::open_sidecar_writer(dir + "/leg_sc.db", dir + "/leg_main.db"), "leg w")
+  let _ = build_all_sidecar(leg_main, leg_w, 256, 0L)
+  ok_db(leg_main.exec("CREATE TABLE legacy_said_meta (id INTEGER PRIMARY KEY, version INTEGER NOT NULL, scanned INTEGER NOT NULL)"), "legacy_said_meta")
+  let _ = ok_db(leg_main.run_args("INSERT INTO legacy_said_meta(id, version, scanned) VALUES(1, 1, 1)", []), "legacy_said_meta row")
+  ok_db(leg_main.exec("CREATE VIEW legacy_said AS SELECT thread, n FROM entries WHERE kind = 'message'"), "legacy_said view")
+  let leg_b = builders_search::SidecarIndexBuilder::new()
+  match leg_b.step(leg_main, leg_w, 256, const_epoch(0L)) {
+    builders_search::SidecarStepResult::LegacyUnsupported => ()
+    _ => panic("expected LegacyUnsupported on ready sidecar")
+  }
+  expect_fallback(leg_main, leg_w, "hello", 0L, "legacy")
+  let leg_empty_w = ok_str(builders_search::open_sidecar_writer(dir + "/leg_empty_sc.db", dir + "/leg_main.db"), "leg empty w")
+  match leg_b.step(leg_main, leg_empty_w, 256, const_epoch(0L)) {
+    builders_search::SidecarStepResult::LegacyUnsupported => ()
+    _ => panic("expected LegacyUnsupported on empty sidecar")
+  }
+  expect_fallback(leg_main, leg_empty_w, "hello", 0L, "sidecar_error")
+  let _ = leg_empty_w.close()
+  let _ = leg_w.close()
+  let _ = leg_main.close()
+
+  // 4i. Corrupt posting blob & missing blocks row & corrupt sidecar file.
+  let cp_main = ok_db(sql_db::Db::create(dir + "/cp_main.db", 250), "cp main")
+  init_prod_main_schema(cp_main, false)
+  insert_entry(cp_main, 1L, 0L, "message", sql_db::SqlArg::Null, "corrupttarget", "[]", 100L)
+  let cp_sc_path = dir + "/cp_sc.db"
+  let cp_w = ok_str(builders_search::open_sidecar_writer(cp_sc_path, dir + "/cp_main.db"), "cp w")
+  let _ = build_all_sidecar(cp_main, cp_w, 256, 0L)
+  let cp_r = ok_str(builders_search::open_sidecar_reader(cp_sc_path), "cp r")
+  let bad_blob = Bytes::new(2)
+  bad_blob[0] = 0x7F as Byte
+  let _ = ok_db(cp_w.run_args("UPDATE postings SET data = ?1", [sql_db::SqlArg::Blob(bad_blob)]), "corrupt blob")
+  expect_fallback(cp_main, cp_r, "corrupttarget", 0L, "corrupt_posting")
+  let _ = cp_r.close()
+  let _ = cp_w.close()
+
+  let mb_sc_path = dir + "/mb_sc.db"
+  let mb_w = ok_str(builders_search::open_sidecar_writer(mb_sc_path, dir + "/cp_main.db"), "mb w")
+  let _ = build_all_sidecar(cp_main, mb_w, 256, 0L)
+  let mb_r = ok_str(builders_search::open_sidecar_reader(mb_sc_path), "mb r")
+  let _ = ok_db(mb_w.run_args("DELETE FROM blocks", []), "delete blocks")
+  expect_fallback(cp_main, mb_r, "corrupttarget", 0L, "corrupt_sidecar")
+  let _ = mb_r.close()
+  let _ = mb_w.close()
+
+  if corrupt_path != "" {
+    match builders_search::open_sidecar_reader(corrupt_path) {
+      Err(_) => ()
+      Ok(bad_db) => {
+        expect_fallback(cp_main, bad_db, "corrupttarget", 0L, "sidecar_error")
+        let _ = bad_db.close()
+      }
+    }
+  }
+  let _ = cp_main.close()
+
+  host_shim::write_stdout_line("[unit] ALL PASSED")
+}
+
+// ── Deterministic xorshift64 PRNG ──
+
+struct Rng {
+  mut state : Int64
+}
+
+fn Rng::next_u63(self : Rng) -> Int64 {
+  let mut x = self.state
+  x = x ^ (x << 13)
+  x = x ^ ((x >> 7) & 0x01FFFFFFFFFFFFFFL)
+  x = x ^ (x << 17)
+  self.state = x
+  x & 0x7FFFFFFFFFFFFFFFL
+}
+
+fn Rng::next_int(self : Rng, bound : Int) -> Int {
+  (self.next_u63() % bound.to_int64()).to_int()
+}
+
+fn run_parity(dir : String, query_count : Int) -> Unit {
+  host_shim::write_stdout_line("[parity] start dir=" + dir + " queries=" + query_count.to_string())
+  let main_path = dir + "/parity_main.db"
+  let sc_path = dir + "/parity_sc.db"
+  let main_db = ok_db(sql_db::Db::create(main_path, 250), "create parity main")
+  init_prod_main_schema(main_db, true)
+
+  let vocab = [
+    "alpha", "Beta", "gamma", "DELTA", "epsilon", "theta", "omega", "sqlite", "WAL", "checkpoint",
+    "latency", "search", "index", "sidecar", "bitmap", "varint", "posting", "thread", "block", "commonword",
+    "the", "and", "error", "warn", "info", "debug", "锁", "搜索", "索引", "消息",
+    "分块", "位图", "增量", "回退", "a锁", "锁a", "Keyboard", "İstanbul", "café", "naïve",
+    "résumé", "über", "report_q4.pdf", "design_doc.md", "trace.log", "rarex01", "rarex02", "rarex03",
+    "edited_in", "edited_out", "delta_only", "att_live_only", "ov_only_tok", "ni_only_tok", "never_exists_zz",
+    "db", "a", "k", "i", "is", "in", "中",
+  ]
+  let rng = Rng::{ state: 0x5EED1234CAFEBABEL }
+
+  // 300+ blocks total across 12 threads so common grams promote to 0x02 513B bitmaps.
+  // Threads 1..=10: ~2000 msgs each (~32 blocks per thread => 320 blocks total).
+  let total_threads = 10
+  ok_db(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for t in 1..<(total_threads + 1) {
+        for m in 0..<2000 {
+          let sb = StringBuilder::new()
+          sb.write_string("commonword ")
+          if (m % 2) == 0 { sb.write_string("the and info ") }
+          let wc = 2 + rng.next_int(5)
+          for _ in 0..<wc {
+            let w = vocab[rng.next_int(45)]
+            sb.write_string(w)
+            sb.write_string(" ")
+          }
+          if rng.next_int(200) == 0 {
+            sb.write_string("rarex0" + (1 + rng.next_int(3)).to_string() + " ")
+          }
+          if rng.next_int(150) == 0 {
+            sb.write_string("edited_out ")
+          }
+          let att = if rng.next_int(12) == 0 {
+            "[{\"name\":\"" + vocab[42 + rng.next_int(3)] + "\"}]"
+          } else if rng.next_int(100) == 0 {
+            "{invalid json"
+          } else {
+            "[]"
+          }
+          insert_entry(tx, t.to_int64(), m.to_int64(), "message", sql_db::SqlArg::Null, sb.to_string(), att, (t * 10000 + m).to_int64())
+        }
+        // Edits targeting earlier messages (some past the end of their target block).
+        for e in 0..<60 {
+          let tgt = rng.next_int(1800)
+          let en = 3000 + e
+          let att = if (e % 3) == 0 { "[{\"name\":\"design_doc.md\"}]" } else { "[]" }
+          insert_entry(tx, t.to_int64(), en.to_int64(), "edit", sql_db::SqlArg::I64(tgt.to_int64()), "edited_in " + vocab[rng.next_int(35)], att, (500000 + t * 100 + e).to_int64())
+        }
+      }
+      // Thread 11: overflow block (>= 18,000 distinct grams > MAX_GRAMS_PER_BLOCK=16,384).
+      let alnum = "abcdefghijklmnopqrstuvwxyz0123456789"
+      let ov = StringBuilder::new()
+      for i in 0..<18000 {
+        ov.write_byte(alnum[i % 36] as Byte)
+        ov.write_byte(alnum[(i / 36) % 36] as Byte)
+        ov.write_byte(alnum[(i / 1296) % 36] as Byte)
+        ov.write_byte(32 as Byte)
+      }
+      insert_entry(tx, 11L, 0L, "message", sql_db::SqlArg::Null, ov.to_string() + " ov_only_tok", "[]", 600000L)
+      // Thread 12: non-integer n -> unindexed_threads.
+      let _ = tx.run_args("INSERT INTO entries(thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(12, 2.5, 'message', NULL, 'person', 'a', 'ni_only_tok 锁', '[]', 600001)", [])?
+      Ok(())
+    }),
+    "seed parity main",
+  )
+
+  let sc_w = ok_str(builders_search::open_sidecar_writer(sc_path, main_path), "parity sc w")
+  let t0 = host_shim::now_ms()
+  let (bsteps, bne, _) = build_all_sidecar(main_db, sc_w, 256, 0L)
+  let build_ms = host_shim::now_ms() - t0
+  let mut bitmap_rows = 0
+  let mut list_rows = 0
+  ok_db(
+    sc_w.each_row_args("SELECT data FROM postings", [], fn(cur : sql_db::RowCursor) -> Unit {
+      let b = cur.blob(0)
+      if b.length() > 0 && (b[0].to_int() & 0xFF) == 2 { bitmap_rows = bitmap_rows + 1 } else { list_rows = list_rows + 1 }
+    }),
+    "count posting formats",
+  )
+  host_shim::write_stdout_line(
+    "[parity] built entries=" + bne.to_string() + " steps=" + bsteps.to_string() + " ms=" + build_ms.to_string() +
+    " list_chunks=" + list_rows.to_string() + " bitmap_chunks=" + bitmap_rows.to_string(),
+  )
+  assert_true(bitmap_rows > 0, "parity corpus must exercise 0x02 513B bitmap chunks")
+
+  // Append unindexed live delta tail AFTER building sidecar.
+  ok_db(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<25 {
+        insert_entry(tx, (1 + (i % 5)).to_int64(), (4000 + i).to_int64(), "message", sql_db::SqlArg::Null, "delta_only " + vocab[rng.next_int(40)], "[]", (700000 + i).to_int64())
+      }
+      insert_entry(tx, 1L, 4100L, "edit", sql_db::SqlArg::I64(10L), "delta_only edited_in Keyboard", "[]", 700100L)
+      let _ = tx.run_args("UPDATE entries SET attachments = ?1 WHERE thread = 3 AND n = 500", [sql_db::SqlArg::Str("[{\"name\":\"att_live_only\"}]")])?
+      Ok(())
+    }),
+    "append delta",
+  )
+
+  let truth = load_truth_messages(main_db)
+  // Precompute exact `has(body, [w])` sorted message index lists per vocab word (exact conjunction semantics:
+  // `has(body, [w1, ..., wk]) === AND_i has(body, [w_i])`) so 100,000 real SQLite parity queries run fast.
+  let word_hits : Map[String, Array[Int]] = Map::new()
+  let word_block_counts : Map[String, Int] = Map::new()
+  for vi in 0..<vocab.length() {
+    let ws = builders_search::terms(vocab[vi])
+    if ws.length() != 1 { continue }
+    let w = ws[0]
+    if word_hits.get(w).is_some() { continue }
+    let idxs : Array[Int] = []
+    for ti in 0..<truth.length() {
+      if builders_search::has(truth[ti].body, [w]) {
+        idxs.push(ti)
+      }
+    }
+    word_hits.set(w, idxs)
+    let _ = word_block_counts
+  }
+  let total_blocks = 322
+  let sc_r = ok_str(builders_search::open_sidecar_reader(sc_path), "parity sc r")
+
+  let intersect_sorted = fn(a : Array[Int], b : Array[Int]) -> Array[Int] {
+    let out : Array[Int] = []
+    let mut i = 0
+    let mut j = 0
+    while i < a.length() && j < b.length() {
+      if a[i] == b[j] {
+        out.push(a[i])
+        i = i + 1
+        j = j + 1
+      } else if a[i] < b[j] {
+        i = i + 1
+      } else {
+        j = j + 1
+      }
+    }
+    out
+  }
+
+  let mut false_negatives = 0
+  let mut indexed_q = 0
+  let mut fallback_q = 0
+  let mut sum_cand_blocks = 0L
+  let mut sum_true_hits = 0L
+  let mut sum_cand_msgs = 0L
+  let mut fb_reasons : Map[String, Int] = Map::new()
+  let mut fb_keys : Array[String] = []
+  let tq0 = host_shim::now_ms()
+
+  // Index truth message indices by `(thread, block)` for fast FP counting without scanning 20k rows per query.
+  let blk_msg_counts : Map[Int64, Map[Int64, Int]] = Map::new()
+  let thread_msg_counts : Map[Int64, Int] = Map::new()
+  for ti in 0..<truth.length() {
+    let m = truth[ti]
+    match thread_msg_counts.get(m.thread) {
+      Some(cnt) => thread_msg_counts.set(m.thread, cnt + 1)
+      None => thread_msg_counts.set(m.thread, 1)
+    }
+    match m.n_int {
+      Some(n) if n >= 0L => {
+        let blk = n / 64L
+        let bm = match blk_msg_counts.get(m.thread) {
+          Some(x) => x
+          None => {
+            let x : Map[Int64, Int] = Map::new()
+            blk_msg_counts.set(m.thread, x)
+            x
+          }
+        }
+        match bm.get(blk) {
+          Some(cnt) => bm.set(blk, cnt + 1)
+          None => bm.set(blk, 1)
+        }
+      }
+      _ => ()
+    }
+  }
+
+  for qi in 0..<query_count {
+    let wc = 1 + rng.next_int(4)
+    let sb = StringBuilder::new()
+    for wi in 0..<wc {
+      if wi > 0 { sb.write_string(" ") }
+      sb.write_string(vocab[rng.next_int(vocab.length())])
+    }
+    let words = builders_search::terms(sb.to_string())
+    builders_search::with_sidecar_candidates(main_db, sc_r, words, const_epoch(0L), fn(lookup : builders_search::SidecarLookup) -> Unit {
+      match lookup {
+        builders_search::SidecarLookup::Fallback(r) => {
+          fallback_q = fallback_q + 1
+          match fb_reasons.get(r) {
+            Some(c) => fb_reasons.set(r, c + 1)
+            None => {
+              fb_reasons.set(r, 1)
+              fb_keys.push(r)
+            }
+          }
+        }
+        builders_search::SidecarLookup::Candidates(c) => {
+          indexed_q = indexed_q + 1
+          sum_cand_blocks = sum_cand_blocks + (c.cand_blocks + c.all_block_threads * 32).to_int64()
+          // Exact conjunction of precomputed per-word true hit lists.
+          let mut true_list : Array[Int] = match word_hits.get(words[0]) { Some(xs) => xs; None => [] }
+          for wi in 1..<words.length() {
+            if true_list.length() == 0 { break }
+            let next_xs = match word_hits.get(words[wi]) { Some(xs) => xs; None => [] }
+            true_list = intersect_sorted(true_list, next_xs)
+          }
+          sum_true_hits = sum_true_hits + true_list.length().to_int64()
+          for hi in 0..<true_list.length() {
+            let m = truth[true_list[hi]]
+            if !candidate_covers(c, m.thread, m.n_int) {
+              false_negatives = false_negatives + 1
+              if false_negatives <= 10 {
+                host_shim::write_stdout_line(
+                  "[parity] FALSE NEGATIVE q='" + sb.to_string() + "' key=" + m.key + " thread=" + m.thread.to_string(),
+                )
+              }
+            }
+          }
+          // Exact candidate message count from `(thread, block)` histogram.
+          for t in 1..<13 {
+            let tid = t.to_int64()
+            match c.threads.get(tid) {
+              None => ()
+              Some(builders_search::ThreadCandidate::AllBlocks) => {
+                match thread_msg_counts.get(tid) {
+                  Some(cnt) => sum_cand_msgs = sum_cand_msgs + cnt.to_int64()
+                  None => ()
+                }
+              }
+              Some(builders_search::ThreadCandidate::Blocks(bs)) => {
+                match blk_msg_counts.get(tid) {
+                  Some(bm) => {
+                    for bi in 0..<bs.length() {
+                      match bm.get(bs[bi]) {
+                        Some(cnt) => sum_cand_msgs = sum_cand_msgs + cnt.to_int64()
+                        None => ()
+                      }
+                    }
+                  }
+                  None => ()
+                }
+              }
+            }
+          }
+        }
+      }
+    })
+  }
+  let elapsed_ms = host_shim::now_ms() - tq0
+  let avg_cand_blocks = if indexed_q > 0 { sum_cand_blocks.to_double() / indexed_q.to_double() } else { 0.0 }
+  let block_red_pct = if total_blocks > 0 { (1.0 - avg_cand_blocks / total_blocks.to_double()) * 100.0 } else { 0.0 }
+  let fp_rate_pct = if sum_cand_msgs > 0L { (1.0 - sum_true_hits.to_double() / sum_cand_msgs.to_double()) * 100.0 } else { 0.0 }
+  host_shim::write_stdout_line(
+    "[parity] DONE queries=" + query_count.to_string() +
+    " indexed=" + indexed_q.to_string() +
+    " fallback=" + fallback_q.to_string() +
+    " false_negatives=" + false_negatives.to_string() +
+    " avg_cand_blocks=" + avg_cand_blocks.to_string() + "/" + total_blocks.to_string() +
+    " block_reduction_pct=" + block_red_pct.to_string() +
+    " sum_true_hits=" + sum_true_hits.to_string() +
+    " sum_cand_msgs=" + sum_cand_msgs.to_string() +
+    " fp_rate_pct=" + fp_rate_pct.to_string() +
+    " elapsed_ms=" + elapsed_ms.to_string(),
+  )
+  for i in 0..<fb_keys.length() {
+    let k = fb_keys[i]
+    let v = match fb_reasons.get(k) { Some(n) => n; None => 0 }
+    host_shim::write_stdout_line("[parity] fallback_reason[" + k + "]=" + v.to_string())
+  }
+  assert_true(false_negatives == 0, "100k shadow parity MUST have 0 false negatives")
+
+  let _ = sc_r.close()
+  let _ = sc_w.close()
+  let _ = main_db.close()
+}
+
+// ── Real-disk `--release` AB/BA large DB benchmark ──
+
+fn parse_meter_totals(json : String) -> (Int64, Int64, Int64) {
+  let mut steps = 0L
+  let mut misses = 0L
+  let mut calls = 0L
+  match base_codec::json_parse(json) {
+    base_codec::JsonParseResult::Ok(root) => {
+      match base_codec::json_get(root, "entries") {
+        Some(base_codec::Json::Arr(xs)) => {
+          for i in 0..<xs.length() {
+            let e = xs[i]
+            match base_codec::json_get(e, "steps") { Some(base_codec::Json::Num(v, _)) => steps = steps + v.to_int64(); _ => () }
+            match base_codec::json_get(e, "misses") { Some(base_codec::Json::Num(v, _)) => misses = misses + v.to_int64(); _ => () }
+            match base_codec::json_get(e, "calls") { Some(base_codec::Json::Num(v, _)) => calls = calls + v.to_int64(); _ => () }
+          }
+        }
+        _ => ()
+      }
+      match base_codec::json_get(root, "other") {
+        Some(o) => {
+          match base_codec::json_get(o, "steps") { Some(base_codec::Json::Num(v, _)) => steps = steps + v.to_int64(); _ => () }
+          match base_codec::json_get(o, "misses") { Some(base_codec::Json::Num(v, _)) => misses = misses + v.to_int64(); _ => () }
+          match base_codec::json_get(o, "calls") { Some(base_codec::Json::Num(v, _)) => calls = calls + v.to_int64(); _ => () }
+        }
+        None => ()
+      }
+    }
+    base_codec::JsonParseResult::Err(_) => ()
+  }
+  (steps, misses, calls)
+}
+
+fn coalesce_ranges(blocks : Array[Int64]) -> Array[(Int64, Int64)] {
+  let out : Array[(Int64, Int64)] = []
+  if blocks.length() == 0 {
+    return out
+  }
+  let mut lo = blocks[0]
+  let mut hi = blocks[0]
+  for i in 1..<blocks.length() {
+    let b = blocks[i]
+    if b <= hi + 1L {
+      if b > hi { hi = b }
+    } else {
+      out.push((lo * 64L, (hi + 1L) * 64L - 1L))
+      lo = b
+      hi = b
+    }
+  }
+  out.push((lo * 64L, (hi + 1L) * 64L - 1L))
+  out
+}
+
+fn scan_thread_range_exact(
+  db : sql_db::Db,
+  thread : Int64,
+  lo_n : Int64,
+  hi_n : Int64,
+  words : Array[String],
+  edited : Bool,
+) -> Int {
+  let sql = builders_search::search_thread_candidates_sql(
+    words,
+    edited,
+    false,
+    true,
+    letters=false,
+    low=true,
+    edits_index=true,
+  )
+  let args = builders_search::search_filter_args(words)
+  let params : Array[base_codec::Json] = [
+    sql_db::int64_to_json(thread),
+    sql_db::int64_to_json(lo_n),
+    sql_db::int64_to_json(hi_n),
+    base_codec::json_int(50000),
+  ]
+  for i in 0..<args.length() {
+    params.push(args[i])
+  }
+  let mut hits = 0
+  ok_db(
+    db.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit {
+      let text = match cur.opt_str(3) { Some(s) => s; None => "" }
+      let att = match cur.opt_str(4) { Some(s) => Some(s); None => None }
+      match extract_doc_body(Some(text), att) {
+        Some(body) => if builders_search::has(body, words) { hits = hits + 1 }
+        None => ()
+      }
+    }),
+    "scan_thread_range_exact",
+  )
+  hits
+}
+
+fn percentile_i64(xs : Array[Int64], pct : Int) -> Int64 {
+  if xs.length() == 0 { return 0L }
+  let sorted : Array[Int64] = []
+  for i in 0..<xs.length() { sorted.push(xs[i]) }
+  // Insertion sort (small arrays).
+  for i in 1..<sorted.length() {
+    let key = sorted[i]
+    let mut j = i - 1
+    while j >= 0 && sorted[j] > key {
+      sorted[j + 1] = sorted[j]
+      j = j - 1
+    }
+    sorted[j + 1] = key
+  }
+  let idx = (sorted.length() - 1) * pct / 100
+  sorted[idx]
+}
+
+fn run_bench(dir : String) -> Unit {
+  host_shim::write_stdout_line("[bench] generating realistic large DB in " + dir)
+  let main_path = dir + "/bench_main.db"
+  let sc_path = dir + "/bench_sidecar.db"
+  let main_db = ok_db(sql_db::Db::create(main_path, 5000), "create bench main")
+  init_prod_main_schema(main_db, true)
+  ok_db(main_db.set_cache_size_kib(4096), "main cache 4MB")
+
+  let num_threads = 80
+  let msgs_per_thread = 650 // 52,000 messages + edits (~800+ blocks)
+  let filler_en = "The query planner evaluates B-tree range scans across composite indexes while WAL checkpoints flush dirty pages asynchronously. Profiling SQLite page cache misses highlights the cost of full table scans over multi-kilobyte markdown replies containing stack traces, configuration snippets, and code review comments. "
+  let filler_zh = "在多租户协同与长对话场景下，全量扫描消息表会触发大量随机磁盘页读取和缓存失效，尤其在百兆以上数据库里尾延迟显著放大。旁路分块倒排索引通过将连续消息分块并仅对最稀缺的词项执行交集，能够把需要回表验证的候选块压到极低水平。"
+  let topics = [
+    "architecture", "deployment", "benchmark", "checkpoint", "scheduler", "allocator", "compaction", "snapshot",
+    "replication", "backpressure", "handshake", "telemetry", "firewall", "certificate", "container", "kubernetes",
+    "分布式锁", "倒排索引", "缓存失效", "性能剖析", "增量构建", "并发控制", "消息搜索", "数据库优化",
+  ]
+  let rng = Rng::{ state: 0xBADC0FFEE0DDF00DL }
+  let mut raw_body_bytes = 0L
+  let edited_threads : Map[Int64, Bool] = Map::new()
+  let t_gen0 = host_shim::now_ms()
+
+  for t in 1..<(num_threads + 1) {
+    let tid = t.to_int64()
+    let has_edit = (t % 2) == 0
+    if has_edit { edited_threads.set(tid, true) }
+    ok_db(
+      main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for m in 0..<msgs_per_thread {
+          let sb = StringBuilder::new()
+          let tp1 = topics[rng.next_int(topics.length())]
+          let tp2 = topics[rng.next_int(topics.length())]
+          sb.write_string("Turn " + m.to_string() + " topic=" + tp1 + " secondary=" + tp2 + "\n")
+          // Realistic 1.5-2.5 KB multi-paragraph reply body -> ~100-140 MB main DB.
+          let reps = 2 + rng.next_int(4)
+          for r in 0..<reps {
+            sb.write_string(filler_en)
+            if (r % 2) == 0 {
+              sb.write_string(filler_zh)
+            }
+            sb.write_string("\n")
+          }
+          // Plant rare needles for single-hit / multi-hit / edit / attachment queries.
+          if t == 17 && m == 312 { sb.write_string(" unicornneedle42 ") }
+          if t == 53 && m == 419 { sb.write_string(" 独角兽探针九九 ") }
+          if (t == 5 && m == 100) || (t == 22 && m == 400) || (t == 61 && m == 20) || (t == 77 && m == 600) {
+            sb.write_string(" multiplane_alpha ")
+          }
+          if (t == 9 && m == 50) || (t == 31 && m == 250) || (t == 48 && m == 550) {
+            sb.write_string(" 跨线程命中词 ")
+          }
+          if t == 40 && m == 188 {
+            sb.write_string(" andterm_one andterm_two andterm_three ")
+          }
+          if t == 12 && m == 510 { sb.write_string(" andterm_one ") }
+          if t == 25 && m == 220 { sb.write_string(" andterm_one andterm_two ") }
+          if t == 64 && m == 333 { sb.write_string(" mixed_en_zh_token 混合检索目标 ") }
+          let att = if t == 33 && m == 277 {
+            "[{\"name\":\"quarterly_perf_report_2026.pdf\"}]"
+          } else if (m % 20) == 0 {
+            "[{\"name\":\"notes_" + t.to_string() + "_" + m.to_string() + ".md\"}]"
+          } else {
+            "[]"
+          }
+          let txt = sb.to_string()
+          raw_body_bytes = raw_body_bytes + txt.to_bytes().length().to_int64()
+          if att != "[]" {
+            raw_body_bytes = raw_body_bytes + att.to_bytes().length().to_int64()
+          }
+          insert_entry(tx, tid, m.to_int64(), "message", sql_db::SqlArg::Null, txt, att, (tid * 10000L + m.to_int64()))
+        }
+        if has_edit {
+          for e in 0..<25 {
+            let tgt = rng.next_int(msgs_per_thread)
+            let en = 10000 + e
+            let txt = if t == 28 && e == 7 {
+              "edited_target_needle_88 " + filler_en
+            } else {
+              "Updated reply revision " + e.to_string() + " " + topics[rng.next_int(topics.length())] + " " + filler_zh
+            }
+            raw_body_bytes = raw_body_bytes + txt.to_bytes().length().to_int64()
+            insert_entry(tx, tid, en.to_int64(), "edit", sql_db::SqlArg::I64(tgt.to_int64()), txt, "[]", (900000L + tid * 100L + e.to_int64()))
+          }
+        }
+        Ok(())
+      }),
+      "seed bench thread",
+    )
+  }
+  let gen_ms = host_shim::now_ms() - t_gen0
+  let mut main_pages = 0L
+  let mut main_page_size = 0L
+  ok_db(main_db.each_row_args("PRAGMA page_count", [], fn(c : sql_db::RowCursor) -> Unit { main_pages = c.raw_i64(0) }), "main page_count")
+  ok_db(main_db.each_row_args("PRAGMA page_size", [], fn(c : sql_db::RowCursor) -> Unit { main_page_size = c.raw_i64(0) }), "main page_size")
+  let main_db_bytes = main_pages * main_page_size
+  let sv_before = ok_db(main_db.schema_version_i64(), "sv before")
+  host_shim::write_stdout_line(
+    "[bench] main_db ready gen_ms=" + gen_ms.to_string() +
+    " threads=" + num_threads.to_string() +
+    " msgs=" + (num_threads * msgs_per_thread).to_string() +
+    " main_db_mb=" + (main_db_bytes.to_double() / 1048576.0).to_string() +
+    " raw_body_mb=" + (raw_body_bytes.to_double() / 1048576.0).to_string(),
+  )
+
+  // Build sidecar index with default batch size 256.
+  let sc_w = ok_str(builders_search::open_sidecar_writer(sc_path, main_path), "bench sc w")
+  let t_build0 = host_shim::now_ms()
+  let (bsteps, bne, _) = build_all_sidecar(main_db, sc_w, 256, 0L)
+  let build_ms = host_shim::now_ms() - t_build0
+  let mut sc_pages = 0L
+  let mut sc_page_size = 0L
+  ok_db(sc_w.each_row_args("PRAGMA page_count", [], fn(c : sql_db::RowCursor) -> Unit { sc_pages = c.raw_i64(0) }), "sc page_count")
+  ok_db(sc_w.each_row_args("PRAGMA page_size", [], fn(c : sql_db::RowCursor) -> Unit { sc_page_size = c.raw_i64(0) }), "sc page_size")
+  let sc_bytes = sc_pages * sc_page_size
+  let mut p_list = 0
+  let mut p_bm = 0
+  let mut p_bytes = 0L
+  let mut blk_total = 0
+  let mut blk_unidx = 0
+  ok_db(sc_w.each_row_args("SELECT COUNT(*), SUM(CASE WHEN unindexed=1 THEN 1 ELSE 0 END) FROM blocks", [], fn(c : sql_db::RowCursor) -> Unit {
+    blk_total = c.raw_i64(0).to_int()
+    blk_unidx = c.raw_i64(1).to_int()
+  }), "sc blocks")
+  ok_db(sc_w.each_row_args("SELECT data FROM postings", [], fn(c : sql_db::RowCursor) -> Unit {
+    let b = c.blob(0)
+    p_bytes = p_bytes + b.length().to_int64()
+    if b.length() > 0 && (b[0].to_int() & 0xFF) == 2 { p_bm = p_bm + 1 } else { p_list = p_list + 1 }
+  }), "sc postings")
+  host_shim::write_stdout_line(
+    "[bench] sidecar built build_ms=" + build_ms.to_string() +
+    " batches=" + bsteps.to_string() +
+    " entries=" + bne.to_string() +
+    " blocks=" + blk_total.to_string() +
+    " unindexed=" + blk_unidx.to_string() +
+    " list_chunks=" + p_list.to_string() +
+    " bitmap_chunks=" + p_bm.to_string() +
+    " postings_mb=" + (p_bytes.to_double() / 1048576.0).to_string() +
+    " sidecar_db_mb=" + (sc_bytes.to_double() / 1048576.0).to_string() +
+    " ratio_vs_body=" + (sc_bytes.to_double() / raw_body_bytes.to_double()).to_string() +
+    " ratio_vs_main=" + (sc_bytes.to_double() / main_db_bytes.to_double()).to_string(),
+  )
+  assert_true(ok_db(main_db.schema_version_i64(), "sv after") == sv_before, "main schema_version unchanged")
+
+  let sc_r = ok_str(builders_search::open_sidecar_reader(sc_path), "bench sc r")
+  assert_true(ok_str(builders_search::verify_sidecar_integrity(sc_r), "bench integrity"), "bench sidecar integrity ok")
+  let queries = [
+    ("single-ascii", "unicornneedle42"),
+    ("single-cjk", "独角兽探针九九"),
+    ("multi-ascii", "multiplane_alpha"),
+    ("multi-cjk", "跨线程命中词"),
+    ("zero-ascii", "nonexistent_zeta_999"),
+    ("zero-cjk", "完全不存在的中文词"),
+    ("and3-ascii", "andterm_one andterm_two andterm_three"),
+    ("and2-ascii", "andterm_one andterm_two"),
+    ("mixed-en-zh", "mixed_en_zh_token 混合检索目标"),
+    ("attachment", "quarterly_perf_report_2026.pdf"),
+    ("edited-msg", "edited_target_needle_88"),
+    ("zero-near", "andterm_one nonexistent_tail"),
+    ("single-ascii-2", "UNICORNNEEDLE42"),
+    ("single-cjk-2", "探针九九"),
+    ("multi-ascii-2", "MULTIPLANE_ALPHA"),
+    ("and-topic-zh", "architecture 分布式锁"),
+    ("and-topic-en", "checkpoint backpressure"),
+    ("zero-topic", "replication unicorn_absent"),
+    ("att-2", "notes_42_200.md"),
+    ("edited-2", "edited_target_needle_88 独角兽"),
+    ("cjk-2char", "探针"),
+    ("cjk-topic-and", "倒排索引 缓存失效"),
+    ("mixed-case", "Kubernetes 性能剖析"),
+    ("zero-cjk-2", "绝无命中之短语"),
+  ]
+
+  let a_ms_list : Array[Int64] = []
+  let b_ms_list : Array[Int64] = []
+  let a_steps_list : Array[Int64] = []
+  let b_steps_list : Array[Int64] = []
+  let a_miss_list : Array[Int64] = []
+  let b_miss_list : Array[Int64] = []
+
+  let run_a = fn(words : Array[String]) -> (Int, Int64, Int64, Int64) {
+    let _ = sqlite_ffi::take_meter_json(true)
+    let t0 = host_shim::now_ms()
+    let mut total_hits = 0
+    for t in 1..<(num_threads + 1) {
+      let tid = t.to_int64()
+      let ed = edited_threads.get(tid).is_some()
+      total_hits = total_hits + scan_thread_range_exact(main_db, tid, 0L, 100000L, words, ed)
+    }
+    let dt = host_shim::now_ms() - t0
+    let (steps, misses, _) = parse_meter_totals(sqlite_ffi::take_meter_json(true))
+    (total_hits, dt, steps, misses)
+  }
+
+  let run_b = fn(words : Array[String]) -> (Int, Int64, Int64, Int64, Int, Int) {
+    let _ = sqlite_ffi::take_meter_json(true)
+    let t0 = host_shim::now_ms()
+    let mut total_hits = 0
+    let mut c_threads = 0
+    let mut c_blocks = 0
+    builders_search::with_sidecar_candidates(main_db, sc_r, words, const_epoch(0L), fn(res : builders_search::SidecarLookup) -> Unit {
+      match res {
+        builders_search::SidecarLookup::Fallback(r) => panic("bench unexpected fallback: " + r)
+        builders_search::SidecarLookup::Candidates(c) => {
+          c_threads = c.cand_threads
+          c_blocks = c.cand_blocks
+          for t in 1..<(num_threads + 1) {
+            let tid = t.to_int64()
+            match c.threads.get(tid) {
+              None => ()
+              Some(builders_search::ThreadCandidate::AllBlocks) => {
+                let ed = edited_threads.get(tid).is_some()
+                total_hits = total_hits + scan_thread_range_exact(main_db, tid, 0L, 100000L, words, ed)
+              }
+              Some(builders_search::ThreadCandidate::Blocks(bs)) => {
+                let ed = edited_threads.get(tid).is_some()
+                let ranges = coalesce_ranges(bs)
+                for ri in 0..<ranges.length() {
+                  let (lo, hi) = ranges[ri]
+                  total_hits = total_hits + scan_thread_range_exact(main_db, tid, lo, hi, words, ed)
+                }
+              }
+            }
+          }
+        }
+      }
+    })
+    let dt = host_shim::now_ms() - t0
+    let (steps, misses, _) = parse_meter_totals(sqlite_ffi::take_meter_json(true))
+    (total_hits, dt, steps, misses, c_threads, c_blocks)
+  }
+
+  // Alternating AB/BA across all 24 queries.
+  for i in 0..<queries.length() {
+    let (label, q) = queries[i]
+    let words = builders_search::terms(q)
+    let (ah, adt, ast, ams, bh, bdt, bst, bms, ct, cb) = if (i % 2) == 0 {
+      let (ah, adt, ast, ams) = run_a(words)
+      let (bh, bdt, bst, bms, ct, cb) = run_b(words)
+      (ah, adt, ast, ams, bh, bdt, bst, bms, ct, cb)
+    } else {
+      let (bh, bdt, bst, bms, ct, cb) = run_b(words)
+      let (ah, adt, ast, ams) = run_a(words)
+      (ah, adt, ast, ams, bh, bdt, bst, bms, ct, cb)
+    }
+    assert_true(ah == bh, "AB/BA hit mismatch on '" + label + "': A=" + ah.to_string() + " B=" + bh.to_string())
+    a_ms_list.push(adt)
+    b_ms_list.push(bdt)
+    a_steps_list.push(ast)
+    b_steps_list.push(bst)
+    a_miss_list.push(ams)
+    b_miss_list.push(bms)
+    host_shim::write_stdout_line(
+      "[bench-q] " + label +
+      " hits=" + ah.to_string() +
+      " cand=" + ct.to_string() + "t/" + cb.to_string() + "b" +
+      " A_ms=" + adt.to_string() + " B_ms=" + bdt.to_string() +
+      " A_steps=" + ast.to_string() + " B_steps=" + bst.to_string() +
+      " A_miss=" + ams.to_string() + " B_miss=" + bms.to_string(),
+    )
+  }
+
+  let ap50 = percentile_i64(a_ms_list, 50)
+  let ap90 = percentile_i64(a_ms_list, 90)
+  let ap95 = percentile_i64(a_ms_list, 95)
+  let bp50 = percentile_i64(b_ms_list, 50)
+  let bp90 = percentile_i64(b_ms_list, 90)
+  let bp95 = percentile_i64(b_ms_list, 95)
+
+  let asp50 = percentile_i64(a_steps_list, 50)
+  let asp90 = percentile_i64(a_steps_list, 90)
+  let asp95 = percentile_i64(a_steps_list, 95)
+  let bsp50 = percentile_i64(b_steps_list, 50)
+  let bsp90 = percentile_i64(b_steps_list, 90)
+  let bsp95 = percentile_i64(b_steps_list, 95)
+
+  let amp50 = percentile_i64(a_miss_list, 50)
+  let amp95 = percentile_i64(a_miss_list, 95)
+  let bmp50 = percentile_i64(b_miss_list, 50)
+  let bmp95 = percentile_i64(b_miss_list, 95)
+
+  let mut sum_a_ms = 0L
+  let mut sum_b_ms = 0L
+  let mut sum_a_st = 0L
+  let mut sum_b_st = 0L
+  let mut sum_a_mi = 0L
+  let mut sum_b_mi = 0L
+  for i in 0..<queries.length() {
+    sum_a_ms = sum_a_ms + a_ms_list[i]
+    sum_b_ms = sum_b_ms + b_ms_list[i]
+    sum_a_st = sum_a_st + a_steps_list[i]
+    sum_b_st = sum_b_st + b_steps_list[i]
+    sum_a_mi = sum_a_mi + a_miss_list[i]
+    sum_b_mi = sum_b_mi + b_miss_list[i]
+  }
+  let ms_red = if sum_a_ms > 0L { (1.0 - sum_b_ms.to_double() / sum_a_ms.to_double()) * 100.0 } else { 0.0 }
+  let st_red = if sum_a_st > 0L { (1.0 - sum_b_st.to_double() / sum_a_st.to_double()) * 100.0 } else { 0.0 }
+  let mi_red = if sum_a_mi > 0L { (1.0 - sum_b_mi.to_double() / sum_a_mi.to_double()) * 100.0 } else { 0.0 }
+
+  host_shim::write_stdout_line(
+    "[bench-summary] A_ms p50=" + ap50.to_string() + " p90=" + ap90.to_string() + " p95=" + ap95.to_string() + " sum=" + sum_a_ms.to_string() +
+    " | B_ms p50=" + bp50.to_string() + " p90=" + bp90.to_string() + " p95=" + bp95.to_string() + " sum=" + sum_b_ms.to_string() +
+    " (ms_reduction_pct=" + ms_red.to_string() + ")",
+  )
+  host_shim::write_stdout_line(
+    "[bench-summary] A_steps p50=" + asp50.to_string() + " p90=" + asp90.to_string() + " p95=" + asp95.to_string() + " sum=" + sum_a_st.to_string() +
+    " | B_steps p50=" + bsp50.to_string() + " p90=" + bsp90.to_string() + " p95=" + bsp95.to_string() + " sum=" + sum_b_st.to_string() +
+    " (steps_reduction_pct=" + st_red.to_string() + ")",
+  )
+  host_shim::write_stdout_line(
+    "[bench-summary] A_miss p50=" + amp50.to_string() + " p95=" + amp95.to_string() + " sum=" + sum_a_mi.to_string() +
+    " | B_miss p50=" + bmp50.to_string() + " p95=" + bmp95.to_string() + " sum=" + sum_b_mi.to_string() +
+    " (miss_reduction_pct=" + mi_red.to_string() + ")",
+  )
+
+  let _ = sc_r.close()
+  let _ = sc_w.close()
+  let _ = main_db.close()
+}
+
+fn main(world : World) -> Unit {
+  let _ = world
+  let argv = host_shim::args()
+  if argv.length() < 3 {
+    host_shim::write_stderr_line("usage: search_sidecar_bench <unit|parity|bench> <dir> [extra]")
+    host_shim::exit_process(2)
+    return
+  }
+  let mode = argv[1]
+  let dir = argv[2]
+  if mode == "unit" {
+    let corrupt = if argv.length() >= 4 { argv[3] } else { "" }
+    run_unit(dir, corrupt)
+  } else if mode == "parity" {
+    let n = if argv.length() >= 4 {
+      match base_codec::parse_int64_str(argv[3]) {
+        Some(v) if v > 0L => v.to_int()
+        _ => 100000
+      }
+    } else {
+      100000
+    }
+    run_parity(dir, n)
+  } else if mode == "bench" {
+    run_bench(dir)
+  } else {
+    host_shim::write_stderr_line("unknown mode: " + mode)
+    host_shim::exit_process(2)
+  }
+}

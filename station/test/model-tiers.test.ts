@@ -403,39 +403,39 @@ test("a CMFT session's tier is asked once of its first message, kept after, a Cu
     return [s.runtime, s.model, s.effort];
   };
   try {
-    const hard = cmftConnectSessionKey("comma-t", "t-hard");
-    await cmft.dispatch("comma-t", server, "ws-1", { id: "m1", thread_key: "t-hard", text: "design the billing system" });
+    const hard = cmftConnectSessionKey("comma-t", "cmft:worker:t-hard");
+    await cmft.dispatch("comma-t", server, "ws-1", { id: "m1", thread_key: "cmft:worker:t-hard", text: "design the billing system" });
     await cmft.tiersSettled();
     assert.deepEqual(run(hard), ["claude", "claude-opus-5-5", "high"]);
     assert.equal(p.asked.length, 1);
-    await cmft.dispatch("comma-t", server, "ws-1", { id: "m2", thread_key: "t-hard", text: "hi again" });
+    await cmft.dispatch("comma-t", server, "ws-1", { id: "m2", thread_key: "cmft:worker:t-hard", text: "hi again" });
     assert.deepEqual(run(hard), ["claude", "claude-opus-5-5", "high"], "it goes on where it started");
     assert.equal(p.asked.length, 1, "asked once");
 
-    const easy = cmftConnectSessionKey("comma-t", "t-easy");
-    await cmft.dispatch("comma-t", server, "ws-1", { id: "m3", thread_key: "t-easy", text: "hi" });
+    const easy = cmftConnectSessionKey("comma-t", "cmft:worker:t-easy");
+    await cmft.dispatch("comma-t", server, "ws-1", { id: "m3", thread_key: "cmft:worker:t-easy", text: "hi" });
     await cmft.tiersSettled();
     assert.deepEqual(run(easy), ["codex", "gpt-6.2-sol", null]);
 
     // A model Cue names wins, the decision not asked.
-    const named = cmftConnectSessionKey("comma-t", "t-named");
-    await cmft.dispatch("comma-t", server, "ws-1", { id: "m4", thread_key: "t-named", text: "design it", runtime: "claude", model: "claude-fable-5-2" });
+    const named = cmftConnectSessionKey("comma-t", "cmft:worker:t-named");
+    await cmft.dispatch("comma-t", server, "ws-1", { id: "m4", thread_key: "cmft:worker:t-named", text: "design it", runtime: "claude", model: "claude-fable-5-2" });
     assert.deepEqual(run(named).slice(0, 2), ["claude", "claude-fable-5-2"]);
     assert.equal(p.asked.length, 2);
 
     // A decision that fails starts it on medium.
     failing = true;
-    const failed = cmftConnectSessionKey("comma-t", "t-failed");
-    await cmft.dispatch("comma-t", server, "ws-1", { id: "m5", thread_key: "t-failed", text: "design it" });
+    const failed = cmftConnectSessionKey("comma-t", "cmft:worker:t-failed");
+    await cmft.dispatch("comma-t", server, "ws-1", { id: "m5", thread_key: "cmft:worker:t-failed", text: "design it" });
     await cmft.tiersSettled();
     assert.deepEqual(run(failed), ["claude", "claude-sonnet-5-5", null]);
 
     // The run of the tier a session took changed: it goes there on its next dispatch, nothing asked again.
     const asked = p.asked.length;
     auto = { ...auto, tiers: { ...auto.tiers, high: { runtime: "claude", model: "claude-fable-5-2", profiles: ["prof-claude"] } } };
-    await cmft.dispatch("comma-t", server, "ws-1", { id: "m6", thread_key: "t-hard", text: "go on" });
+    await cmft.dispatch("comma-t", server, "ws-1", { id: "m6", thread_key: "cmft:worker:t-hard", text: "go on" });
     assert.deepEqual(run(hard).slice(0, 2), ["claude", "claude-fable-5-2"]);
-    await cmft.dispatch("comma-t", server, "ws-1", { id: "m7", thread_key: "t-easy", text: "go on" });
+    await cmft.dispatch("comma-t", server, "ws-1", { id: "m7", thread_key: "cmft:worker:t-easy", text: "go on" });
     assert.deepEqual(run(easy), ["codex", "gpt-6.2-sol", null], "a low session stays low");
     assert.equal(p.asked.length, asked);
   } finally {
@@ -498,19 +498,19 @@ test("a CMFT dispatch of a new automatic session is answered at once on medium, 
   const p = await provider(() => (answer ? { status: 200, body: jevAnswer("high") } : null));
   const r = cmftRig(p);
   try {
-    const key = cmftConnectSessionKey("comma-h", "t-1");
+    const key = cmftConnectSessionKey("comma-h", "cmft:worker:t-1");
     // answered while the decision model has not answered: on medium, nothing delivered yet
-    const ack = await r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "h1", thread_key: "t-1", text: "design it" });
+    const ack = await r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "h1", thread_key: "cmft:worker:t-1", text: "design it" });
     assert.deepEqual(ack, { ok: true, chat_key: key });
     assert.deepEqual(r.run(key), ["claude", "claude-sonnet-5-5"]);
     assert.deepEqual(r.delivered, []);
     // a second frame of the same chat meanwhile: taken in, its turn held too
-    await r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "h2", thread_key: "t-1", text: "and more" });
+    await r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "h2", thread_key: "cmft:worker:t-1", text: "and more" });
     assert.equal(r.inbound(key), 2);
     assert.deepEqual(r.delivered, []);
     // another chat named its model: not held by this one's
-    await r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "o1", thread_key: "t-other", text: "x", runtime: "claude", model: "claude-fable-5-2" });
-    assert.deepEqual(r.delivered, [cmftConnectSessionKey("comma-h", "t-other")]);
+    await r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "o1", thread_key: "cmft:worker:t-other", text: "x", runtime: "claude", model: "claude-fable-5-2" });
+    assert.deepEqual(r.delivered, [cmftConnectSessionKey("comma-h", "cmft:worker:t-other")]);
     // the decision model gone without an answer: let go on medium, delivered once
     await p.close();
     await r.cmft.tiersSettled();
@@ -526,11 +526,11 @@ test("frames of one CMFT chat sent together are taken in their order, each once,
   const p = await provider(() => ({ status: 200, body: jevAnswer("low") }));
   const r = cmftRig(p);
   try {
-    const key = cmftConnectSessionKey("comma-h", "t-2");
+    const key = cmftConnectSessionKey("comma-h", "cmft:worker:t-2");
     const [a, b, c] = await Promise.all([
-      r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "c1", thread_key: "t-2", text: "hi" }),
-      r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "c2", thread_key: "t-2", text: "again" }),
-      r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "c3", thread_key: "t-2", text: "and again" }),
+      r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "c1", thread_key: "cmft:worker:t-2", text: "hi" }),
+      r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "c2", thread_key: "cmft:worker:t-2", text: "again" }),
+      r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "c3", thread_key: "cmft:worker:t-2", text: "and again" }),
     ]);
     assert.deepEqual([a.chat_key, b.chat_key, c.chat_key], [key, key, key]);
     await r.cmft.tiersSettled();
@@ -548,8 +548,8 @@ test("a CMFT frame sent again while its session waits for its tier wakes nothing
   const p = await provider(() => null);
   const r = cmftRig(p);
   try {
-    const key = cmftConnectSessionKey("comma-h", "t-3");
-    const frame = { id: "r1", thread_key: "t-3", text: "design it" };
+    const key = cmftConnectSessionKey("comma-h", "cmft:worker:t-3");
+    const frame = { id: "r1", thread_key: "cmft:worker:t-3", text: "design it" };
     assert.deepEqual(await r.cmft.dispatch("comma-h", r.server, "ws-1", frame), { ok: true, chat_key: key });
     assert.deepEqual(await r.cmft.dispatch("comma-h", r.server, "ws-1", frame), { ok: true, chat_key: key }, "the same frame answered again");
     assert.equal(r.inbound(key), 1, "kept once");
@@ -569,10 +569,10 @@ test("a CMFT frame naming its model while the first waits for its tier wins: let
   const p = await provider(() => null);
   const r = cmftRig(p);
   try {
-    const key = cmftConnectSessionKey("comma-h", "t-4");
-    await r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "n1", thread_key: "t-4", text: "design it" });
+    const key = cmftConnectSessionKey("comma-h", "cmft:worker:t-4");
+    await r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "n1", thread_key: "cmft:worker:t-4", text: "design it" });
     assert.deepEqual(r.delivered, []);
-    const named = await r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "n2", thread_key: "t-4", text: "use this", runtime: "claude", model: "claude-fable-5-2" });
+    const named = await r.cmft.dispatch("comma-h", r.server, "ws-1", { id: "n2", thread_key: "cmft:worker:t-4", text: "use this", runtime: "claude", model: "claude-fable-5-2" });
     assert.deepEqual(named, { ok: true, chat_key: key });
     assert.equal(r.inbound(key), 2, "both kept");
     assert.deepEqual(r.run(key), ["claude", "claude-fable-5-2"]);

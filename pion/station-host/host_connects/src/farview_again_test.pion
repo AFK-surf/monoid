@@ -1,3 +1,4 @@
+import "station_sys"
 // farview_process.pion's start again as before after a start in a scope: a start given up or past its deadline lets
 // go of neither the station's scope nor spawns, whatever its marker says; one still wanted spawns first.
 
@@ -17,7 +18,8 @@ fn fv_again_with(published : Bool, stop_at : Int64, stopping : host_runtime::Can
   did.join(",")
 }
 
-test "farview: a start in a scope given up or past its deadline neither lets go of the station's scope nor spawns again; one wanted spawns before anything else" {
+test "farview: a start in a scope given up or past its deadline neither lets go of the station's scope nor spawns again; one wanted spawns before anything else" (w : World) {
+  station_sys::set_world(w)
   let later = clock_monotonic_us() + 60000000L
   let live = host_runtime::CancelToken::new()
   let given_up = host_runtime::CancelToken::new()

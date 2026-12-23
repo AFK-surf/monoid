@@ -119,11 +119,13 @@ ensure_zig() {
 
 case "$target" in
   darwin-arm64)
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+    identifier="stillfail-pion"
     qbe_target="arm64_apple"
-    cc=(cc -arch arm64 -mmacosx-version-min=11.0)
+    cc=(cc -arch arm64 "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET")
     cc_extra=(-ffunction-sections -fdata-sections)
     part="shell-apple"
-    libs=(-framework SystemConfiguration -framework Security -framework CoreFoundation -framework Foundation -liconv -lobjc -Wl,-dead_strip)
+    libs=(-framework SystemConfiguration -framework Security -framework CoreFoundation -framework Foundation -liconv -lobjc -Wl,-dead_strip "-Wl,-final_output,$identifier")
     ;;
   linux-x64)
     zig_exe="$(ensure_zig)"
@@ -186,25 +188,6 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/pion-station-build-$target.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$(dirname "$out")"
 
-# Wrap target cc for pionc's assembly step so cross-targets (linux-arm64, win32-x64)
-# assemble QBE .s output with zig cc rather than the host assembler.
-cat > "$work/target-cc.sh" <<EOF
-#!/bin/sh
-exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
-EOF
-chmod +x "$work/target-cc.sh"
-
-# Build all Pion packages in the workspace into a single target staticlib (skips final link).
-# Serialize pionc build so concurrent cross-target builds (scripts/native.ts ensure) never race on
-# shared ~/.cache/pion dependency fetches or workspace build directories.
-PION_BUILD_LOCK="${XDG_CACHE_HOME:-$HOME/.cache}/pion-station-build.flock"
-with_lock "$PION_BUILD_LOCK" env CC="$work/target-cc.sh" "$PIONC" build --release --target "$qbe_target" \
-  --emit-staticlib "$work/libsmoke.a" \
-  "$STATION_DIR/packages/smoke"
-# pionc writes arm64_win's static library with no archive symbol map (its COFF ARM64 members go unindexed), and lld then
-# takes MinGW's own main (crtexewin's, which calls WinMain) for the program's: indexed here.
-if [ "$target" = "win32-arm64" ]; then "$zig_exe" ranlib "$work/libsmoke.a"; fi
-
 rt_extra=()
 if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then
   # zig cc's compiler-rt does not provide GCC's __cpu_model symbol referenced by
@@ -212,8 +195,34 @@ if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then
   rt_extra+=('-D__builtin_cpu_supports(x)=0')
 fi
 
-"${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" \
+# The manifest hashes this object before strip. Keep Zig's working directory out of its debug info.
+"${cc[@]}" -std=c11 -O2 -g0 "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" \
   -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
+
+# Use the target runtime for both the manifest and the final link.
+export PION_RT_LIB="$work/pion_rt.o"
+prov=(--emit-provenance-input "$work/provenance.o" --strip)
+if [ "$target" = darwin-arm64 ]; then
+  prov+=(--sign-id "$identifier")
+  libs+=(-Xlinker -sectcreate -Xlinker __PIONPROV -Xlinker __manifest -Xlinker "$work/provenance.o"
+    -Xlinker -segprot -Xlinker __PIONPROV -Xlinker r -Xlinker r)
+else
+  libs+=("$work/provenance.o" -Wl,-u,pion_prov_anchor)
+fi
+# pionc recognizes Zig by name. It selects lld and zig ar, and keys C objects by version and target flags.
+# CC splits on whitespace. Preserve overrides with spaces or a different executable name.
+if [[ "$target" != darwin-arm64 && ( "${cc[0]}" == *[[:space:]]* || "${cc[0]##*/}" != zig ) ]]; then
+  driver="${cc[0]}"
+  [[ "$driver" = /* ]] || driver="$PWD/$driver"
+  ln -s "$driver" "$work/zig"
+  export PATH="$work:$PATH"
+  cc[0]=zig
+fi
+export CC="${cc[*]} ${cc_extra[*]}"
+# Serialize shared dependency fetches across concurrent target builds.
+PION_BUILD_LOCK="${XDG_CACHE_HOME:-$HOME/.cache}/pion-station-build.flock"
+with_lock "$PION_BUILD_LOCK" "$PIONC" build --release --target "$qbe_target" "${prov[@]}" \
+  --emit-staticlib "$work/libsmoke.a" "$STATION_DIR/packages/smoke"
 "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
   -DSTH_TARGET_NAME="\"$target\"" \
   -DSTH_PION_SHA="\"$PION_SHA\"" \
@@ -227,13 +236,19 @@ fi
 
 "${cc[@]}" -O2 "${cc_extra[@]}" -o "$out" \
   "$work/libsmoke.a" \
-  "$work/pion_rt.o" \
+  "$PION_RT_LIB" \
   "$work/station_host.o" \
   "$work/station_sqlite.o" \
   "$work/footprint_fs.o" \
   "$work/carry_fs.o" \
   "$shell_lib" \
   "${libs[@]}"
-if [ "$target" = "darwin-arm64" ]; then strip "$out"; fi
+if [ "$target" = "darwin-arm64" ]; then
+  strip "$out"
+  # Replacing the signature in place can leave bytes from the name strip used.
+  codesign --remove-signature "$out"
+  codesign --force --sign - --identifier "$identifier" "$out"
+fi
 
+sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --verify-provenance "$out" "$qbe_target"
 echo "$out"

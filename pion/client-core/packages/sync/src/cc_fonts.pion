@@ -29,6 +29,7 @@ pub struct FontStorage {
 
 pub fn ClientCore::set_font_storage(self : ClientCore, storage : FontStorage) -> Unit {
   self.device_pages.fonts.storage = Some(storage)
+  self.device_pages.fonts.storage_gen += 1
 }
 
 /// A call's page is independent of the device's cache write.
@@ -57,6 +58,8 @@ fn font_remove_waiter(waiting : Array[FontWaiter], call : FontCall) -> Unit {
 /// What the faces' files are as the core holds them (`FontFiles`' fields).
 struct FontsState {
   mut storage : Option[FontStorage]
+  /// Moved as the storage, or what it keeps of the faces' files, may answer `path` otherwise (`prefs`' `faces`).
+  mut storage_gen : Int
   calls : Map[Int64, FontCall]
   /// What is kept, by file's hash, in its order (`gz` as fetched, `ttf` as the app checked it); `None` till read.
   mut kept : Option[Array[(String, String)]]
@@ -78,6 +81,7 @@ struct FontsState {
 fn FontsState::new() -> FontsState {
   FontsState::{
     storage: None,
+    storage_gen: 0,
     calls: Map::new(),
     kept: None,
     index_reading: false,
@@ -181,6 +185,7 @@ fn fonts_not_found(lang : String, sha256 : String) -> protocol::CoreError {
 
 /// `#changed`: the `fonts` topic told again.
 fn ClientCore::fonts_changed(self : ClientCore) -> Unit {
+  self.device_pages.fonts.storage_gen += 1
   self.device_touch("fonts")
 }
 
@@ -325,6 +330,7 @@ fn ClientCore::fonts_gen(self : ClientCore, sha256 : String) -> Int {
 fn ClientCore::fonts_bump(self : ClientCore, sha256 : String) -> Int {
   let next = self.fonts_gen(sha256) + 1
   self.device_pages.fonts.gen.set(sha256, next)
+  self.device_pages.fonts.storage_gen += 1
   next
 }
 
@@ -433,11 +439,7 @@ fn ClientCore::font_call_cancel(self : ClientCore, id : Int64, code : String, me
       self.device_pages.fonts.calls.remove(id)
       let ev = protocol::CoreEvent::Err(id, protocol::CoreError::{ code, message })
       self.finish_call(ev)
-      let (text, bytes) = match gen {
-        Some(g) => protocol::encode_sub_event_with_auth(ev, g)
-        None => protocol::encode_core_event(ev)
-      }
-      self.emit_wire_out(text, bytes=bytes)
+      self.emit_call_out(ev, gen)
     }
     None => ()
   }
@@ -479,9 +481,10 @@ fn ClientCore::call_fonts(self : ClientCore, id : Int64, call_name : String, par
   let call = FontCall::{ active: true, keep_bytes: if call_name == "fonts.keep" { bytes } else { None }, wire_gen }
   calls.set(id, call)
   let sink = self.wire_sink
+  let event_sink = self.event_sink
   let pending = self.pending_wire_events
   let reports = self.client_reports
-  // Capture only `sink`/`pending`/`reports`/`call` (never `self`) so `fetch_waiters` never forms an RC cycle with `ClientCore`.
+  // Capture only `sink`/`event_sink`/`pending`/`reports`/`call` (never `self`) so `fetch_waiters` never forms an RC cycle with `ClientCore`.
   let answer = fn(r : Result[(base_codec::Json, Option[Bytes]), protocol::CoreError]) -> Unit {
     if !call.active {
       return
@@ -495,6 +498,11 @@ fn ClientCore::call_fonts(self : ClientCore, id : Int64, call_name : String, par
       Err(e) => protocol::CoreEvent::Err(id, e)
     }
     reports.finish_call_span(event)
+    // (to the host's event sink where it takes it, as `emit_call_out`)
+    match event_sink {
+      Some(f) => if f(event, gen) { return }
+      None => ()
+    }
     let (text, bytes) = match gen {
       Some(g) => protocol::encode_sub_event_with_auth(event, g)
       None => protocol::encode_core_event(event)

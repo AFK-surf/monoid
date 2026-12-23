@@ -519,6 +519,7 @@ pub fn bridge_rig_device_tunnel(
   target_fd : Int,
   tunnel_token : host_runtime::CancelToken,
   timeout_ms : Int,
+  close_on_target_eof~ : Bool = false,
 ) -> Result[Unit, String] {
   let res = host_runtime::io_copy_duplex(
     w,
@@ -526,6 +527,7 @@ pub fn bridge_rig_device_tunnel(
     host_runtime::Stream::new(client_fd),
     host_runtime::Stream::new(target_fd),
     timeout_ms,
+    close_on_right_eof=close_on_target_eof,
   )
   if res.is_err() {
     host_runtime::cancel(tunnel_token)

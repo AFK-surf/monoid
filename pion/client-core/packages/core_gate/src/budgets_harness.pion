@@ -1,0 +1,391 @@
+// The wire budgets use the real account schema. Keep fixture writes outside the
+// meter and invalidate the SQL caches before the next operation on the core.
+import "base_codec"
+import "effect"
+import "protocol"
+import "shell"
+import "sql"
+import "store"
+import "sync"
+import "views"
+import "wire"
+
+let BA_NOW : Int64 = 1795460000000L
+let BA_ST : String = "ws/maple"
+let BA_EMAIL : String = "lin@example.com"
+let BA_AGENT : String = "chat:c-0123456789abcdef0123456789abcdef"
+
+struct Budgets {
+  dir : String
+  root : String
+  print : Bool
+  shared : BudgetDb
+  mut serial : Int
+  dbs : Array[BudgetDb]
+  mut corpus : base_codec::Json
+}
+
+struct BudgetQuery {
+  op : String
+  sql : String
+  params : Array[base_codec::Json]
+  rows : Array[base_codec::Json]
+  vm : Int
+}
+
+struct BudgetDb {
+  gs : GateSql
+  mut rt : effect::Runtime
+  mut db : sql::Sql
+  mut core : sync::ClientCore
+  log : Array[BudgetQuery]
+  mut dirty : Bool
+  mut count : GateCount
+  places : Array[String]
+}
+
+fn ba_get(j : base_codec::Json,k : String) -> base_codec::Json {
+  match base_codec::json_get(j,k) { Some(v) => v; None => panic("missing field " + k + ": " + encoded(j)) }
+}
+fn ba_arr(j : base_codec::Json,k : String) -> Array[base_codec::Json] {
+  match ba_get(j,k) { base_codec::Json::Arr(a) => a; _ => panic("expected array " + k) }
+}
+fn ba_json(s : String) -> base_codec::Json { match decoded(s) { Ok(v) => v; Err(e) => panic(e) } }
+fn ba_eq(a : base_codec::Json,b : base_codec::Json,label : String) -> Result[Unit,String] {
+  if protocol::json_equal(a,b) { return Ok(()) }
+  Err(label + ": got " + encoded(a) + ", want " + encoded(b))
+}
+fn ba_items(v : base_codec::Json) -> Array[base_codec::Json] {
+  let rows : Array[base_codec::Json] = []
+  for day in ba_arr(v,"days") { for row in ba_arr(day,"items") { rows.push(row) } }
+  rows
+}
+fn ba_column(xs : Array[base_codec::Json],k : String) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(ba_get(x,k)) }
+  jarr(out)
+}
+fn ba_list(v : base_codec::Json) -> base_codec::Json { ba_column(ba_items(v),"id") }
+fn ba_ids(xs : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(js(x)) }
+  jarr(out)
+}
+fn ba_seq(first : Int,last : Int) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in first..<(last+1) { out.push(ji(i)) }
+  jarr(out)
+}
+fn ba_target(th : Int) -> base_codec::Json { jobj([("station", js(BA_ST)), ("thread", ji(th))]) }
+fn ba_bar(g : Budgets,world : World,label : String,v : base_codec::Json,limit : Int) -> Result[Unit,String] {
+  let size = wire_size(v)
+  if g.print { io_println(world,encoded(jobj([("label", js(label)), ("bytes", ji(size)), ("limit", ji(limit))]))) }
+  ensure(size <= limit,label + " bytes " + size.to_string() + " > " + limit.to_string())
+}
+
+fn ba_shell(rt : effect::Runtime,gs : GateSql,log : Array[BudgetQuery]) -> shell::Shell {
+  shell::Shell::stood_in(rt,fn(_id : Int64,_op : String,_args : base_codec::Json,_data : Option[Bytes]) -> Unit {},
+    fn(op : String,a : base_codec::Json) -> shell::AskResult {
+      let before = match gs.count { Some(c) => c.vm; None => 0 }
+      let result = gs.answer(op,a)
+      if op == "sql.all" || op == "sql.run" || op == "sql.exec" {
+        let rows = match result { shell::AskResult::Ok(base_codec::Json::Arr(xs)) => xs; _ => [] }
+        let vm = match gs.count { Some(c) => c.vm - before; None => 0 }
+        log.push(BudgetQuery::{op,sql:j_s(a,"sql"),params:get_arr(a,"params"),rows,vm})
+      }
+      result
+    },fn(n : Int) -> Bytes { Bytes::new(n) })
+}
+
+fn ba_open(path : String, places : Array[String], future : Bool = false,station : String = BA_ST,at_now : Bool = false,query_only : Bool = false,online : Option[Array[String]] = None) -> Result[BudgetDb,String] {
+  let gs = GateSql::open(path)?
+  if query_only { gs.exec("PRAGMA query_only=ON")? }
+  if future {
+    gs.exec("PRAGMA query_only = ON")?
+    let names = gs.all("SELECT name FROM sqlite_master WHERE name IN ('chat_archive', 'chat_archived_at', 'chat_station_archive') ORDER BY name",[])?
+    ba_eq(jarr(names),jarr([jarr([js("chat_archive")]),jarr([js("chat_archived_at")])]),"future indexes")?
+  }
+  let log : Array[BudgetQuery] = []
+  let rt = if at_now { effect::Runtime::new_at(None,BA_NOW) } else { effect::Runtime::new() }
+  let sh = ba_shell(rt,gs,log)
+  gs.measure("open")
+  let db = match store::open_account_db(sh,"budget",slack_read=Some(sync::slack_read_item)) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => { gs.close(); return Err(e.to_string()) }
+  }
+  let core = sync::ClientCore::new("ws",station,rt,db,noop_transport(),fn() -> Unit {})
+  let d = BudgetDb::{gs,rt,db,core,log,dirty:false,count:GateCount::new("open"),places}
+  d.viewer(online=online)?
+  d.finish()
+  Ok(d)
+}
+fn BudgetDb::viewer(self : BudgetDb,online : Option[Array[String]] = None) -> Result[Unit,String] {
+  self.core.set_viewer(BA_EMAIL,sub="s1",role="owner")
+  if online is Some(stations) {
+    let rt = self.rt
+    self.core.set_choose_host(fn(st : String) -> Bool { stations.contains(st) },fn() -> Int64 { rt.now() })
+    self.core.set_db_account_sub("s1")?
+  }
+  self.core.note_station_link(self.core.station,sync::ConnectionState::Connected)
+  self.core.keep_time()
+  let live = online.is_some()
+  self.core.set_frame_driven(fn() -> Bool { live })
+  if live { self.core.start() }
+  Ok(())
+}
+fn BudgetDb::restart(self : BudgetDb,account : Bool = false,at_now : Bool = false,offset : Int = 0) -> Result[Unit,String] {
+  self.core.stop()
+  self.db.close()
+  if at_now { self.rt = effect::Runtime::new_at(None,BA_NOW) }
+  let sh = ba_shell(self.rt,self.gs,self.log)
+  self.gs.measure("open")
+  self.db = if account {
+    match store::open_account_db(sh,"budget",slack_read=Some(sync::slack_read_item)) {
+      sql::SqlResult::Ok(h) => h.db
+      sql::SqlResult::Err(e) => return Err(e.to_string())
+    }
+  } else { match sql::Sql::open(sh,"budget") { sql::SqlResult::Ok(db) => db; sql::SqlResult::Err(e) => return Err(e.message) } }
+  self.dirty = false
+  self.core = sync::ClientCore::new("ws",self.core.station,self.rt,self.db,noop_transport(),fn() -> Unit {})
+  self.core.utc_offset_min = offset
+  self.viewer()?
+  self.finish()
+  Ok(())
+}
+fn BudgetDb::close(self : BudgetDb) -> Unit {
+  if !self.gs.closed { self.core.stop(); self.db.close(); self.gs.close() }
+}
+fn Budgets::fresh(self : Budgets,places : Array[String] = ["maple"]) -> Result[BudgetDb,String] {
+  self.serial += 1
+  let d = ba_open(self.dir + "/account-" + self.serial.to_string(),places)?
+  self.dbs.push(d)
+  Ok(d)
+}
+// Raw fixture writes bypass Sql. Settle any batch that wire left open on the same connection.
+fn BudgetDb::exec(self : BudgetDb,q : String) -> Result[Unit,String] {
+  if !self.db.is_closed() && self.db.has_soon_open() { let _ = self.db.flush_soon() }
+  self.dirty = true
+  self.gs.exec(q)
+}
+fn BudgetDb::put(self : BudgetDb,q : String,p : Array[base_codec::Json]) -> Result[Unit,String] {
+  if !self.db.is_closed() && self.db.has_soon_open() { let _ = self.db.flush_soon() }
+  self.dirty = true
+  let _ = self.gs.run(q,p)?
+  Ok(())
+}
+fn BudgetDb::begin(self : BudgetDb,op : String) -> Unit {
+  if self.dirty { self.db.invalidate_caches(); self.dirty = false }
+  self.gs.measure(op)
+}
+fn BudgetDb::finish(self : BudgetDb,flush : Bool = true) -> Unit {
+  if flush && !self.db.is_closed() { let _ = self.db.flush_soon() }
+  self.count = self.gs.measured()
+}
+fn BudgetDb::wire(self : BudgetDb,msg : base_codec::Json) -> Result[base_codec::Json,String] {
+  self.begin("wire")
+  let reply = self.core.handle_wire(encoded(msg))
+  while self.core.chat_find_turn() {}
+  self.finish(flush=false)
+  match reply {
+    None => Ok(base_codec::Json::Null)
+    Some((text,bytes)) => {
+      let frame = decoded(text)?
+      if bytes is Some(b) && text.contains("\"inlinePreviews\"") {
+        return Ok(patch(frame,[("previewBytes64",js(base_codec::base64_encode(b))),("previewJsonBytes",ji(text.length())),("previewJson",js(text))]))
+      }
+      Ok(frame)
+    }
+  }
+}
+fn BudgetDb::ask(self : BudgetDb,msg : base_codec::Json) -> Result[base_codec::Json,String] {
+  let v = self.wire(msg)?
+  if v is base_codec::Json::Null || has(v,"error") { return Err(encoded(msg) + ": " + encoded(v)) }
+  Ok(v)
+}
+fn BudgetDb::sub(self : BudgetDb,id : Int,topic : base_codec::Json,keyed : Bool = false) -> Result[base_codec::Json,String] {
+  let msg = jobj([("id", ji(id)), ("subscribe", topic)])
+  self.ask(if keyed { patch(msg,[("keyed",jb(true))]) } else { msg })
+}
+fn BudgetDb::value(self : BudgetDb,id : Int,topic : base_codec::Json,keyed : Bool = false) -> Result[base_codec::Json,String] {
+  let frame = self.sub(id,topic,keyed=keyed)?
+  Ok(ba_get(frame,"value"))
+}
+fn BudgetDb::call(self : BudgetDb,id : Int,name : String,params : base_codec::Json) -> Result[base_codec::Json,String] {
+  self.ask(jobj([("id", ji(id)), ("call", js(name)), ("params", params)]))
+}
+fn BudgetDb::unsub(self : BudgetDb,id : Int) -> Result[Unit,String] {
+  let _ = self.wire(jobj([("id", ji(id)), ("unsubscribe", jb(true))]))?
+  Ok(())
+}
+fn BudgetDb::snapshot(self : BudgetDb,rows : Array[base_codec::Json]) -> Result[Int,String] {
+  self.apply_snapshot(jobj([("chats", jarr(rows))]))
+}
+fn BudgetDb::entries(self : BudgetDb,th : Int,last : Int,rows : Array[base_codec::Json]) -> Result[Int,String] {
+  self.begin("entries")
+  let n = self.core.events.apply_thread_entries(th,jobj([("station", js(BA_ST)), ("thread", ji(th)), ("last", ji(last)), ("entries", jarr(rows))]),quiet=true)
+  self.finish()
+  match n { sql::SqlResult::Ok(k) => Ok(k); sql::SqlResult::Err(e) => Err(e.message) }
+}
+fn BudgetDb::row(self : BudgetDb,i : Int,place : String = "") -> base_codec::Json {
+  let st = if place == "" { self.places[0] } else { place }
+  let mut index = 0
+  for k in 0..<self.places.length() { if self.places[k] == st { index = k } }
+  let id = js(st + "-" + i.to_string())
+  let at = BA_NOW - (i*self.places.length()+index).to_int64()*60000L
+  jobj([("id", id), ("thread", ji(i+1)), ("session", id), ("title", js("Chat "+i.to_string())), ("mine", jb(false)), ("unread", jb(false)), ("agents", jarr([jobj([("key", id), ("runtime", js("claude")), ("process", js("cold")), ("pending", ji(0))])])), ("lastActiveAt", ji64(at))])
+}
+fn Budgets::list(self : Budgets,per : Int,shown : Int,places : Array[String] = ["maple"]) -> Result[BudgetDb,String] {
+  let d = self.fresh(places=places)?
+  let sts : Array[base_codec::Json] = []
+  for name in places { sts.push(jobj([("id", js(name)), ("name", js(name))])) }
+  d.put("INSERT INTO workspace(id,json) VALUES ('ws',?)",[js(encoded(jobj([("id", js("ws")), ("role", js("owner")), ("stations", jarr(sts))])))])?
+  d.exec("BEGIN")?
+  for place in places {
+    let addr = js("ws/" + place)
+    for i in 0..<per {
+      let r = d.row(i,place=place)
+      d.put("INSERT INTO chat(station,archived,id,ord,thread,session,title,last_active,json) VALUES (?,0,?,?,?,?,?,?,?)",[addr,j_get(r,"id"),ji(i),ji(i+1),j_get(r,"session"),j_get(r,"title"),j_get(r,"lastActiveAt"),js(encoded(r))])?
+    }
+  }
+  for place in places { d.put("INSERT INTO list(station,list,confirmed) VALUES (?,'archived',?)",[js("ws/"+place),ji64(BA_NOW)])? }
+  let _ = d.exec("COMMIT")?
+  let _ = d.call(1,"chats.window",jobj([("scope", js("ws")), ("rows", ji(shown))]))?
+  d.log.clear()
+  Ok(d)
+}
+
+fn budgets(world : World,root : String) -> Int {
+  let started = clock_now_ms(world)
+  let dir = match temp_dir(world) { Ok(v) => v; Err(e) => { io_eprintln(world,e); return 1 } }
+  let result = budgets_run(world,root,dir,started)
+  if gate_rm_rf(dir.as_cstr()) != 0 { io_eprintln(world,"cannot remove " + dir); return 1 }
+  let _ = dir.length()
+  match result { Ok(_) => 0; Err(e) => { io_eprintln(world,"not ok - " + e); 1 } }
+}
+fn budgets_run(world : World,root : String,dir : String,started : Int64) -> Result[Unit,String] {
+  let shared = ba_open(dir + "/shared",["maple"])?
+  let g = Budgets::{dir,root,print:env_get(world,"CORE_PERF_PRINT").unwrap_or("") != "",shared,serial:0,dbs:[],corpus:base_codec::Json::Null}
+  let tests : Array[(String,(Budgets,World) -> Result[Unit,String])] = [
+    ("four weeks of chat outline rows fit the first-frame bar, including the heaviest hundred", budget_outline_rows),
+    ("outline search returns the newest fifty and counts every omitted hit", budget_outline_search),
+    ("a parent-revision account upgrades all five indexes and the next cold open writes nothing", budget_parent_upgrade),
+    ("a second changelog page appends thirty entries by key within 32 KiB", budget_changelog_page),
+    ("a working agent emits one delta per changed activity line across a twenty-event turn", budget_agent_deltas),
+    ("real-size first frames, subscribed changes, and kept subscriptions fit their wire budgets", budget_corpus_frames),
+    ("real-size output decoration is repeatable for every ASKED variant", budget_decoration),
+    ("SQLite chat pages, the chat list, and chat search send populated authenticated frames within budget", budget_authenticated_pages),
+    ("a station shared delta and a renamed chat rebuild one visible row at three workspace and window sizes", budget_visible_row),
+    ("a chat reads its requested tail and forgets the row count when its last subscriber leaves", budget_chat_tail),
+    ("cold chat and sub-chat pages batch moved links and read archived records only for a search", budget_moved_links),
+    ("the first unread or saved entry opens with a full page on either side at either requested size", budget_open_anchor),
+    ("unread and saved anchors at the tail follow new entries past the opening page", budget_follow_tail),
+    ("an older page made entirely of edits keeps its boundary for the next page", budget_edits_boundary),
+    ("a cold chat reads its station part, its own profiles, and only replacement ids on another station", budget_station_parts),
+    ("cold chat headers use the overview part even when an older writer left it empty", budget_old_overview),
+    ("settings pages answer without whole overviews and keep their SQL counts at five times the logs", budget_settings_reads),
+    ("station updates keep dismissed releases on current and older projection schemas", budget_dismissed_releases),
+    ("a cold list rebuilds its rows when an older writer removed the table or its triggers", budget_rebuild_list),
+    ("opening after legacy writes derives only their rows and keeps the next open read-only", budget_legacy_rows),
+    ("twenty live chat draws reuse file presence and linked and opened chats, including misses", budget_live_draws),
+    ("the search with elsewhere finds the viewer's other workspaces' chats after its own title hits, saying whose", budget_elsewhere),
+    ("chat search changes only the offline station's results", budget_offline_results),
+    ("a cold SQLite chat keeps future runtime data and shows the application update notice", budget_future_runtime),
+    ("one chat changes only its own row text, indexed window and station counts", budget_row_changes),
+    ("ten live entries and shared rows move the same chats to the top at 300 and 600", budget_live_promotions),
+    ("one more archived chat counts only its station while the archive shows ten", budget_archive_counts),
+    ("archive reads a newer read-only account without chat_station_archive", budget_future_archive),
+    ("an archive window walks chat_station_archive for ten of 1000 and 2000 equally dated chats", budget_archive_ties),
+    ("archive search matches json last.text-only ASCII/CJK rows via chat_station_archive and handles >256-char queries", budget_archive_search),
+    ("the search offers the one of 101 found in another workspace that is shared with this one first, and reads that workspace's chats once as words are typed on", budget_shared_first),
+    ("the archive filtered by a project or a tag lists and counts those alone, walking chat_station_archive_project", budget_archive_filters),
+    ("the archive filtered with no words reads its newest window alone and counts the rest by its index", budget_filtered_window),
+    ("P2-1: Pion archive(limit=1) stays < 32KB with 201 long filters and archive.filters reaches item #201", budget_long_filters),
+    ("P2-2: Pion rare-tag and project+rare-tag archive queries take constant SQLite VM steps at 1000 vs 10000 rows", budget_rare_tag_steps),
+    ("P2-3: Pion reuses per-station archive filter stats with 0 GROUP BY queries on pagination, search, and archive.filters", budget_filter_cache),
+    ("P2-4: Pion outside search filters non-title station-name hits (>256 chats) before queuing and returns 0", budget_outside_titles),
+    ("R3 P2-2: Pion filtered archive search pushes SQL LIKE (returns 1 of 3000 rows) and scopes remote message hits", budget_selective_search),
+    ("R3 P3-5 & P3-6: Pion matches localized unclassified in zh and agrees with TS on Unicode code-point tie order", budget_localized_filters),
+    ("R4 P2-1: Pion SQLite LIKE prefilter matches TAKSİM (q='taksi') and KELVIN (q='kelvin') unfiltered and filtered", budget_unicode_search),
+    ("R4 P2-2: Pion filtered archive search (project='big' / tag='big', q='big') returns 1 row of 3000 from SQLite", budget_filter_name_search),
+    ("R5 P2-1 & P3-3: Pion instr(lower(replace)) keeps kit selective (1 of 3000) and matches embedded NUL last.text", budget_nul_search),
+    ("R5 P3-2: Pion ArchiveView.filtersVersion changes when P07 is added while filtered on P01", budget_filter_version),
+    ("ten archived chats take the same SQLite work with 1000 or 2000 newer chats on another station", budget_station_steps),
+    ("a resumed stream catching up forty threads leaves six stations' list rows alone", budget_catch_up),
+    ("opening the chat persists only acknowledgments from the viewer across a restart", budget_outbox_ack),
+    ("station writes keep the rowid, derive state and watch, and alternate the current marker", budget_row_markers),
+    ("project and tag search find an item beyond the first page through the wire", budget_project_search),
+    ("a failed chat by a colleague counts in no project, nor through a pending pin", budget_failed_colleague),
+    ("projects and project detail derive waitingCount matching TS core on real SQLite", budget_waiting_count),
+    ("a project note shrinks and expands under 4 KiB with all 24 refs reachable", budget_note_pages),
+    ("legacy long project and tag names paginate", budget_legacy_names),
+    ("the chat list distinguishes Comma Tasks and sorts pinned chats by pin time", budget_pin_times),
+    ("chats asked for here and listed long since are not read, and keep a change of one chat taken in alone", budget_unlisted_pending),
+    ("first views answer in order without loading the full lists of five stations", budget_first_views),
+    ("a growing chat list is a prefix of the complete list and wider search still returns titles", budget_growing_list),
+    ("compact chat rows link back to the listed or archived opener across stations", budget_compact_opener),
+    ("openers follow led ancestors across stations and stop at cycles and eight parents", budget_led_ancestors),
+    ("stations reuse fit verdicts and recover when an older writer leaves the projections behind", budget_station_fit),
+    ("an archived chat keeps its openers from the thread or its archived chat record", budget_archived_openers),
+    ("archive hints only reproject the chat list when the hint itself changes", budget_archive_hints),
+    ("message marks keep their historical model and runtime as a session becomes available", budget_historical_marks),
+    ("an old notification waits for its archived thread without an active chat row", budget_old_notification),
+    ("whole rows ask before a swipe archives a colleague's chat", budget_swipe_confirmation),
+    ("a chat joins close viewer messages and a sending outbox row until another message interrupts", budget_viewer_joins),
+    ("restarting the core does not reuse a generated chat.send key from the same request id", budget_send_keys),
+    ("a chat settles a trimmed old-writer echo and a coalesced numbered acknowledgement", budget_trimmed_echo),
+    ("an outbox keeps its media shape before upload and matches the kept upload irrespective of message text", budget_media_echo),
+    ("a working agent's text card stays on the chat row without its whole decision", budget_text_card),
+    ("a chat's whole row names the post waiting on the viewer, card or need, and its list's row does not", budget_ask_sequence),
+    ("station and profile lists reuse kept overview parts after reopening", budget_kept_profiles),
+    ("a chat keeps a dismissed need at the end and drops the previous turn while a reply takes effect", budget_dismissed_need),
+    ("chat run changes describe their before and after settings as the viewer reads them", budget_run_changes),
+    ("a compact chat and its separate jobs view use the session detail without a second message read", budget_compact_jobs),
+    ("a Slack chat menu follows its connector without adding links to the list", budget_slack_menu),
+    ("Slack viewer ids reword only their station's compact chat rows", budget_slack_viewer),
+    ("a hundred untracked chat rows share one station key prefix", budget_station_prefix),
+    ("an older writer's overview becomes the same compact list after rebuilding its parts", budget_legacy_overview),
+    ("chat messages name a foreign agent's chat and prefer a Slack sender picture", budget_message_senders),
+    ("chat list filters keep station mine marks, watch names, and hidden search matches", budget_visible_filters),
+    ("chat days follow the device's midnight and sort newest first", budget_civil_days),
+    ("opened chats order failures, needs, running, ended and archived, then newest within each", budget_opened_order),
+    ("workspace attention keeps hidden decisions, failures and unread rows whatever the badge counts", budget_attention),
+    ("a completed chat owns its files and opens the exact occurrence of the same photo", budget_file_occurrences),
+    ("made chat rows keep swipe archive across chat states and defer confirmation to the menu", budget_swipe_states),
+    ("the Slack thread itself uses its title and two messages in the chat topic", budget_slack_title),
+    ("a Slack letter goes to the letters page while bot messages keep their name", budget_slack_letters),
+    ("a session page becomes its linked chat on the same subscription", budget_linked_page),
+    ("a Slack post splits consecutive identical failures into two notices", budget_slack_failure),
+    ("the chat list keeps same-named rows and roster marks scoped to their station", budget_scoped_rows),
+    ("drawing a chat and its neighboring views leaves all shared source records unchanged", budget_immutable_inputs),
+    ("chat list, row, and watch agree on the station's Slack author", budget_slack_author),
+    ("a failed agent gives its reason on the compact chat list", budget_failure_reason),
+    ("an open chatWatch follows additions and removals of its station's Slack viewer IDs", budget_watch_viewer),
+    ("a connect links each session to its newest listed thread, including Slack threads", budget_listed_thread),
+    ("cold pick and profiled stationParts stay within SQLite byte budgets and isolate volatile overview ticks", budget_profiled_parts),
+    ("entry_person upgrades in place to covering index, read-only legacy accounts keep working, and outline/rows/saidMine stay bounded", budget_covering_outline),
+    ("pre-bot slack_said and missing large indexes defer off cold open and backfill resumably", budget_deferred_backfill),
+    ("a job moving names twelve stations' jobs' chats from what was read as no chat moved, at 1x, 3x and 10x the jobs, and one told again as held makes nothing", budget_moving_jobs),
+    ("budget.sqlRun direct external writes invalidate warm hot-table row_caches and list_caches", budget_external_caches),
+  ]
+  let mut passed = 0
+  for t in tests {
+    let (name,run) = t
+    let start = clock_now_ms(world)
+    let result = run(g,world)
+    for d in g.dbs { d.close() }
+    g.dbs.clear()
+    match result {
+      Ok(_) => { passed += 1; io_println(world,"ok " + passed.to_string() + " - " + name + " (" + (clock_now_ms(world)-start).to_string() + " ms)") }
+      Err(e) => { shared.close(); return Err(name + ": " + e) }
+    }
+  }
+  shared.close()
+  io_println(world,"# " + passed.to_string() + "/100 passed in " + (clock_now_ms(world)-started).to_string() + " ms")
+  ensure(passed == 100,"missing budget tests")
+}
+
+fn ba_slice(a : Array[base_codec::Json],start : Int,stop : Int) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in start..<stop { out.push(a[i]) }
+  out
+}

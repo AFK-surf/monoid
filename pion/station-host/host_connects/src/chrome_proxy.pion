@@ -143,12 +143,16 @@ pub fn register_browser_door(routes : host_http::Routes, data : String, connects
       Err(e) => return host_http::HijackDecision::Reject(host_http::Reply::{status:400,body:e})
     }
     let handle = connects.clone()
-    host_http::HijackDecision::Accept(fn(w : World, fd : Int, initial : Bytes, stop : host_runtime::CancelToken) -> Unit {
-      if browser_live_session(data,session) {
-        serve_chrome_websocket(w,fd,move initial,stop,move handle,session,reply)
-      } else {
-        reject_browser_websocket(w,fd,stop,404,"no such chat session")
-      }
+    host_http::HijackDecision::Accept(fn(workers : Scope, conn : host_http::HijackConn) -> Unit {
+      spawn(workers, fn() -> Unit {
+        conn.serve(fn(w : World, fd : Int, initial : Bytes, stop : host_runtime::CancelToken) -> Unit {
+          if browser_live_session(data,session) {
+            serve_chrome_websocket(w,fd,move initial,stop,move handle,session,reply)
+          } else {
+            reject_browser_websocket(w,fd,stop,404,"no such chat session")
+          }
+        })
+      })
     })
   }))
 }

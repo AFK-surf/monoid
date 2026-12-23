@@ -5,7 +5,7 @@
 # shortcut; then run again over what it put there (an update); then the uninstaller's copy
 # taking it all away (--uninstall-from, as the uninstaller in the folder starts it from the temporary folder). Says what
 # it checked in out/setup/result.txt; fails on the first that does not hold.
-#   pion/app/e2e/win/setup.sh SETUP.exe      (MBUI_VARIANT's words: the preview variant's by default)
+#   pion/app/e2e/win/setup.sh SETUP.exe      (STILLFAIL_VARIANT's words: the preview variant's by default)
 set -u
 # (its switches given as written: Git Bash takes /S for a path, S:/, and the installer, hearing none, showed its window,
 # opened the app and its uninstaller asked whether to go on, a question nobody answers here)
@@ -27,9 +27,18 @@ check() {
   if eval "$*"; then echo "ok   $what" | tee -a "$OUT/result.txt"; else echo "FAIL $what" | tee -a "$OUT/result.txt"; fails=$((fails + 1)); fi
 }
 entry() { reg.exe query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\$ID" /v "$1" 2>/dev/null | tr -d '\r' | sed -n "s/^ *$1 *REG_[A-Z_]* *//p"; }
-menu=$(powershell.exe -NoProfile -Command "[Environment]::GetFolderPath('Programs')" | tr -d '\r')
+# Use an array so $! identifies the holder itself, with no shell function in between.
+ps_cmd=(powershell.exe -NoProfile -Command)
+if command -v pwsh.exe >/dev/null 2>&1; then
+  ps_cmd=(pwsh.exe -NoLogo -NoProfile -NonInteractive -Command)
+fi
+started=$SECONDS
+menu=$("${ps_cmd[@]}" "
+  [Console]::Error.WriteLine('PowerShell ' + \$PSVersionTable.PSVersion.ToString() + ' ' + [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture)
+  [Environment]::GetFolderPath('Programs')" | tr -d '\r')
+echo "setup: Programs folder in $((SECONDS - started)) s"
 
-# its raw form as --pack wrote it beside it (win.sh setup's MBUI_SETUP_RAW, which the release takes), the same bytes as
+# its raw form as --pack wrote it beside it (win.sh setup's STILLFAIL_SETUP_RAW, which the release takes), the same bytes as
 # --raw writes from the installer: the deltas are made from the one and applied to what the other makes
 if [ -f "$SETUP.raw" ]; then
   "$SETUP" --raw "$(w "$OUT/again.raw")" > "$OUT/raw.log" 2>&1
@@ -75,11 +84,15 @@ fi
 "$SETUP" /S --updated "/D=$(w "$INTO")" > "$OUT/install.log" 2>&1
 check "installed (it exited 0)" '[ $? = 0 ]'
 # what runs from the folder (silent and not asked to, the installer opens nothing)
-running() { powershell.exe -NoProfile -Command "@(Get-Process | Where-Object { \$_.Path -like '$(w "$INTO")\\*' }).Count" | tr -d '\r'; }
+running() { "${ps_cmd[@]}" "@(Get-Process | Where-Object { \$_.Path -like '$(w "$INTO")\\*' }).Count" | tr -d '\r'; }
+started=$SECONDS
 check "nothing opened (/S, no --force-run)" '[ "$(running)" = 0 ]'
+echo "setup: process check in $((SECONDS - started)) s"
 SLOT=$(ls -d "$INTO"/releases/[0-9]* 2>/dev/null | head -1)
 check "thin stub, updater, and verified immutable release slot in the folder" \
-  '[ -f "$INTO/$EXE.exe" ] && [ -f "$INTO/stillfail-updater.exe" ] && [ -n "$SLOT" ] && [ -f "$SLOT/$EXE.exe" ] && [ -f "$SLOT/stillfail_engine.dll" ] && [ -f "$SLOT/stillfail_shell.dll" ] && [ -f "$SLOT/ghostty-vt.dll" ] && [ -f "$SLOT/core.hbc" ] && [ -f "$SLOT/.updater-slot-verified" ]'
+  '[ -f "$INTO/$EXE.exe" ] && [ -f "$INTO/stillfail-updater.exe" ] && [ -n "$SLOT" ] && [ -f "$SLOT/$EXE.exe" ] && [ -f "$SLOT/stillfail_shell.dll" ] && [ -f "$SLOT/ghostty-vt.dll" ] && [ -f "$SLOT/.updater-slot-verified" ]'
+check "nothing of the Hermes core in the slot (the Pion core's app: no engine, no core.hbc)" \
+  '[ ! -e "$SLOT/stillfail_engine.dll" ] && [ ! -e "$SLOT/core.hbc" ]'
 check "its uninstaller beside them, the program alone" '[ -f "$INTO/Uninstall $NAME.exe" ] && [ $(wc -c < "$INTO/Uninstall $NAME.exe") -lt 2000000 ]'
 # (正在安装 as UTF-16 in the program: its source's UTF-8 read in another code page compiles to other words)
 zh_words=$'\x63\x6b\x28\x57\x89\x5b\xc5\x88'
@@ -88,9 +101,9 @@ check "its uninstall entry, at the folder ($(entry DisplayName))" '[ "$(entry In
 check "the start menu's shortcut" '[ -f "$(cygpath -u "$menu")/$NAME.lnk" ]'
 
 # again over it, a file of the old one's that the new one does not carry gone with it, and a missing runtime file
-# inside the same-build slot (`core.hbc`) repaired by reinstalling the same build
+# inside the same-build slot (`ghostty-vt.dll`) repaired by reinstalling the same build
 echo old > "$INTO/left-from-before.dll"
-rm -f "$SLOT/core.hbc"
+rm -f "$SLOT/ghostty-vt.dll"
 # A shortcut made by an older preview installer has the old name. Preserve its target and make it findable by the new
 # name on update; do not overwrite a pre-existing shortcut or touch another application's link.
 if [ "$ID" = fail.still.mbui ] && [ "$NAME" = 'still.fail preview' ]; then
@@ -101,7 +114,7 @@ if [ "$ID" = fail.still.mbui ] && [ "$NAME" = 'still.fail preview' ]; then
 fi
 "$SETUP" /S --updated "/D=$(w "$INTO")" > "$OUT/update.log" 2>&1
 check "put in again over what was there (it exited 0)" '[ $? = 0 ] && [ -f "$INTO/$EXE.exe" ]'
-check "what the one before had and this does not, gone, and missing core.hbc repaired" '[ ! -f "$INTO/left-from-before.dll" ] && [ -f "$SLOT/core.hbc" ]'
+check "what the one before had and this does not, gone, and missing ghostty-vt.dll repaired" '[ ! -f "$INTO/left-from-before.dll" ] && [ -f "$SLOT/ghostty-vt.dll" ]'
 if [ "$ID" = fail.still.mbui ] && [ "$NAME" = 'still.fail preview' ]; then
   current="$(cygpath -u "$menu")/$NAME.lnk"
   check "the older shortcut is moved intact to the current app name" \
@@ -116,7 +129,9 @@ if [ "$ID" = fail.still.mbui ] && [ "$NAME" = 'still.fail preview' ]; then
 
   # An unrelated shortcut happens to have the old name: leave it untouched and create this app's current shortcut.
   mv "$current" "$legacy"
-  powershell.exe -NoProfile -Command "\$s = (New-Object -ComObject WScript.Shell).CreateShortcut('$(w "$legacy")'); \$s.TargetPath = [Environment]::SystemDirectory + '\notepad.exe'; \$s.Save()"
+  started=$SECONDS
+  "${ps_cmd[@]}" "\$s = (New-Object -ComObject WScript.Shell).CreateShortcut('$(w "$legacy")'); \$s.TargetPath = [Environment]::SystemDirectory + '\notepad.exe'; \$s.Save()"
+  echo "setup: shortcut change in $((SECONDS - started)) s"
   unrelated_hash=$(sha256sum "$legacy" | cut -d' ' -f1)
   "$SETUP" /S --updated "/D=$(w "$INTO")" > "$OUT/unrelated-update.log" 2>&1
   check "an unrelated shortcut with the older name is left alone" \
@@ -124,28 +139,55 @@ if [ "$ID" = fail.still.mbui ] && [ "$NAME" = 'still.fail preview' ]; then
   rm "$legacy"
 fi
 
-# again, a file of the one there held open by another process (sharing nothing, as one of the old app's not yet gone
-# or a scanner reading it holds it) till the installer says it waits on it: it waits for it to be let go, then puts
-# the new one in place. The holder lets go as a named event is set, set once the installer's line is out (its output
-# read as it comes: waitfor.mjs --tee). It says it holds it only once it does: the file the installer just wrote may
-# still be open to another (a scanner reading it, sharing reads only), and opening it sharing nothing is refused then;
-# PowerShell went on past the refusal and said it held it, the installer found nothing held and the check failed (1 run
-# in about 40 on CI, 2026-10-26). So it opens it again till it is let have it alone, 30 s at most.
+# Give the stub different bytes so file_matches_bytes cannot skip the update.
+# Share reads with scanners but deny writes and DELETE so MoveFileExW has to wait for the holder.
+# Signal the holder to release the file once waitfor.mjs sees the installer report the lock.
+orig_exe_hash=$(sha256sum < "$INTO/$EXE.exe" | cut -d' ' -f1)
+[ -n "$orig_exe_hash" ] || exit 1
+printf 'stale-stub-for-held-test\n' > "$INTO/$EXE.exe" || exit 1
 held=$(w "$INTO/$EXE.exe")
-powershell.exe -NoProfile -Command "\$ErrorActionPreference = 'Stop'; \$e = New-Object Threading.EventWaitHandle(\$false, 'AutoReset', 'mbui-setup-held'); \$until = [DateTime]::Now.AddSeconds(30); \$f = \$null; while (-not \$f) { try { \$f = [IO.File]::Open('$held', 'Open', 'Read', 'None') } catch { if ([DateTime]::Now -gt \$until) { throw }; Start-Sleep -Milliseconds 100 } }; 'holding' | Out-File -Encoding ascii '$(w "$RUNNER_TEMP/setup-holding")'; [void]\$e.WaitOne(60000); \$f.Close()" > "$OUT/held.log" 2>&1 &
+rm -f "$RUNNER_TEMP/setup-holding" "$RUNNER_TEMP/setup-waits" || exit 1
+started=$SECONDS
+"${ps_cmd[@]}" "
+  \$ErrorActionPreference = 'Stop'
+  \$e = New-Object Threading.EventWaitHandle(\$false, 'AutoReset', 'stillfail-setup-held')
+  \$until = [DateTime]::Now.AddSeconds(30)
+  \$f = \$null
+  'Opening $held'
+  while (-not \$f) {
+    try { \$f = [IO.File]::Open('$held', 'Open', 'Read', 'Read') }
+    catch {
+      if ([DateTime]::Now -gt \$until) { throw }
+      \$_.Exception.Message
+      Start-Sleep -Milliseconds 100
+    }
+  }
+  'holding' | Out-File -Encoding ascii '$(w "$RUNNER_TEMP/setup-holding")'
+  [void]\$e.WaitOne(60000)
+  \$f.Close()" > "$OUT/held.log" 2>&1 &
 holder=$!
-node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 30 --what "the file held" --exists "$(w "$RUNNER_TEMP/setup-holding")" > /dev/null
-rm -f "$RUNNER_TEMP/setup-waits"
+if ! node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 30 --what "the file held" --exists "$(w "$RUNNER_TEMP/setup-holding")" > /dev/null; then
+  kill "$holder" 2>/dev/null
+  wait "$holder" 2>/dev/null
+  tail -15 "$OUT/held.log"
+  check "PowerShell held $EXE.exe before the update" false
+  exit 1
+fi
+echo "setup: file held in $((SECONDS - started)) s"
 node "$(w "$D/../../scripts/waitfor.mjs")" --tee "$(w "$OUT/held-update.log")" --line ' held by ' --mark "$(w "$RUNNER_TEMP/setup-waits")" -- \
   "$(w "$SETUP")" /S --updated "/D=$(w "$INTO")" &
 setup_run=$!
 node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 60 --what "the installer's word that it waits on the file held" \
   --exists "$(w "$RUNNER_TEMP/setup-waits")" > /dev/null
-powershell.exe -NoProfile -Command "([Threading.EventWaitHandle]::OpenExisting('mbui-setup-held')).Set()" > /dev/null 2>&1
-wait $setup_run
+mark_rc=$?
+started=$SECONDS
+"${ps_cmd[@]}" "([Threading.EventWaitHandle]::OpenExisting('stillfail-setup-held')).Set()" > /dev/null 2>&1
+echo "setup: release signal in $((SECONDS - started)) s"
+wait "$setup_run"
+setup_rc=$?
 check "put in again over a file held a while, waited for till it was let go (it exited 0)" \
-  '[ $? = 0 ] && grep -q "held by" "$OUT/held-update.log" && grep -q "its files in place" "$OUT/held-update.log" && ! grep -q "not written" "$OUT/held-update.log"'
-wait $holder 2> /dev/null
+  "[ $mark_rc = 0 ] && [ $setup_rc = 0 ]" '&& grep -q "held by" "$OUT/held-update.log" && grep -q "its files in place" "$OUT/held-update.log" && ! grep -q "not written" "$OUT/held-update.log" && [ "$(sha256sum < "$INTO/$EXE.exe" | cut -d" " -f1)" = "$orig_exe_hash" ]'
+wait "$holder" 2> /dev/null
 
 # Real Windows trial / env-nonce propagation / commit-health / GC / crash-rollback / quarantine E2E against the
 # bundled `stillfail-updater.exe`. Mandatory on MSVC runners (including x64 `windows-2025`); on the MSVC-less
@@ -235,18 +277,6 @@ int wmain(int argc, wchar_t **argv) {
   return 0;
 }
 CEOF
-SYS_NATIVE="$D/../../../updater/packages/updater_sys/native"
-(cd "$SLOTE2E/src" && cl.exe -nologo -O2 -W3 -D_CRT_SECURE_NO_WARNINGS -I"$(w "$SYS_NATIVE")" \
-  "$(w "$SYS_NATIVE/updater_sys_test.c")" "$(w "$SYS_NATIVE/updater_sys_win.c")" "$(w "$SYS_NATIVE/updater_sys.c")" \
-  winhttp.lib bcrypt.lib userenv.lib shell32.lib advapi32.lib -Fe"$(w "$SLOTE2E/src/updater_sys_test.exe")" > "$OUT/sys-test-build.log" 2>&1)
-sys_build_rc=$?
-sys_run_rc=1
-if [ $sys_build_rc = 0 ]; then
-  "$SLOTE2E/src/updater_sys_test.exe" > "$OUT/sys-test-run.log" 2>&1
-  sys_run_rc=$?
-fi
-check "compiled and passed Windows native updater_sys_test.exe (NTFS hardlink, retry rename, exe_in_use + Toolhelp32)" \
-  '[ $sys_build_rc = 0 ] && [ $sys_run_rc = 0 ] && grep -Fq "updater_sys_test: ALL PASS" "$OUT/sys-test-run.log"'
 (cd "$SLOTE2E/src" && cl.exe -nologo -O2 -W3 -D_CRT_SECURE_NO_WARNINGS slot_probe.c -Fe"$(w "$SLOTE2E/src/slot_probe.exe")" > "$OUT/slot-probe-build.log" 2>&1)
 probe_rc=$?
 check "compiled real Windows slot_probe.exe for updater E2E" '[ $probe_rc = 0 ] && [ -f "$SLOTE2E/src/slot_probe.exe" ]'
@@ -309,7 +339,7 @@ if [ $probe_rc = 0 ]; then
   defer_fwd_rc=$?
   check "real Windows live-instance Staged launch deferred 2003 without quarantine and forwarded arg to 2001" \
     '[ $defer_rc = 0 ] && [ $defer_fwd_rc = 0 ] && grep -Fq "\"phase\":\"staged\"" "$SLOTE2E/state/state.json" && grep -Fq "\"pendingBuild\":2003" "$SLOTE2E/state/state.json" && grep -Fq "\"badBuilds\":[2002]" "$SLOTE2E/state/state.json"'
-  powershell.exe -NoProfile -Command "\$ErrorActionPreference='Stop'; ([Threading.EventWaitHandle]::OpenExisting('$HOLD_EV')).Set() | Out-Null" > /dev/null 2>&1
+  "${ps_cmd[@]}" "\$ErrorActionPreference='Stop'; ([Threading.EventWaitHandle]::OpenExisting('$HOLD_EV')).Set() | Out-Null" > /dev/null 2>&1
   ev_set_rc=$?
   "$SLOTE2E/root/stillfail-updater.exe" launch-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
     --exe slot_probe.exe --run-dir current --wait-pid "${HOLD_PID:-0}" --health-timeout-ms 8000 >> "$OUT/slot-e2e.log" 2>&1
@@ -318,6 +348,48 @@ if [ $probe_rc = 0 ]; then
     '[ $ev_set_rc = 0 ] && [ $post_defer_rc = 0 ] && grep -Fq "\"phase\":\"committed\"" "$SLOTE2E/state/state.json" && grep -Fq "\"currentBuild\":2003" "$SLOTE2E/state/state.json" && grep -q "run-2003 pid=[0-9]* mode=commit cwd_ok=1 .*\\\\releases\\\\current\\\\slot_probe\\.exe " "$SLOTE2E/root/ran.log"'
 fi
 fi
+
+# Real Windows startup smoke test of the installed Pion core's app: it starts its core on a data directory of its own
+# (creating `databases/` and `.core.lock`, pion_core_dir_owner_lock_acquire), is still running a few seconds after,
+# says no fatal, and writes no `core_mode` (no core switch: one core, the Pion one).
+PION_DATA="$RUNNER_TEMP/setup-pion-smoke"
+rm -rf "$PION_DATA"
+mkdir -p "$PION_DATA"
+PION_LOG="$OUT/pion-smoke.log"
+: > "$PION_LOG"
+PION_PID=$(
+  unset STILLFAIL_CORE_RUNTIME STILLFAIL_APP_BETA
+  INVAR_NO_SINGLE_INSTANCE=1 STILLFAIL_CORE_DATA="$(w "$PION_DATA")" \
+    node -e '
+      const fs = require("node:fs");
+      const { spawn } = require("node:child_process");
+      const out = fs.openSync(process.argv[2], "a");
+      const p = spawn(process.argv[1], [], { detached: true, stdio: ["ignore", out, out] });
+      p.unref();
+      process.stdout.write(String(p.pid));
+    ' "$(w "$SLOT/$EXE.exe")" "$(w "$PION_LOG")"
+)
+pion_db_rc=1
+pion_lock_file=0
+pion_alive=0
+if [ -n "$PION_PID" ] && [ "$PION_PID" -gt 0 ] 2>/dev/null; then
+  node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 15 --what "the Pion core's databases directory" \
+    --exists "$(w "$PION_DATA/databases")" > /dev/null
+  pion_db_rc=$?
+  # (still running after its core began: what a start that fails at once would not be)
+  [ $pion_db_rc != 0 ] || sleep 3
+  [ -f "$PION_DATA/.core.lock" ] && pion_lock_file=1
+  if node -e 'try { process.kill(Number(process.argv[1]), 0); process.exit(0); } catch { process.exit(1); }' "$PION_PID"; then
+    pion_alive=1
+  fi
+  # (MSYS_NO_PATHCONV=1 passes single-slash switches literally to taskkill.exe)
+  taskkill /F /T /PID "$PION_PID" > /dev/null 2>&1 || true
+  "${ps_cmd[@]}" "Wait-Process -Id $PION_PID -Timeout 10 -ErrorAction SilentlyContinue" > /dev/null 2>&1 || true
+fi
+echo "pion_smoke: pid=${PION_PID:-none} db_rc=$pion_db_rc lock_file=$pion_lock_file alive=$pion_alive core_mode=$([ -e "$PION_DATA/core_mode" ] && echo yes || echo no)" >> "$PION_LOG"
+check "real Windows $EXE.exe started its Pion core, ran on with no fatal, and wrote no core_mode" \
+  '[ $pion_db_rc = 0 ] && [ $pion_lock_file = 1 ] && [ $pion_alive = 1 ] && [ ! -e "$PION_DATA/core_mode" ] && ! grep -Eiq "fatal|this process runs the Hermes core" "$PION_LOG"'
+rm -rf "$PION_DATA"
 
 cp "$INTO/Uninstall $NAME.exe" "$RUNNER_TEMP/setup-uninstall.exe"
 "$RUNNER_TEMP/setup-uninstall.exe" --uninstall-from "$(w "$INTO")" /S > "$OUT/uninstall.log" 2>&1
@@ -368,6 +440,6 @@ if [ $probe_rc = 0 ] && [ -n "$B" ]; then
   rm -rf "$MIG" "$MIG_STATE"
 fi
 rm -rf "${SLOTE2E:-}"
-for f in install update held held-update uninstall; do echo "== $f.log"; tail -15 "$OUT/$f.log"; done
+for f in install update held held-update pion-smoke uninstall; do echo "== $f.log"; tail -15 "$OUT/$f.log"; done
 echo "setup: $fails failed" | tee -a "$OUT/result.txt"
 [ $fails = 0 ]

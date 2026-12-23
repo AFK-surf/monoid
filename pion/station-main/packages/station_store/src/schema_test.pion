@@ -1,0 +1,4 @@
+// The host tests run this migration against a live database with malformed usage.
+test "the unpriced index checks JSON before it extracts the call count" {
+  expect(SESSION_USAGE_UNPRICED_INDEX.contains("WHERE json_valid(usage) AND json_extract(usage, '$.unpricedCalls') > 0"), "guard the partial index")
+}

@@ -2,7 +2,7 @@ import "proc"
 
 extern "C" fn host_macos_pgrp_is_empty(pgid : Int) -> Int
 extern "C" fn host_macos_pgrp_list_is_empty(count : Int, err : Int) -> Int
-extern "C" fn host_tree_open(proc : Ptr, pid : Int) -> Int64
+extern "C" fn host_tree_open(proc : Int64, pid : Int) -> Int64
 extern "C" fn host_tree_kill(tree : Int64, pid : Int) -> Int
 extern "C" fn host_tree_close(tree : Int64) -> Unit
 
@@ -54,8 +54,8 @@ pub fn with_child_status(w : World, argv : Array[String], options : proc::SpawnO
   let child = proc::child_spawn(w, argv, options)?
   let pgid = child.pid
   let result = use(child)
-  let killed = proc::child_kill_tree(w, child)
-  let waited = proc::child_wait(w, child)
+  let killed = match proc::child_kill_tree(w, child) { Ok(()) => Ok(()); Err(e) => Err(e.to_string()) }
+  let waited = match proc::child_wait(w, child) { Ok(status) => Ok(status); Err(e) => Err(e.to_string()) }
   proc::child_close(w, child)
   let macos_pgrp_empty = match (killed, waited) {
     (Err(e), Ok(_)) if is_exited_pgrp_eperm(e) => host_macos_pgrp_is_empty(pgid) != 0

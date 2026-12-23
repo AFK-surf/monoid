@@ -1,0 +1,593 @@
+import "skydive_client"
+
+test "sfskydive_native excludes all Monoid variant bundle IDs and titles" {
+  let bundles = skydive_exclude_bundles()
+  for b in [
+    "fail.still.mbui",
+    "fail.still.desktop",
+    "fail.still.desktop.beta",
+    "build.monoid.desktop",
+    "build.monoid.desktop.beta",
+  ] {
+    if !bundles.contains(b) {
+      panic("missing excluded bundle id: " + b)
+    }
+  }
+  let wins = skydive_exclude_windows()
+  for w in ["still.fail preview", "still.fail", "youdid.wtf", "monoid", "monoid.zone", "Skydive", "QCC"] {
+    if !wins.contains(w) {
+      panic("missing excluded window title: " + w)
+    }
+  }
+}
+
+test "sfskydive_native maps UI confirm decisions to SkydiveHost wire values" {
+  if confirm_review_wire("allow") != "continued" {
+    panic("allow must map to continued")
+  }
+  if confirm_review_wire("deny") != "cancelled" {
+    panic("deny must map to cancelled")
+  }
+  if confirm_review_wire("elapsed") != "elapsed" {
+    panic("elapsed must remain elapsed")
+  }
+  if skydive_client::SKYDIVE_SECRET_KEY != "skydive_oauth" {
+    panic("secret key mismatch")
+  }
+}
+
+struct SecretTestBox {
+  mut stored : Option[String]
+  ops : Array[String]
+}
+
+test "skydive secret guard preserves standalone Keychain across delayed Profile logout delete" {
+  let state = Mutex::new(SecretTestBox::{
+    stored: Some("standalone-refresh-token"),
+    ops: [],
+  })
+  let inner = skydive_client::SkydiveSecretPort::{
+    get: fn(k) {
+      state.with_lock(fn(b) {
+        b.ops.push("get:" + k)
+        Ok(b.stored)
+      })
+    },
+    set: fn(k, v) {
+      state.with_lock(fn(b) {
+        b.ops.push("set:" + k)
+        b.stored = Some(v)
+        Ok(())
+      })
+    },
+    delete: fn(k) {
+      state.with_lock(fn(b) {
+        b.ops.push("delete:" + k)
+        b.stored = None
+        Ok(())
+      })
+    },
+  }
+  let sg = SkydiveSecretGuard::new()
+  let wrapped = sg.wrap(inner)
+  let skey = skydive_client::SKYDIVE_SECRET_KEY
+
+  // While Profile mode is active, get/set/delete for SKYDIVE_SECRET_KEY are isolated.
+  sg.enter_profile_mode()
+  match (wrapped.get)(skey) {
+    Ok(None) => ()
+    _ => panic("profile mode must hide standalone Keychain entry")
+  }
+  let _ = (wrapped.set)(skey, "leaked-lease")
+  let _ = (wrapped.delete)(skey)
+  let after_profile = state.with_lock(fn(b) { (b.stored, b.ops.length()) })
+  if after_profile.0 != Some("standalone-refresh-token") || after_profile.1 != 0 {
+    panic("profile mode must not touch standalone Keychain")
+  }
+  // Unrelated keys still pass through.
+  let _ = (wrapped.get)("other_key")
+  let ops_now = state.with_lock(fn(b) { b.ops.join(",") })
+  if ops_now != "get:other_key" {
+    panic("unrelated secret keys must pass through")
+  }
+
+  // Profile logout queues one ignored delete before leaving profile mode (simulating UI clearing auth_source immediately).
+  sg.begin_profile_logout()
+  sg.leave_profile_mode()
+  // Worker thread later executes auth_logout -> secrets.delete(skey).
+  let _ = (wrapped.delete)(skey)
+  if state.with_lock(fn(b) { b.stored }) != Some("standalone-refresh-token") {
+    panic("delayed worker delete after Profile unbind wiped standalone Keychain login")
+  }
+
+  // Next standalone logout delete proceeds normally and removes the Keychain entry.
+  let _ = (wrapped.delete)(skey)
+  if state.with_lock(fn(b) { b.stored }) is Some(_) {
+    panic("standalone logout must delete Keychain entry normally")
+  }
+}
+
+test "skydive secret guard standalone reset clears pending ignored deletes" {
+  let state = Mutex::new(SecretTestBox::{
+    stored: Some("standalone-v2"),
+    ops: [],
+  })
+  let inner = skydive_client::SkydiveSecretPort::{
+    get: fn(_) { state.with_lock(fn(b) { Ok(b.stored) }) },
+    set: fn(_, v) { state.with_lock(fn(b) { b.stored = Some(v); Ok(()) }) },
+    delete: fn(_) { state.with_lock(fn(b) { b.stored = None; Ok(()) }) },
+  }
+  let sg = SkydiveSecretGuard::new()
+  let wrapped = sg.wrap(inner)
+  sg.enter_profile_mode()
+  sg.begin_profile_logout()
+  sg.enter_standalone_mode()
+  let _ = (wrapped.delete)(skydive_client::SKYDIVE_SECRET_KEY)
+  if state.with_lock(fn(b) { b.stored }) is Some(_) {
+    panic("explicit standalone mode must reset pending ignore count and allow delete")
+  }
+}
+
+test "skydive secret guard consumes ignore_deletes during profile mode without leaking" {
+  let state = Mutex::new(SecretTestBox::{
+    stored: Some("standalone-v3"),
+    ops: [],
+  })
+  let inner = skydive_client::SkydiveSecretPort::{
+    get: fn(_) { state.with_lock(fn(b) { Ok(b.stored) }) },
+    set: fn(_, v) { state.with_lock(fn(b) { b.stored = Some(v); Ok(()) }) },
+    delete: fn(_) { state.with_lock(fn(b) { b.stored = None; Ok(()) }) },
+  }
+  let sg = SkydiveSecretGuard::new()
+  let wrapped = sg.wrap(inner)
+  let skey = skydive_client::SKYDIVE_SECRET_KEY
+
+  // Profile switch logout handled while still in profile_mode consumes its paired ignore count.
+  sg.enter_profile_mode()
+  sg.begin_profile_logout()
+  let _ = (wrapped.delete)(skey)
+  if state.with_lock(fn(b) { b.stored }) != Some("standalone-v3") {
+    panic("profile-mode switch logout must skip Keychain delete")
+  }
+  sg.leave_profile_mode()
+  // Subsequent standalone delete must not be swallowed by a leaked ignore_deletes count.
+  let _ = (wrapped.delete)(skey)
+  if state.with_lock(fn(b) { b.stored }) is Some(_) {
+    panic("consumed ignore_deletes leaked into subsequent standalone delete")
+  }
+}
+
+test "profile_lease_matches and profile_session_can_start enforce exact binding" {
+  if !profile_lease_matches("ws1/st-a", "cx-a", "tok-a", "ws1/st-a", "cx-a") {
+    panic("matching station/profile/token must match")
+  }
+  if profile_lease_matches("ws1/st-a", "cx-a", "tok-a", "ws1/st-b", "cx-a") {
+    panic("different station must not match")
+  }
+  if profile_lease_matches("ws1/st-a", "cx-a", "tok-a", "ws1/st-a", "cx-b") {
+    panic("different profile_id must not match")
+  }
+  if profile_lease_matches("ws1/st-a", "cx-a", "", "ws1/st-a", "cx-a") {
+    panic("empty token must not match")
+  }
+  if profile_lease_matches("", "cx-a", "tok-a", "", "cx-a") {
+    panic("empty station must not match")
+  }
+  if profile_lease_matches("ws1/st-a", "", "tok-a", "ws1/st-a", "") {
+    panic("empty profile_id must not match")
+  }
+  if profile_session_can_start("profile", false) {
+    panic("profile mode without matching lease must not start session")
+  }
+  if !profile_session_can_start("profile", true) {
+    panic("profile mode with matching lease must allow starting session")
+  }
+  if !profile_session_can_start("standalone", false) {
+    panic("standalone mode must allow starting session without profile lease")
+  }
+  if !profile_session_can_start("", false) {
+    panic("empty auth_source must allow starting session without profile lease")
+  }
+}
+
+test "profile_mic_can_change and profile_should_ignore_helper_session_event enforce lease fence" {
+  if profile_mic_can_change("profile", false, true) {
+    panic("profile mode without matching lease must not enable mic")
+  }
+  if !profile_mic_can_change("profile", false, false) {
+    panic("profile mode without matching lease must still allow muting mic")
+  }
+  if !profile_mic_can_change("profile", true, true) {
+    panic("profile mode with matching lease must allow enabling mic")
+  }
+  if !profile_mic_can_change("profile", true, false) {
+    panic("profile mode with matching lease must allow muting mic")
+  }
+  if !profile_mic_can_change("standalone", false, true) {
+    panic("standalone mode must allow enabling mic without profile lease")
+  }
+  if !profile_mic_can_change("", false, true) {
+    panic("empty auth_source must allow enabling mic without profile lease")
+  }
+  if !profile_should_ignore_helper_session_event("profile", false) {
+    panic("profile mode without matching lease must ignore stale helper session events")
+  }
+  if profile_should_ignore_helper_session_event("profile", true) {
+    panic("profile mode with matching lease must accept helper session events")
+  }
+  if profile_should_ignore_helper_session_event("standalone", false) {
+    panic("standalone mode must accept helper session events")
+  }
+  if profile_should_ignore_helper_session_event("", false) {
+    panic("empty auth_source must accept helper session events")
+  }
+}
+
+struct SnapshotSimState {
+  mut phase : String
+  mut activity : String
+  mut online : Bool
+  mut last_error : String
+  mut refresh_count : Int
+  mut overlay_applied_count : Int
+}
+
+fn make_test_snapshot(
+  session_gen : Int,
+  rev : Int,
+  phase : String,
+  activity : String,
+  online : Bool,
+  last_error : String,
+) -> skydive_client::SkydiveSnapshot {
+  skydive_client::SkydiveSnapshot::{
+    session_gen: session_gen,
+    rev: rev,
+    phase: phase,
+    activity: activity,
+    agent_message: "",
+    dry_run: false,
+    paused: false,
+    annotations_count: 0,
+    online: online,
+    mic_on: false,
+    mic_rms: 0.0,
+    confirm_id: "",
+    confirm_action: "",
+    confirm_remaining_ms: 0,
+    confirm_total_ms: 0,
+    last_error: last_error,
+  }
+}
+
+fn apply_sim_snapshot(
+  sim : SnapshotSimState,
+  snap : skydive_client::SkydiveSnapshot,
+  decision : SkydiveSnapshotDecision,
+) -> Unit {
+  if !decision.accepted {
+    return
+  }
+  sim.phase = snap.phase
+  sim.activity = snap.activity
+  sim.online = snap.online
+  sim.last_error = snap.last_error
+  match decision.overlay {
+    Some(_) => sim.overlay_applied_count = sim.overlay_applied_count + 1
+    None => ()
+  }
+  if decision.refresh_lease {
+    sim.refresh_count = sim.refresh_count + 1
+  }
+}
+
+test "snapshot fence rejects late profile A snapshot even after profile B acquires lease" {
+  let tr = skydive_client::SkydiveOverlayTracker::new()
+  tr.reset(open=true)
+  let fence = SkydiveSnapshotFence::new()
+  let sim = SnapshotSimState::{
+    phase: "idle",
+    activity: "",
+    online: false,
+    last_error: "",
+    refresh_count: 0,
+    overlay_applied_count: 0,
+  }
+
+  // Profile A (a@example.com) runs session_gen = 3 in working state.
+  let lease_a = profile_lease_matches("ws1/st-a", "cx-a", "tok-a", "ws1/st-a", "cx-a")
+  let snap_a = make_test_snapshot(3, 1, "working", "Profile A active task (a@example.com)", true, "")
+  let dec_a = evaluate_helper_snapshot(1, 1, "profile", lease_a, snap_a, tr, fence)
+  if !dec_a.accepted || dec_a.overlay is None || dec_a.refresh_lease {
+    panic("profile A initial snapshot must be accepted")
+  }
+  apply_sim_snapshot(sim, snap_a, dec_a)
+
+  // Switch to Profile B (b@example.com): auth boundary + tracker stop reset + cleared UI fields.
+  fence.on_auth_boundary()
+  tr.reset(open=true, stop=true)
+  sim.phase = "idle"
+  sim.activity = ""
+  sim.online = false
+  sim.last_error = ""
+  sim.refresh_count = 0
+  sim.overlay_applied_count = 0
+
+  // Profile B obtains its matching lease before A's in-flight snapshot arrives.
+  let lease_b = profile_lease_matches("ws1/st-b", "cx-b", "tok-b", "ws1/st-b", "cx-b")
+  if !lease_b {
+    panic("profile B lease must match")
+  }
+  let late_a = make_test_snapshot(3, 2, "working", "Profile A leaked", true, "token_expired_relogin_required")
+  let dec_late_a = evaluate_helper_snapshot(1, 1, "profile", lease_b, late_a, tr, fence)
+  if dec_late_a.accepted || dec_late_a.overlay is Some(_) || dec_late_a.refresh_lease {
+    panic("late profile A snapshot must be rejected even when profile B has lease")
+  }
+  apply_sim_snapshot(sim, late_a, dec_late_a)
+  if sim.phase != "idle" || sim.activity != "" || sim.online || sim.last_error != "" || sim.refresh_count != 0 || sim.overlay_applied_count != 0 {
+    panic("rejected profile A snapshot must not mutate profile B state or trigger lease refresh")
+  }
+
+  // Profile B starts a new session and receives session_gen = 4, rev = 1.
+  fence.begin_session()
+  let snap_b = make_test_snapshot(4, 1, "working", "Profile B active task (b@example.com)", true, "")
+  let dec_b = evaluate_helper_snapshot(1, 1, "profile", lease_b, snap_b, tr, fence)
+  if !dec_b.accepted || dec_b.overlay is None || dec_b.refresh_lease {
+    panic("profile B session snapshot must be accepted after begin_session")
+  }
+  apply_sim_snapshot(sim, snap_b, dec_b)
+  if sim.phase != "working" || sim.activity != "Profile B active task (b@example.com)" || !sim.online || sim.last_error != "" || sim.overlay_applied_count != 1 {
+    panic("accepted profile B snapshot must update capsule state")
+  }
+}
+
+test "snapshot fence blocks late first snapshot when switching before first frame" {
+  let tr = skydive_client::SkydiveOverlayTracker::new()
+  tr.reset(open=true)
+  let fence = SkydiveSnapshotFence::new()
+
+  // Switch from A (no gen=1 frame arrived yet) to B, and B acquires its lease first.
+  fence.on_auth_boundary()
+  tr.reset(open=true, stop=true)
+  let lease_b = profile_lease_matches("ws1/st-b", "cx-b", "tok-b", "ws1/st-b", "cx-b")
+
+  let late_a1 = make_test_snapshot(1, 1, "working", "Profile A first frame", true, "token_expired_relogin_required")
+  let dec_a1 = evaluate_helper_snapshot(1, 1, "profile", lease_b, late_a1, tr, fence)
+  if dec_a1.accepted || dec_a1.overlay is Some(_) || dec_a1.refresh_lease {
+    panic("late profile A gen=1 snapshot before B session start must be rejected")
+  }
+  if fence.stopped_gen != 1 {
+    panic("rejected pre-start snapshot must raise stopped_gen to 1")
+  }
+
+  // Even after B begins its session, a later rev of A's gen=1 stays rejected.
+  fence.begin_session()
+  let late_a2 = make_test_snapshot(1, 2, "working", "Profile A gen=1 rev=2", true, "token_expired_relogin_required")
+  let dec_a2 = evaluate_helper_snapshot(1, 1, "profile", lease_b, late_a2, tr, fence)
+  if dec_a2.accepted || dec_a2.overlay is Some(_) || dec_a2.refresh_lease {
+    panic("profile A gen=1 rev=2 must remain rejected after stopped_gen reached 1")
+  }
+
+  let snap_b = make_test_snapshot(2, 1, "working", "Profile B gen=2", true, "")
+  let dec_b = evaluate_helper_snapshot(1, 1, "profile", lease_b, snap_b, tr, fence)
+  if !dec_b.accepted || dec_b.overlay is None {
+    panic("profile B gen=2 snapshot must be accepted")
+  }
+}
+
+test "snapshot fence handles closed capsule updates and cross-profile switches" {
+  let tr = skydive_client::SkydiveOverlayTracker::new()
+  tr.reset(open=false)
+  let fence = SkydiveSnapshotFence::new()
+  let lease_a = profile_lease_matches("ws1/st-a", "cx-a", "tok-a", "ws1/st-a", "cx-a")
+
+  // (a) While capsule is closed, a valid current session snapshot still updates state and refreshes lease.
+  let snap_a_first = make_test_snapshot(4, 1, "working", "Profile A closed session", true, "")
+  let dec_a1 = evaluate_helper_snapshot(1, 1, "profile", lease_a, snap_a_first, tr, fence)
+  if !dec_a1.accepted || dec_a1.overlay is Some(_) || dec_a1.refresh_lease {
+    panic("closed capsule must accept valid current session snapshot without overlay state")
+  }
+  let snap_a_exp = make_test_snapshot(4, 2, "working", "Profile A expired", true, "token_expired_relogin_required")
+  let dec_a2 = evaluate_helper_snapshot(1, 1, "profile", lease_a, snap_a_exp, tr, fence)
+  if !dec_a2.accepted || dec_a2.overlay is Some(_) || !dec_a2.refresh_lease {
+    panic("closed capsule must preserve lease refresh for valid current session")
+  }
+
+  // (b) Switch A -> B while capsule remains closed; B acquires lease before A's rev=3 arrives.
+  fence.on_auth_boundary()
+  tr.reset(open=false, stop=true)
+  if fence.stopped_gen != 4 {
+    panic("closed capsule auth boundary must record stopped_gen from fence.last_gen")
+  }
+  let lease_b = profile_lease_matches("ws1/st-b", "cx-b", "tok-b", "ws1/st-b", "cx-b")
+  let late_a3 = make_test_snapshot(4, 3, "working", "Profile A closed leak", true, "token_expired_relogin_required")
+  let dec_a3 = evaluate_helper_snapshot(1, 1, "profile", lease_b, late_a3, tr, fence)
+  if dec_a3.accepted || dec_a3.overlay is Some(_) || dec_a3.refresh_lease {
+    panic("closed capsule must reject late profile A snapshot after switch to B")
+  }
+  fence.begin_session()
+  let late_a4 = make_test_snapshot(4, 4, "working", "Profile A closed leak 2", true, "token_expired_relogin_required")
+  let dec_a4 = evaluate_helper_snapshot(1, 1, "profile", lease_b, late_a4, tr, fence)
+  if dec_a4.accepted || dec_a4.refresh_lease {
+    panic("closed capsule must keep rejecting stopped profile A gen after B begins session")
+  }
+  let snap_b = make_test_snapshot(5, 1, "working", "Profile B closed session", true, "")
+  let dec_b = evaluate_helper_snapshot(1, 1, "profile", lease_b, snap_b, tr, fence)
+  if !dec_b.accepted || dec_b.overlay is Some(_) || dec_b.refresh_lease {
+    panic("closed capsule must accept profile B gen=5 snapshot")
+  }
+}
+
+test "snapshot fence on_helper_spawn resets state so gen=1 is accepted again" {
+  let tr = skydive_client::SkydiveOverlayTracker::new()
+  tr.reset(open=true)
+  let fence = SkydiveSnapshotFence::new()
+
+  let _ = evaluate_helper_snapshot(
+    1,
+    1,
+    "profile",
+    true,
+    make_test_snapshot(4, 1, "working", "old helper", true, ""),
+    tr,
+    fence,
+  )
+  fence.on_auth_boundary()
+  tr.reset(open=true, stop=true)
+  if fence.stopped_gen != 4 || !fence.awaiting_session_start {
+    panic("auth boundary must set stopped_gen and awaiting_session_start")
+  }
+
+  // Fresh helper process starts back at session_gen = 1.
+  fence.on_helper_spawn()
+  tr.clear_stopped_gen()
+  if fence.last_gen != -1 || fence.last_rev != -1 || fence.stopped_gen != -1 || fence.awaiting_session_start {
+    panic("on_helper_spawn must clear all fence state")
+  }
+  let dec = evaluate_helper_snapshot(
+    2,
+    2,
+    "profile",
+    true,
+    make_test_snapshot(1, 1, "working", "new helper gen=1", true, ""),
+    tr,
+    fence,
+  )
+  if !dec.accepted || dec.overlay is None {
+    panic("new helper gen=1 snapshot must be accepted after on_helper_spawn")
+  }
+}
+
+test "snapshot fence syncs higher stopped_gen from tracker" {
+  let tr = skydive_client::SkydiveOverlayTracker::new()
+  tr.reset(open=true)
+  let fence = SkydiveSnapshotFence::new()
+
+  // Simulate tracker independently recording stopped_gen = 5 while fence has not seen it yet.
+  tr.stopped_gen = 5
+  let dec = evaluate_helper_snapshot(
+    1,
+    1,
+    "profile",
+    true,
+    make_test_snapshot(5, 1, "working", "tracker stopped", true, "token_expired_relogin_required"),
+    tr,
+    fence,
+  )
+  if dec.accepted || dec.overlay is Some(_) || dec.refresh_lease {
+    panic("snapshot rejected by tracker while open must be rejected by evaluate_helper_snapshot")
+  }
+  if fence.stopped_gen != 5 {
+    panic("evaluate_helper_snapshot must sync higher tracker.stopped_gen into fence")
+  }
+}
+
+test "helper_id isolation rejects unseen first frame from retired profile A after profile B submits first" {
+  // Sanity-check active helper matching bounds.
+  if helper_event_matches_active(0, 0) || helper_event_matches_active(-1, -1) || helper_event_matches_active(1, 2) || helper_event_matches_active(1, 3) || !helper_event_matches_active(3, 3) {
+    panic("helper_event_matches_active must require positive exact match")
+  }
+
+  // Profile A started a session on helper_id = 1, before its gen = 1 first frame arrived.
+  let tr_open = skydive_client::SkydiveOverlayTracker::new()
+  tr_open.reset(open=true)
+  let tr_closed = skydive_client::SkydiveOverlayTracker::new()
+  tr_closed.reset(open=false)
+  let fence = SkydiveSnapshotFence::new()
+  let mut active_helper_id = 1
+  let sim = SnapshotSimState::{
+    phase: "idle",
+    activity: "",
+    online: false,
+    last_error: "",
+    refresh_count: 0,
+    overlay_applied_count: 0,
+  }
+
+  // Switch to Profile B: retire helper_id = 1 (active_helper_id advances to 2).
+  active_helper_id = 2
+  fence.on_helper_spawn()
+  tr_open.reset(open=true, stop=true)
+  tr_closed.reset(open=false, stop=true)
+
+  // Profile B acquires its lease and submits its first command first:
+  // spawns helper_id = 3 (active_helper_id = 3) and immediately calls begin_session().
+  let lease_b = profile_lease_matches("ws1/st-b", "cx-b", "tok-b", "ws1/st-b", "cx-b")
+  if !lease_b {
+    panic("profile B lease must match")
+  }
+  active_helper_id = 3
+  fence.on_helper_spawn()
+  tr_open.clear_stopped_gen()
+  tr_closed.clear_stopped_gen()
+  fence.begin_session()
+
+  // Only now does Profile A's unseen gen=1, rev=1 first frame arrive from helper_id = 1.
+  let late_a = make_test_snapshot(1, 1, "working", "Profile A unseen first frame", true, "token_expired_relogin_required")
+  if helper_event_matches_active(1, active_helper_id) {
+    panic("retired helper_id = 1 must not match active_helper_id = 3")
+  }
+  let dec_open = evaluate_helper_snapshot(1, active_helper_id, "profile", lease_b, late_a, tr_open, fence)
+  if dec_open.accepted || dec_open.overlay is Some(_) || dec_open.refresh_lease {
+    panic("late unseen first frame from helper_id = 1 must be rejected while capsule is open")
+  }
+  apply_sim_snapshot(sim, late_a, dec_open)
+  if sim.phase != "idle" || sim.activity != "" || sim.online || sim.last_error != "" || sim.refresh_count != 0 || sim.overlay_applied_count != 0 {
+    panic("rejected profile A first frame must not mutate profile B state or trigger lease refresh")
+  }
+
+  let dec_closed = evaluate_helper_snapshot(1, active_helper_id, "profile", lease_b, late_a, tr_closed, fence)
+  if dec_closed.accepted || dec_closed.overlay is Some(_) || dec_closed.refresh_lease {
+    panic("late unseen first frame from helper_id = 1 must also be rejected while capsule is closed")
+  }
+
+  // Profile B's own gen=1 and gen=2 snapshots on helper_id = 3 are accepted normally.
+  let snap_b1 = make_test_snapshot(1, 1, "working", "Profile B first frame", true, "")
+  let dec_b1 = evaluate_helper_snapshot(3, active_helper_id, "profile", lease_b, snap_b1, tr_open, fence)
+  if !dec_b1.accepted || dec_b1.overlay is None || dec_b1.refresh_lease {
+    panic("profile B helper_id = 3 gen=1 snapshot must be accepted")
+  }
+  apply_sim_snapshot(sim, snap_b1, dec_b1)
+  if sim.phase != "working" || sim.activity != "Profile B first frame" || !sim.online || sim.overlay_applied_count != 1 {
+    panic("profile B gen=1 snapshot must update capsule state")
+  }
+
+  let snap_b2 = make_test_snapshot(2, 1, "working", "Profile B second frame", true, "")
+  let dec_b2 = evaluate_helper_snapshot(3, active_helper_id, "profile", lease_b, snap_b2, tr_open, fence)
+  if !dec_b2.accepted || dec_b2.overlay is None || dec_b2.refresh_lease {
+    panic("profile B helper_id = 3 gen=2 snapshot must be accepted")
+  }
+  apply_sim_snapshot(sim, snap_b2, dec_b2)
+  if sim.activity != "Profile B second frame" || sim.overlay_applied_count != 2 {
+    panic("profile B gen=2 snapshot must update capsule state")
+  }
+}
+
+test "profile_noop_secret_port never reads writes or deletes secrets" {
+  let port = profile_noop_secret_port()
+  let skey = skydive_client::SKYDIVE_SECRET_KEY
+  match (port.get)(skey) {
+    Ok(None) => ()
+    _ => panic("noop secret port get must return Ok(None) for skydive_oauth")
+  }
+  match (port.get)("other_key") {
+    Ok(None) => ()
+    _ => panic("noop secret port get must return Ok(None) for unrelated keys")
+  }
+  match (port.set)(skey, "leaked-token") {
+    Ok(()) => ()
+    _ => panic("noop secret port set must return Ok(()) for skydive_oauth")
+  }
+  match (port.set)("other_key", "value") {
+    Ok(()) => ()
+    _ => panic("noop secret port set must return Ok(()) for unrelated keys")
+  }
+  match (port.delete)(skey) {
+    Ok(()) => ()
+    _ => panic("noop secret port delete must return Ok(()) for skydive_oauth")
+  }
+  match (port.delete)("other_key") {
+    Ok(()) => ()
+    _ => panic("noop secret port delete must return Ok(()) for unrelated keys")
+  }
+}

@@ -739,7 +739,7 @@ test "vault W6D-2 R3: a re-anchoring's leftovers asked of a vault record that ca
   let v = w2_vault(lw_seed(652), rpub, 1L, 1L)
   let lock = match w.core.vault_ready(LW_WS) { Ok(x) => x.0; Err(e) => panic(e.message) }
   let r = VaultRecovering::{
-    ws: LW_WS, sub: W2_SUB, device: "d", lock, here: None, start: w.core.auth.capture(), epoch: w.core.account_epoch, rpub, rpriv: lw_seed(653),
+    ws: LW_WS, sub: W2_SUB, device: "d", lock, here: None, cert_published: false, start: w.core.auth.capture(), epoch: w.core.account_epoch, rpub, rpriv: lw_seed(653),
     spub, sseed, entropy: lw_seed(651), tag: w2_tag(), ids: [], recovered: 0, others: 0, root: w.core.vault_person_root(LW_WS, W2_SUB), waited: None,
     roots: [], succession: VAULT_SUCCESSION_UNSAID, cert: None, at_base: 0L, unrecoverable: 0, incomplete: 0, root_missing: false, unverified: 0, key_err: None,
   }
@@ -971,4 +971,43 @@ test "vault W6D-2 R5: the root pinned moving while a vault's words are written o
   let (sent, said) = w2_root_moves_at(w, st_b, 2, words, "PUT /vault/vaults")
   vt_must(sent == 0, "no other station sent the vault: " + sent.to_string())
   vt_must(said.contains("auth_stale"), "taken back: " + said)
+}
+
+test "compat: uncoded root-missing refusal is not taken for vault_recovery_root_missing" {
+  let rt = effect::Runtime::new()
+  let cases = [
+    ("compat-rm-1", "{\"code\":\"vault_invalid\",\"error\":\"the device is not an app device in the lock\"}"),
+    ("compat-rm-2", "{\"code\":\"vault_invalid\",\"error\":\"a vault is signed by one of its owner's devices in the lock\"}"),
+    ("compat-rm-3", "{\"code\":\"vault_invalid\",\"error\":\"lock is retired\"}"),
+    ("compat-rm-4", "{\"code\":\"vault_invalid\",\"error\":\"this personal lock has been retired\"}"),
+  ]
+  for i in 0..<cases.length() {
+    let (name, body) = cases[i]
+    let w = w2_core(rt, name)
+    let (words, rpub, spub, sseed) = w2_words(751 + i)
+    w2_replaced(w, w2_chain_a(Some((spub, sseed))), lw_seed(761 + i), rpub, [])
+    w.st.routes.set("PUT /vault/vaults", (400, body))
+    let r = vt_call(w.core, 2, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+    vt_must(vt_code(r) == "vault_invalid", name + " must stay vault_invalid: " + base_codec::json_stringify(r))
+  }
+}
+
+test "compat: coded root-missing refusals still return vault_recovery_root_missing" {
+  let rt = effect::Runtime::new()
+  let keys = [
+    "station.refused.vault.keyDeviceGone",
+    "station.refused.vault.signerGone",
+    "station.refused.vault.personalKeyDeviceGone",
+    "station.refused.vault.personalSignerGone",
+    "station.refused.vault.personalLockRetired",
+  ]
+  for i in 0..<keys.length() {
+    let w = w2_core(rt, "compat-rm-coded-" + i.to_string())
+    let (words, rpub, spub, sseed) = w2_words(771 + i)
+    w2_replaced(w, w2_chain_a(Some((spub, sseed))), lw_seed(781 + i), rpub, [])
+    let body = "{\"code\":\"vault_invalid\",\"error\":\"words of the station\",\"errorCode\":{\"key\":\"" + keys[i] + "\"}}"
+    w.st.routes.set("PUT /vault/vaults", (400, body))
+    let r = vt_call(w.core, 2, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+    vt_must(vt_code(r) == "vault_recovery_root_missing", keys[i] + ": " + base_codec::json_stringify(r))
+  }
 }

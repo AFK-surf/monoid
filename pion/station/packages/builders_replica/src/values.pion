@@ -25,9 +25,16 @@ extern "C" fn sfc_dir_readable(path : Ptr) -> Int
 extern "C" fn sfc_is_file(path : Ptr) -> Int
 extern "C" fn sfc_file_stamp(path : Ptr, out_buf : Ptr, cap : Int) -> Int
 extern "C" fn sfc_file_fnv64(path : Ptr, out_hash : Ptr) -> Int
+extern "C" fn sfc_dir_stamp(path : Ptr, out : Ptr) -> Int
+extern "C" fn sfc_lstat_floor(path : Ptr, out : Ptr) -> Int
 extern "C" fn sfc_lstat(path : Ptr, out : Ptr) -> Int
 extern "C" fn sfc_listing(path : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn sfc_listing_stat(path : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn sfc_open_read_reg(path : Ptr, out : Ptr) -> Int
+extern "C" fn sfc_pread(fd : Int, buf : Ptr, len : Int64, offset : Int64) -> Int64
 extern "C" fn sfc_free(p : Ptr) -> Unit
+extern "C" fn sfc_write_atomic_fsync(path : Ptr, data : Ptr, byte_len : Int64, mode : Int) -> Int
+extern "C" fn sfc_sync_dir(dir : Ptr) -> Int
 
 pub fn c_open(path : String, append : Bool) -> Int {
   let rc = sfc_open(path.as_cstr(), if append { 1 } else { 0 })
@@ -39,6 +46,22 @@ pub fn c_write(fd : Int, data : Bytes) -> Int {
   let len = data.length().to_int64()
   let rc = sfc_write(fd, bytes_data_ptr(data), len)
   let _ = data.length()
+  rc
+}
+
+/// `data` written to `path` whole, plain synced, renamed into place (`sfc_write_atomic_fsync`): 0, -1 failed, -2 on
+/// Windows (written another way). Its directory is synced once for a batch (`c_sync_dir`).
+pub fn c_write_atomic_fsync(path : String, data : Bytes, mode : Int) -> Int {
+  let rc = sfc_write_atomic_fsync(path.as_cstr(), bytes_data_ptr(data), data.length().to_int64(), mode)
+  let _ = path.length()
+  let _ = data.length()
+  rc
+}
+
+/// The directory `dir` synced (`sfc_sync_dir`, F_FULLFSYNC on macOS): 0, -1 failed, -2 on Windows.
+pub fn c_sync_dir(dir : String) -> Int {
+  let rc = sfc_sync_dir(dir.as_cstr())
+  let _ = dir.length()
   rc
 }
 
@@ -148,7 +171,11 @@ fn u64_from_16(a : Int, b : Int, c : Int, d : Int) -> Int64 {
 }
 
 pub fn fnv64_utf8(text : String) -> Int64 {
-  let bytes = js_json::utf8_bytes(text)
+  fnv64_bytes(js_json::utf8_bytes(text))
+}
+
+/// 64-bit FNV-1a of `bytes` (`fnv64_utf8` of a text whose UTF-8 they are).
+pub fn fnv64_bytes(bytes : Bytes) -> Int64 {
   let mut h = u64_from_16(0xcbf2, 0x9ce4, 0x8422, 0x2325)
   let prime = u64_from_16(0x0000, 0x0100, 0x0000, 0x01b3)
   for i in 0..<bytes.length() {
@@ -548,6 +575,24 @@ pub fn row_of_ordered(cols : Array[(String, base_codec::Json)]) -> js_json::JVal
   js_json::JValue::Obj(out)
 }
 
+/// An ordered page row (`page_of`) as `row_of_ordered(cols)` then `jval_without(_, "_rowid")` would give it, made in one
+/// go, with its `_rowid` (0 without one).
+pub fn row_of_ordered_without_rowid(cols : Array[(String, base_codec::Json)]) -> (Double, js_json::JValue) {
+  let out : Array[(Array[Int], js_json::JValue)] = []
+  let mut rowid = 0.0
+  for i in 0..<cols.length() {
+    if cols[i].0 == "_rowid" {
+      rowid = match cols[i].1 {
+        base_codec::Json::Num(d, _) => d
+        _ => 0.0
+      }
+    } else {
+      out.push((js_json::utf16_units(cols[i].0), jval_of_json(cols[i].1)))
+    }
+  }
+  (rowid, js_json::JValue::Obj(out))
+}
+
 pub fn jval_param(v : Option[js_json::JValue]) -> base_codec::Json {
   match v {
     Some(js_json::JValue::Num(d)) => sql_db::double_to_json(d)
@@ -648,14 +693,18 @@ pub fn jval_set(o : js_json::JValue, name : String, v : js_json::JValue) -> js_j
   }
 }
 
-/// `o` with each of `pairs` set, as `jval_set` of each in turn gives, in one O(N+M) walk.
+/// `o` with each of `pairs` set, as `jval_set` of each in turn gives, in one O(N+M) walk; `o` itself (the very
+/// value, so what was made of it is known again) when there is nothing to set.
 pub fn jval_set_all(
   o : js_json::JValue,
   pairs : Array[(String, js_json::JValue)],
 ) -> js_json::JValue {
+  if pairs.length() == 0 {
+    return o
+  }
   let entries = match o {
     js_json::JValue::Obj(es) => es
-    _ => if pairs.length() == 0 { return o } else { [] }
+    _ => []
   }
   let n_pairs = pairs.length()
   let at : Map[String, Int] = Map::new()
@@ -691,6 +740,29 @@ pub fn jval_set_all(
     }
   }
   js_json::JValue::Obj(out)
+}
+
+/// `o` with its `name` said as `to` with `v`, where it was (the rest as they are); `o` itself without `name`.
+pub fn jval_renamed(o : js_json::JValue, name : String, to : String, v : js_json::JValue) -> js_json::JValue {
+  let ku = js_json::utf16_units(name)
+  match o {
+    js_json::JValue::Obj(entries) => {
+      let tu = js_json::utf16_units(to)
+      let out : Array[(Array[Int], js_json::JValue)] = []
+      let mut found = false
+      for i in 0..<entries.length() {
+        let (ek, ev) = entries[i]
+        if js_json::units_eq(ek, ku) {
+          out.push((tu, v))
+          found = true
+        } else {
+          out.push((ek, ev))
+        }
+      }
+      if found { js_json::JValue::Obj(out) } else { o }
+    }
+    _ => o
+  }
 }
 
 pub fn jval_without(o : js_json::JValue, name : String) -> js_json::JValue {
@@ -1377,6 +1449,10 @@ pub fn is_pruned_brain_rel(rel_parts : Array[String]) -> Bool {
   if rel_parts.length() == 3 && rel_parts[0] == ".system_generated" && rel_parts[1] == "logs" && rel_parts[2] == "chunks" {
     return true
   }
+  // (messages not yet delivered to the agent: each gone a moment after it is, never one to keep)
+  if rel_parts.length() == 3 && rel_parts[0] == ".system_generated" && rel_parts[1] == "messages" && rel_parts[2] == "undelivered" {
+    return true
+  }
   false
 }
 
@@ -1403,6 +1479,9 @@ pub fn Files::is_pruned_brain_path(self : Files, data : String, path : String) -
     return true
   }
   if parts.length() >= 10 && parts[7] == ".system_generated" && parts[8] == "logs" && parts[9] == "chunks" {
+    return true
+  }
+  if parts.length() >= 10 && parts[7] == ".system_generated" && parts[8] == "messages" && parts[9] == "undelivered" {
     return true
   }
   false
@@ -1446,34 +1525,87 @@ pub fn Files::real_of(self : Files, path : String) -> String {
   path
 }
 
-pub fn Files::lstat(self : Files, p : String) -> Option[(String, Double, Int, Double)] {
-  // Straight from the file system where the shell is this process's own (a sweep stats every transcript); the shell
-  // where it is not, where looks are counted, and where the native side cannot say it as the shell does (Windows).
-  if self.looked.is_none() && self.client.is_local() {
-    let out = Bytes::new(24)
-    let kind = sfc_lstat(p.as_cstr(), bytes_data_ptr(out))
-    let _ = p.length()
-    if kind == 0 || kind == -1 {
-      return None
-    }
-    if kind > 0 {
-      let name = if kind == 1 { "file" } else if kind == 2 { "dir" } else if kind == 3 { "link" } else { "other" }
-      return Some((name, f64_at(out, 0), f64_at(out, 8).to_int(), f64_at(out, 16)))
+fn Files::can_stamp_dirs(self : Files) -> Bool {
+  self.sep == "/" && self.looked.is_none() && self.client.is_local()
+}
+
+fn Files::dir_stamp(self : Files, dir : String) -> Option[(Bytes, Int64, Int64)] {
+  if !self.can_stamp_dirs() {
+    return None
+  }
+  let buf = Bytes::new(64)
+  let ok = sfc_dir_stamp(dir.as_cstr(), bytes_data_ptr(buf))
+  let _ = dir.length()
+  if ok == 1 { Some((buf.slice(0, 56), i64_at(buf, 40), i64_at(buf, 56))) } else { None }
+}
+
+fn lstat_mtime(v : base_codec::Json, whole : Bool) -> Option[Double] {
+  if whole {
+    match builders_core::json_get_last(v, "mtimeFloorMs") {
+      Some(base_codec::Json::Num(m, _)) => return Some(m)
+      _ => () // Older shells return only mtimeMs.
     }
   }
+  match builders_core::json_get_last(v, "mtimeMs") {
+    Some(base_codec::Json::Num(m, _)) => Some(if whole { floor_double(m) } else { m })
+    _ => None
+  }
+}
+
+pub fn Files::lstat(self : Files, p : String) -> Option[(String, Double, Int, Double)] {
+  self.lookup(p, false, false).unwrap_or(None)
+}
+
+pub fn Files::lstat_floor(self : Files, p : String) -> Option[(String, Double, Int, Double)] {
+  self.lookup(p, true, false).unwrap_or(None)
+}
+
+/// `Files::lstat` telling nothing there (`Ok(None)`: no such name, or a parent that is not a directory) from a look that
+/// failed (`Err`), in the one lstat where this process looks itself; elsewhere the look is asked again to tell them.
+pub fn Files::lstat_result(self : Files, p : String) -> Result[Option[(String, Double, Int, Double)], Unit] {
+  self.lookup(p, false, true)
+}
+
+pub fn Files::lstat_result_floor(self : Files, p : String) -> Result[Option[(String, Double, Int, Double)], Unit] {
+  self.lookup(p, true, true)
+}
+
+fn Files::lookup(self : Files, p : String, whole : Bool, verify_missing : Bool) -> Result[Option[(String, Double, Int, Double)], Unit] {
+  if self.looked.is_none() && self.client.is_local() {
+    let out = Bytes::new(24)
+    let kind = if whole {
+      sfc_lstat_floor(p.as_cstr(), bytes_data_ptr(out))
+    } else {
+      sfc_lstat(p.as_cstr(), bytes_data_ptr(out))
+    }
+    let _ = p.length()
+    if kind == 0 {
+      return Ok(None)
+    } else if kind == -1 {
+      return Err(())
+    } else if kind > 0 {
+      let name = if kind == 1 { "file" } else if kind == 2 { "dir" } else if kind == 3 { "link" } else { "other" }
+      return Ok(Some((name, f64_at(out, 0), f64_at(out, 8).to_int(), f64_at(out, 16))))
+    }
+  }
+  let st = self.shell_lstat(p, whole)
+  if verify_missing && st.is_none() && !c_missing(p, false) { Err(()) } else { Ok(st) }
+}
+
+fn Files::shell_lstat(self : Files, p : String, whole : Bool) -> Option[(String, Double, Int, Double)] {
   match self.call("fs.lstat", base_codec::json_obj([("path", base_codec::json_str(p))])) {
     Ok(v) => {
       match (
         builders_core::json_get_last(v, "kind"),
         builders_core::json_get_last(v, "size"),
         builders_core::json_get_last(v, "mode"),
-        builders_core::json_get_last(v, "mtimeMs"),
+        lstat_mtime(v, whole),
       ) {
         (
           Some(base_codec::Json::Str(kind)),
           Some(base_codec::Json::Num(size, _)),
           Some(base_codec::Json::Num(mode, _)),
-          Some(base_codec::Json::Num(mtime, _)),
+          Some(mtime),
         ) => Some((kind, size, mode.to_int(), mtime))
         _ => None
       }
@@ -1530,6 +1662,150 @@ fn Files::listing_here(self : Files, dir : String) -> Option[Option[Array[(Strin
   }
   sort_pairs_utf16(out)
   Some(Some(out))
+}
+
+/// A transcript opened to read as the regular file it is (`Files::open_regular`): its descriptor, size, mode and mtime as
+/// `Files::lstat_floor` says them.
+pub struct RegularFile {
+  fd : Int
+  pub size : Double
+  pub mode : Int
+  pub mtime : Double
+}
+
+/// What `Files::open_regular` found at a path.
+pub enum Opened {
+  // A regular file, opened: read it with `read_at`, then `close`.
+  File(RegularFile)
+  // No regular file there to read (a link at it, a directory, a FIFO, nothing, unreadable): nothing read through it.
+  NotRegular
+  // Not opened here (the shell reads it: not this process's own, or Windows).
+  Elsewhere
+}
+
+/// `p` opened to read where this process looks itself, a link at it never followed and only a regular file taken
+/// (`sfc_open_read_reg`): every read of it after reads that very file, whatever takes its name meanwhile.
+pub fn Files::open_regular(self : Files, p : String) -> Opened {
+  if self.looked.is_some() || !self.client.is_local() {
+    return Opened::Elsewhere
+  }
+  let out = Bytes::new(24)
+  let fd = sfc_open_read_reg(p.as_cstr(), bytes_data_ptr(out))
+  let _ = p.length()
+  if fd == -2 {
+    return Opened::Elsewhere
+  }
+  if fd < 0 {
+    return Opened::NotRegular
+  }
+  Opened::File(RegularFile::{ fd: fd, size: f64_at(out, 0), mode: f64_at(out, 8).to_int(), mtime: f64_at(out, 16) })
+}
+
+/// Up to `want` bytes of the file from `offset`: fewer only at its end, None where it cannot be read.
+pub fn RegularFile::read_at(self : RegularFile, offset : Int64, want : Int) -> Option[Bytes] {
+  if want <= 0 {
+    return Some(Bytes::new(0))
+  }
+  let buf = Bytes::new(want)
+  let n = sfc_pread(self.fd, bytes_data_ptr(buf), want.to_int64(), offset)
+  if n < 0L {
+    return None
+  }
+  if n == want.to_int64() { Some(buf) } else { Some(buf.slice(0, n.to_int())) }
+}
+
+pub fn RegularFile::close(self : RegularFile) -> Unit {
+  let _ = sfc_close(self.fd)
+}
+
+/// `Files::listing` with each regular file's `Files::lstat_floor` where one native call says them (`sfc_listing_stat`), put in
+/// `stats` by its joined path as `lstat` says it. Only where this process lists itself; a listing it cannot read that
+/// way (Windows, a name not UTF-8, a listing past INT32_MAX bytes, records that do not fit) is `Files::listing`'s, with no
+/// stat put.
+pub fn Files::listing_with_stats(
+  self : Files,
+  dir : String,
+  stats : Map[String, (String, Double, Int, Double)],
+) -> Option[Array[(String, String)]] {
+  if self.looked.is_none() && self.client.is_local() {
+    let cell = ptr_alloc(8.to_int64())
+    ptr_write_i64(cell, 0.to_int64(), 0.to_int64())
+    let p = sfc_listing_stat(dir.as_cstr(), cell)
+    let _ = dir.length()
+    let n64 = ptr_read_i64(cell, 0.to_int64())
+    sfc_free(cell)
+    if ptr_is_null(p) {
+      if n64 == -1L {
+        return None
+      }
+    } else if n64 < 0L || n64 > 2147483647L {
+      sfc_free(p)
+    } else {
+      let n = n64.to_int()
+      let raw = if n > 0 { bytes_from_ptr(p, n) } else { Bytes::new(0) }
+      sfc_free(p)
+      match listing_stat_records(raw, n) {
+        Some(records) => {
+          let out : Array[(String, String)] = []
+          for ri in 0..<records.length() {
+            let (name, kind, st) = records[ri]
+            out.push((name, kind))
+            match st {
+              Some((size, mode, mtime)) => stats.set(self.join([dir, name]), ("file", size, mode, mtime))
+              None => ()
+            }
+          }
+          sort_pairs_utf16(out)
+          return Some(out)
+        }
+        None => ()
+      }
+    }
+  }
+  self.listing(dir)
+}
+
+/// `sfc_listing_stat`'s `n` bytes read: each entry's name, kind and, for a regular file said, its size, whole mode and
+/// mtime; None where a record does not fit, says no name, or says a stat of no regular file.
+pub fn listing_stat_records(raw : Bytes, n : Int) -> Option[Array[(String, String, Option[(Double, Int, Double)])]] {
+  let out : Array[(String, String, Option[(Double, Int, Double)])] = []
+  if n < 0 || n > raw.length() {
+    return None
+  }
+  let mut i = 0
+  while i < n {
+    // (each bound by what is left, never by a sum that could pass INT32_MAX)
+    if n - i < 2 {
+      return None
+    }
+    let k = raw[i].to_int() & 0xFF
+    let has = raw[i + 1].to_int() & 0xFF
+    let kind = if k == 102 { "file" } else if k == 100 { "dir" } else if k == 108 { "link" } else { "other" }
+    let mut at = i + 2
+    let st : Option[(Double, Int, Double)] = if has == 1 {
+      if k != 102 || n - at < 28 {
+        return None
+      }
+      let said = Some((f64_at(raw, at), f64_at(raw, at + 8).to_int(), f64_at(raw, at + 16)))
+      at = at + 24
+      said
+    } else if has == 0 {
+      None
+    } else {
+      return None
+    }
+    if n - at < 4 {
+      return None
+    }
+    let len = (raw[at].to_int() & 0xFF) | ((raw[at + 1].to_int() & 0xFF) << 8) | ((raw[at + 2].to_int() & 0xFF) << 16) | ((raw[at + 3].to_int() & 0x7F) << 24)
+    at = at + 4
+    if (raw[at - 1].to_int() & 0x80) != 0 || len <= 0 || len > n - at {
+      return None
+    }
+    out.push((raw.slice(at, at + len).to_string(), kind, st))
+    i = at + len
+  }
+  Some(out)
 }
 
 pub fn Files::listing(self : Files, dir : String) -> Option[Array[(String, String)]] {

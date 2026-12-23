@@ -1,8 +1,10 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_devices"
 
-test "a login here says of itself live, ended or unknown, in its workspace alone (login.state)" {
+test "a login here says of itself live, ended or unknown, in its workspace alone (login.state)" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("login-state")
   let l = open_logins(dir)
   let started = match l.manager.start_words(["gh", "auth", "login"], station_devices::LoginStarter::{ by: station_devices::LoginPerson::{ email: "a@example.com", name: "A" }, workspace: Some("w1"), chat: Some("s1"), chat_title: None }, None, false, 1000L) { Ok(v) => v; Err(r) => panic(r.message) }
@@ -13,7 +15,8 @@ test "a login here says of itself live, ended or unknown, in its workspace alone
   debug_assert(l.state_of("old1", "w1") == "ended", "one ended, kept in the history")
 }
 
-test "the login cards waiting on other stations' logins: that station's alone, or every other's; closed ones and this station's not" {
+test "the login cards waiting on other stations' logins: that station's alone, or every other's; closed ones and this station's not" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("login-cards-waiting")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.run("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, card TEXT)", [])
@@ -31,7 +34,8 @@ test "the login cards waiting on other stations' logins: that station's alone, o
   db.close()
 }
 
-test "login cards waiting on a station gone from every workspace here: closed; this station's own and those named, never" {
+test "login cards waiting on a station gone from every workspace here: closed; this station's own and those named, never" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("login-cards-gone")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.run("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, card TEXT)", [])
@@ -50,7 +54,8 @@ test "login cards waiting on a station gone from every workspace here: closed; t
   db.close()
 }
 
-test "parity(login-card-sync): login.told exponential backoff, heard immediate retry, Refused non-retry, duplicate-end seq replacement, and 10m ask throttle" {
+test "parity(login-card-sync): login.told exponential backoff, heard immediate retry, Refused non-retry, duplicate-end seq replacement, and 10m ask throttle" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("login-told-backoff")
   let l = open_logins(dir)
   let peer = LoginPeer::{ station: "peer-b", workspace: "w1", session: "s9" }

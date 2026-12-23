@@ -1,0 +1,42 @@
+// `stillfail heap`'s `containers` (host_runtime live_counts.pion): every count its owners told, beside the
+// `pion-diag-v1` fields it had before, read with no lock.
+
+import "base_codec"
+import "host_runtime"
+import "station_common"
+import "station_sys"
+
+test "heap: the snapshot says every container's count, as its owners told it, none below 0" (w : World) {
+  station_sys::set_world(w)
+  let dir = hp_test_dir("containers")
+  let told = host_runtime::Told::new(host_runtime::Live::JobsInMemory)
+  told.set(5)
+  let jobs = host_runtime::live_count(host_runtime::Live::JobsInMemory)
+  let _ = station_sys::write_file_atomic(dir + "/heap.request", "42".to_bytes())
+  let sample = fn() -> (Int64, Int) { (1048576L, 9) }
+  debug_assert(heap_request_at(dir, 42, fn() -> Int64 { 1700000002000L }, 1700000000000L, sample), "answered")
+  told.forget()
+  let body = hp_read_json(dir + "/heap-1700000002000.pion-heap.json")
+  debug_assert(station_common::json_str_field(body, "format") == Some("pion-diag-v1"), "same format")
+  debug_assert(station_common::json_int64_field(body, "rssBytes") == Some(1048576L), "the fields before kept")
+  let containers = match base_codec::json_get(body, "containers") { Some(c) => c; None => panic("no containers") }
+  for k in host_runtime::LIVE_ALL {
+    match station_common::json_int64_field(containers, host_runtime::live_name(k)) {
+      Some(n) => debug_assert(n >= 0L, "none below 0: " + host_runtime::live_name(k))
+      None => panic("missing count: " + host_runtime::live_name(k))
+    }
+  }
+  debug_assert(station_common::json_int64_field(containers, "jobsInMemory") == Some(jobs.to_int64()), "as told")
+  debug_assert(base_codec::json_get(body, "memoryTrend").is_some(), "memoryTrend before it")
+
+  // (what a caller samples instead is what is said)
+  let _ = station_sys::write_file_atomic(dir + "/heap.request", "42".to_bytes())
+  debug_assert(heap_request_at(dir, 42, fn() -> Int64 { 1700000003000L }, 1700000000000L, sample, sample_containers=fn() -> String { "{\"jobsInMemory\":7}" }), "answered again")
+  let again = hp_read_json(dir + "/heap-1700000003000.pion-heap.json")
+  let c2 = match base_codec::json_get(again, "containers") { Some(c) => c; None => panic("no containers") }
+  debug_assert(station_common::json_int64_field(c2, "jobsInMemory") == Some(7L), "the sampler's")
+
+  let _ = station_sys::unlink(dir + "/heap.answer")
+  for f in hp_snapshots(dir) { let _ = station_sys::unlink(dir + "/" + f) }
+  let _ = station_sys::rmdir(dir)
+}

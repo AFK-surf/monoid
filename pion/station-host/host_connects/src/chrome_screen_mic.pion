@@ -41,7 +41,7 @@ fn ChromeScreenMic::discard_document(self : ChromeScreenMic) -> Unit {
   }
 }
 
-fn ChromeScreenMic::hear(self : ChromeScreenMic, sid : String, doc : base_codec::Json) -> Unit {
+fn ChromeScreenMic::hear(self : ChromeScreenMic, sid : String, doc : base_codec::Json, enqueue : Option[(String,Array[(String,base_codec::Json)]) -> Int] = None) -> Unit {
   if let Some(id) = station_common::json_int_field(doc,"id") { let _ = self.inflight.remove(id) }
   if !self.listening || tab_string(doc,"sessionId") != sid { return }
   let params = base_codec::json_get(doc,"params").unwrap_or(base_codec::json_null())
@@ -50,7 +50,13 @@ fn ChromeScreenMic::hear(self : ChromeScreenMic, sid : String, doc : base_codec:
     "Runtime.executionContextDestroyed" if station_common::json_int_field(params,"executionContextId") == Some(self.context) => self.discard_document()
     "Page.frameNavigated" => {
       if let Some(frame) = base_codec::json_get(params,"frame") {
-        if base_codec::json_get(frame,"parentId").is_none() { self.discard_document() }
+        if base_codec::json_get(frame,"parentId").is_none() {
+          self.discard_document()
+          if let Some(enq) = enqueue {
+            let _ = enq("Runtime.addBinding",[input_word("name",self.binding)])
+            let _ = enq("Runtime.evaluate",[input_word("expression",self.command("sync",""))])
+          }
+        }
       }
     }
     "Runtime.bindingCalled" if tab_string(params,"name") == self.binding => {
@@ -96,7 +102,7 @@ fn chrome_mic_port(state : ChromeScreenMic, request : (String,Array[(String,base
     state.listening = driving
     if driving {
       state.announce()
-      if request("Runtime.addBinding",binding).is_err() || request("Runtime.enable",[]).is_err() || request("Page.enable",[]).is_err() { state.listening = false; state.pending = ""; return }
+      if request("Page.enable",[]).is_err() || request("Runtime.addBinding",binding).is_err() { state.listening = false; state.pending = ""; return }
       if let Ok(reply) = request("Page.addScriptToEvaluateOnNewDocument",[input_word("source",hook)]) { script = tab_string(reply,"identifier") }
       let _ = request("Runtime.evaluate",[input_word("expression",hook)])
     } else {

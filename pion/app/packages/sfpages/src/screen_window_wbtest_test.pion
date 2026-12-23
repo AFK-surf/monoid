@@ -8,7 +8,7 @@ import "ui"
 import "utf16"
 import "view"
 
-// A station's screen in a window of this run beside the first (sfbase's window.mbt, mbui's window_slots.mbt), as the
+// A station's screen in a window of this run beside the first (sfbase's window.mbt, Invar's ui/window_slots.pion), as the
 // Mac opens one: its view handed over as it was (no `screen.view` asked again, none closed, the frame it showed drawn in
 // the window's first frame), what is presented in each window that window's alone, a way to the screen again in the
 // first bringing the window to the front with a toast there; the window closed, its view let go of then.
@@ -494,4 +494,39 @@ test "remote_workbench_node popping out its only screen via 控制中心 release
   if !(t.windows_beside() == []) { panic("assert_eq failed at screen_window_wbtest.mbt:540") }
   if !(cancelled.length() == 1) { panic("assert_eq failed at screen_window_wbtest.mbt:541: closing Window 1 cancels its handed-off session") }
   if !(views.length() == 2) { panic("assert_eq failed at screen_window_wbtest.mbt:542: Window 0 cleanly opens a fresh view after Window 1 closes") }
+}
+
+///|
+test "a composer's part kept for a send's flight by the same key and the same node id in two windows' trees: the one of the tree let go of goes, the other's stays" {
+  for last_first in [false, true] {
+    composer_sent_parts.clear()
+    let key = "ws1/st1:s-c1\u{1}tile"
+    let made : Array[view::View] = []
+    let make = fn(root : view::View) {
+      root.box(fn(tile) {
+        composer_sent_parts_kept(key, tile)
+        made.push(tile)
+      })
+      |> ignore
+    }
+    let a = view::Tree::new(make)
+    let b = view::Tree::new(make)
+    // (two trees, one node id: a window beside the first's tree counts its nodes from where the first's did)
+    if made.length() != 2 || made[0].id() != made[1].id() || made[0].tree_id() == made[1].tree_id() { panic("not one id in two trees") }
+    if last_first {
+      // (the later one let go of first: it was the one kept, so none is)
+      b.dispose()
+      if collections::ordered_map_get_mapkey(composer_sent_parts, key) is Some(_) { panic("the let go of tree's part still kept") }
+      a.dispose()
+    } else {
+      // (the earlier one let go of: the later's, kept, stays)
+      a.dispose()
+      match collections::ordered_map_get_mapkey(composer_sent_parts, key) {
+        Some(v) => if v.tree_id() != made[1].tree_id() || !v.alive() { panic("another tree's part kept") }
+        None => panic("the other tree's part let go of with the first's")
+      }
+      b.dispose()
+      if collections::ordered_map_get_mapkey(composer_sent_parts, key) is Some(_) { panic("a part kept after both trees went") }
+    }
+  }
 }

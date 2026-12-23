@@ -205,7 +205,7 @@ test "the settings' list dragged on past its end by a finger, counted taller bel
   // (a window whose list ends within the finger's 760: the list grouped under headings is taller than a phone's 844)
   let (t, _) = settings_home_tester(2, h=1400.0)
   // (a row on its first screen and on its last: 外观 below the first since a card's rows are their words 24 in, 2026-11-04)
-  let at = fn() { collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "归档与自动决策" }), fn(w) { w.2 }) }
+  let at = fn() { collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "Station" }), fn(w) { w.2 }) }
   let before = at()
   // (from low on the screen, far past its end: its cards and their room as tall as the ladder makes them; 840 up, room
   // for a few more rows before its end is no longer passed (通用 among them on Android since its built-in browser))
@@ -235,7 +235,7 @@ test "the settings' list dragged on past its end by a finger, counted taller bel
 fn settings_list_follows_the_finger(scale : Double) -> Unit {
   let (t, _) = settings_home_tester(2, h=844.0, scale=scale)
   let at = fn() {
-    let found = collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "归档与自动决策" }), fn(w) { w.2 })
+    let found = collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "Station" }), fn(w) { w.2 })
     if found.length() == 1 { found[0] } else { 0.0 / 0.0 }
   }
   let rest = at()
@@ -478,7 +478,7 @@ fn station_archiving_tester(platform : Int, scale? : Double, f? : signals::Signa
 ///|
 test "一台 station 的归档 made once, with a finger and with keyboard and mouse, at the system's larger words; its managers' alone, off, and not online: what each says" {
   // (the words each row says read in its own run, once it has begun: read before, they are the run before's)
-  let cases : Array[(String, Int, Double, (codec::Json) -> codec::Json, () -> Array[String], () -> Array[String])] = [("as it is", 2, 1.0, fn(a) { a }, fn() { ["按模型判断", "7 天", "不归档"] }, fn() { [] }), ("as it is", 0, 1.0, fn(a) { a }, fn() { ["按模型判断", "7 天", "不归档"] }, fn() { [] }), ("as it is", 2, 2.0, fn(a) { a }, fn() { ["按模型判断", "7 天", "不归档"] }, fn() { [] }), ("not a manager", 2, 1.0, archiving_with([("canEdit", codec::Json::False)]), fn() { [sf::t("web-pages.archiving.adminOnly")] }, fn() { [] }), ("off", 2, 1.0, archiving_with([("mode", codec::Json::String("off"))]), fn() { ["不归档"] }, fn() { [sf::t("web-pages.archiving.idle")] }), ("too old to say", 2, 1.0, fn(_) { codec::Json::Null }, fn() { [sf::t("web-pages.archiving.upgrade")] }, fn() { ["按模型判断"] })]
+  let cases : Array[(String, Int, Double, (codec::Json) -> codec::Json, () -> Array[String], () -> Array[String])] = [("as it is", 2, 1.0, fn(a) { a }, fn() { ["不自动归档", "7 天", "不归档"] }, fn() { [] }), ("as it is", 0, 1.0, fn(a) { a }, fn() { ["不自动归档", "7 天", "不归档"] }, fn() { [] }), ("as it is", 2, 2.0, fn(a) { a }, fn() { ["不自动归档", "7 天", "不归档"] }, fn() { [] }), ("not a manager", 2, 1.0, archiving_with([("canEdit", codec::Json::False)]), fn() { [sf::t("web-pages.archiving.adminOnly")] }, fn() { [] }), ("off", 2, 1.0, archiving_with([("mode", codec::Json::String("off"))]), fn() { ["不归档"] }, fn() { [sf::t("web-pages.archiving.idle")] }), ("too old to say", 2, 1.0, fn(_) { codec::Json::Null }, fn() { [sf::t("web-pages.archiving.upgrade")] }, fn() { ["不自动归档"] })]
   for c in cases {
     let (what, platform, scale, f, shown, none) = c
     let made = station_archiving_tester(platform, scale=scale, f=signals::signal_ref(f))
@@ -504,9 +504,9 @@ fn station_archiving_saves(f : (codec::Json) -> codec::Json, busy : Bool, act : 
 }
 
 ///|
-test "一台 station 的归档 made once: chosen: a way, after how long, Slack's, saved; the one chosen again, a way not allowed, or not a manager's, not; one while a save is on its way saved all the same (nothing locked)" {
+test "一台 station 的归档 made once: chosen: a way, after how long, Slack's, saved; the one chosen again, or not a manager's, not; one while a save is on its way saved all the same (nothing locked)" {
   let tap = fn(w : String) { fn(t : ui::Tester) { t.tap_text(w) } }
-  let cases : Array[(String, (codec::Json) -> codec::Json, Bool, (ui::Tester) -> Unit, Int)] = [("another way", fn(a) { a }, false, tap("按模型判断"), 1), ("the way it is", fn(a) { a }, false, tap("空闲就归档"), 0), ("after another while", fn(a) { a }, false, tap("7 天"), 1), ("after the while it is", fn(a) { a }, false, tap("1 天"), 0), ("Slack's", fn(a) { a }, false, tap("不归档"), 1), ("a way not allowed", archiving_with([("modes", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("mode", codec::Json::String("off")), ("label", codec::Json::String("不自动归档")), ("days", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("reviewed", codec::Json::False), ("allowed", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("mode", codec::Json::String("idle")), ("label", codec::Json::String("空闲就归档")), ("days", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("reviewed", codec::Json::False), ("allowed", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("mode", codec::Json::String("reviewed")), ("label", codec::Json::String("按模型判断")), ("days", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("reviewed", codec::Json::True), ("allowed", codec::Json::False)]))]))]), false, tap("按模型判断"), 0), ("not a manager", archiving_with([("canEdit", codec::Json::False)]), false, tap("按模型判断"), 0), ("a save on its way", fn(a) { a }, true, tap("7 天"), 1)]
+  let cases : Array[(String, (codec::Json) -> codec::Json, Bool, (ui::Tester) -> Unit, Int)] = [("another way", fn(a) { a }, false, tap("不自动归档"), 1), ("the way it is", fn(a) { a }, false, tap("空闲就归档"), 0), ("after another while", fn(a) { a }, false, tap("7 天"), 1), ("after the while it is", fn(a) { a }, false, tap("1 天"), 0), ("Slack's", fn(a) { a }, false, tap("不归档"), 1), ("not a manager", archiving_with([("canEdit", codec::Json::False)]), false, tap("不自动归档"), 0), ("a save on its way", fn(a) { a }, true, tap("7 天"), 1)]
   for c in cases {
     let (what, f, busy, act, n) = c
     if !(station_archiving_saves(f, busy, act) == n) { panic("assert_eq failed at settings_made_test.mbt:546: \{what}") }
@@ -515,13 +515,13 @@ test "一台 station 的归档 made once: chosen: a way, after how long, Slack's
 
 ///|
 test "一台 station 的归档 made once: as the core says it anew, the same nodes say it: the way and the while chosen, its note" {
-  let anew = archiving_with([("mode", codec::Json::String("reviewed")), ("days", codec::Json::Number(7.0, Option::None)), ("modeNote", codec::Json::String("按模型判断，空闲七天以上"))])
+  let anew = archiving_with([("days", codec::Json::Number(7.0, Option::None)), ("modeNote", codec::Json::String("空闲七天以上就归档"))])
   let f : signals::Signal[(codec::Json) -> codec::Json] = signals::signal_ref(fn(a) { a })
   let t = station_archiving_tester(2, f=f)
   let ids = fn(w : String) {
     collections::arr_map(collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.words == w }), fn(d) { (d.id.at, d.id.gen) })
   }
-  let before = (ids("7 天"), ids("按模型判断"), ids(sf::t("web-pages.archiving.slackHint")))
+  let before = (ids("7 天"), ids("不自动归档"), ids(sf::t("web-pages.archiving.slackHint")))
   // (7 天 both an idle while and a Slack one: two nodes, each the same)
   if !(before.0.length() == 2 && before.1.length() == 1 && before.2.length() == 1) { panic("assertion failed at settings_made_test.mbt:560: \{repr_tuple([repr_array(collections::arr_map(before.0, fn(x) { repr_tuple([(x.0).to_string(), (x.1).to_string()]) })), repr_array(collections::arr_map(before.1, fn(e) { repr_tuple([(e.0).to_string(), (e.1).to_string()]) })), repr_array(collections::arr_map(before.2, fn(el) { repr_tuple([(el.0).to_string(), (el.1).to_string()]) }))])}") }
   f.set(anew)
@@ -529,8 +529,8 @@ test "一台 station 的归档 made once: as the core says it anew, the same nod
   // first whole ms past its length, as a Way ends; nothing still moving then)
   t.run_for(ui::cover_slide_ms.ceil())
   if !(t.moving() == []) { panic("assert_eq failed at settings_made_test.mbt:565: at rest once a cover's way is out") }
-  if !((ids("7 天"), ids("按模型判断"), ids(sf::t("web-pages.archiving.slackHint"))) == before) { panic("assert_eq failed at settings_made_test.mbt:566: the same nodes") }
-  if !(t.find("按模型判断，空闲七天以上") is Some(_)) { panic("assertion failed at settings_made_test.mbt:567: its note said anew") }
+  if !((ids("7 天"), ids("不自动归档"), ids(sf::t("web-pages.archiving.slackHint"))) == before) { panic("assert_eq failed at settings_made_test.mbt:566: the same nodes") }
+  if !(t.find("空闲七天以上就归档") is Some(_)) { panic("assertion failed at settings_made_test.mbt:567: its note said anew") }
 }
 
 ///|
@@ -541,23 +541,6 @@ test "归档 made once: a station's row pressed opens its own archiving, made on
   if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::StationArchiving("ws1/st1"))) { panic("assertion failed at settings_made_test.mbt:575: on top \{sfbase::page_kind(sfbase::app.nav.top())}") }
   let own = tree_words_drawn()
   if !(collections::arr_iter(own).any(fn(o) { o.contains(sf::t("web-pages.archiving.mode")) })) { panic("assertion failed at settings_made_test.mbt:577: not the tree's own: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
-}
-
-///|
-test "自动决定 made once, with a finger and with keyboard and mouse, at the system's larger words; its row opens the decision's page" {
-  for case in [(2, 1.0), (0, 1.0), (2, 1.5), (2, 2.0)] {
-    let (platform, scale) = case
-    let made = memories_tester(platform, scale=scale, mode="settings-decisions-settings")
-    if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::AutoDecisions)) { panic("assertion failed at settings_made_test.mbt:585: expected true") }
-    // (narrow: its row's note short)
-    if !(made.find(sf::t("web-pages.automaticDecisions.completionShort")) is Some(_)) { panic("assertion failed at settings_made_test.mbt:587: \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1)])}") }
-  }
-  let t = memories_tester(2, mode="settings-decisions-settings")
-  let own = tree_words_drawn()
-  if !(collections::arr_iter(own).any(fn(o) { o.contains(sf::t("web-pages.automaticDecisions.completion")) })) { panic("assertion failed at settings_made_test.mbt:591: not the tree's own: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
-  t.tap_text(sf::t("web-pages.automaticDecisions.completion"))
-  t.run_for(ui::move_most_ms)
-  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::AutoCompletion)) { panic("assertion failed at settings_made_test.mbt:594: on top \{sfbase::page_kind(sfbase::app.nav.top())}") }
 }
 
 ///|

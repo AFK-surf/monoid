@@ -8,13 +8,15 @@ import "host_runtime"
 import "rig_proto"
 import "rig_signed_proto"
 import "rig_use_proto"
+import "station_sys"
+import "host_shim"
 
 extern "C" fn hd_set_sockbuf(fd : Int, bytes : Int) -> Int
 extern "C" fn hd_shutdown_wr(fd : Int) -> Int
 extern "C" fn hd_mkdir_p(dir : Ptr) -> Int
 
 fn temp_db_path(w : World, tag : String) -> String {
-  "/tmp/host_devices_int_" + host_devices::os_self_pid().to_string() + "_" + tag + "_" + clock_now_ms(w).to_string() + ".db"
+  station_sys::tmpdir() + "/host_devices_int_" + host_devices::os_self_pid().to_string() + "_" + tag + "_" + clock_now_ms(w).to_string() + ".db"
 }
 
 fn cleanup_db(w : World, path : String) -> Unit {
@@ -256,7 +258,7 @@ fn test_half_close_tunnel_handshake_and_offer_isolation(w : World) -> Unit {
   let stall = AtomicInt::new(0)
   let clk = host_devices::DevicesClock::new(1000000L)
   scope(w, fn(s : Scope) -> Unit {
-    let phone_transport_port = start_mock_phone_transport(w, s, token, "/tmp", stall)
+    let phone_transport_port = start_mock_phone_transport(w, s, token, station_sys::tmpdir(), stall)
     let svc = match host_devices::DevicesService::start(
       w,
       s,
@@ -505,7 +507,7 @@ fn test_fail_closed_and_4tuple_gating(w : World) -> Unit {
 
 fn test_revoke_and_phone_send_fetch_protocol(w : World) -> Unit {
   let db = temp_db_path(w, "revoke_send")
-  let ws_dir = "/tmp/host_devices_ws_" + host_devices::os_self_pid().to_string() + "_" + clock_now_ms(w).to_string()
+  let ws_dir = station_sys::tmpdir() + "/host_devices_ws_" + host_devices::os_self_pid().to_string() + "_" + clock_now_ms(w).to_string()
   let _ = hd_mkdir_p(ws_dir.as_cstr())
   let _ = ws_dir.length()
   let rel_name = "rel_payload.bin"
@@ -640,6 +642,7 @@ fn test_revoke_and_phone_send_fetch_protocol(w : World) -> Unit {
 }
 
 pub fn main(w : World) -> Int {
+  host_shim::set_world(w)
   test_half_close_tunnel_handshake_and_offer_isolation(w)
   test_fail_closed_and_4tuple_gating(w)
   test_revoke_and_phone_send_fetch_protocol(w)
@@ -655,5 +658,6 @@ pub fn main(w : World) -> Int {
   test_adb_lifecycle_parity_e2e(w)
   test_phone_link_full_parity_e2e(w)
   test_rig_heal_missing_proof_concurrent_no_deadlock(w)
+  test_rig_slow_peers(w)
   0
 }

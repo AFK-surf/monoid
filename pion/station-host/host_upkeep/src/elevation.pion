@@ -115,27 +115,27 @@ pub fn ElevationDoor::apply_probe(self : ElevationDoor, now_ms : Int64, elevated
   let run_path = elev_join(elev_join(self.data, "run"), "elevation.json")
   let mut write_text : Option[String] = None
   let mut clear_file = false
-  let cell = self.state.lock()
-  let st = cell[0]
-  let mut next_kept = st.kept
-  let mut next_made = st.made
-  match st.kept {
-    Some(k) if k.step != "" => {
-      if k.step == "restarting" && k.want != elevated {
-        let nk = ElevationKept::{ want: k.want, at: now_ms, step: "", failed: "notStarted", message: "" }
-        next_kept = Some(nk)
-        next_made += 1L
-        write_text = Some(elev_kept_json(nk))
-      } else {
-        next_kept = None
-        next_made += 1L
-        clear_file = true
+  self.state.with_lock(fn(cell) {
+    let st = cell[0]
+    let mut next_kept = st.kept
+    let mut next_made = st.made
+    match st.kept {
+      Some(k) if k.step != "" => {
+        if k.step == "restarting" && k.want != elevated {
+          let nk = ElevationKept::{ want: k.want, at: now_ms, step: "", failed: "notStarted", message: "" }
+          next_kept = Some(nk)
+          next_made += 1L
+          write_text = Some(elev_kept_json(nk))
+        } else {
+          next_kept = None
+          next_made += 1L
+          clear_file = true
+        }
       }
+      _ => ()
     }
-    _ => ()
-  }
-  cell[0] = ElevationSnap::{ ..st, elevated: elevated, admin: admin, kept: next_kept, made: next_made }
-  self.state.unlock()
+    cell[0] = ElevationSnap::{ ..st, elevated: elevated, admin: admin, kept: next_kept, made: next_made }
+  })
   match write_text { Some(t) => { let _ = elev_write_str(run_path, t) }; None => () }
   if clear_file { let _ = station_sys::unlink(run_path) }
 }
@@ -160,21 +160,23 @@ pub fn ElevationDoor::probe_start(self : ElevationDoor, w : World, stop : host_r
 }
 
 pub fn ElevationDoor::reload(self : ElevationDoor) -> Unit {
-  let cell0 = self.state.lock()
-  let made = cell0[0].made
-  self.state.unlock()
+  let made = self.state.with_lock(fn(cell0) {
+    let made = cell0[0].made
+    made
+  })
   let kept = elevation_kept_in(elev_read_opt(elev_join(elev_join(self.data, "run"), "elevation.json")))
   let on = elevation_on_in(elev_read_opt(elev_join(self.data, "windows.json")))
-  let cell = self.state.lock()
-  let st = cell[0]
-  cell[0] = ElevationSnap::{ ..st, kept: if st.made == made { kept } else { st.kept }, on: on }
-  self.state.unlock()
+  self.state.with_lock(fn(cell) {
+    let st = cell[0]
+    cell[0] = ElevationSnap::{ ..st, kept: if st.made == made { kept } else { st.kept }, on: on }
+  })
 }
 
 pub fn ElevationDoor::view(self : ElevationDoor, manage : Bool) -> base_codec::Json {
-  let cell = self.state.lock()
-  let st = cell[0]
-  self.state.unlock()
+  let st = self.state.with_lock(fn(cell) {
+    let st = cell[0]
+    st
+  })
   let fs : Array[(String, base_codec::Json)] = [
     ("on", base_codec::json_bool(st.on)),
     ("elevated", base_codec::json_bool(st.elevated)),
@@ -297,21 +299,26 @@ pub fn elevation_restart_script(run_dir : String, data : String, app : String, t
 /// Validates and stages `PUT /elevation`, writing scripts and `run/elevation.json` (`step: "asking"`).
 /// Returns `Ok((apply_path, elevate_uac))` on success, or `Err(key)` where `key` is `"busy"|"notAdmin"|"notInstalled"`.
 pub fn ElevationDoor::begin_change(self : ElevationDoor, now : Int64, on : Bool) -> Result[(String, Bool), String] {
-  let cell = self.state.lock()
-  let st = cell[0]
-  let busy = st.changing || match st.kept { Some(k) => k.step != ""; None => false }
-  let can = st.elevated || st.admin
-  let elevated = st.elevated
-  if busy { self.state.unlock(); return Err("busy") }
-  if !can { self.state.unlock(); return Err("notAdmin") }
-  cell[0] = ElevationSnap::{ ..st, changing: true }
-  self.state.unlock()
+  let begun = self.state.with_lock(fn(cell) {
+    let st = cell[0]
+    let busy = st.changing || match st.kept { Some(k) => k.step != ""; None => false }
+    let can = st.elevated || st.admin
+    if busy {
+      Err("busy")
+    } else if !can {
+      Err("notAdmin")
+    } else {
+      cell[0] = ElevationSnap::{ ..st, changing: true }
+      Ok(st.elevated)
+    }
+  })
+  let elevated = begun?
   let run_dir = elev_join(self.data, "run")
   let hidden = elev_join(elev_join(elev_join(self.app, "mesh"), "target"), elev_join("release", "stillfail-station-w.exe"))
   if !elev_exists(hidden) {
-    let c2 = self.state.lock()
-    c2[0] = ElevationSnap::{ ..c2[0], changing: false }
-    self.state.unlock()
+    self.state.with_lock(fn(c2) {
+      c2[0] = ElevationSnap::{ ..c2[0], changing: false }
+    })
     return Err("notInstalled")
   }
   let deadline = now + ELEVATION_ASK_MS
@@ -322,9 +329,9 @@ pub fn ElevationDoor::begin_change(self : ElevationDoor, now : Int64, on : Bool)
   let _ = station_sys::mkdir_p(run_dir)
   let copied = match station_sys::read_file_strict(hidden) { Ok(bs) => station_sys::write_file_atomic(runner, bs); Err(_) => false }
   if !copied {
-    let c2 = self.state.lock()
-    c2[0] = ElevationSnap::{ ..c2[0], changing: false }
-    self.state.unlock()
+    self.state.with_lock(fn(c2) {
+      c2[0] = ElevationSnap::{ ..c2[0], changing: false }
+    })
     return Err("notInstalled")
   }
   let restart_path = elev_join(run_dir, "elevation-restart.ps1")
@@ -338,28 +345,34 @@ pub fn ElevationDoor::begin_change(self : ElevationDoor, now : Int64, on : Bool)
     let _ = station_sys::unlink(restart_path)
     let _ = station_sys::unlink(apply_path)
     let _ = station_sys::unlink(state_path)
-    let c2 = self.state.lock()
-    c2[0] = ElevationSnap::{ ..c2[0], changing: false }
-    self.state.unlock()
+    self.state.with_lock(fn(c2) {
+      c2[0] = ElevationSnap::{ ..c2[0], changing: false }
+    })
     return Err("error")
   }
-  let c3 = self.state.lock()
-  let prev = c3[0].kept
-  c3[0] = ElevationSnap::{ ..c3[0], kept: Some(asking), prev_kept: prev, made: c3[0].made + 1L, changing: false }
-  self.state.unlock()
+  self.state.with_lock(fn(c3) {
+    let prev = c3[0].kept
+    c3[0] = ElevationSnap::{ ..c3[0], kept: Some(asking), prev_kept: prev, made: c3[0].made + 1L, changing: false }
+  })
   Ok((apply_path, !elevated))
 }
 
 /// Rolls back a staged `step: "asking"` state (e.g. when worker enqueue fails or the station stops before UAC runs).
 pub fn ElevationDoor::rollback_asking(self : ElevationDoor) -> Unit {
   let state_path = elev_join(elev_join(self.data, "run"), "elevation.json")
-  let cell = self.state.lock()
-  let st = cell[0]
-  let is_asking = match st.kept { Some(k) => k.step == "asking"; None => false }
-  if !is_asking { self.state.unlock(); return }
-  let restore = st.prev_kept
-  cell[0] = ElevationSnap::{ ..st, kept: restore, prev_kept: None, made: st.made + 1L, changing: false }
-  self.state.unlock()
+  // (None: not asking, nothing to roll back; else what is restored)
+  let rolled = self.state.with_lock(fn(cell) {
+    let st = cell[0]
+    let is_asking = match st.kept { Some(k) => k.step == "asking"; None => false }
+    if !is_asking {
+      None
+    } else {
+      let restore = st.prev_kept
+      cell[0] = ElevationSnap::{ ..st, kept: restore, prev_kept: None, made: st.made + 1L, changing: false }
+      Some(restore)
+    }
+  })
+  let restore = match rolled { Some(r) => r; None => return }
   match restore {
     Some(prev) => { let _ = elev_write_str(state_path, elev_kept_json(prev)) }
     None => { let _ = station_sys::unlink(state_path) }
@@ -371,16 +384,19 @@ fn ElevationDoor::settle_ask_exit(self : ElevationDoor, now_ms : Int64, on : Boo
   if exit_code == 0 { return true }
   let reason = if exit_code == -1 { "unanswered" } else if exit_code == 4 { "declined" } else { "error" }
   self.reload()
-  let cell = self.state.lock()
-  let st = cell[0]
-  let still_asking = match st.kept { Some(k) => k.step == "asking"; None => false }
-  if still_asking {
-    let next = ElevationKept::{ want: on, at: now_ms, step: "", failed: reason, message: "" }
-    cell[0] = ElevationSnap::{ ..st, kept: Some(next), made: st.made + 1L }
-    self.state.unlock()
+  let settled = self.state.with_lock(fn(cell) {
+    let st = cell[0]
+    let still_asking = match st.kept { Some(k) => k.step == "asking"; None => false }
+    if still_asking {
+      let next = ElevationKept::{ want: on, at: now_ms, step: "", failed: reason, message: "" }
+      cell[0] = ElevationSnap::{ ..st, kept: Some(next), made: st.made + 1L }
+      Some(next)
+    } else {
+      None
+    }
+  })
+  if let Some(next) = settled {
     let _ = elev_write_str(elev_join(elev_join(self.data, "run"), "elevation.json"), elev_kept_json(next))
-  } else {
-    self.state.unlock()
   }
   false
 }
@@ -388,15 +404,16 @@ fn ElevationDoor::settle_ask_exit(self : ElevationDoor, now_ms : Int64, on : Boo
 /// Reloads `run/elevation.json` during post-UAC apply polling. Returns `true` when polling should stop.
 fn ElevationDoor::poll_apply_step(self : ElevationDoor, now_ms : Int64, until : Int64, on : Bool) -> Bool {
   self.reload()
-  let cell = self.state.lock()
-  let step = match cell[0].kept { Some(k) => k.step; None => "" }
-  self.state.unlock()
+  let step = self.state.with_lock(fn(cell) {
+    let step = match cell[0].kept { Some(k) => k.step; None => "" }
+    step
+  })
   if step != "asking" && step != "applying" { return true }
   if now_ms >= until {
     let next = ElevationKept::{ want: on, at: now_ms, step: "", failed: "error", message: "" }
-    let c2 = self.state.lock()
-    c2[0] = ElevationSnap::{ ..c2[0], kept: Some(next), made: c2[0].made + 1L }
-    self.state.unlock()
+    self.state.with_lock(fn(c2) {
+      c2[0] = ElevationSnap::{ ..c2[0], kept: Some(next), made: c2[0].made + 1L }
+    })
     let _ = elev_write_str(elev_join(elev_join(self.data, "run"), "elevation.json"), elev_kept_json(next))
     return true
   }
@@ -422,13 +439,14 @@ pub fn ElevationDoor::finish_change(self : ElevationDoor, w : World, stop : host
     }
     if done {
       let c = match proc::child_wait(w, child) { Ok(Exited(n)) => n; _ => 5 }
-      let m = code_cell.lock(); m[0] = c; code_cell.unlock()
+      code_cell.with_lock(fn(m) { m[0] = c })
     }
     Ok(())
   })
-  let m0 = code_cell.lock()
-  let exit_code = m0[0]
-  code_cell.unlock()
+  let exit_code = code_cell.with_lock(fn(m0) {
+    let exit_code = m0[0]
+    exit_code
+  })
   if !self.settle_ask_exit(clock_now_ms(w), on, exit_code) {
     on_changed()
     return

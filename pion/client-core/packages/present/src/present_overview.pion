@@ -1,5 +1,5 @@
 // A station's overview as the clients show it, 1:1 with `client/core-ts/src/present.ts` `decorate` of the `overview`
-// topic (`overview`, `archivePolicy`, `archiving`, `archiveReview`, `daysOffered`, `software`, `loginsOffered`, then
+// topic (`overview`, `archiving`, `daysOffered`, `software`, `loginsOffered`, then
 // `times`), `client/core-ts/src/permissions.ts` `permissionsShown`, `client/core-ts/src/elevation.ts`
 // `elevationShown` and `client/core-ts/src/screen-service.ts` `screenServiceShown`; a station's copies are
 // `present_copies.pion`'s.
@@ -256,44 +256,20 @@ fn po_nums(xs : Array[Double]) -> base_codec::Json {
 fn po_mode_word(mode : String, lang : String) -> String {
   match mode {
     "off" => i18n::tr(lang, "web-pages.archiving.mode.off")
-    "idle" => i18n::tr(lang, "web-pages.archiving.mode.idle")
-    _ => i18n::tr(lang, "web-pages.archiving.mode.reviewed")
+    _ => i18n::tr(lang, "web-pages.archiving.mode.idle")
   }
 }
 
 fn po_mode_hint(mode : String, lang : String) -> String {
   match mode {
     "off" => i18n::tr(lang, "web-pages.archiving.mode.offHint")
-    "idle" => i18n::tr(lang, "web-pages.archiving.mode.idleHint")
-    _ => i18n::tr(lang, "web-pages.archiving.mode.reviewedHint")
+    _ => i18n::tr(lang, "web-pages.archiving.mode.idleHint")
   }
 }
 
-/// `archiveReview`: whether a station's archive review is on, and that said alone, by which model.
-fn po_archive_review(decided : base_codec::Json, lang : String) -> (Bool, String) {
-  let rule = cj_at(cj_at(decided, "settings"), "completion")
-  let on = cj_true(rule, "enabled")
-  let id = match cj_string(rule, "model") {
-    Some(m) => m
-    None => ""
-  }
-  let models = cj_arr(decided, "models")
-  let mut name = id
-  let mut found = false
-  for i in 0..<models.length() {
-    if !found && cj_eq(cj_at(models[i], "id"), base_codec::json_str(id)) {
-      found = true
-      name = match cj_string(models[i], "name") {
-        Some(n) => n
-        None => id
-      }
-    }
-  }
-  (on, if on { i18n::tr(lang, "web-pages.archiving.reviewOnShort", args=[("model", name)]) } else { i18n::tr(lang, "web-pages.archiving.reviewOffShort") })
-}
-
-/// `archiving`: how a station archives on its own, as its row and its page in 设置 › 归档 say it.
-pub fn present_archiving(view : base_codec::Json, decided : base_codec::Json, lang : String) -> base_codec::Json {
+/// `archiving`: how a station archives on its own, as its row and its page in 设置 › 归档 say it. A station from before
+/// may still say `reviewed` (archiving only what its archive review recommended, gone with it): read as idle.
+pub fn present_archiving(view : base_codec::Json, lang : String) -> base_codec::Json {
   let days = match cj_num(view, "days") {
     Some(n) => n
     None => 0.0
@@ -302,14 +278,11 @@ pub fn present_archiving(view : base_codec::Json, decided : base_codec::Json, la
     Some(n) => n
     None => 0.0
   }
-  let mode = if days <= 0.0 { "off" } else if cj_true(view, "reviewed") { "reviewed" } else { "idle" }
+  let mode = if days <= 0.0 { "off" } else { "idle" }
   let how = if mode == "off" { po_mode_word(mode, lang) } else { po_mode_word(mode, lang) + " · " + po_days_text(days, lang) }
-  let (review_on, review_text) = po_archive_review(decided, lang)
   let summary = i18n::tr(lang, "web-pages.archiving.summary", args=[("how", how), ("slack", po_days_text(slack, lang))])
-  let stalled = mode == "reviewed" && !review_on
   let offered = po_days_offered(days, PO_IDLE_DAYS)
   let slack_offered = po_days_offered(slack, PO_SLACK_DAYS)
-  let note = po_mode_hint(mode, lang)
   let texts = fn(xs : Array[Double]) -> base_codec::Json {
     let out : Array[base_codec::Json] = []
     for i in 0..<xs.length() {
@@ -318,97 +291,25 @@ pub fn present_archiving(view : base_codec::Json, decided : base_codec::Json, la
     base_codec::json_arr(out)
   }
   let modes : Array[base_codec::Json] = []
-  let all_modes = ["off", "idle", "reviewed"]
+  let all_modes = ["off", "idle"]
   for i in 0..<all_modes.length() {
     let m = all_modes[i]
     modes.push(base_codec::json_obj([
       ("mode", base_codec::json_str(m)),
       ("label", base_codec::json_str(po_mode_word(m, lang))),
       ("days", pt_num(if m == "off" { 0.0 } else if days > 0.0 { days } else { 1.0 })),
-      ("reviewed", base_codec::json_bool(m == "reviewed")),
-      ("allowed", base_codec::json_bool(!(m == "reviewed" && !review_on && mode != "reviewed"))),
     ]))
   }
-  let need = if mode == "reviewed" { i18n::tr(lang, "web-pages.archiving.reviewNeeded") } else { i18n::tr(lang, "web-pages.archiving.stationNeedsReview") }
-  let mut out = view
+  let mut out = cj_without(view, "reviewed")
   out = cj_with(out, "mode", base_codec::json_str(mode))
   out = cj_with(out, "summaryText", base_codec::json_str(summary))
   out = cj_with(out, "daysOffered", po_nums(offered))
   out = cj_with(out, "slackDaysOffered", po_nums(slack_offered))
   out = cj_with(out, "daysOfferedText", texts(offered))
   out = cj_with(out, "slackDaysOfferedText", texts(slack_offered))
-  out = cj_with(out, "reviewOn", base_codec::json_bool(review_on))
-  out = cj_with(out, "reviewText", base_codec::json_str(review_text))
-  out = cj_with(out, "stalled", base_codec::json_bool(stalled))
-  out = cj_with(out, "lineText", base_codec::json_str(if stalled { i18n::tr(lang, "web-pages.archiving.stalled") } else { summary }))
+  out = cj_with(out, "lineText", base_codec::json_str(summary))
   out = cj_with(out, "modes", base_codec::json_arr(modes))
-  cj_with(out, "modeNote", base_codec::json_str(if review_on { note } else { note + " " + need }))
-}
-
-/// `archivePolicy`: the archive policy's lines: the checks it counted, and who changed it last, where, when and what.
-fn po_archive_policy(policy : base_codec::Json, c : PresentClock) -> base_codec::Json {
-  let lang = c.lang
-  let failed = match pt_u64(cj_get(policy, "failed")) {
-    Some(n) => n
-    None => 0.0
-  }
-  let checked = match pt_u64(cj_get(policy, "checked")) {
-    Some(n) => n
-    None => 0.0
-  }
-  let days = match pt_u64(cj_get(policy, "days")) {
-    Some(n) => n
-    None => 7.0
-  }
-  let counted = i18n::tr(lang, "core-views.policy.checked", args=[("n", ch_num_text(checked)), ("days", ch_num_text(days))])
-  let mut p = cj_with(policy, "summaryText", base_codec::json_str(if failed > 0.0 { counted + " · " + i18n::tr(lang, "core-views.policy.failed", args=[("n", ch_num_text(failed))]) } else { counted }))
-  let change = cj_at(policy, "change")
-  if !cj_is_obj(change) {
-    return p
-  }
-  let by = match cj_get(change, "by") {
-    Some(base_codec::Json::Null) | None => base_codec::json_obj([])
-    Some(b) => b
-  }
-  let who = if cj_string(by, "kind") == Some("agent") {
-    let runtime = match cj_text(by, "runtime") {
-      Some(r) => r
-      None => "claude"
-    }
-    let chat = match cj_text(by, "title") {
-      Some(t) => t
-      None =>
-      match cj_string(by, "session") {
-        Some(s) => s
-        None => "undefined"
-      }
-    }
-    i18n::tr(lang, "core-views.policy.byAgent", args=[("agent", runtime_label(runtime)), ("chat", chat)])
-  } else {
-    match cj_text(by, "name") {
-      Some(n) => n
-      None =>
-      match cj_text(by, "email") {
-        Some(e) => e
-        None => i18n::tr(lang, "core-views.policy.someone")
-      }
-    }
-  }
-  let when = match cj_num(change, "at") {
-    Some(at) => views::format_relative_time(at.floor().to_int64(), c.now, c.offset_min, lang)
-    None => ""
-  }
-  let kept : Array[String] = [i18n::tr(lang, "core-views.policy.changedBy", args=[("who", who)])]
-  if when != "" {
-    kept.push(when)
-  }
-  // (`str(change.summary)`: a summary that is no string is none, which `filter((x) => x !== "")` keeps, said as nothing)
-  match cj_string(change, "summary") {
-    Some(s) => if s != "" { kept.push(s) }
-    None => kept.push("")
-  }
-  p = cj_with(p, "changeText", base_codec::json_str(pt_join(kept, " · ")))
-  p
+  cj_with(out, "modeNote", base_codec::json_str(po_mode_hint(mode, lang)))
 }
 
 // ── software and logins ──
@@ -450,20 +351,35 @@ pub fn present_software(u : base_codec::Json, lang : String) -> base_codec::Json
 
 /// `loginsOffered`: a station's own logins, each with whether it is offered as a profile and its plan in words.
 pub fn logins_offered(logins : Array[base_codec::Json], profiles : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  logins_offered_inner(logins, profiles, false)
+}
+
+fn logins_offered_inner(logins : Array[base_codec::Json], profiles : Array[base_codec::Json], raw : Bool) -> Array[base_codec::Json] {
   let subscriptions : Array[(base_codec::Json, String)] = []
   let taken : Array[base_codec::Json] = []
   for i in 0..<profiles.length() {
     let p = profiles[i]
+    // present_profile_core normalizes the first runtime, including when a key occurs twice.
+    let runtime = match cj_get(p, "runtime") {
+      Some(base_codec::Json::Str(r)) if raw && r == "" => Some(base_codec::Json::Null)
+      other => other
+    }
     if cj_string(cj_at(p, "access"), "kind") == Some("subscription") {
-      match (cj_get(p, "runtime"), cj_string(p, "email")) {
+      match (runtime, cj_string(p, "email")) {
         (Some(r), Some(e)) => if e.trim().length() > 0 { subscriptions.push((r, mn_lower(e.trim()))) }
         _ => ()
       }
     }
     if cj_true(p, "machine") {
-      match cj_get(p, "runtime") {
+      match runtime {
         Some(r) => taken.push(r)
         None => ()
+      }
+    } else {
+      // (one run as the terminal's own command line over ACP says so by its id alone: `machine-cursor`)
+      match cj_string(p, "id") {
+        Some(id) if id.starts_with("machine-") => taken.push(base_codec::json_str(id.slice(8, id.length())))
+        _ => ()
       }
     }
   }
@@ -499,13 +415,32 @@ pub fn logins_offered(logins : Array[base_codec::Json], profiles : Array[base_co
       }
       None => ()
     }
-    let offered = cj_true(l, "loggedIn") && plan.is_some() && !is_taken && !bound
+    // (Claude Code's and Codex's logins say their plan where they are one; the others' say none)
+    let planned = match cj_string(l, "runtime") { Some("claude") | Some("codex") | None => plan.is_some(); _ => true }
+    let offered = cj_true(l, "loggedIn") && planned && !is_taken && !bound
     let plan_text = match plan {
       Some(x) => plan_name(x, cj_string(l, "runtime"))
       None => ""
     }
     if cj_is_obj(l) {
-      out.push(cj_with(cj_with(l, "offered", base_codec::json_bool(offered)), "planText", base_codec::json_str(plan_text)))
+      // (what its terminal runs on first, host_upkeep terminal_keys.pion; one from before says none: a sign-in)
+      let kinds = cj_arr(l, "kinds")
+      let keyed = kinds.length() > 0 && cj_eq(kinds[0], base_codec::json_str("env"))
+      let said = cj_with(cj_with(l, "offered", base_codec::json_bool(offered)), "planText", base_codec::json_str(plan_text))
+      out.push(if keyed { cj_with(said, "keyed", base_codec::json_bool(true)) } else { said })
+    } else {
+      out.push(l)
+    }
+  }
+  out
+}
+
+/// Overview checks only the types of these two computed fields. Replace even malformed inputs as logins_offered does.
+fn logins_offered_for_fit(logins : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = Array::with_capacity(logins.length())
+  for l in logins {
+    if cj_is_obj(l) {
+      out.push(cj_with(cj_with(l, "offered", base_codec::json_bool(false)), "planText", base_codec::json_str("")))
     } else {
       out.push(l)
     }

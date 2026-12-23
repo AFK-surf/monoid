@@ -43,7 +43,7 @@ fn emit_start(seed : UInt, w : Double, h : Double, env : Array[(String, String)]
   }
   let s = ["# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand", "timeout 90000"]
   if w != 390.0 || h != 844.0 {
-    s.push("#env MBUI_WIN=\{w.to_int()}x\{h.to_int()}")
+    s.push("#env INVAR_WIN=\{w.to_int()}x\{h.to_int()}")
   }
   for kv in env {
     s.push("#env \{kv.0}=\{kv.1}")
@@ -107,7 +107,7 @@ pub fn Flow::peer(self : Flow, words : String) -> Unit {
   ignore(self)
   emit("log do: " + words)
   // (the runner does it beside the script (e2e/runner-do.sh) and says when it has: the script waits for its word, the
-  // n-th do's and its first word's (mbui's drive `done`), a send after the station is frozen not going before it is;
+  // n-th do's and its first word's (Invar's drive `done`), a send after the station is frozen not going before it is;
   // here the step after it is taken when the run took it: Flow::start)
   match script.v {
     Some(s) => {
@@ -159,23 +159,23 @@ fn emit_wait(ms : Double) -> Unit {
 }
 
 ///|
-/// A page as MBUI_OPEN_PAGE names it (src/stillfail/main.mbt).
+/// A page as STILLFAIL_OPEN_PAGE names it (src/stillfail/main.mbt).
 fn page_name(page : sfbase::Page) -> String {
   match page {
     sfbase::Page::Files => "files"
-    _ => halt::saying("flow: no MBUI_OPEN_PAGE for this page", loc="src/sfreplay/emit.mbt:161:10-161:63@stillfail")
+    _ => halt::saying("flow: no STILLFAIL_OPEN_PAGE for this page", loc="src/sfreplay/emit.mbt:161:10-161:63@stillfail")
   }
 }
 
 ///|
-/// While Flow::open_page opens its page: what that page asks as it opens is the run's start's (`#env MBUI_OPEN_PAGE`:
+/// While Flow::open_page opens its page: what that page asks as it opens is the run's start's (`#env STILLFAIL_OPEN_PAGE`:
 /// made before its first frame), no step of the script, so no `answered` line is written for it.
 // kept across runs: set and put back by Flow::open_page
 // moved to 00_init_order.pion: page_opening
 
 ///|
 /// The calls the step just taken made of the core (that the run answered), a scripted run's `answered NAME` each, in
-/// order: one line a call (drive.mbt, mbui#98: each line waits for an answer of its own, a file read twice two).
+/// order: one line a call (drive.mbt, issue 98 of the MoonBit UI's repository: each line waits for an answer of its own, a file read twice two).
 fn emit_answered(names : Array[String]) -> Unit {
   if page_opening.v {
     return

@@ -383,7 +383,7 @@ fn station_pick_folder(v : view::View, src : sfbase::Source, at : PickAt) -> Uni
         }, loc="src/sfpages/station_pick.pion@stillfail")
       }, loc="src/sfpages/station_pick.pion@stillfail")
       FolderRead =>
-      sf::panel_list_node(b, fn() { collections::arr_concat([""], collections::arr_map(shown(), fn(e) { e.name })) }, fn(r, k) {
+      sf::panel_list_node(b, fn() { collections::arr_concat([""], sfbase::dv_names(shown())) }, fn(r, k) {
         if k == "" {
           tick_row(r, fn() { "folder" }, fn() { sf::t("web-mobile.files.wholeFolder") }, fn() { whole.abs }, fn() {
             whole
@@ -391,8 +391,8 @@ fn station_pick_folder(v : view::View, src : sfbase::Source, at : PickAt) -> Uni
           return
         }
         // (the entry as it is now, the one it was made for kept where it has gone: it goes with it)
-        guard collections::arr_iter(signals::untracked(shown)).find_first(fn(e) { e.name == k }) is Some(was) else { return }
-        let e = fn() { collections::arr_iter(shown()).find_first(fn(e) { e.name == k }).unwrap_or(was) }
+        guard sfbase::dv_entry_first(signals::untracked(shown), fn(e) { e.name == k }) is Some(was) else { return }
+        let e = fn() { sfbase::dv_entry_first(shown(), fn(e) { e.name == k }).unwrap_or(was) }
         let path = sfbase::dv_join(at.path, k)
         let icon = fn() {
           let e = e()

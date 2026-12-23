@@ -19,10 +19,12 @@ test "parity(first_round): each request to a station is of one kind of the round
     ("/changed/shared", "shared"),
     ("/changed/sessions", "sessions"),
     ("/changed/threads", "threads"),
+    ("/changed/threads?archived=0", "threads"),
     ("/changed/chats", "changed"),
     ("/jobs?chats=0", "jobs"),
     ("/sessions", "sessions"),
     ("/threads", "threads"),
+    ("/threads?archived=0", "threads"),
     ("/batch", "batch"),
     ("/chats?remarks=1", "other"),
     ("/chats", "other"),
@@ -34,7 +36,7 @@ test "parity(first_round): each request to a station is of one kind of the round
       panic(k.0 + " is " + first_round_kind(k.0) + ", not " + k.1)
     }
   }
-  if !first_round_is_events("/events?running=1&views=1") || !first_round_is_events("/events") {
+  if !first_round_is_events("/events?running=1") || !first_round_is_events("/events") {
     panic("the events stream")
   }
   if first_round_is_events("/resources") || first_round_is_events("/eventsx") {
@@ -108,6 +110,7 @@ test "first_round: begun as a station's catching up begins, said once nothing is
     panic("said once it is over: " + said.length().to_string())
   }
   let a = said[0]
+  if base_codec::json_get(a, "stillfail.station.build").is_some() { panic("unknown build") }
   if !present::hw_is(a, "stillfail.resumed", false) || present::hw_num(a, "stillfail.round.bytes") != Some(900.0) ||
   present::hw_num(a, "stillfail.round.unchanged") != Some(1.0) || present::hw_num(a, "stillfail.round.sent_bytes") != Some(700.0) || present::hw_num(a, "stillfail.round.events_bytes") != Some(40.0) ||
   present::hw_num(a, "stillfail.round.shared.unchanged") != Some(1.0) || base_codec::json_get(a, "stillfail.cut").is_some() {
@@ -115,6 +118,7 @@ test "first_round: begun as a station's catching up begins, said once nothing is
   }
   // Nothing after it is over counts, and a round begun again over one under way says that one cut.
   core.client_reports.first_round_replied(st, "/overview", 200, 5L, 0L)
+  core.client_reports.note_station_build(st, "0.1.16871")
   core.history_catching_from(st, true)
   core.history_catching_from(st, true)
   let cut = first_round_spans(core)
@@ -122,5 +126,43 @@ test "first_round: begun as a station's catching up begins, said once nothing is
   present::hw_num(cut[0], "stillfail.round.requests") != Some(0.0) {
     panic("cut: " + cut.length().to_string())
   }
+  if present::hw_str(cut[0], "stillfail.station.build") != Some("0.1.16871") { panic("build before round") }
+  core.client_reports.note_station_build(st, "0.1.16872")
+  core.client_reports.first_round_ends(st, false)
+  let ended = first_round_spans(core)
+  if ended.length() != 1 || present::hw_str(ended[0], "stillfail.station.build") != Some("0.1.16872") { panic("build during round") }
+  core.stop()
+}
+
+test "first_round: reports attach after the build and retain active stations at capacity" {
+  let core = dp_core(effect::Runtime::new(), HeldStation::new())
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  let ev = core.events
+  let r = core.client_reports
+  ev.woke.reports = None
+  ev.note_station_build("B1")
+  ses_must(!r.station_builds.contains(ev.station), "detached")
+  ev.set_reports(r)
+  ses_must(r.station_builds.get(ev.station) == Some("B1"), "late attachment")
+  r.drop_stations([ev.station])
+  ev.note_station_build("B1")
+  r.note_station_build(ev.station, "")
+  r.note_station_build("empty", "")
+  ses_must(r.station_builds.get(ev.station) == Some("B1") && r.station_builds.length() == 1, "repeat and empty")
+  r.first_round_begins(ev.station, false)
+  for i in 1..<128 {
+    let st = "ws/" + i.to_string()
+    r.note_station_build(st, "B1")
+    if i != 77 { r.first_round_begins(st, false) }
+  }
+  r.note_station_build("new", "B2")
+  ses_must(r.station_builds.length() == 128 && !r.station_builds.contains("ws/77") && r.station_builds.get("new") == Some("B2"), "inactive first")
+  r.first_round_begins("new", false)
+  let victim = r.station_builds.keys()[0]
+  r.note_station_build("last", "B3")
+  ses_must(!r.station_builds.contains(victim) && r.station_builds.length() == 128 && r.station_builds.get("last") == Some("B3"), "all active")
+  let _ = core.forget_station_memory(["last"])
+  ses_must(!r.station_builds.contains("last") && r.station_builds.length() == 127, "forgotten")
   core.stop()
 }

@@ -99,7 +99,6 @@ ensure_zig() {
   printf '%s\n' "$zbin"
 }
 
-SYS_NATIVE="$UPDATER_DIR/packages/updater_sys/native"
 work="$(mktemp -d "${TMPDIR:-/tmp}/pion-updater-build-$target.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$(dirname "$out")"
@@ -107,10 +106,11 @@ mkdir -p "$(dirname "$out")"
 case "$target" in
   darwin-arm64)
     export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+    identifier="fail.still.updater"
     qbe_target="arm64_apple"
     cc=(cc -arch arm64 "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET")
     cc_extra=(-ffunction-sections -fdata-sections)
-    libs=(-framework AppKit -framework Foundation -framework Security -lobjc -Wl,-dead_strip)
+    libs=(-framework AppKit -framework Foundation -framework Security -lobjc -lm -Wl,-dead_strip "-Wl,-final_output,$identifier")
     ;;
   linux-x64)
     qbe_target="amd64_sysv"
@@ -155,14 +155,13 @@ cat > "$work/target-cc.sh" <<EOF
 #!/bin/sh
 exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
 EOF
-chmod +x "$work/target-cc.sh"
 
-env CC="$work/target-cc.sh" "$PIONC" build --release --target "$qbe_target" \
+# The CC wrapper hides Zig from pionc. Use its archiver to index ARM64 COFF before pionc checks the archive.
+if [ "$target" = win32-arm64 ]; then export AR="${cc[0]}"; fi
+sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc "$work/target-cc.sh" \
+  "$PIONC" build --release --target "$qbe_target" \
   --emit-staticlib "$work/libupdater_cli.a" \
   "$UPDATER_DIR/packages/updater_cli"
-# pionc writes arm64_win's static library with no archive symbol map (its COFF ARM64 members go unindexed), and lld then
-# takes MinGW's own main (crtexewin's, which calls WinMain) for the program's: indexed here.
-if [ "$target" = "win32-arm64" ]; then "$zig_exe" ranlib "$work/libupdater_cli.a"; fi
 
 rt_extra=()
 if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then
@@ -170,17 +169,13 @@ if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then
 fi
 
 "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" \
-  -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
-"${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
-  -c "$SYS_NATIVE/updater_sys.c" -o "$work/updater_sys.o"
+  -DPION_RT_WITH_MATH -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
 
-objs=("$work/libupdater_cli.a" "$work/pion_rt.o" "$work/updater_sys.o")
+# The archive also carries `updater_sys`'s natives (its pion.toml's `c_sources`), compiled by the same `target-cc.sh`.
+objs=("$work/libupdater_cli.a" "$work/pion_rt.o")
 
 case "$target" in win32-*) is_win=1 ;; *) is_win=0 ;; esac
 if [ "$is_win" = 1 ]; then
-  "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
-    -c "$SYS_NATIVE/updater_sys_win.c" -o "$work/updater_sys_win.o"
-  objs+=("$work/updater_sys_win.o")
   # Embed an asInvoker UAC manifest so Windows Installer Detection does not
   # reject CreateProcessW on stillfail-updater.exe with ERROR_ELEVATION_REQUIRED (740).
   cat > "$work/asinvoker.manifest" <<'MANIFEST'
@@ -198,18 +193,15 @@ MANIFEST
   printf '1 24 "asinvoker.manifest"\n' > "$work/updater.rc"
   (cd "$work" && "$zig_exe" rc -fo updater.res updater.rc)
   objs+=("$work/updater.res")
-else
-  "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
-    -c "$SYS_NATIVE/updater_sys_posix.c" -o "$work/updater_sys_posix.o"
-  objs+=("$work/updater_sys_posix.o")
-  if [ "$target" = "darwin-arm64" ]; then
-    "${cc[@]}" -O2 -fobjc-arc "${cc_extra[@]}" -Wall -Wextra -Werror \
-      -c "$SYS_NATIVE/updater_sys_mac.m" -o "$work/updater_sys_mac.o"
-    objs+=("$work/updater_sys_mac.o")
-  fi
 fi
 
 "${cc[@]}" -O2 "${cc_extra[@]}" -o "$out" "${objs[@]}" "${libs[@]}"
+if [ "$target" = "darwin-arm64" ]; then
+  strip -S -x "$out"
+  # Replacing the signature in place can leave bytes from the name strip used.
+  codesign --remove-signature "$out"
+  codesign --force --sign - --identifier "$identifier" "$out"
+fi
 if [ "$is_win" = 1 ]; then
   grep -qa 'requestedExecutionLevel level="asInvoker"' "$out" || {
     echo "build.sh: missing asInvoker UAC manifest in $out" >&2

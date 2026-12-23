@@ -83,7 +83,7 @@ test("what fx says is read as measured of 0.0.20: its options by category, its u
   assert.equal(isVercelFx('{"a":1}\n'), false);
   assert.deepEqual(fxProbeEnv({ PATH: "/bin" }), { PATH: "/bin", FX_AUTO_UPGRADE: "0", FX_DISABLE_KEYCHAIN: "1" });
   // (its Google AI Ultra sign-in goes with an account to another station, its settings not)
-  assert.deepEqual(signInFiles({ runtime: "fx", access: ULTRA_ACCESS }), ["fx/home/google-auth.json"]);
+  assert.deepEqual(signInFiles({ runtime: "fx", access: ULTRA_ACCESS }), ["fx/home/google-auth.json", "fx/home/account.json"]);
   assert.deepEqual(signInFiles({ runtime: "fx", access: { kind: "env" } }), []);
   assert.deepEqual(fxArgs("google"), ["acp", "--permission-mode", "full-access", "--provider", "google"]);
   assert.deepEqual(fxArgs(null), ["acp", "--permission-mode", "full-access"]);

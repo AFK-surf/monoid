@@ -1,0 +1,23 @@
+// What the core holds in memory only to read faster, let go of as the device runs short (`core_runtime`'s
+// `client.memoryWarning`): each made again as it is next needed, nothing kept written or deleted.
+
+/// Every station's `opened` texts let go of (`OpenedTexts`, at most `OPENED_TEXTS_MAX` chats' a station): the next
+/// read of a chat's `opened` parses it whole, as one evicted for room does. A station whose burst is under way keeps
+/// its own till it ends. Answers how many stations let theirs go.
+pub fn ClientCore::release_memory_caches(self : ClientCore) -> Int {
+  let mut n = 0
+  if release_opened_texts(self.events) { n += 1 }
+  for k in self.extra_events.keys() {
+    match self.extra_events.get(k) {
+      Some(ev) => if release_opened_texts(ev) { n += 1 }
+      None => ()
+    }
+  }
+  n
+}
+
+fn release_opened_texts(ev : StationEvents) -> Bool {
+  if ev.rd.hot_chats.burst.is_some() || ev.rd.hot_chats.texts.order.length() == 0 { return false }
+  ev.rd.hot_chats.texts.clear()
+  true
+}

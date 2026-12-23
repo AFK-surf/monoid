@@ -7,6 +7,7 @@ import "sfbase"
 import "sfdesk"
 import "ui"
 import "utf16"
+import "view"
 
 // 通知 and 权限 made once in the app's own frames (narrow_made, tape_made, pane_made), as a page of the settings and as a
 // place of the bar's: what each holds the tree's own; a kind's banner turned asks the core.
@@ -42,8 +43,11 @@ test "通知 and 权限 made once on each screen, as a page of the settings and 
           if !(collections::arr_iter(own).any(fn(o) { o.contains(word) })) { panic("assertion failed at notify_made_wbtest.mbt:32: \{word} not the tree's own at \{at}: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
         }
         if route is .Notifications {
+          // (the kinds under 临时免打扰, 提醒方式 and 多端策略: the page turned down to them)
+          notify_made_scroll_to(t, w, .Button, sf::t("web-pages.notifications.kinds.wait"))
           t.click(.Button, label=sf::t("web-pages.notifications.kinds.wait"))
           t.run_for(ui::move_most_ms)
+          notify_made_scroll_to(t, w, .Switch, sf::t("web-pages.notifications.ways.banner"))
           t.click(.Switch, label=sf::t("web-pages.notifications.ways.banner"))
           t.frame()
           let set = named(calls, "notify.set")
@@ -67,5 +71,23 @@ test "通知 and 权限 made once on each screen, as a page of the settings and 
         }
       }
     }
+  }
+}
+
+///|
+/// The page turned down, a wheel's notch at a time, until a `role` named `label` is in view clear of the bars (at most twelve).
+fn notify_made_scroll_to(t : ui::Tester, w : Double, role : view::Role, label : String) -> Unit {
+  let clear = fn() -> Bool {
+    match t.query(role, label=label) {
+      // (clear of a phone's bars above and below it)
+      Some(node) => node.rect.1 > 120.0 && node.rect.1 + node.rect.3 < t.h - 120.0
+      None => false
+    }
+  }
+  let mut n = 0
+  while n < 12 && !clear() {
+    t.wheel(w / 2.0, 400.0, 300.0)
+    t.run_for(ui::move_most_ms)
+    n += 1
   }
 }

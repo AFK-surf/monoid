@@ -13,33 +13,50 @@ let FAILS_GONE_KEPT : Int = 200
 let BAR_SIZE : Int = 4
 
 fn is_allowed_pref_field(f : String) -> Bool {
-  f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "listGroups" || f == "listScope" || f == "groupCollapsed" || f == "boardViews" ||
+  f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "listScope" || f == "groupCollapsed" ||
+  f == "listDisplay" || f == "boardViews" ||
   f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "appearance" ||
-  f == "accent" || f == "groundTint" || f == "windowZoom" || f == "terminalZoom" || f == "motion" ||
-  f == "glass" || f == "glassFrost" || f == "haptics" || f == "swipeArchive" || f == "dht" || f == "meshDscp" || f == "otherWorkspaces" || f == "appUpdate" ||
+  f == "commaTheme" || f == "commaCustomHue" || f == "commaCustomChroma" ||
+  f == "commaCustomLightness" || f == "commaCustomScheme" ||
+  f == "accent" || f == "groundTint" || f == "noticeWindow" || f == "noticeWindowOnTop" || f == "snoozeFor" ||
+  f == "windowZoom" || f == "terminalZoom" || f == "motion" ||
+  f == "glass" || f == "haptics" || f == "swipeArchive" || f == "dht" || f == "meshDscp" || f == "otherWorkspaces" || f == "appUpdate" ||
   f == "rowPicture" || f == "absoluteTime" || f == "language" || f == "keys" ||
   f == "workspace" || f == "lastChat" || f == "chatTabs" || f == "dropFiles" ||
   f == "dropAs" || f == "archiveHint" || f == "screenTouch" || f == "screenQuality" ||
   f == "screenBitrate" || f == "screenChroma444" || f == "screenGamepadMouse" || f == "screenHoldMenu" || f == "screenAutoFit" || f == "screenBrowserDesktop" ||
   f == "screenFps" || f == "screenCodec" || f == "screenMouse" || f == "screenKeyMap" || f == "screenKeepCtrl" || f == "driveViews" ||
   f == "filesTabs" || f == "remoteTabs" || f == "driveFavorites" ||
-  f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "workspaceOrder" || f == "workspacePinned" || f == "workspaceWindows" || f == "resume" || f == "invite" || f == "badge" ||
-  f == "badgeKinds" || f == "reader" || f == "lockNotice" || f == "monoidHintDismissed" || f == "monoidMixedDismissed" || f == "rail" ||
+  f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "workspaceOrder" || f == "workspacePinned" || f == "workspaceWindows" || f == "loneWindows" || f == "resume" || f == "invite" || f == "badge" ||
+  f == "badgeKinds" || f == "reader" || f == "lockNotice" || f == "monoidHintDismissed" || f == "monoidMixedDismissed" || f == "christmasRecapSeen" || f == "rail" ||
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
   f == "failsGone" || f == "fillOff" || f == "fillMax" || f == "shareLook" ||
-  f == "profileProviderGroups" || f == "cpuDial" || f == "rateOverlay" || f == "sendKey" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" ||
+  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "speechMode" || f == "speechPlugin" || f == "speechStation" || f == "speechPorts" || f == "speechConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" || f == "classic" ||
   f == "reports"
 }
 
+// The desktop owns the page format. Validate the envelope on write, so an old
+// or damaged record cannot prevent changes to other device preferences.
+fn is_valid_lone_windows(value : base_codec::Json) -> Bool {
+  guard value is base_codec::Json::Arr(items) && items.length() <= 16 else { return false }
+  for item in items {
+    guard item is base_codec::Json::Obj(fields) && fields.length() == 3 else { return false }
+    guard base_codec::json_get(item, "workspace") is Some(base_codec::Json::Str(ws)) && ws != "" else { return false }
+    guard base_codec::json_get(item, "owner") is Some(base_codec::Json::Str(_)) else { return false }
+    guard base_codec::json_get(item, "what") is Some(base_codec::Json::Str(what)) && what != "" else { return false }
+  }
+  true
+}
+
 fn is_map_pref_field(f : String) -> Bool {
-  f == "listFilter" || f == "listGroups" || f == "listScope" || f == "groupCollapsed" || f == "boardViews" || f == "boardGroups" || f == "boardShowEmpty" ||
-  f == "boardDrafts" || f == "keys" || f == "lastChat" || f == "chatTabs" ||
+  f == "listFilter" || f == "listScope" || f == "groupCollapsed" || f == "boardViews" ||
+  f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "keys" || f == "lastChat" || f == "chatTabs" ||
   f == "dropFiles" || f == "driveViews" || f == "filesTabs" || f == "remoteTabs" ||
   f == "driveFavorites" || f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "resume" ||
   f == "lockNotice" || f == "rails" || f == "barsBy" || f == "previewSizes" ||
   f == "sidebars" || f == "trouble" || f == "jobsSeen" || f == "failsGone" ||
-  f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental"
+  f == "speechConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" || f == "classic"
 }
 
 fn is_list_filter_value(s : String) -> Bool {
@@ -53,6 +70,34 @@ fn is_bar_place(s : String) -> Bool {
 
 fn is_board_group(s : String) -> Bool {
   s == "state" || s == "station" || s == "person" || s == "project"
+}
+
+// Bounds are exact hundredths. Keep the remaining digits as a sticky bit so a
+// decimal just over the limit cannot round down to it in a Double.
+fn studio_decimal(s : String, low : Int, high : Int) -> Bool {
+  if s.length() == 0 || s.length() > 32 { return false }
+  let bytes = s.to_bytes()
+  let mut dot = false
+  let mut places = 0
+  let mut value = 0
+  let mut tail = false
+  for i in 0..<bytes.length() {
+    let ch = bytes[i].to_int()
+    if ch == 46 && !dot && i > 0 && i + 1 < bytes.length() {
+      dot = true
+    } else {
+      if ch < 48 || ch > 57 { return false }
+      if dot { places = places + 1 }
+      if places <= 2 {
+        value = value * 10 + (ch - 48)
+        if value > high { return false }
+      } else if ch != 48 {
+        tail = true
+      }
+    }
+  }
+  if places == 0 { value = value * 100 } else if places == 1 { value = value * 10 }
+  value >= low && (value < high || (value == high && !tail))
 }
 
 fn is_accent_named(s : String) -> Bool {
@@ -78,21 +123,20 @@ fn is_valid_custom_accent(s : String) -> Bool {
   acc < 360
 }
 
-fn is_valid_glass_frost(s : String) -> Bool {
-  if s == "0" || s == "100" {
-    return true
+/// The glass an older app's frost said (`glassFrost`, "0".."100": 100 solid, above 0 frosted), moved forward once into
+/// `glass` where none is set and dropped, as the prefs are read and as they are next written.
+fn glass_frost_forward(prefs : Map[String, base_codec::Json]) -> Unit {
+  match prefs.get("glassFrost") {
+    None => return
+    Some(base_codec::Json::Str(f)) =>
+    match prefs.get("glass") {
+      Some(base_codec::Json::Str(_)) => ()
+      _ =>
+      if f == "100" { prefs.set("glass", base_codec::json_str("solid")) } else if f != "" && f != "0" { prefs.set("glass", base_codec::json_str("frosted")) }
+    }
+    Some(_) => ()
   }
-  let bs = s.to_bytes()
-  if bs.length() == 1 {
-    let c = bs[0].to_int()
-    return c >= 49 && c <= 57
-  }
-  if bs.length() == 2 {
-    let c0 = bs[0].to_int()
-    let c1 = bs[1].to_int()
-    return c0 >= 49 && c0 <= 57 && c1 >= 48 && c1 <= 57
-  }
-  false
+  prefs.remove("glassFrost")
 }
 
 fn is_valid_window_zoom(s : String) -> Bool {
@@ -135,23 +179,6 @@ fn is_valid_mesh_dscp(s : String) -> Bool {
   v >= 1 && v <= 63
 }
 
-fn is_valid_rate_overlay(s : String) -> Bool {
-  let mut comma = -1
-  let bs = s.to_bytes()
-  for i in 0..<bs.length() {
-    if bs[i].to_int() == 44 {
-      if comma >= 0 { return false }
-      comma = i
-    }
-  }
-  if comma <= 0 || comma + 1 >= bs.length() { return false }
-  let size = s.slice(0, comma)
-  let corner = s.slice(comma + 1, bs.length())
-  let size_ok = size == "mini" || size == "compact" || size == "expanded"
-  let corner_ok = corner == "tl" || corner == "tr" || corner == "bl" || corner == "br"
-  size_ok && corner_ok
-}
-
 fn is_valid_share_look(s : String) -> Bool {
   let bs = s.to_bytes()
   if bs.length() == 0 || bs.length() > 32 {
@@ -169,6 +196,75 @@ fn is_valid_share_look(s : String) -> Bool {
     }
   }
   true
+}
+
+/// The longest plugin id or station address `speechPlugin` / `speechStation` keeps (`prefs.ts` `SPEECH_NAME_MOST`).
+let speech_name_most : Int = 300
+
+fn is_valid_speech_name(s : String) -> Bool {
+  let n = utf16_len(s)
+  n > 0 && n <= speech_name_most
+}
+
+/// `speechConfig` (`prefs.ts` `speechConfigOk`): the choices a speech-to-text plugin is given, by `<plugin id>.<name>`
+/// (`[a-z0-9._-]{1,80}`), each a string of at most 128 UTF-8 bytes, 32 at most.
+fn is_valid_speech_config(v : base_codec::Json) -> Bool {
+  let fs = match v {
+    base_codec::Json::Obj(fs) => fs
+    _ => return false
+  }
+  if fs.length() > 32 {
+    return false
+  }
+  for f in fs {
+    let (k, x) = f
+    if k.length() == 0 || k.length() > 80 {
+      return false
+    }
+    for i in 0..<k.length() {
+      let c = k.code_unit_at(i)
+      if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 46 || c == 95 || c == 45) {
+        return false
+      }
+    }
+    match x {
+      base_codec::Json::Str(t) => if t.to_bytes().length() > 128 { return false }
+      _ => return false
+    }
+  }
+  true
+}
+
+/// `speechPorts` (`prefs.ts` `speechPortsOk`): up to eight local ports, comma-separated, each 1 to 65535 with no
+/// leading zero.
+fn is_valid_speech_ports(s : String) -> Bool {
+  let bs = s.to_bytes()
+  let mut count = 0
+  let mut digits = 0
+  let mut value = 0
+  for i in 0..=bs.length() {
+    let c = if i < bs.length() { bs[i].to_int() } else { 44 }
+    if c == 44 {
+      if digits == 0 || value > 65535 {
+        return false
+      }
+      count += 1
+      digits = 0
+      value = 0
+    } else if c >= 48 && c <= 57 {
+      if digits == 0 && c == 48 {
+        return false
+      }
+      digits += 1
+      if digits > 5 {
+        return false
+      }
+      value = value * 10 + (c - 48)
+    } else {
+      return false
+    }
+  }
+  count >= 1 && count <= 8
 }
 
 fn is_valid_screen_fps(n : Double) -> Bool {
@@ -449,6 +545,7 @@ pub fn apply_prefs_patch(
     None => ()
   }
   prefs.remove("chatPage")
+  glass_frost_forward(prefs)
   // (what an older build kept for experimental features since graduated is not kept on: `experimentalOf`)
   match prefs.get("experimental") {
     Some(raw) => {
@@ -460,10 +557,15 @@ pub fn apply_prefs_patch(
     }
     None => ()
   }
+  match classic_of(prefs.get("classic")) {
+    Some(c) => prefs.set("classic", c)
+    None => prefs.remove("classic")
+  }
   prefs.remove("onlyDecisions")
   prefs.remove("decisionsDeferred")
   prefs.remove("railUsage")
   prefs.remove("openLinks")
+  prefs.remove("rateOverlay")
   prefs.remove("pokeModel")
 
   let (patch_m, _) = obj_to_map(patch)
@@ -488,6 +590,9 @@ pub fn apply_prefs_patch(
       _ => false
     }
 
+    if field == "loneWindows" && !is_null && !is_valid_lone_windows(value) {
+      return Err("invalid:loneWindows")
+    }
     if field == "appearance" {
       match value {
         base_codec::Json::Null | base_codec::Json::Str("system") | base_codec::Json::Str("light") | base_codec::Json::Str("dark") => ()
@@ -600,7 +705,8 @@ pub fn apply_prefs_patch(
           }
           _ => ()
         }
-        // (an experimental switch of a feature the registry has as one, on or off; off is none kept)
+        // (an experimental switch of a feature the registry has as one, on or off; its default is none kept, so `true`
+        // of one on by default lets go of the device's `false`)
         if field == "experimental" {
           let on = match entry {
             base_codec::Json::Bool(b) => b
@@ -609,10 +715,15 @@ pub fn apply_prefs_patch(
           if !is_experimental_feature(sk) {
             return Err("invalid:experimental." + sk)
           }
-          if !on {
+          if on == feature_default_on(sk) {
             map_m.remove(sk)
             continue
           }
+        }
+        if field == "classic" {
+          let on = match entry { base_codec::Json::Bool(b) => b; _ => return Err("invalid:classic." + sk) }
+          if !is_classic_key(sk) { return Err("invalid:classic." + sk) }
+          if !on { map_m.remove(sk); continue }
         }
         if field == "jobsSeen" {
           match entry {
@@ -665,13 +776,6 @@ pub fn apply_prefs_patch(
               }
             }
             _ => ()
-          }
-        }
-        // A workspace's list grouping: `project` (none: default `time`).
-        if field == "listGroups" {
-          match entry {
-            base_codec::Json::Str("project") => ()
-            _ => return Err("invalid:listGroups." + sk)
           }
         }
         // A workspace's list filters on this device (none: the whole list deletes its entry).
@@ -787,8 +891,8 @@ pub fn apply_prefs_patch(
         }
         map_m.set(sk, entry)
       }
-      if field == "experimental" && map_m.keys().length() == 0 {
-        prefs.remove("experimental")
+      if (field == "experimental" || field == "classic") && map_m.length() == 0 {
+        prefs.remove(field)
       } else {
         prefs.set(field, map_to_sorted_obj(map_m))
       }
@@ -883,11 +987,23 @@ pub fn apply_prefs_patch(
     Some(_) => return Err("invalid:glass")
     None => ()
   }
-  match prefs.get("glassFrost") {
-    Some(base_codec::Json::Str(s)) =>
-    if !is_valid_glass_frost(s) { return Err("invalid:glassFrost") }
-    Some(_) => return Err("invalid:glassFrost")
+  match prefs.get("commaTheme") {
+    Some(base_codec::Json::Str(s)) if s == "default" || s == "light" || s == "signal-light" || s == "dark" || s == "signal-dark" || s == "custom" => ()
+    Some(_) => return Err("invalid:commaTheme")
     None => ()
+  }
+  match prefs.get("commaCustomScheme") {
+    Some(base_codec::Json::Str(s)) if s == "system" || s == "light" || s == "dark" => ()
+    Some(_) => return Err("invalid:commaCustomScheme")
+    None => ()
+  }
+  for bound in [("commaCustomHue", 0, 36000), ("commaCustomChroma", 0, 16), ("commaCustomLightness", 36, 64)] {
+    let (field, low, high) = bound
+    match prefs.get(field) {
+      Some(base_codec::Json::Str(s)) if studio_decimal(s, low, high) => ()
+      Some(_) => return Err("invalid:" + field)
+      None => ()
+    }
   }
   match prefs.get("accent") {
     Some(base_codec::Json::Str(s)) =>
@@ -898,6 +1014,28 @@ pub fn apply_prefs_patch(
   match prefs.get("groundTint") {
     Some(base_codec::Json::Str("off")) => ()
     Some(_) => return Err("invalid:groundTint")
+    None => ()
+  }
+  match prefs.get("noticeWindow") {
+    Some(base_codec::Json::Str(s)) =>
+    if s != "on" && s != "off" { return Err("invalid:noticeWindow") }
+    Some(_) => return Err("invalid:noticeWindow")
+    None => ()
+  }
+  // (the list's rows on this device: `compact` a line each, none the standard two)
+  match prefs.get("listDisplay") {
+    Some(base_codec::Json::Str("compact")) => ()
+    Some(_) => return Err("invalid:listDisplay")
+    None => ()
+  }
+  match prefs.get("noticeWindowOnTop") {
+    Some(base_codec::Json::Str("off")) => ()
+    Some(_) => return Err("invalid:noticeWindowOnTop")
+    None => ()
+  }
+  match prefs.get("snoozeFor") {
+    Some(base_codec::Json::Str("1h")) | Some(base_codec::Json::Str("3h")) | Some(base_codec::Json::Str("tomorrow")) => ()
+    Some(_) => return Err("invalid:snoozeFor")
     None => ()
   }
   match prefs.get("haptics") {
@@ -946,6 +1084,30 @@ pub fn apply_prefs_patch(
   match prefs.get("sendKey") {
     Some(base_codec::Json::Str("mod")) => ()
     Some(_) => return Err("invalid:sendKey")
+    None => ()
+  }
+  match prefs.get("speechMode") {
+    Some(base_codec::Json::Str("system")) | Some(base_codec::Json::Str("device")) | Some(base_codec::Json::Str("station")) => ()
+    Some(_) => return Err("invalid:speechMode")
+    None => ()
+  }
+  match prefs.get("speechPlugin") {
+    Some(base_codec::Json::Str(s)) => if !is_valid_speech_name(s) { return Err("invalid:speechPlugin") }
+    Some(_) => return Err("invalid:speechPlugin")
+    None => ()
+  }
+  match prefs.get("speechStation") {
+    Some(base_codec::Json::Str(s)) => if !is_valid_speech_name(s) { return Err("invalid:speechStation") }
+    Some(_) => return Err("invalid:speechStation")
+    None => ()
+  }
+  match prefs.get("speechPorts") {
+    Some(base_codec::Json::Str(s)) => if !is_valid_speech_ports(s) { return Err("invalid:speechPorts") }
+    Some(_) => return Err("invalid:speechPorts")
+    None => ()
+  }
+  match prefs.get("speechConfig") {
+    Some(c) => if !is_valid_speech_config(c) { return Err("invalid:speechConfig") }
     None => ()
   }
   match prefs.get("reports") {
@@ -1005,12 +1167,6 @@ pub fn apply_prefs_patch(
     Some(_) => return Err("invalid:cpuDial")
     None => ()
   }
-  match prefs.get("rateOverlay") {
-    Some(base_codec::Json::Str(s)) =>
-    if !is_valid_rate_overlay(s) { return Err("invalid:rateOverlay") }
-    Some(_) => return Err("invalid:rateOverlay")
-    None => ()
-  }
   match prefs.get("shareLook") {
     Some(base_codec::Json::Str(s)) =>
     if !is_valid_share_look(s) { return Err("invalid:shareLook") }
@@ -1019,6 +1175,7 @@ pub fn apply_prefs_patch(
   }
   match prefs.get("archiveHint") {
     Some(base_codec::Json::Str(s)) =>
+    // (`reviewed`, which a device from before kept, still reads: taken as `done`, `archive_hint_of`)
     if s != "off" && s != "done" && s != "reviewed" { return Err("invalid:archiveHint") }
     Some(_) => return Err("invalid:archiveHint")
     None => ()
@@ -1132,23 +1289,43 @@ pub fn apply_prefs_patch(
   Ok(map_to_sorted_obj(prefs))
 }
 
-/// Read persisted device preferences from `account_doc("prefs")`.
+/// Read the merged preferences once per cache generation. Callers share the result and must not mutate it.
 pub fn get_device_prefs(db : sql::Sql) -> sql::SqlResult[base_codec::Json] {
-  match get_account_doc(db, PREFS_DOC_NAME) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(base_codec::json_obj([]))
+  if row_cache_get_account_doc_json(db, PREFS_DOC_NAME) is Some(j) { return sql::SqlResult::Ok(j) }
+  let read_gen = db.table_generation("account_doc")
+  let parsed = match get_account_doc(db, PREFS_DOC_NAME) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => base_codec::json_obj([])
     sql::SqlResult::Ok(Some(raw)) =>
-    match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(j) => sql::SqlResult::Ok(j)
-      base_codec::JsonParseResult::Err(_) => sql::SqlResult::Ok(base_codec::json_obj([]))
+    match prefs_read_overlay(db, read_gen, raw) {
+      sql::SqlResult::Ok(j) => j
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
   }
+  let parsed = if base_codec::json_get(parsed, "glassFrost").is_some() {
+    let (fields, _) = obj_to_map(parsed)
+    glass_frost_forward(fields)
+    map_to_sorted_obj(fields)
+  } else { parsed }
+  row_cache_put_account_doc_json(db, read_gen, PREFS_DOC_NAME, parsed)
+  sql::SqlResult::Ok(parsed)
 }
 
-/// `prefs.ts archiveHintOf`: a missing or old value uses the default behavior.
+/// Persist the effective prefs and keep the parsed value for the next read.
+pub fn put_device_prefs_doc(db : sql::Sql, doc : base_codec::Json) -> sql::SqlResult[Unit] {
+  prefs_write_doc(db, doc, db.table_generation("account_doc"), fn(n, v) { put_account_doc(db, n, v) }, fn(n) { delete_account_doc(db, n) })
+}
+
+/// Write in the burst's transaction; rollback invalidates the cached document.
+pub fn put_device_prefs_doc_in_burst(b : sql::Burst, doc : base_codec::Json) -> sql::SqlResult[Unit] {
+  prefs_write_doc(b.db, doc, b.db.table_generation("account_doc"), fn(n, v) { put_account_doc_in_burst(b, n, v) }, fn(n) { delete_account_doc_in_burst(b, n) })
+}
+
+/// `prefs.ts archiveHintOf`: a missing or old value uses the default behavior (`reviewed`, the archive review's, gone
+/// with it: `done`).
 pub fn archive_hint_of(prefs : base_codec::Json) -> String {
   match base_codec::json_get(prefs, "archiveHint") {
-    Some(base_codec::Json::Str(hint)) if hint == "off" || hint == "reviewed" => hint
+    Some(base_codec::Json::Str(hint)) if hint == "off" => hint
     _ => "done"
   }
 }
@@ -1161,24 +1338,18 @@ pub fn device_archive_hint(db : sql::Sql) -> String {
 }
 
 /// Apply `patch` (with `fill` and `now`) and persist to `account_doc("prefs")`.
-pub fn set_device_prefs(
-  db : sql::Sql,
-  patch : base_codec::Json,
-  fill : Bool,
-  now : Int64,
-) -> Result[base_codec::Json, String] {
+pub fn set_device_prefs(db : sql::Sql, patch : base_codec::Json, fill : Bool, now : Int64) -> Result[base_codec::Json, String] {
+  update_device_prefs(db, fn(cur) { apply_prefs_patch(cur, patch, fill, now) })
+}
+
+fn update_device_prefs(db : sql::Sql, change : (base_codec::Json) -> Result[base_codec::Json, String]) -> Result[base_codec::Json, String] {
   let cur = match get_device_prefs(db) {
     sql::SqlResult::Err(e) => return Err("sql_error:" + e.to_string())
     sql::SqlResult::Ok(j) => j
   }
-  let next = match apply_prefs_patch(cur, patch, fill, now) {
-    Err(e) => return Err(e)
-    Ok(j) => j
-  }
-  match put_account_doc(db, PREFS_DOC_NAME, base_codec::json_stringify(next)) {
-    sql::SqlResult::Err(e) => Err("sql_error:" + e.to_string())
-    sql::SqlResult::Ok(_) => Ok(next)
-  }
+  let next = change(cur)?
+  if put_device_prefs_doc(db, next) is sql::SqlResult::Err(e) { return Err("sql_error:" + e.to_string()) }
+  Ok(next)
 }
 
 /// `prefs.ts` `dismissStationUpdate`: a station's update `version` let be on this device (its notice not shown again
@@ -1235,15 +1406,7 @@ pub fn dismiss_station_update_in(cur : base_codec::Json, station : String, versi
 }
 
 pub fn dismiss_station_update(db : sql::Sql, station : String, version : String) -> Result[base_codec::Json, String] {
-  let cur = match get_device_prefs(db) {
-    sql::SqlResult::Err(e) => return Err("sql_error:" + e.to_string())
-    sql::SqlResult::Ok(j) => j
-  }
-  let next = dismiss_station_update_in(cur, station, version)
-  match put_account_doc(db, PREFS_DOC_NAME, base_codec::json_stringify(next)) {
-    sql::SqlResult::Err(e) => Err("sql_error:" + e.to_string())
-    sql::SqlResult::Ok(_) => Ok(next)
-  }
+  update_device_prefs(db, fn(cur) { Ok(dismiss_station_update_in(cur, station, version)) })
 }
 
 /// Whether Mainline DHT lookup is enabled on this device (`prefs.dht != "off"`, 1:1 with `prefs.ts` `dhtOn`).
@@ -1281,4 +1444,47 @@ pub fn prefs_mesh_dscp(db : sql::Sql) -> Option[Int] {
     sql::SqlResult::Ok(p) => prefs_mesh_dscp_in(p)
     sql::SqlResult::Err(_) => None
   }
+}
+
+fn prefs_write_doc(db : sql::Sql, doc : base_codec::Json, read_gen : Int64, put : (String, String) -> sql::SqlResult[Unit], del : (String) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit] {
+  let enabled = has_overview_fields(db)
+  let mut target = PREFS_DOC_NAME
+  let mut delta = ""
+  if enabled && doc is base_codec::Json::Obj(_) {
+    let raw = match get_account_doc(db, PREFS_DOC_NAME) { sql::SqlResult::Ok(v) => v.unwrap_or(""); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    let length = raw.to_bytes().length()
+    if length >= PREFS_OVERLAY_MIN_BASE {
+      let base = if row_cache_get_account_doc_json(db, PREFS_BASE_CACHE_NAME) is Some(j) { j } else {
+        let parsed = station_part_parsed(raw)
+        row_cache_put_account_doc_json(db, read_gen, PREFS_BASE_CACHE_NAME, parsed)
+        parsed
+      }
+      if prefs_edits(base, doc, Some(prefs_base_sig(raw)), [], "") is Some(ov) {
+        target = PREFS_OVERLAY_DOC_NAME
+        if ov is base_codec::Json::Obj(fields) && fields.length() > 0 {
+          delta = base_codec::json_stringify(ov)
+          let size = delta.to_bytes().length()
+          if size > PREFS_OVERLAY_MAX_BYTES || size * 4 > length { target = PREFS_DOC_NAME }
+        }
+      }
+    }
+  }
+  if target == PREFS_DOC_NAME {
+    let raw = base_codec::json_stringify(doc)
+    if put(PREFS_DOC_NAME, raw) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    if enabled && raw.to_bytes().length() >= PREFS_OVERLAY_MIN_BASE {
+      row_cache_put_account_doc_json(db, db.table_generation("account_doc"), PREFS_BASE_CACHE_NAME, doc)
+    }
+  } else if delta != "" {
+    if put(target, delta) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
+  if enabled && (target == PREFS_DOC_NAME || delta == "") {
+    match get_account_doc(db, PREFS_OVERLAY_DOC_NAME) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(_)) => if del(PREFS_OVERLAY_DOC_NAME) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      _ => ()
+    }
+  }
+  row_cache_put_account_doc_json(db, db.table_generation("account_doc"), PREFS_DOC_NAME, doc)
+  sql::SqlResult::Ok(())
 }

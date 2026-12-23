@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for Track Test-Matrix-F (`job-ended-time-bounded`, `job-ends-bounded`,
 // `job-name-first-index`, `job-name-first-bounded`, `job-workspace-up`).
 // Uses real SQLite via `sql_db` + `station_store::init_schema` and production SQL constants.
@@ -214,12 +215,12 @@ fn jp_open_job_ids(db : sql_db::Db, viewer : base_codec::Json, chats : Bool) -> 
 fn jp_drop_ended_time(db : sql_db::Db) -> Unit {
   jp_exec(
     db,
-    "DROP TRIGGER job_ended_time_before_add; DROP TRIGGER job_ended_time_add;" +
-    "DROP TRIGGER job_ended_time_before_change; DROP TRIGGER job_ended_time_change;" +
-    "DROP TRIGGER job_ended_time_drop; DROP TRIGGER job_ended_time_id_add;" +
-    "DROP TRIGGER job_ended_time_id_drop; DROP TRIGGER job_ended_time_id_change;" +
-    "DROP TABLE job_ended_by_time; DROP TABLE job_ended_time_by_id;" +
-    "DROP TABLE job_ended_time_replaced; DROP TABLE job_ended_time_meta;",
+    "DROP TRIGGER IF EXISTS job_ended_time_before_add; DROP TRIGGER IF EXISTS job_ended_time_add;" +
+    "DROP TRIGGER IF EXISTS job_ended_time_before_change; DROP TRIGGER IF EXISTS job_ended_time_change;" +
+    "DROP TRIGGER IF EXISTS job_ended_time_drop; DROP TRIGGER IF EXISTS job_ended_time_id_add;" +
+    "DROP TRIGGER IF EXISTS job_ended_time_id_drop; DROP TRIGGER IF EXISTS job_ended_time_id_change;" +
+    "DROP TABLE IF EXISTS job_ended_by_time; DROP TABLE IF EXISTS job_ended_time_by_id;" +
+    "DROP TABLE IF EXISTS job_ended_time_replaced; DROP TABLE IF EXISTS job_ended_time_meta;",
   )
 }
 
@@ -233,7 +234,8 @@ fn jp_drop_job_ends(db : sql_db::Db) -> Unit {
   )
 }
 
-test "job-ended-time-bounded parity: small immediate populate, large 64-row backfill, every write form, and production EQP" {
+test "job-ended-time-bounded parity: small immediate populate, large 64-row backfill, every write form, and production EQP" (w : World) {
+  station_sys::set_world(w)
   // 1. Small file-backed store (<= 64 jobs) populates immediately at install and persists across reopen
   let small_dir = scratch("job-ended-small")
   let small_path = small_dir + "/stillfail.db"
@@ -309,6 +311,7 @@ test "job-ended-time-bounded parity: small immediate populate, large 64-row back
 
   // 3. Every write form keeps job_ended_by_time and job_ended_time_by_id in sync
   let db = jp_open_mem()
+  debug_assert(station_store::install_job_ended_time(db).is_ok(), "install job_ended_time")
   let check_sync = fn(what : String) -> Unit {
     let exp = jp_rows_sig(jp_all(db, "SELECT ended_at, id FROM jobs WHERE id IS NOT NULL AND ended_at IS NOT NULL ORDER BY ended_at, id", []), ["ended_at", "id"])
     let bt = jp_rows_sig(jp_all(db, "SELECT ended_at, id FROM job_ended_by_time ORDER BY ended_at, id", []), ["ended_at", "id"])
@@ -557,7 +560,8 @@ test "job-name-first-bounded parity: >64 peers returns 503 pending until prepare
   db.close()
 }
 
-test "job-workspace-up parity: home/joined workspace isolation, dropped sessions_ws, unusual keys, snapshot, legacy schema" {
+test "job-workspace-up parity: home/joined workspace isolation, dropped sessions_ws, unusual keys, snapshot, legacy schema" (w : World) {
+  station_sys::set_world(w)
   let db = jp_open_mem()
   jp_add_session(db, "visible", Some("A"))
   jp_add_session(db, "home", None)

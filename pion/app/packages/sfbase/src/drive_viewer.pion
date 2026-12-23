@@ -20,7 +20,7 @@ pub fn drive_viewer_file(src : Source, at : DriveAt) -> sf::ViewerFile {
   let root = at.root.unwrap_or("")
   let dir = dv_parent(at.path)
   let name = dv_name(at.path)
-  let entry = collections::arr_iter(dv_entries(src, at.station, root, dir).unwrap_or([])).find_first(fn(e) { e.name == name && !e.dir })
+  let entry = dv_entry_first(dv_entries(src, at.station, root, dir).unwrap_or([]), fn(e) { e.name == name && !e.dir })
   let (by_kind, by_name, _) = preview_kind(name)
   let listed = collections::opt_map(entry, fn(e) { (e.mtime, e.size) })
   // what it is played by: kept as played, as the folder lists it (Player.kt: DriveCache.played by its mtime and
@@ -204,13 +204,14 @@ pub fn drive_player_node(parent : view::View, src : Source, at : DriveAt, back :
   let window = match window { Some(w) => w, None => fn() { Option::None } }
   let file = signals::untracked(fn() { drive_viewer_file(src, at) })
   let siblings = fn() -> Array[sf::ViewerEntry] {
-    collections::arr_map(dv_entries(src, at.station, root, dir)
-      .unwrap_or([]), fn(e) { sf::ViewerEntry::{ name: e.name, size: e.size, mtime: e.mtime, mime: e.mime, kind: e.kind, dir: e.dir } })
-
+    let es = dv_entries(src, at.station, root, dir).unwrap_or([])
+    let out : Array[sf::ViewerEntry] = Array::with_capacity(es.length())
+    for e in es { out.push(sf::ViewerEntry::{ name: e.name, size: e.size, mtime: e.mtime, mime: e.mime, kind: e.kind, dir: e.dir }) }
+    out
   }
   let m = sf::player_opened(parent, reader_key(at), file, siblings)
   let width = fn() { sf::player_stage_w(parent.window_w()) }
-  drive_player_native(parent, at, file, m, fn() { sf::playlist_for(file, siblings()).length() > 1 }, width, back)
+  drive_player_native(parent, at, file, m, fn() { sf::has_multiple_playlist_for(file, siblings()) }, width, back)
   // (its stage's ground under all of it, the column's room too)
   let picture = !(file.kind == "audio" || file.mime.starts_with("audio/"))
   parent.box(fn(g) { g.over(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail").ground(.By(fn() { sf::media_ink(picture).stage }), loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore }, loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore

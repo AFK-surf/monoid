@@ -45,7 +45,7 @@ pub struct MadeKit {
   // What the made-up core is told before the first frame: downloads (fix_drive_downloads), a draft's station file
   // (fix_draft_ref), what comes and goes (fix_every_transfer, fix_transfer), a newer build (fixture_update,
   // fixture_update_goes with its percent, -1 not known, and whether away, fixture_updates), a message kept
-  // (fix_keeping_message), a step later (fix_later), a mode's projects (fx_projects_on, fx_set_list_group), its new
+  // (fix_keeping_message), a step later (fix_later), a mode's projects (fx_projects_on), its new
   // chat (new_fix's), the files' way shown (fix_browse_do's drive.browse, fix_browse_prefs_set).
   pub drive_downloads : (String, String) -> Unit
   pub draft_ref : (String, String, Bool, Double, String, Bool) -> Unit

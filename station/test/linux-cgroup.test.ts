@@ -353,6 +353,22 @@ describe("the leader's shell", { skip: WINDOWS ? "a POSIX shell's" : false }, ()
     assert.match(killedNote(fenceOf("x").limits), /memory ceiling of 1024 MiB$/);
     assert.equal(readFileSync(join(dir, "scoped"), "utf8"), "scoped\n");
   });
+
+  test("a scope terminated by SIGTERM (143) without writing its exit file does not synthesize one", async () => {
+    const dir = scratch();
+    const exit = join(dir, "exit");
+    const log = join(dir, "log");
+    const marker = join(dir, "m");
+    // Simulate systemd stopping the job's scope on reboot: the wrapper receives SIGTERM (exiting 143 without writing
+    // $e), while the outer FENCE shell stays alive and receives code=143.
+    const shell = fencedShell(jobShell("kill -TERM $PPID; exit 0", exit, log), fenceOf(standIn(dir, true)), marker);
+    const { code } = await runGrouped(shell, dir);
+    assert.equal(code, 143);
+    assert.ok(!existsSync(exit), "FENCE must not synthesize an exit file for SIGTERM (143)");
+    assert.ok(!existsSync(`${exit}.tmp`));
+    assert.ok(!existsSync(marker), "its marker taken away");
+    assert.equal(readFileSync(log, "utf8"), "", "no OOM killed note written");
+  });
 });
 
 describe("the leader's shell in the slice", { skip: WINDOWS ? "a POSIX shell's" : false }, () => {

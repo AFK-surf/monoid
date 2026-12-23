@@ -1,0 +1,211 @@
+///|
+fn order_phone(mode : String, width : Double) -> (ui::Tester, sfbase::Source) {
+  new_run()
+  let src = fixture_app(mode)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=width, h=if width < 390.0 { 640.0 } else { 844.0 }, platform=2, scale=3.0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/folder_order_wbtest_test.pion:5@stillfail")
+  t.set_frame_period(1000.0 / 60.0)
+  t.drive("wait 800\nhold 700 同步离线改动\nwait 600\ntap 分类\nwait 700\ntap 排序\nwait 800") |> ignore
+  (t, src)
+}
+
+///|
+test "folders: a phone keeps the selected chat clear of both footers all the way down" {
+  for w in [390.0, 320.0] {
+    let (t, src) = order_phone("projects-arc-order", w)
+    let title = "同步离线改动"
+    let first = folder_titles(src, "board")
+    if first.length() != 18 || first[5] != title { panic("expected the sixth of 18") }
+    let down = t.get(.Button, label="下移").rect
+    if down.3 < 44.0 { panic("small action") }
+    for i in 5..<18 {
+      let row = t.get(.Button, label=title)
+      if row.selected != Some(true) || row.rect.1 + row.rect.3 > down.1 || row.rect.1 < 0.0 { panic("covered at " + i.to_string()) }
+      if folder_titles(src, "board")[i] != title || t.get(.Button, label="下移").rect != down { panic("lost cursor") }
+      if i < 17 {
+        t.tap_text("下移")
+        t.run_for(230.0)
+      }
+    }
+    if !t.get(.Button, label="下移").disabled || sffixture::fx_reorders.length() != 12 { panic("end") }
+    t.tap_text("完成")
+    t.run_for(800.0)
+    let r = t.get(.Link, label=title).rect
+    if r.1 < 48.0 || r.1 + r.3 > (if w < 390.0 { 560.0 } else { 764.0 }) { panic("sidebar obscured") }
+  }
+}
+
+///|
+fn order_drag_long(cancel : Bool) -> Unit {
+  let (t, src) = order_phone("projects-arc-order-long", 390.0)
+  let title = "同步离线改动"
+  let before = folder_titles(src, "board")
+  if before.length() != 200 { panic("long group: " + before.length().to_string()) }
+  let r = t.get(.Button, label=title).rect
+  let x = r.0 + r.2 + 20.0
+  let y = r.1 + r.3 / 2.0
+  t.touch(0, x, y)
+  for i in 1..<17 {
+    t.touch(1, x, y + (826.0 - y) * i.to_double() / 16.0)
+    t.run_for(16.7)
+  }
+  t.run_for(2100.0)
+  if !sffixture::fx_reorders.is_empty() { panic("saved while dragging") }
+  if t.find("6 / 200") is Some(_) { panic("counter did not follow the hand") }
+  t.touch(if cancel { 3 } else { 2 }, x, 826.0)
+  t.run_for(800.0)
+  let after = folder_titles(src, "board")
+  if cancel {
+    if t.find("6 / 200") is None { panic("counter did not return") }
+    if !sffixture::fx_reorders.is_empty() || after != before { panic("cancelled drag wrote an order") }
+  } else {
+    if sffixture::fx_reorders.length() != 1 || collections::arr_search(after, title).unwrap_or(-1) < 18 { panic("edge drag did not cross the viewport: " + sffixture::fx_reorders.length().to_string()) }
+  }
+}
+
+///|
+test "folders: dragging past the viewport saves once on release" {
+  order_drag_long(false)
+}
+
+///|
+test "folders: dragging past the viewport never saves on cancellation" {
+  order_drag_long(true)
+}
+
+///|
+test "folders: one down at the last loaded item crosses the group window" {
+  let (t, src) = order_phone("projects-arc-order-page", 390.0)
+  t.tap_text("下移")
+  t.run_for(600.0)
+  let rows = folder_titles(src, "board")
+  if rows.length() != 18 || rows[6] != "同步离线改动" || sffixture::fx_reorders.length() != 1 { panic("lost step on expand") }
+}
+
+///|
+test "folders: a missing page releases the buttons and back cancels a pending step" {
+  let (t, _) = order_phone("projects-arc-order-page-held", 390.0)
+  t.tap_text("下移")
+  t.run_for(5200.0)
+  if t.get(.Button, label="上移").disabled { panic("stuck waiting") }
+  t.tap_text("下移")
+  t.back()
+  t.run_for(800.0)
+  if !sffixture::fx_reorders.is_empty() || t.get(.Link, label="同步离线改动").rect.3 <= 0.0 { panic("back") }
+}
+
+///|
+test "folders: two down taps in one frame move two places" {
+  let (t, src) = order_phone("projects-arc-order", 390.0)
+  t.tap_text("下移")
+  t.tap_text("下移")
+  t.run_for(600.0)
+  if folder_titles(src, "board")[7] != "同步离线改动" || sffixture::fx_reorders.length() != 2 { panic("lost tap") }
+}
+
+///|
+test "folders: a chat removed while waiting for a page closes its sorter" {
+  let (t, src) = order_phone("projects-arc-order-page-held", 390.0)
+  t.tap_text("下移")
+  sf::confirm("继续", "要继续吗？", "确定", fn() { })
+  let cover = sf::last_presented()
+  t.run_for(600.0)
+  let (st, th) = folder_row_of(src, "同步离线改动")
+  sfbase::pin_session(src, st, collections::opt_unwrap(sffixture::fx_arc_session(st, th)), false)
+  t.run_for(600.0)
+  if !sf::presented_open_of(cover) { panic("closed another panel") }
+  t.back()
+  t.run_for(900.0)
+  if t.query(.Button, label="下移") is Some(_) || !sffixture::fx_reorders.is_empty() { panic("lost row") }
+  if sf::presenting() { panic("sorter still open") }
+  guard t.find("本周迭代回顾") is Some((x, y)) else { panic("changed viewport: " + collections::arr_map(t.words(), fn(w) { w.0 }).join(",")) }
+  t.touch(0, x, y)
+  t.run_for(700.0)
+  t.touch(2, x, y)
+  t.run_for(600.0)
+  t.tap_text("分类")
+  t.run_for(700.0)
+  t.tap_text("排序")
+  t.run_for(800.0)
+  if t.get(.Button, label="本周迭代回顾").selected != Some(true) { panic("wrong row") }
+  t.tap_text("上移")
+  t.run_for(600.0)
+  if sffixture::fx_reorders.length() != 1 { panic("missing second reorder") }
+  t.tap_text("完成")
+  t.run_for(800.0)
+  if sf::presenting() { panic("second sorter still open") }
+}
+
+///|
+test "folders: a phone puts a folder and a pinned chat in the same top order" {
+  for pin in [true, false] {
+    new_run()
+    let src = fixture_app("projects-arc-order")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, scale=3.0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/folder_order_wbtest_test.pion:120@stillfail")
+    t.set_frame_period(1000.0 / 60.0)
+    t.drive(if pin { "wait 800\nhold 700 盯着 CI，绿了告诉我\nwait 600\ntap 分类\nwait 700" } else { "wait 800\nhold 700 board\nwait 600" }) |> ignore
+    let before = folder_keys(src)
+    let contents = folder_titles(src, "board")
+    t.tap_text("排序")
+    t.run_for(800.0)
+    let title = if pin { "盯着 CI，绿了告诉我" } else { "board" }
+    if t.get(.Button, label=title).selected != Some(true) || t.query(.Button, label="同步离线改动") is Some(_) { panic("top selection") }
+    t.tap_text(if pin { "下移" } else { "上移" })
+    t.run_for(600.0)
+    let after = folder_keys(src)
+    if after[0] != before[1] || after[1] != before[0] || sffixture::fx_reorders.length() != 1 || contents != folder_titles(src, "board") { panic("wrong top: " + after.join(",")) }
+    t.tap_text("完成")
+    t.run_for(800.0)
+    if t.find(title) is None { panic("lost top row") }
+  }
+}
+
+///|
+test "folders: the floating sorter's buttons have equal outer insets" {
+  for shape in [(390.0,0.0,0.0,20.0),(320.0,0.0,0.0,20.0),(390.0,36.0,24.0,30.5),(320.0,46.0,24.0,40.5),(320.0,54.0,24.0,34.0),(390.0,36.0,48.0,20.0),(320.0,54.0,48.0,20.0)] {
+    let (width,corner,bar,expected) = shape
+    let height = if width < 390.0 { 640.0 } else { 844.0 }
+    let check = fn(t : ui::Tester, en : Bool) {
+      let up = t.get(.Button, label=if en { "Move up" } else { "上移" }).rect
+      let down = t.get(.Button, label=if en { "Move down" } else { "下移" }).rect
+      let done = t.get(.Button, label=if en { "Done" } else { "完成" }).rect
+      let (x,y,w,h) = t.get(.Dialog).rect
+      if bar == 48.0 && y+h > height-bar+0.1 { panic("sheet covers navigation") }
+      let left = up.0 - x
+      let right = x+w - done.0 - done.2
+      let bottom = y+h - done.1 - done.3
+      if (left - expected).abs() > 0.1 || (right - left).abs() > 0.1 || (bottom - left).abs() > 0.1 {
+        panic("outer insets: " + left.to_string() + ", " + right.to_string() + ", " + bottom.to_string())
+      }
+      for r in [up, down, done] {
+        if r.1 != up.1 || r.3 != 44.0 || r.2 < 44.0 { panic("button height or alignment") }
+      }
+    }
+    for mode in [0,1,2] {
+      let top = mode != 0
+      let en = mode == 2
+      if en && width > 320.0 { continue }
+      new_run()
+      let source : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
+      let made = fn() {
+        if source.v is Some(src) { return src }
+        let src = fixture_app("projects-arc-order")
+        source.v = Some(src)
+        src
+      }
+      let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=width, h=height, platform=2, scale=3.0, display_corners=FixedArray::make(4,corner), env=[("STILLFAIL_LOOK", "comma"),("STILLFAIL_LOCALE",if en { "en" } else { "zh" })], loc="src/sfapp/folder_order_wbtest_test.pion:188@stillfail")
+      ui::set_system_bars(0.0,bar,0.0,0.0)
+      t.set_frame_period(1000.0 / 60.0)
+      t.drive(if en { "wait 800\nhold 700 board\nwait 600\ntap Sort\nwait 800" } else if top { "wait 800\nhold 700 board\nwait 600\ntap 排序\nwait 800" } else { "wait 800\nhold 700 同步离线改动\nwait 600\ntap 分类\nwait 700\ntap 排序\nwait 800" }) |> ignore
+      if !sf::comma_look_now() { panic("expected Comma") }
+      if !top {
+        for _ in 0..<12 {
+          t.tap_text("下移")
+          t.run_for(230.0)
+        }
+        t.run_for(600.0)
+      }
+      check(t,en)
+      ui::set_system_bars(0.0,0.0,0.0,0.0)
+    }
+  }
+}

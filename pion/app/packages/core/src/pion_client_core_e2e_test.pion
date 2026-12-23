@@ -16,6 +16,7 @@ import "collections"
 import "effect"
 import "protocol"
 import "shell"
+import "signals"
 import "sql"
 import "store"
 import "sync"
@@ -295,6 +296,7 @@ fn E2eStation::transport(self : E2eStation) -> sync::StationTransport {
 
 fn E2eStation::streams(self : E2eStation) -> sync::StationStreams {
   sync::StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m : String, path : String, h : Array[(String, String)], _b : Bytes, on_head : (Int, Array[(String, String)]) -> Unit, on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       self.reads.push(E2eStreamRead::{ path, headers: h, on_head, on_piece, k })
@@ -992,4 +994,165 @@ test "E2E pion/app <-> pion/client-core: board composer/draft keys (new:<ws>:boa
   }))
   let _ = p.rt.run_ready()
   e2e_must(sp_done.length() == 1 && (match sp_done[0] { Ok(_) => true; Err(_) => false }), "scheduling.policy must succeed end-to-end after workspace authGen bump: " + p.raw_in[p.raw_in.length() - 1])
+}
+
+test "inline preview arrives in the same authenticated chat event from the Pion core" {
+  let p = E2ePair::new()
+  let (client, _) = recorder()
+  e2e_must(client.receive(p.core.emit_auth_handshake()), "handshake")
+  let params = collections::ordered_map_from_array([("station", codec::Json::String(E2E_ST)), ("compact", codec::Json::True)])
+  let chat = client.subscribe("chat", params=params)
+  let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(E2E_ST)), ("compact", base_codec::json_bool(true))] }
+  let send = fn(ev : protocol::CoreEvent) -> Unit {
+    let (json, side) = p.core.encode_sub_event(topic, ev)
+    guard parse_wire_json(json) is Some(msg) else { panic("bad chat frame") }
+    client.receive_json(msg, bytes=side)
+  }
+  let page = "{\"messages\":[{\"seq\":1,\"text\":\"hello\"}],\"inlinePreviews\":{\"/a.mbui\":\"雪🌙\",\"/b.htm\":\"<p>\"}}"
+  guard base_codec::json_parse(page) is base_codec::JsonParseResult::Ok(value) else { panic("bad page") }
+  send(protocol::CoreEvent::Value(chat.id.to_int64(), value, None))
+  let first = collections::opt_unwrap(chat.value)
+  e2e_must(first.stringify() == page && chat.version == 1, "one complete first value")
+  let changes = "[{\"path\":[\"inlinePreviews\",\"/a.mbui\"],\"set\":\"新\"},{\"path\":[\"inlinePreviews\",\"/b.htm\"],\"remove\":true},{\"path\":[\"messages\"],\"append\":[{\"seq\":2,\"text\":\"again\"}]}]"
+  guard base_codec::json_parse(changes) is base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ops)) else { panic("bad delta") }
+  send(protocol::CoreEvent::Delta(chat.id.to_int64(), ops, None, false))
+  e2e_must(collections::opt_unwrap(chat.value).stringify() == "{\"messages\":[{\"seq\":1,\"text\":\"hello\"},{\"seq\":2,\"text\":\"again\"}],\"inlinePreviews\":{\"/a.mbui\":\"新\"}}", "one complete delta")
+  e2e_must(first.stringify() == page && chat.version == 2, "kept base unchanged")
+}
+
+///|
+/// Where in `raw` (from `start`) subscription `sub`'s delta setting `appearance` to `v` came, else -1.
+fn e2e_appearance_delta_at(raw : Array[String], start : Int, sub : Int, v : String) -> Int {
+  let head = "{\"id\":" + sub.to_string() + ",\"delta\":"
+  for i in start..<raw.length() {
+    if raw[i].starts_with(head) && raw[i].contains("\"path\":[\"appearance\"],\"set\":\"" + v + "\"") {
+      return i
+    }
+  }
+  -1
+}
+
+///|
+test "E2E pion/app <-> pion/client-core: prefs.set written fast, each write's prefs delta comes before its own answer" {
+  // What settings' chosen theme rests on (pion/app/packages/settings home.pion's chosen_pending): the core says
+  // what a write changed before it answers that write, so light -> dark -> light never comes as ok(1), ok(2),
+  // delta(dark), delta(light).
+  let p = E2ePair::new()
+  let s = p.client.subscribe("prefs")
+  let _ = p.rt.run_ready()
+  let _ = p.client.call("prefs.set", params=e2e_obj([("appearance", codec::Json::String("light"))]))
+  let _ = p.rt.run_ready()
+  match s.value {
+    Some(v) => e2e_must(v.stringify().contains("\"appearance\":\"light\""), "prefs starts light: " + v.stringify())
+    None => e2e_must(false, "prefs value missing")
+  }
+  let start = p.raw_in.length()
+  let answered : Array[(Int, Int)] = []
+  let _ = p.client.call(
+    "prefs.set",
+    params=e2e_obj([("appearance", codec::Json::String("dark"))]),
+    on_done=fn(r) {
+      e2e_must(r is Ok(_), "write 1 accepted")
+      answered.push((1, p.raw_in.length() - 1))
+    },
+  )
+  let _ = p.client.call(
+    "prefs.set",
+    params=e2e_obj([("appearance", codec::Json::String("light"))]),
+    on_done=fn(r) {
+      e2e_must(r is Ok(_), "write 2 accepted")
+      answered.push((2, p.raw_in.length() - 1))
+    },
+  )
+  let _ = p.rt.run_ready()
+  let said : Array[String] = []
+  for i in start..<p.raw_in.length() {
+    said.push(p.raw_in[i])
+  }
+  e2e_must(answered.length() == 2 && answered[0].0 == 1 && answered[1].0 == 2, "both writes answered in order: " + said.join("\n"))
+  let ok1 = answered[0].1
+  let ok2 = answered[1].1
+  let dark = e2e_appearance_delta_at(p.raw_in, start, s.id, "dark")
+  let light = e2e_appearance_delta_at(p.raw_in, start, s.id, "light")
+  e2e_must(dark >= 0 && light >= 0, "each write's delta said: " + said.join("\n"))
+  e2e_must(dark < ok1 && dark < ok2, "write 1's delta before ok(1) and ok(2): " + said.join("\n"))
+  e2e_must(light < ok2, "write 2's delta before ok(2): " + said.join("\n"))
+  match s.value {
+    Some(v) => e2e_must(v.stringify().contains("\"appearance\":\"light\""), "prefs ends light: " + v.stringify())
+    None => e2e_must(false, "prefs value missing")
+  }
+}
+
+///|
+test "E2E pion/app <-> pion/client-core: prefs written fast while a finger drags wait, and show the last at once" {
+  // The app's own client (serve) over the real core: with a drag on, both writes' prefs deltas wait (Sub.drag_later)
+  // before the second write is answered, and are taken in one batch as the finger rests, never showing dark between.
+  let p = E2ePair::new()
+  // (nothing left of a test before: no client state, no move of a finger said)
+  client.reset()
+  clear_wire_moving()
+  let now = signals::ref_new(1000.0)
+  let timers : Array[() -> Unit] = []
+  let fwd = fn(j : String, b : Option[Bytes]) -> Unit {
+    p.raw_in.push(j)
+    if !receive_said(j, b) {
+      receive(j, b)
+    }
+  }
+  let _ = serve(fn(t) {
+    match p.core.handle_wire(t) {
+      Some((j, b)) => fwd(j, b)
+      None => ()
+    }
+  })
+  decode_clock_override.v = Some(fn() { now.v })
+  set_drag_flush_scheduler(Some(fn(_, run) { timers.push(run) }))
+  p.core.set_wire_sink(fwd)
+  let _ = p.core.emit_auth_handshake()
+  let s = subscribe("prefs")
+  let _ = p.rt.run_ready()
+  call("prefs.set", params=e2e_obj([("appearance", codec::Json::String("light"))]))
+  let _ = p.rt.run_ready()
+  let shown = fn() -> String {
+    match s.value {
+      Some(v) => if v.stringify().contains("\"appearance\":\"dark\"") { "dark" } else if v.stringify().contains("\"appearance\":\"light\"") { "light" } else { "?" }
+      None => "-"
+    }
+  }
+  e2e_must(shown() == "light", "prefs starts light")
+  let seen : Array[String] = []
+  let w = signals::watch(fn() { seen.push(shown()) })
+  w.read(fn() { s.changes.get() }) |> ignore
+  seen.clear()
+  set_wire_moving()
+  let waited_at_ok2 : Array[Bool] = []
+  call("prefs.set", params=e2e_obj([("appearance", codec::Json::String("dark"))]))
+  call(
+    "prefs.set",
+    params=e2e_obj([("appearance", codec::Json::String("light"))]),
+    on_done=fn(r) {
+      e2e_must(r is Ok(_), "write 2 accepted")
+      waited_at_ok2.push(has_drag_deferred() && shown() == "light")
+    },
+  )
+  let _ = p.rt.run_ready()
+  e2e_must(waited_at_ok2 == [true], "both deltas wait before ok(2), light still shown: " + p.raw_in.join("\n"))
+  e2e_must(seen.length() == 0 && shown() == "light", "nothing shown while the finger drags: " + seen.join(","))
+  // The finger rests: the turn set runs past the move's 100 ms.
+  now.v = now.v + 200.0
+  let due = timers.copy()
+  timers.clear()
+  for run in due {
+    run()
+  }
+  e2e_must(timers.length() == 0, "no turn set again once the finger rests")
+  e2e_must(!has_drag_deferred(), "nothing waits once the finger rests")
+  e2e_must(shown() == "light", "light shown at the end")
+  e2e_must(seen == ["light"], "taken in one batch, dark never shown: " + seen.join(","))
+  w.stop()
+  clear_wire_moving()
+  set_drag_flush_scheduler(None)
+  decode_clock_override.v = None
+  serve_end()
+  client.reset()
 }

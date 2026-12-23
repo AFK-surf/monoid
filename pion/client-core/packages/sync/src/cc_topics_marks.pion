@@ -1,0 +1,71 @@
+// The `workspaceMarks` topic and what tells its memo that its sources moved.
+
+import "base_codec"
+import "protocol"
+import "sql"
+import "views"
+
+/// The `workspaceMarks` topic: every account's workspaces' where more than one runs here (`marks_of_all`).
+fn ClientCore::evaluate_workspace_marks_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let summary = match topic.param("summary") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  match self.own_workspace_marks(summary=summary) {
+    // (`project_workspace_marks` and `merge_workspace_marks` emit canonical `WorkspaceMarksView` directly,
+    // preserving unchanged `WorkspaceMark` / `MarkItem` pointers for `delta.pion` `physical_equal`.)
+    Ok(j) => Some(protocol::CoreEvent::Value(id, self.marks_of_all(j, summary=summary), None))
+    Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
+  }
+}
+
+/// This core's own account's workspaces' marks (`marks`, of one account). A summary is made of each station's counts
+/// alone, its dismissed and snoozed items found by their keys (`views::MarksMemo::summary_inbox_items`); `dense` (and a
+/// read-only handle, whose marks keep nothing) makes a workspace that keeps any of them with its items, as `marks.ts`
+/// `needDetails` does, for the overlay to take them from.
+fn ClientCore::own_workspace_marks(self : ClientCore, summary : Bool = false, dense~ : Bool = false) -> Result[base_codec::Json, String] {
+  let sparse = summary && !dense && !self.db.is_read_only()
+  let prefs_opt : Option[base_codec::Json] = match self.prefs_override {
+    Some(doc) => Some(views::marks_prefs_of(doc))
+    None => views::marks_prefs_cached(self.db, self.workspace_marks)
+  }
+  match views::project_workspace_marks(
+    self.db,
+    self.viewer_marks.me,
+    viewer_id=self.viewer_sub,
+    lang=self.lang,
+    prefs=prefs_opt,
+    allow_workspace=Some(fn(w : String) -> Bool { self.can_read_workspace(w) }),
+    allow_station=Some(fn(st : String) -> Bool { self.can_read_station_key(st, "chats:" + st) }),
+    memo=Some(self.workspace_marks),
+    login_at=fn(st : String, id : String) -> (String, Option[Int64]) {
+      self.mark_login(st, id)
+    },
+    summary=summary,
+    muted=self.notify_muted,
+    summary_keys=if sparse { Some(fn(w : String) -> Array[String] {
+      let (dismissed, snoozed) = inbox_summary_keys(self.inbox_state_shown(w), self.choose_now())
+      for k in snoozed { dismissed.push(k) }
+      dismissed
+    }) } else { None },
+    summary_need_items=if summary && !sparse { Some(fn(w : String) -> Bool { self.inbox_state_nonempty_of(w) }) } else { None },
+  ) {
+    sql::SqlResult::Ok(j) => Ok(self.apply_inbox_phase2_marks(j, prefs_opt, summary, sparse=sparse))
+    sql::SqlResult::Err(e) => Err(e.to_string())
+  }
+}
+
+/// Committed changes of the station's indexed marks sources.
+pub fn ClientCore::workspace_marks_changed(self : ClientCore, station : String, keys : Array[String]) -> Unit {
+  self.workspace_marks.changed(station, keys)
+}
+
+/// Committed live chat updates verified not to touch any mark.
+pub fn ClientCore::workspace_marks_changed_unmarked(self : ClientCore, station : String, keys : Array[String]) -> Unit {
+  self.workspace_marks.changed_unmarked(station, keys)
+}
+
+/// Confirmed server entry sequence from `CoreEvent::OutboxResolved` for `workspaceMarks` `local.answered` parity.
+pub fn ClientCore::workspace_marks_outbox_resolved(self : ClientCore, station : String, thread : Int, seq : Int) -> Unit {
+  self.workspace_marks.outbox_resolved(station, thread, seq)
+}

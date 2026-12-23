@@ -63,7 +63,8 @@ fn jf_clean(dir : String) -> Unit {
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(linux-cgroup): a fenced job runs once with its exit code and log, in the scope or here when the scope could not be made" {
+test "parity(linux-cgroup): a fenced job runs once with its exit code and log, in the scope or here when the scope could not be made" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" {
     return ()
   }
@@ -82,7 +83,8 @@ test "parity(linux-cgroup): a fenced job runs once with its exit code and log, i
   }
 }
 
-test "parity(linux-cgroup): a job killed in its scope is not run again: its exit file written whole, its log told of both ceilings" {
+test "parity(linux-cgroup): a job killed in its scope is not run again: its exit file written whole, its log told of both ceilings" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" {
     return ()
   }
@@ -99,7 +101,8 @@ test "parity(linux-cgroup): a job killed in its scope is not run again: its exit
   jf_clean(dir)
 }
 
-test "parity(linux-cgroup): a job's own exit 137 writes no memory ceiling note, and exit 3 is recorded" {
+test "parity(linux-cgroup): a job's own exit 137 writes no memory ceiling note, and exit 3 is recorded" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" {
     return ()
   }
@@ -118,7 +121,8 @@ test "parity(linux-cgroup): a job's own exit 137 writes no memory ceiling note, 
   jf_clean(dir3)
 }
 
-test "parity(linux-cgroup): fenced jobs keep their leader process group and stop whole (scoped and fallen back)" {
+test "parity(linux-cgroup): fenced jobs keep their leader process group and stop whole (scoped and fallen back)" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" {
     return ()
   }
@@ -227,7 +231,8 @@ test "job_fence_probe: JobFenceProbeTask is lazy, single-flight, and caches resu
   }
 }
 
-test "job_fence_probe: tick_restarts defers while fence_pending and job_can_spawn blocks stopped resurrection" {
+test "job_fence_probe: tick_restarts defers while fence_pending and job_can_spawn blocks stopped resurrection" (w : World) {
+  station_sys::set_world(w)
   let dir = jl_temp_dir("jf-p1-guards")
   let calls = AtomicInt::new(0)
   let jm = station_jobs::JobManager::new(
@@ -268,8 +273,7 @@ test "job_fence_probe: tick_restarts defers while fence_pending and job_can_spaw
     next_restart_at: Some(1500L),
     stop_deadline_at: None,
   }
-  jm.jobs.set(svc.id, svc)
-  jm.job_ids.push(svc.id)
+  let _ = jm.load_from_store(svc)
   // While fence_pending && !fence_resolved, tick_restarts must skip without invoking resolve_fence.
   let skipped = jm.tick_restarts(2000L)
   jl_must(skipped.length() == 0 && calls.load() == 0, "tick_restarts skipped while fence_pending")
@@ -292,7 +296,8 @@ test "job_fence_probe: tick_restarts defers while fence_pending and job_can_spaw
   jf_clean(dir)
 }
 
-test "job_fence_probe: job_start defers while fence_pending and stop_pending_replies returns 503" {
+test "job_fence_probe: job_start defers while fence_pending and stop_pending_replies returns 503" (w : World) {
+  station_sys::set_world(w)
   let dir = jl_temp_dir("jf-mcp-defer")
   let st = jno_open_mem()
   let db = st.db
@@ -315,7 +320,7 @@ test "job_fence_probe: job_start defers while fence_pending and stop_pending_rep
     None
   })
   jm.fence_pending = true
-  let schedule = JobSchedule::{ adopted: Map::new(), stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks: None }
+  let schedule = JobSchedule::new()
   let rooms = RoomUses::new()
   let ch : Channel[host_http::Reply] = Channel::new(1)
   let done = host_http::Pending::waiting(ch)
@@ -332,7 +337,8 @@ test "job_fence_probe: job_start defers while fence_pending and stop_pending_rep
   jf_clean(dir)
 }
 
-test "job_fence_probe: jobEnded failed preserves Stopped and close preserves queued pending spawns" {
+test "job_fence_probe: jobEnded failed preserves Stopped and close preserves queued pending spawns" (w : World) {
+  station_sys::set_world(w)
   let dir = jl_temp_dir("jf-close-preserve")
   let st = jno_open_mem()
   let db = st.db
@@ -351,7 +357,7 @@ test "job_fence_probe: jobEnded failed preserves Stopped and close preserves que
     watch: false, queued: false, screen: false, small: false, ran_at: None, notices: [],
     next_restart_at: None, stop_deadline_at: None,
   }
-  jm.jobs.set(stopped.id, stopped)
+  let _ = jm.load_from_store(stopped)
   match jobs_store_dispatch_op("jobEnded", db, jm, Map::new(), [base_codec::json_str("j_stop"), base_codec::json_str("failed"), base_codec::json_null()]) {
     Some(Ok(_)) => ()
     _ => panic("jobEnded dispatch failed")
@@ -372,8 +378,8 @@ test "job_fence_probe: jobEnded failed preserves Stopped and close preserves que
     watch: false, queued: false, screen: false, small: false, ran_at: None, notices: [],
     next_restart_at: None, stop_deadline_at: None,
   }
-  jm.jobs.set(queued_job.id, queued_job)
-  jm.jobs.set(imm_job.id, imm_job)
+  let _ = jm.load_from_store(queued_job)
+  let _ = jm.load_from_store(imm_job)
   jm.fence_pending = true
   let mut queued_replied = false
   let mut restarted_replied = false
@@ -408,7 +414,8 @@ test "job_fence_probe: drain_rig_requests delivers Request::JobFenceReady to on_
   box.stop()
 }
 
-test "job_fence_probe: JobManager::relaunch does not invoke resolve_fence when no dead job needs relaunch" {
+test "job_fence_probe: JobManager::relaunch does not invoke resolve_fence when no dead job needs relaunch" (w : World) {
+  station_sys::set_world(w)
   let dir = jl_temp_dir("jf-lazy-relaunch")
   let calls = AtomicInt::new(0)
   let limits = station_jobs::JobMemoryLimits::{ max: 536870912L, high: None }

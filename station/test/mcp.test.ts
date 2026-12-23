@@ -5,7 +5,11 @@ import { AGY_TOOL_BUDGET } from "../src/agents/agy.ts";
 import { CLAUDE_TOOL_LOADED, CLAUDE_TURN_ENDED } from "../src/agents/claude.ts";
 import { listingFor } from "../src/sessions/agents.ts";
 import { CORE, EVERY_TURN, fitted, HIDDEN, INDIRECT, indirectTool, type Listing, McpEndpoint, type McpScope, OUTWARD, PRIORITY, type Tool, UNBOUND_REFUSAL, weight } from "../src/tools/mcp.ts";
-import { parseMcpScope, peerHttpBase } from "../src/tools/http.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openAgentsDoor, parseMcpScope, peerHttpBase } from "../src/tools/http.ts";
 import { isSessionServerTool } from "../src/comma/cmft.ts";
 import { localToolNames, mountDisplayName } from "../src/tools/managed-mcp-config.ts";
 
@@ -44,7 +48,7 @@ test("initialize, list and call run on behalf of the token's session", async () 
 });
 
 test("while the station is in no workspace, outward tools are refused and the rest run", async () => {
-  const names = ["chat_post", "slack_api", "job_start", "station_list", "station_task", "station_file", "station_rescue", "peer_forward", "project_manage", "chat_state", "chat_history", "chat_list", "chat_read", "session_history", "job_list", "job_log", "job_stop"];
+  const names = ["chat_post", "slack_api", "job_start", "station_list", "station_task", "station_file", "station_rescue", "peer_forward", "chat_state", "chat_history", "chat_list", "chat_read", "session_history", "job_list", "job_log", "job_stop"];
   let out = true;
   const e = new McpEndpoint(() => "s", tools(names), () => (out ? UNBOUND_REFUSAL : undefined));
   const call = async (name: string) => ((await rpc(e, "t", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } })).body as any).result;
@@ -53,7 +57,7 @@ test("while the station is in no workspace, outward tools are refused and the re
     if (OUTWARD.includes(name)) assert.deepEqual([result.isError, result.content[0].text], [true, UNBOUND_REFUSAL], name);
     else assert.deepEqual(result, { content: [{ type: "text", text: `${name} ran` }] }, name);
   }
-  assert.deepEqual(OUTWARD, ["chat_post", "slack_api", "job_start", "station_list", "station_task", "station_file", "station_rescue", "peer_forward", "project_manage"]);
+  assert.deepEqual(OUTWARD, ["chat_post", "slack_api", "job_start", "station_list", "station_task", "station_file", "station_rescue", "peer_forward"]);
   // Listed all the same: an agent that read the list before keeps the same tools.
   const list: any = (await rpc(e, "t", { jsonrpc: "2.0", id: 2, method: "tools/list" })).body;
   assert.equal(list.result.tools.length, names.length);
@@ -487,6 +491,53 @@ test("/mcp/core reads only what a session is withheld, never waiting on its sess
   assert.equal(asked, 0, "the session servers were never asked");
 });
 
+test("a call of a session server still opening after its wait is to be asked again; a failed one's or an unknown tool is unknown, and /mcp/x/<server> asks for its own server", async () => {
+  const servers: (string | undefined)[] = [];
+  let connecting = new Set(["cft"]);
+  const e = new McpEndpoint((token) => (token === "good" ? "session-1" : undefined), tools(["chat_state"]), undefined, undefined, {
+    sessionTools: (_session, server) => {
+      servers.push(server);
+      return { tools: [], shadowedServers: new Set(["cft"]), ...(connecting.size > 0 ? { connecting } : {}) };
+    },
+  });
+  const call = async (scope: McpScope, name: string) =>
+    (await e.handle("POST", "Bearer good", JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } }), undefined, scope)).body as any;
+  const direct = await call({ kind: "server", server: "cft" }, "reply");
+  assert.equal(direct.result?.isError, true);
+  assert.match(direct.result.content[0].text, /MCP server cft is still connecting; retry shortly/);
+  const merged = await call({ kind: "all" }, "cft__reply");
+  assert.match(merged.result.content[0].text, /still connecting/);
+  assert.equal((await call({ kind: "all" }, "other__reply")).error?.code, -32602, "another server's tool is still unknown");
+  assert.deepEqual(servers, ["cft", undefined, undefined], "/mcp/x/cft asks for cft alone, /mcp for all");
+  connecting = new Set();
+  assert.equal((await call({ kind: "server", server: "cft" }, "reply")).error?.code, -32602, "a failed server's call is an unknown tool");
+  assert.equal((await call({ kind: "all" }, "cft__reply")).error?.code, -32602);
+});
+
+test("a session whose own servers could not be read asks no global server of a name meanwhile: to be asked again", async () => {
+  const e = new McpEndpoint((token) => (token === "good" ? "session-1" : undefined), tools(["chat_state"]), undefined, undefined, {
+    sessionTools: () => ({ tools: [], unreadable: true }),
+  });
+  const ask = async (scope: McpScope, method: string, params: unknown = {}) =>
+    (await e.handle("POST", "Bearer good", JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), undefined, scope)).body as any;
+  assert.match((await ask({ kind: "server", server: "cft" }, "tools/list")).error.message, /try again shortly/);
+  assert.match((await ask({ kind: "server", server: "cft" }, "tools/call", { name: "reply", arguments: {} })).result.content[0].text, /try again shortly/);
+  assert.match((await ask({ kind: "all" }, "tools/call", { name: "cft__reply", arguments: {} })).result.content[0].text, /try again shortly/);
+  // (through station_tool too, though a global tool of that name is there)
+  const g = new McpEndpoint((token) => (token === "good" ? "session-1" : undefined), tools(["chat_state", "cft__reply"]), undefined, undefined, {
+    sessionTools: () => ({ tools: [], unreadable: true }),
+  });
+  const viaIndirect = (await g.handle("POST", "Bearer good", JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "station_tool", arguments: { name: "cft__reply", arguments: {} } } }), undefined, { kind: "all" })).body as any;
+  assert.match(viaIndirect.result.content[0].text, /try again shortly/, JSON.stringify(viaIndirect));
+  // (whether it is host-isolated not read either: nothing of /mcp answered meanwhile, the host's chat tools least of all)
+  const u = new McpEndpoint((token) => (token === "good" ? "session-1" : undefined), tools(["chat_state", "chat_post"]), undefined, undefined, {
+    sessionTools: () => ({ tools: [], unreadable: true, modeUnknown: true, withheld: new Set(["chat_post"]) }),
+  });
+  const ask2 = async (method: string, params: unknown = {}) => (await u.handle("POST", "Bearer good", JSON.stringify({ jsonrpc: "2.0", id: 3, method, params }), undefined, { kind: "all" })).body as any;
+  assert.match((await ask2("tools/list")).error.message, /try again shortly/);
+  assert.match((await ask2("tools/call", { name: "chat_post", arguments: {} })).result.content[0].text, /try again shortly/);
+});
+
 test("a Claude process's mounts come from one source, each name shortened once; a long session server's tools fit its display", async () => {
   const long = "customer-feedback-triage-and-routing-service-v2";
   const display = mountDisplayName(long);
@@ -511,4 +562,122 @@ test("a Claude process's mounts come from one source, each name shortened once; 
   assert.equal((call.body as any).result.content[0].text, "session ran");
   // (Cue's contract still knows the session server's tool under its shortened mount)
   assert.equal(isSessionServerTool(`mcp__sf-${display}__${named}`, [long]), true);
+});
+
+test("X-Stillfail-Mcp-Scope names a mount on /mcp; one missing keeps the whole list, one wrong or against the path is refused", () => {
+  assert.deepEqual(parseMcpScope("/mcp", "core"), { kind: "core" });
+  assert.deepEqual(parseMcpScope("/mcp", "x:cft%3Dcft"), { kind: "server", server: "cft=cft" });
+  assert.deepEqual(parseMcpScope("/mcp", "x:open%20loop%40st1"), { kind: "server", server: "open loop@st1" });
+  assert.deepEqual(parseMcpScope("/mcp", undefined), { kind: "all" });
+  for (const bad of ["", "all", "CORE", "plugins", "x:", "x:%E0%A4%A", "x:%FF", "x:a%2Fb", "x:a/b", "core, core", "x:cft, x:github"]) assert.equal(parseMcpScope("/mcp", bad), "bad", bad);
+  assert.equal(parseMcpScope("/mcp", ["core", "core"]), "bad");
+  // A scoped path agrees with its header or is refused.
+  assert.deepEqual(parseMcpScope("/mcp/core", "core"), { kind: "core" });
+  assert.equal(parseMcpScope("/mcp/core", "x:cft"), "bad");
+  assert.deepEqual(parseMcpScope("/mcp/x/cft", "x:cft"), { kind: "server", server: "cft" });
+  assert.equal(parseMcpScope("/mcp/x/cft", "x:github"), "bad");
+  assert.equal(parseMcpScope("/mcp/x/cft", "core"), "bad");
+  // (not an MCP path: none)
+  assert.equal(parseMcpScope("/other", "core"), null);
+});
+
+test("the agents' door and its Unix socket answer a mount by its header, and refuse a wrong one with 400", { skip: process.platform === "win32" ? "no Unix sockets" : false }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-scope-"));
+  const sock = join(dir, "mcp.sock");
+  const ext: Tool = { name: "cft__reply", description: "[cft] Reply", inputSchema: { type: "object" }, mcpServer: "cft", mcpTool: "reply", run: async () => "ok" };
+  const e = new McpEndpoint((t) => (t === "good" ? "s" : undefined), [echo], undefined, undefined, { dynamicTools: async (_s, server) => (server === undefined || server === "cft" ? [ext] : []) });
+  const door = await openAgentsDoor({ port: 0 }, e, () => ({ status: 404, body: null }), () => null, () => [], undefined, sock);
+  try {
+    const ask = (headers: Record<string, string> | string[], unix: boolean) =>
+      new Promise<{ status: number; body: any }>((resolve, reject) => {
+        const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+        const req = httpRequest(
+          { ...(unix ? { socketPath: sock } : { host: "127.0.0.1", port: door.port }), path: "/mcp", method: "POST", headers: Array.isArray(headers) ? ["authorization", "Bearer good", "content-type", "application/json", ...headers] : { authorization: "Bearer good", "content-type": "application/json", ...headers } },
+          (res) => {
+            let text = "";
+            res.on("data", (c) => (text += c));
+            res.on("end", () => resolve({ status: res.statusCode ?? 0, body: text ? JSON.parse(text) : null }));
+          },
+        );
+        req.on("error", reject);
+        req.end(body);
+      });
+    for (const unix of [true, false]) {
+      const names = (r: { body: any }) => r.body.result.tools.map((t: any) => t.name);
+      assert.deepEqual(names(await ask({}, unix)), ["echo", "cft__reply"]);
+      assert.deepEqual(names(await ask({ "X-Stillfail-Mcp-Scope": "core" }, unix)), ["echo"]);
+      assert.deepEqual(names(await ask({ "X-Stillfail-Mcp-Scope": "x:cft" }, unix)), ["reply"]);
+      assert.equal((await ask({ "X-Stillfail-Mcp-Scope": "nope" }, unix)).status, 400);
+      assert.equal((await ask({ "X-Stillfail-Mcp-Scope": "x:%E0" }, unix)).status, 400);
+      // (said twice, which Node would join as `x:cft, x:github`)
+      assert.equal((await ask(["X-Stillfail-Mcp-Scope", "x:cft", "X-Stillfail-Mcp-Scope", "x:github"], unix)).status, 400);
+      assert.equal((await ask(["X-Stillfail-Mcp-Scope", "core", "x-stillfail-mcp-scope", "core"], unix)).status, 400);
+    }
+  } finally {
+    await door.close(0);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("/mcp/core keeps a budgeted runtime within its budget, and station_tool there lists and runs only what it left undeclared of the station's own", async () => {
+  const all = station();
+  const ext: Tool = { name: "cft__reply", description: "[cft] Reply", inputSchema: { type: "object" }, mcpServer: "cft", mcpTool: "reply", run: async () => "cft ran" };
+  const e = new McpEndpoint(() => "s", [...all, ext], undefined, () => ({ budget: AGY_TOOL_BUDGET }));
+  const core = (body: unknown) => e.handle("POST", "Bearer t", JSON.stringify(body), undefined, { kind: "core" });
+  const list: any[] = ((await core({ jsonrpc: "2.0", id: 1, method: "tools/list" })).body as any).result.tools;
+  const bytes = list.reduce((n, t) => n + Buffer.byteLength(JSON.stringify(t)), 0);
+  assert.ok(bytes <= AGY_TOOL_BUDGET, `declared ${bytes} B`);
+  assert.equal(list.at(-1).name, INDIRECT);
+  const declaredNames = list.slice(0, -1).map((t) => t.name);
+  assert.ok(!declaredNames.includes("cft__reply"));
+  const listed: string = ((await core({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: INDIRECT, arguments: {} } })).body as any).result.content[0].text;
+  const undeclared = listed.split("\n").map((l) => l.split(":")[0]);
+  // Each other's complement over the station's own tools, never a server's.
+  assert.deepEqual([...declaredNames, ...undeclared].sort(), all.map((t) => t.name).sort());
+  assert.deepEqual(undeclared, fitted(all, AGY_TOOL_BUDGET).indirect.map((t) => t.name));
+  const ran: any = (await core({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: INDIRECT, arguments: { name: "secret_save", arguments: { a: 1 } } } })).body;
+  assert.equal(ran.result.content[0].text, 'secret_save ran {"a":1}');
+  const serverTool: any = (await core({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: INDIRECT, arguments: { name: "cft__reply", arguments: {} } } })).body;
+  assert.equal(serverTool.result.isError, true);
+  // A runtime with no budget is declared every one of them, as before.
+  const plain = new McpEndpoint(() => "s", [...all, ext]);
+  const plainList: any[] = ((await plain.handle("POST", "Bearer t", JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }), undefined, { kind: "core" })).body as any).result.tools;
+  assert.deepEqual(plainList.map((t) => t.name), all.map((t) => t.name));
+});
+
+test("station_tool with room for no names says how many each server gives, most first, the first eight", () => {
+  const named = (n: string) => ({ name: n, description: "", inputSchema: { type: "object" }, run: async () => "" }) as Tool;
+  const rest = [
+    ...Array.from({ length: 50 }, (_, i) => named(`cft__t${i}`)),
+    ...Array.from({ length: 40 }, (_, i) => named(`github__t${i}`)),
+    ...Array.from({ length: 3 }, (_, i) => named(`station_${i}`)),
+    ...Array.from({ length: 3 }, (_, i) => named(`b__t${i}`)),
+  ];
+  assert.equal(
+    indirectTool(rest, 0).description,
+    "Call a station tool not declared to you (96 of them, including cft: 50, github: 40, b: 3, station: 3), by name. Call it with no name first to list them with what each does, then with only name to read one's description and parameters, then with name and arguments to run it.",
+  );
+  const many = Array.from({ length: 10 }, (_, i) => named(`s${i}__x`));
+  assert.match(indirectTool(many, 0).description, /\(10 of them, including s0: 1, s1: 1, s2: 1, s3: 1, s4: 1, s5: 1, s6: 1, s7: 1, \.\.\.\)/);
+  assert.match(indirectTool([], 0).description, /\(0 of them\), by name/);
+});
+
+test("fitted keeps within its budget when fewer tools behind station_tool name a longer ninth server", () => {
+  const t = (name: string, bytes = 120) => ({ name, description: "x".repeat(bytes), inputSchema: { type: "object" }, run: async () => "" }) as Tool;
+  const tools = [
+    t("chat_post"),
+    ...["search", "chat_list", "chat_create"].map((n) => t(n, 300)),
+    ...Array.from({ length: 7 }, (_, i) => [t(`s${i}__a`, 4000), t(`s${i}__b`, 4000)]).flat(),
+    t(`${"z".repeat(60)}__a`, 4000),
+  ];
+  let checked = 0;
+  for (let budget = 200; budget < 3000; budget++) {
+    const { declared, indirect, room } = fitted(tools, budget);
+    const core = declared.filter((d) => CORE.includes(d.name)).reduce((n, d) => n + weight(d), 0);
+    if (core + weight(indirectTool(tools.filter((x) => !CORE.includes(x.name)), 0)) > budget) continue;
+    checked++;
+    const total = declared.reduce((n, d) => n + weight(d), 0) + (indirect.length ? weight(indirectTool(indirect, room)) : 0);
+    assert.ok(total <= budget, `budget ${budget}: ${total} B declared`);
+  }
+  assert.ok(checked > 100, `checked ${checked}`);
 });

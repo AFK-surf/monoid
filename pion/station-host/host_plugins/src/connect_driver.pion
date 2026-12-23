@@ -82,12 +82,13 @@ pub fn ConnectInbox::new() -> ConnectInbox {
 }
 
 fn ConnectInbox::put(self : ConnectInbox, it : InboxItem) -> Bool {
-  let q = self.items.lock()
-  let ok = self.closed.load() == 0 && q.length() < INBOX_MOST
-  if ok {
-    q.push(it)
-  }
-  self.items.unlock()
+  let ok = self.items.with_lock(fn(q) {
+    let ok = self.closed.load() == 0 && q.length() < INBOX_MOST
+    if ok {
+      q.push(it)
+    }
+    ok
+  })
   if ok {
     self.wake.notify()
   }
@@ -100,11 +101,11 @@ pub fn ConnectInbox::frame(self : ConnectInbox, conn : Int64, text : String) -> 
 
 pub fn ConnectInbox::dropped(self : ConnectInbox, conn : Int64, why : String) -> Unit {
   // (an end is never lost to a full inbox: the socket would stay held)
-  let q = self.items.lock()
-  if self.closed.load() == 0 {
-    q.push(InboxItem::Dropped(conn, why))
-  }
-  self.items.unlock()
+  self.items.with_lock(fn(q) {
+    if self.closed.load() == 0 {
+      q.push(InboxItem::Dropped(conn, why))
+    }
+  })
   self.wake.notify()
 }
 
@@ -126,11 +127,12 @@ pub fn ConnectInbox::nudge(self : ConnectInbox) -> Unit {
 
 /// Closes the inbox: what still waits in it is answered as not taken.
 pub fn ConnectInbox::close(self : ConnectInbox) -> Unit {
-  let q = self.items.lock()
-  self.closed.store(1)
-  let left = q.copy()
-  q.clear()
-  self.items.unlock()
+  let left : Array[InboxItem] = []
+  self.items.with_lock(fn(q) {
+    self.closed.store(1)
+    for item in q { left.push(item) }
+    q.clear()
+  })
   for it in left {
     match it {
       InboxItem::Post(_, _, _, reply) => {
@@ -144,10 +146,11 @@ pub fn ConnectInbox::close(self : ConnectInbox) -> Unit {
 
 /// What waits in the inbox, taken out.
 pub fn ConnectInbox::waiting(self : ConnectInbox) -> Array[InboxItem] {
-  let q = self.items.lock()
-  let out = q.copy()
-  q.clear()
-  self.items.unlock()
+  let out : Array[InboxItem] = []
+  self.items.with_lock(fn(q) {
+    for item in q { out.push(item) }
+    q.clear()
+  })
   out
 }
 
@@ -171,6 +174,8 @@ pub struct ConnectDriver {
   given : Array[String]
   // (those each socket held now was opened with: watched for as long as it is, whatever else was given since)
   pinned : Map[Int64, Array[String]]
+  // (the validated URL each open socket was dialed to, for per-frame `ws_send` secret policy checks)
+  conn_urls : Map[Int64, proto::ParsedUrl]
   conns : Array[Int64]
   timers : Array[ConnTimer]
   mut seq : Int64
@@ -193,7 +198,7 @@ pub struct ConnectDriver {
 /// A driver for plugin `id` of workspace `ws` (`m` its effective manifest, `wasm` its module hashing to `sha`).
 pub fn ConnectDriver::new(tools : PluginTools, ws : String, id : String, m : proto::Manifest, sha : String, wasm : Bytes, wire : Wire, env : CallEnv, emit : (ConnectMessage) -> Unit) -> ConnectDriver {
   let signals = signals_alone(m)
-  ConnectDriver::{ signals, tools, ws, id, m, sha, wasm, wire, env, emit, given: [], pinned: Map::new(), conns: [], timers: [], seq: 0L, started: false, restart_at: -1L, backoff: BACKOFF_FIRST_MS, quarantined: false, frame: "", emitted: 0, recent: Map::new(), all_recent: [], said: fn(_s) { () } }
+  ConnectDriver::{ signals, tools, ws, id, m, sha, wasm, wire, env, emit, given: [], pinned: Map::new(), conn_urls: Map::new(), conns: [], timers: [], seq: 0L, started: false, restart_at: -1L, backoff: BACKOFF_FIRST_MS, quarantined: false, frame: "", emitted: 0, recent: Map::new(), all_recent: [], said: fn(_s) { () } }
 }
 
 fn ConnectDriver::now(self : ConnectDriver) -> Int64 {
@@ -284,6 +289,7 @@ fn ConnectDriver::quarantine(self : ConnectDriver) -> Unit {
   }
   self.conns.clear()
   self.pinned.clear()
+  self.conn_urls.clear()
 }
 
 // A connect's own effect, checked already against its effective manifest (`check_effect`).
@@ -294,6 +300,10 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
       if self.conns.length() >= MAX_WS_CONNS {
         return failed(id, "ws_limit", "a connect holds at most " + MAX_WS_CONNS.to_string() + " sockets")
       }
+      let conn_url = match proto::check_outbound(self.m, proto::NetKind::Ws, url) {
+        Ok(u) => u
+        Err(pe) => return failed(id, pe.code, pe.message)
+      }
       let own : Array[String] = []
       let opened = (self.wire.open)(self.m, url, secret_ref, own, self.now() + WS_OPEN_MS)
       // (one that did not open may have been sent all the same)
@@ -303,6 +313,7 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
       match opened {
         Ok(conn) => {
           self.pinned.set(conn, own)
+          self.conn_urls.set(conn, conn_url)
           self.conns.push(conn)
           proto::AsyncResult::WsOpened(id, conn)
         }
@@ -316,11 +327,53 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
         }
       }
     }
-    proto::Effect::WsSend(id, conn, payload) =>
+    proto::Effect::WsSend(id, conn, payload, binary, secret_ref) =>
     if !self.conns.contains(conn) {
       failed(id, "ws_unknown", "no such connection")
+    } else if secret_ref.length() > 0 {
+      let conn_url = match self.conn_urls.get(conn) {
+        Some(u) => u
+        None => return failed(id, "ws_unknown", "no such connection")
+      }
+      let plan = match proto::check_ws_send_secret(self.m, secret_ref, conn_url, payload, binary) {
+        Ok(p) => p
+        Err(pe) => return failed(id, pe.code, pe.message)
+      }
+      let s = match (self.env.secret)(self.id, plan.secret_key, conn_url.host) {
+        Ok(s) => s
+        Err(pe) => {
+          if pe.code == "secret_unavailable" || pe.code == "secret_unset" {
+            self.backoff = BACKOFF_MOST_MS
+            (self.said)("the connect of " + self.id + " asks for a secret this station has none of (" + pe.message + "): tried again in " + (BACKOFF_MOST_MS / 1000L).to_string() + " s")
+          }
+          return failed(id, pe.code, pe.message)
+        }
+      }
+      match proto::check_secret_value(s.value) {
+        Ok(_) => ()
+        Err(pe) => return failed(id, pe.code, pe.message)
+      }
+      // Record raw and JSON-escaped forms before substitution/send so echo guards hold even if send fails.
+      let pin = self.pinned.get(conn).unwrap_or([])
+      for form in proto::ws_secret_echo_forms(s.value) {
+        if !self.given.contains(form) {
+          self.given.push(form)
+        }
+        if !pin.contains(form) {
+          pin.push(form)
+        }
+      }
+      self.pinned.set(conn, pin)
+      let (out, _) = match proto::apply_ws_send_secret(payload, s.value) {
+        Ok(pair) => pair
+        Err(pe) => return failed(id, pe.code, pe.message)
+      }
+      match (self.wire.send)(conn, out, false) {
+        Ok(_) => proto::AsyncResult::Ack(id)
+        Err(why) => failed(id, "ws_closed", why)
+      }
     } else {
-      match (self.wire.send)(conn, payload) {
+      match (self.wire.send)(conn, payload, binary) {
         Ok(_) => proto::AsyncResult::Ack(id)
         Err(why) => failed(id, "ws_closed", why)
       }
@@ -411,6 +464,7 @@ fn ConnectDriver::within_rate(self : ConnectDriver, author : String) -> Bool {
 
 fn ConnectDriver::forget(self : ConnectDriver, conn : Int64) -> Unit {
   let _ = self.pinned.remove(conn)
+  let _ = self.conn_urls.remove(conn)
   let kept = self.conns.copy()
   self.conns.clear()
   for c in kept {
@@ -567,6 +621,7 @@ pub fn ConnectDriver::drain(self : ConnectDriver) -> Unit {
   }
   self.conns.clear()
   self.pinned.clear()
+  self.conn_urls.clear()
 }
 
 fn ConnectDriver::take(self : ConnectDriver, it : InboxItem) -> Unit {

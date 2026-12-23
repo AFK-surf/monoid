@@ -1,0 +1,222 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+
+// The notification center's round (window_center.pion) as its list changes: what keeps its place, what goes to the end,
+// where 上一条 and 下一条 go and where they stop, what its last page counts.
+
+fn wc_item(session : String, kind : String, at : Double, read? : Bool) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("id", codec::Json::String(session + "@" + at.to_string())),
+    ("kind", codec::Json::String(kind)),
+    ("workspace", codec::Json::String("ws1")),
+    ("station", codec::Json::String("ws1/st1")),
+    ("session", codec::Json::String(session)),
+    ("title", codec::Json::String(session)),
+    ("dismissKey", codec::Json::String("chat:ws1/st1/" + session)),
+    ("at", codec::Json::Number(at, None)),
+    ("seq", codec::Json::Number(at, None)),
+  ])
+  if read == Some(true) { m.set("read", codec::Json::True) }
+  codec::Json::Object(m)
+}
+
+fn wc_row(session : String, kind : String, at : Double, read? : Bool) -> CenterRow {
+  let i = wc_item(session, kind, at, read?=read)
+  CenterRow::{ key: center_key(i), ws: "ws1", item: i, state: .Live, passed: false }
+}
+
+fn wc_key(session : String) -> String {
+  center_key(wc_item(session, "wait", 0.0))
+}
+
+/// The rows of a round, in order: each session, `-` gone, `~` put off, `<` put back.
+fn wc_said(rows : Array[CenterRow]) -> String {
+  collections::arr_map(rows, fn(r) {
+    settings::text(Some(r.item), "session") + (match r.state { .Live => "", .Gone => "-", .Later => "~", .Back => "<" })
+  }).join(" ")
+}
+
+fn wc_put(rows : Array[CenterRow], session : String, state : CenterState) -> Array[CenterRow] {
+  collections::arr_map(rows, fn(r) { if r.key == wc_key(session) { CenterRow::{ ..r, state: state } } else { r } })
+}
+
+///|
+test "notification center: begun at the chat shown, the rest as listed; one dealt with keeps its place, one new goes to the end, one read before is none of it" {
+  let round = center_merge([], [wc_row("c", "wait", 4.0), wc_row("a", "wait", 3.0), wc_row("b", "wait", 2.0), wc_row("o", "done", 9.0, read=true)], wc_key("a"))
+  if wc_said(round) != "a c b" { panic("begun as " + wc_said(round)) }
+  let round = center_merge(round, [wc_row("n", "wait", 5.0), wc_row("c", "wait", 4.0), wc_row("b", "wait", 2.0), wc_row("o", "done", 9.0, read=true)], wc_key("a"))
+  if wc_said(round) != "a- c b n" { panic("a answered, n come: " + wc_said(round)) }
+}
+
+///|
+test "notification center: a chat shown out of its turn comes before what was not shown yet; one said more of behind the person goes to the end" {
+  let live = [wc_row("a", "wait", 4.0), wc_row("b", "wait", 3.0), wc_row("c", "wait", 2.0), wc_row("d", "wait", 1.0)]
+  let round = center_merge(center_merge([], live, wc_key("a")), live, wc_key("d"))
+  if wc_said(round) != "a d b c" { panic("d's notice pressed: " + wc_said(round)) }
+  // (a asks something else while d is shown, then on to b)
+  let more = [wc_row("a", "wait", 9.0), live[1], live[2], live[3]]
+  let round = center_merge(center_merge(round, more, wc_key("d")), more, wc_key("b"))
+  if wc_said(round) != "d b c a" { panic("on from a changed row: " + wc_said(round)) }
+}
+
+///|
+test "notification center: the row shown never moves, answered and asked again while it is shown" {
+  let round = center_merge([], [wc_row("a", "wait", 3.0), wc_row("b", "wait", 2.0)], wc_key("a"))
+  let round = center_merge(round, [wc_row("b", "wait", 2.0)], wc_key("a"))
+  let round = center_merge(round, [wc_row("a", "wait", 8.0), wc_row("b", "wait", 2.0)], wc_key("a"))
+  if wc_said(round) != "a b" { panic("asked again while shown: " + wc_said(round)) }
+  // (answered and left for another, something more said of it comes to the end)
+  let round = center_merge(round, [wc_row("b", "wait", 2.0)], wc_key("b"))
+  let round = center_merge(round, [wc_row("a", "wait", 9.0), wc_row("b", "wait", 2.0)], wc_key("b"))
+  if wc_said(round) != "b a" { panic("asked again while another is shown: " + wc_said(round)) }
+}
+
+///|
+test "notification center: one put off is out until it is due, then at the end; its 撤销 puts it back at its place" {
+  let live = [wc_row("a", "wait", 3.0), wc_row("b", "wait", 2.0), wc_row("c", "wait", 1.0)]
+  let round = wc_put(center_merge([], live, wc_key("a")), "b", .Later)
+  let without = [live[0], live[2]]
+  let off = center_merge(round, without, wc_key("a"))
+  if wc_said(off) != "a b~ c" { panic("put off: " + wc_said(off)) }
+  if collections::arr_map(center_walk(off, 1), fn(r) { r.key }) != [wc_key("a"), wc_key("c")] { panic("gone through though put off") }
+  let due = center_merge(off, live, wc_key("a"))
+  if wc_said(due) != "a c b" { panic("come due: " + wc_said(due)) }
+  let undone = center_merge(center_merge(wc_put(off, "b", .Back), without, wc_key("a")), live, wc_key("a"))
+  if wc_said(undone) != "a b c" { panic("undone: " + wc_said(undone)) }
+}
+
+///|
+test "notification center: 上一条 and 下一条 stop at the ends, back through what was dealt with, on past what was dealt with elsewhere" {
+  let live = [wc_row("a", "wait", 3.0), wc_row("b", "wait", 2.0), wc_row("c", "wait", 1.0)]
+  let round = center_merge([], live, wc_key("a"))
+  if center_to(center_walk(round, 1), 0, -1) is Some(_) { panic("goes round from the start") }
+  if center_to(center_walk(round, 1), 2, 1) is Some(_) { panic("goes round from the end") }
+  if center_place(center_walk(round, 1), wc_key("a")) != "1 / 3" { panic("stands at " + center_place(center_walk(round, 1), wc_key("a"))) }
+  // (b answered elsewhere, never shown here: passed over both ways; a answered here: gone back to)
+  let round = center_merge(round, [live[2]], wc_key("a"))
+  if !(center_to(center_walk(round, 1), 0, 1) is Some(r) && r.key == wc_key("c")) { panic("stops at one dealt with elsewhere") }
+  let walk = center_walk(center_merge(round, [live[2]], wc_key("c")), 1)
+  if !(center_to(walk, 2, -1) is Some(r) && r.key == wc_key("a")) { panic("no way back to one dealt with here") }
+  if center_place(walk, wc_key("c")) != "2 / 2" { panic("stands at " + center_place(walk, wc_key("c"))) }
+  // (led back to what is left: a, dealt with, is not stopped at again)
+  if center_to(walk, -1, 1, left=true) is Some(r) && r.key != wc_key("c") { panic("stops again at one dealt with") }
+}
+
+///|
+test "notification center: back from the end after its last was put off is the last shown before it" {
+  let live = [wc_row("a", "wait", 2.0), wc_row("b", "wait", 1.0)]
+  let round = center_merge(center_merge([], live, wc_key("a")), live, wc_key("b"))
+  let walk = center_walk(wc_put(round, "b", .Later), 1)
+  if !(center_back(walk, wc_key("b")) is Some(r) && r.key == wc_key("a")) { panic("not back to a") }
+  if center_back([], wc_key("b")) is Some(_) { panic("back to none") }
+  // (c, come meanwhile, was never shown)
+  let walk = center_walk(center_merge(wc_put(round, "b", .Later), [live[0], wc_row("c", "wait", 5.0)], ""), 1)
+  if !(center_back(walk, wc_key("b")) is Some(r) && r.key == wc_key("a")) { panic("back to one never shown") }
+}
+
+///|
+test "notification center: its last page counts what waits and what was not looked at, not what was dealt with, put off or read" {
+  let left = fn(rows : Array[CenterRow]) { collections::arr_map(collections::arr_filter(rows, center_is_left), fn(r) { settings::text(Some(r.item), "session") }).join(" ") }
+  let live = [wc_row("a", "wait", 5.0), wc_row("b", "wait", 4.0), wc_row("c", "wait", 3.0), wc_row("d", "done", 2.0), wc_row("o", "done", 1.0, read=true)]
+  let round = wc_put(center_merge([], live, wc_key("a")), "b", .Later)
+  let round = center_merge(round, [live[2], live[3], live[4]], wc_key("c"))
+  if left(round) != "c d" { panic("a answered, b put off, c shown, d unread: " + left(round)) }
+  let round = center_merge(round, [live[2], live[3], live[4]], wc_key("d"))
+  if left(round) != "c" { panic("d looked at: " + left(round)) }
+  // (d says something more under the round's end: not seen, so left)
+  let round = center_merge(round, [live[2], wc_row("d", "done", 8.0), live[4]], "")
+  if left(round) != "c d" { panic("d said more at the end: " + left(round)) }
+}
+
+/// The round as the inbox lists `live` and has `off` put off; `hidden`: listed by the core still, an act of it on its way.
+fn wc_take(round : CenterRound, live : Array[CenterRow], now : String, off? : Array[CenterRow], hidden? : Array[CenterRow]) -> Unit {
+  center_take(round, CenterInbox::{ listed: live, kept: collections::arr_concat(live, hidden.unwrap_or([])), off: off.unwrap_or([]) }, now)
+}
+
+/// What the round's end lists as dealt with, each session with what came of it.
+fn wc_done(round : CenterRound) -> String {
+  signals::untracked(fn() {
+    collections::arr_map(center_done_rows(round), fn(r) {
+      settings::number(Some(r.item), "seq").to_int64().to_string() + " " + center_outcome(round, r)
+    }).join(", ")
+  })
+}
+
+///|
+test "notification center: each question of a chat is in the round's list with its own answer, one answered in its chat too" {
+  let round = center_round_new(sfbase::ChatCenter::{ ended: signals::signal(false) })
+  let handled = sf::t("web-main.attention.center.handled")
+  // (the first answered in the chat, which asks a second at once)
+  wc_take(round, [wc_row("a", "wait", 1.0)], wc_key("a"))
+  let second = wc_row("a", "wait", 2.0)
+  wc_take(round, [second], wc_key("a"))
+  if wc_done(round) != "1 " + handled { panic("answered in its chat: " + wc_done(round)) }
+  // (the second answered on the last page, a third come, answered there too)
+  center_note(round, second, Some("yes"))
+  wc_take(round, [], "")
+  let third = wc_row("a", "wait", 3.0)
+  wc_take(round, [third], "")
+  if wc_done(round) != "1 " + handled + ", 2 yes" { panic("while the third waits: " + wc_done(round)) }
+  center_note(round, third, Some("no"))
+  wc_take(round, [], "")
+  if wc_done(round) != "1 " + handled + ", 2 yes, 3 no" { panic("all answered: " + wc_done(round)) }
+  center_reset(round)
+  wc_take(round, [wc_row("a", "wait", 4.0)], wc_key("a"))
+  wc_take(round, [], "")
+  if wc_done(round) != "4 " + handled { panic("another round: " + wc_done(round)) }
+}
+
+///|
+test "notification center: a question that still waits behind its chat's newer one, or put off with its chat, is not in the round's list; one answered before is" {
+  let round = center_round_new(sfbase::ChatCenter::{ ended: signals::signal(false) })
+  let handled = sf::t("web-main.attention.center.handled")
+  let a = wc_key("a")
+  let first = wc_row("a", "wait", 1.0)
+  let second = wc_row("a", "wait", 2.0)
+  wc_take(round, [first], a)
+  wc_take(round, [first, second], a)
+  if wc_done(round) != "" { panic("still waiting: " + wc_done(round)) }
+  // (put off here: hidden at once, then as the inbox has it)
+  center_mark(round, a, .Later)
+  wc_take(round, [], "", hidden=[first, second])
+  if wc_done(round) != "" || wc_said(round.rows.untracked()) != "a~" { panic("being put off: " + wc_done(round)) }
+  wc_take(round, [], "", off=[first, second])
+  if wc_done(round) != "" || wc_said(round.rows.untracked()) != "a~" { panic("put off: " + wc_done(round)) }
+  // (the first answered elsewhere, the second still put off; then that one too)
+  wc_take(round, [], "", off=[second])
+  if wc_done(round) != "1 " + handled || wc_said(round.rows.untracked()) != "a~" { panic("the first answered: " + wc_done(round)) }
+  wc_take(round, [], "")
+  if wc_done(round) != "1 " + handled + ", 2 " + handled { panic("both answered: " + wc_done(round)) }
+}
+
+///|
+test "notification center: one put off in another window is put off in the round, never dealt with; its 撤销 holds till the inbox lists it" {
+  let round = center_round_new(sfbase::ChatCenter::{ ended: signals::signal(false) })
+  let a = wc_row("a", "wait", 2.0)
+  let b = wc_row("b", "wait", 1.0)
+  let said = fn() { wc_said(round.rows.untracked()) }
+  wc_take(round, [a, b], wc_key("a"))
+  wc_take(round, [a, b], wc_key("b"))
+  wc_take(round, [b], wc_key("b"), hidden=[a])
+  wc_take(round, [b], wc_key("b"), off=[a])
+  if said() != "a~ b" || wc_done(round) != "" { panic("put off elsewhere: " + said() + ": " + wc_done(round)) }
+  center_mark(round, wc_key("a"), .Back)
+  wc_take(round, [b], wc_key("b"), off=[a])
+  if said() != "a< b" { panic("put off again under its undo: " + said()) }
+  wc_take(round, [a, b], wc_key("b"))
+  if said() != "a b" { panic("undone: " + said()) }
+}
+
+///|
+test "notification center: one put off, gone to from the end all the same, is gone on from at its place" {
+  let live = [wc_row("a", "wait", 2.0), wc_row("b", "wait", 1.0)]
+  let rows = wc_put(center_merge(center_merge([], live, wc_key("a")), live, wc_key("b")), "b", .Later)
+  let walk = center_walk(rows, 1, shown=wc_key("b"))
+  let at = center_index(walk, wc_key("b"))
+  if at != 1 || center_to(walk, at, 1, left=true) is Some(_) { panic("on to one gone through") }
+  if !(center_to(walk, at, -1) is Some(r) && r.key == wc_key("a")) { panic("no way back") }
+}

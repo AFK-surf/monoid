@@ -6,6 +6,7 @@
 // confirmed again.
 
 import "base_codec"
+import "session_state"
 import "i18n"
 import "protocol"
 import "sql"
@@ -30,16 +31,18 @@ fn ClientCore::live_online(self : ClientCore, st : String) -> Bool {
   self.station_transport_of(st).is_some() && self.station_link_of(st).0 == "online"
 }
 
-fn tl_stations_same(a : Array[(String, String)], b : Array[(String, String)]) -> Bool {
-  if a.length() != b.length() {
-    return false
-  }
-  for i in 0..<a.length() {
-    if a[i].0 != b[i].0 || a[i].1 != b[i].1 {
-      return false
-    }
-  }
-  true
+/// A cache entry owns one private log. Only live_value publishes a flat snapshot.
+/// The last published array stays untouched until the next publication, so
+/// a lone append need not even release a whole snapshot's element references.
+pub struct LiveTimeline {
+  db_id : Int
+  mut tr_gen : Int64
+  from : Int
+  mut end : Int
+  mut used : Int64
+  log : present::TimelineLog
+  mut timeline : Array[base_codec::Json]
+  mut published : Bool
 }
 
 /// Update the cached live timeline incrementally when `transcript_put_db` commits without a cut or gap.
@@ -79,60 +82,21 @@ fn ClientCore::transcript_timeline_committed(
     self.transcripts.timelines.remove(k)
     return
   }
-  // Stable insertion sort by entry index so duplicate indices keep the last write.
-  let sorted = items.copy()
-  for i in 1..<sorted.length() {
-    let cur = sorted[i]
-    let mut j = i
-    while j > 0 && sorted[j - 1].0 > cur.0 {
-      sorted[j] = sorted[j - 1]
-      j -= 1
-    }
-    sorted[j] = cur
-  }
-  let mut next_end = cached.end
-  for item in sorted {
-    let idx = item.0
-    if idx < cached.from || idx > next_end {
+  // Validate before changing the log. SQLite compares each write with the
+  // original row, so the last item for a repeated index may not be stored.
+  let mut end = cached.end
+  for i in 0..<items.length() {
+    let at = items[i].0
+    if at < cached.from || at > end || (i > 0 && at <= items[i - 1].0) {
       self.transcripts.timelines.remove(k)
       return
     }
-    if idx == next_end {
-      next_end += 1
-    }
+    if at == end { end += 1 }
   }
-  let mut next = cached.timeline
-  let mut copied = false
-  let mut changed = false
-  let mut cur_end = cached.end
-  for item in sorted {
-    let (idx, entry) = item
-    if idx < cur_end {
-      let at = idx - cached.from
-      if physical_equal(next[at], entry) || base_codec::json_eq(next[at], entry) {
-        continue
-      }
-      if !copied {
-        next = cached.timeline.copy()
-        copied = true
-      }
-      next[at] = entry
-      changed = true
-    } else {
-      if !copied {
-        next = cached.timeline.copy()
-        copied = true
-      }
-      next.push(entry)
-      cur_end += 1
-      changed = true
-    }
+  for item in items {
+    if cached.log.put(item.0 - cached.from, item.1) { cached.published = false }
   }
-  if changed {
-    cached.timeline = next
-    cached.end = cur_end
-    cached.act_base = None
-  }
+  cached.end = end
   cached.tr_gen = after_tr
 }
 
@@ -149,7 +113,7 @@ fn ClientCore::live_timeline_of(self : ClientCore, st : String, key : String) ->
     _ => ()
   }
   self.transcripts.timeline_reads += 1
-  let span = store::transcript_ends(self.db, st, key)
+  let span = self.transcript_ends_cached(st, key)
   let end = match span { Some((_, max)) => max + 1; None => 0 }
   let first = match self.transcripts.firsts.get(k) {
     Some(f) => f
@@ -167,11 +131,11 @@ fn ClientCore::live_timeline_of(self : ClientCore, st : String, key : String) ->
     from -= 1
   }
   self.transcripts.firsts.set(k, from)
-  let timeline : Array[base_codec::Json] = []
+  let log = present::TimelineLog::new(from)
   let mut n = from
   while n < end {
     match items.get(n) {
-      Some(e) => timeline.push(e)
+      Some(e) => { let _ = log.put(n - from, e) }
       None => break
     }
     n += 1
@@ -201,11 +165,9 @@ fn ClientCore::live_timeline_of(self : ClientCore, st : String, key : String) ->
     from,
     end,
     used: now_tick,
-    timeline,
-    scan: present::TimelineScan::new(),
-    act_base: None,
-    act_lang: "",
-    act_stations: [],
+    log,
+    timeline: [],
+    published: false,
   }
   kept.set(k, entry)
   entry
@@ -215,8 +177,18 @@ fn ClientCore::live_timeline_of(self : ClientCore, st : String, key : String) ->
 /// `history.older` moving it back), its live view, the page before being read or why it was not, offline where its
 /// station is not reached.
 pub fn ClientCore::live_value(self : ClientCore, st : String, key : String) -> base_codec::Json {
-  let k = tk(st, key)
   let cached = self.live_timeline_of(st, key)
+  if !cached.published {
+    cached.timeline = cached.log.snapshot()
+    cached.published = true
+  }
+  self.live_fields(st, key, cached, timeline=cached.timeline)
+}
+
+// Internal projections ask for fields only. A history or agent card reads
+// the log synchronously inside present without publishing its mutable array.
+fn ClientCore::live_fields(self : ClientCore, st : String, key : String, cached : LiveTimeline, timeline : Array[base_codec::Json] = [], include_activity : Bool = true) -> base_codec::Json {
+  let k = tk(st, key)
   let older = match self.transcripts.olders.get(k) {
     Some(o) =>
     if o.reading {
@@ -227,25 +199,16 @@ pub fn ClientCore::live_value(self : ClientCore, st : String, key : String) -> b
     None => None
   }
   let view = self.transcript_view(st, key)
-  let stations = self.station_names(present::choose_scope_of(st))
+  let stations = if include_activity { self.station_names(present::choose_scope_of(st)) } else { [] }
   let activity_base = match view {
-    Some(_) => {
-      let base = match cached.act_base {
-        Some(prev) if !prev.has_call() || (cached.act_lang == self.lang && tl_stations_same(cached.act_stations, stations)) => prev
-        _ => {
-          self.transcripts.activity_scans += 1
-          let built = present::history_activity_timeline(cached.timeline, stations, self.lang, scan=Some(cached.scan))
-          cached.act_base = Some(built)
-          cached.act_lang = self.lang
-          cached.act_stations = stations
-          built
-        }
-      }
+    Some(_) if include_activity => {
+      let (base, scanned) = cached.log.activity(stations, self.lang)
+      if scanned { self.transcripts.activity_scans += 1 }
       Some(base)
     }
-    None => None
+    _ => None
   }
-  present::live_topic_value(cached.from, cached.timeline, cached.end, view, older, self.live_online(st), stations, self.lang, activity_base=activity_base, offset_min=self.utc_offset_min)
+  present::live_topic_value(cached.from, timeline, cached.end, view, older, self.live_online(st), stations, self.lang, activity_base=activity_base, include_activity=include_activity, offset_min=self.utc_offset_min)
 }
 
 /// The `live` topic.
@@ -255,19 +218,30 @@ fn ClientCore::evaluate_live_topic(self : ClientCore, id : Int64, topic : protoc
     Some(ev) => return Some(ev)
     None => ()
   }
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("Live", self.live_value(st, topic_text(topic, "key"))), None))
+  let key = topic_text(topic, "key")
+  let view = match self.transcript_view(st, key) {
+    Some(v) => v
+    None => return Some(protocol::CoreEvent::Value(id, base_codec::json_obj([]), None))
+  }
+  let cached = self.live_timeline_of(st, key)
+  let stations = self.station_names(present::choose_scope_of(st))
+  let (base, scanned) = cached.log.activity(stations, self.lang)
+  if scanned { self.transcripts.activity_scans += 1 }
+  let act = present::live_activity_value(cached.end, view, base, self.lang, offset_min=self.utc_offset_min)
+  Some(protocol::CoreEvent::Value(id, present::as_shaped("Live", base_codec::json_obj([("activity", act)])), None))
 }
 
 /// A session as the clients show it (`present.ts` `session`: its status in words, its model's names), its times in
 /// words (`decorate`'s `times`).
-fn ClientCore::session_shown_of(self : ClientCore, raw : base_codec::Json, c : present::PresentClock) -> base_codec::Json {
+fn ClientCore::session_shown_of(self : ClientCore, raw : base_codec::Json, c : present::PresentClock, profile : (String) -> base_codec::Json) -> base_codec::Json {
   let lang = self.lang
   let reads = views::ChatReads::{
     ..views::ChatReads::none(),
+    model_display: fn(raw) { present::agent_model_display(raw, profile, lang) },
     model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, lang) },
   }
   match raw {
-    base_codec::Json::Obj(_) => views::session_shown(raw, None, reads, lang=lang)
+    base_codec::Json::Obj(_) => views::session_shown(session_state::raw_session(raw), None, reads, lang=lang).as_json()
     _ => raw
   }
 }
@@ -296,7 +270,7 @@ fn ClientCore::evaluate_session_topic(self : ClientCore, id : Int64, topic : pro
       // (`decorate`'s `session`: its session as the clients show it, its times in words; through `SessionDetail`)
       let c = self.station_clock()
       let shown = match base_codec::json_get(d, "session") {
-        Some(s) => present::cj_with(d, "session", self.session_shown_of(s, c))
+        Some(s) => present::cj_with(d, "session", self.session_shown_of(s, c, self.chat_profile_reader(st)))
         None => d
       }
       Some(protocol::CoreEvent::Value(id, present::as_shaped("SessionDetail", present::present_times(shown, c)), None))
@@ -318,8 +292,9 @@ fn ClientCore::evaluate_sessions_topic(self : ClientCore, id : Int64, topic : pr
   }
   let c = self.station_clock()
   let out : Array[base_codec::Json] = []
+  let profile = self.chat_profile_reader(st)
   for s in store::sessions_listed(self.db, st) {
-    out.push(present::as_shaped("Session", present::present_times(self.session_shown_of(s, c), c)))
+    out.push(present::as_shaped("Session", present::present_times(self.session_shown_of(s, c, profile), c)))
   }
   Some(protocol::CoreEvent::Value(id, base_codec::json_arr(out), None))
 }
@@ -328,10 +303,7 @@ fn ClientCore::evaluate_sessions_topic(self : ClientCore, id : Int64, topic : pr
 /// link alone, as `history.tool` asks), as the device's lists have it (where it is now).
 pub fn ClientCore::chat_title_of_link(self : ClientCore, link : String, here : String) -> Option[String] {
   match self.chat_find_by_links([link], here=here, columns_only=true, check_chats_key=true).get(link) {
-    Some(row) => match row.title {
-      Some(title) if title.length() > 0 => Some(title)
-      _ => Some(i18n::tr(self.lang, "core-views.new_chat"))
-    }
+    Some(row) => Some(views::chat_title_or_new(row.title, self.lang))
     None => None
   }
 }
@@ -340,20 +312,20 @@ pub fn ClientCore::chat_title_of_link(self : ClientCore, link : String, here : S
 /// for one no list has, 新对话 for one never titled.
 pub fn ClientCore::chat_title_at(self : ClientCore, station : String, id : String) -> Option[String] {
   match self.chat_find_by_ids([(station, id)], columns_only=true, check_chats_key=true).get(station + "\u{1}" + id) {
-    Some(row) => match row.title {
-      Some(title) if title.length() > 0 => Some(title)
-      _ => Some(i18n::tr(self.lang, "core-views.new_chat"))
-    }
+    Some(row) => Some(views::chat_title_or_new(row.title, self.lang))
     None => None
   }
 }
 
-fn chat_link_target(link : String, here : String) -> Option[(String, String)] {
+fn chat_link_target(link : String, here : String, cloud_origin~ : String = "") -> Option[(String, String)] {
+  if !views::is_chat_link(link, origin=cloud_origin) {
+    return None
+  }
   // (a link naming no station of its own, `…/chats/<id>`, is one of the history's station's: `chatsLinked`'s `ownChat`)
   match present::chat_of_link(link) {
     Some((ws, st, id)) => Some((ws + "/" + st, id))
     None =>
-    if here.length() > 0 && views::is_chat_link(link) && !tl_has_space(link) {
+    if here.length() > 0 && !tl_has_space(link) {
       match tl_own_chat(link) {
         Some(raw) => match views::decode_uri_component(raw) { Some(d) => Some((here, d)); None => return None }
         None => return None
@@ -426,42 +398,135 @@ fn ClientCore::evaluate_history_topic(self : ClientCore, id : Int64, topic : pro
     Some(ev) => return Some(ev)
     None => ()
   }
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("HistoryView", self.history_value(st, key)), None))
+  let raw_md_bus = self.router.all_typed_whole(id, topic) && (self.cloud_origin == "" || views::is_cloud_origin_url(self.cloud_origin))
+  Some(protocol::CoreEvent::Value(id, self.read_history(st, key, true, raw_md_bus=raw_md_bus), None))
 }
 
 /// What the `history` topic says of `key` on `st`.
 pub fn ClientCore::history_value(self : ClientCore, st : String, key : String) -> base_codec::Json {
-  let detail = match self.session_value(st, key) { Some(Ok(d)) => d; _ => base_codec::Json::Null }
+  self.read_history(st, key, false)
+}
+
+/// The last evaluation tick of `key` on `st`'s `history` topic, or 0 if not cached.
+pub fn ClientCore::history_used_at(self : ClientCore, st : String, key : String) -> Int64 {
+  self.transcripts.history_used.get(tk(st, key)).unwrap_or(0L)
+}
+
+fn ClientCore::read_history(self : ClientCore, st : String, key : String, shaped : Bool, raw_md_bus : Bool = false) -> base_codec::Json {
+  let kept = self.history_detail_value(st, key)
   let owner = tk(st, key)
-  let memo = match self.transcripts.histories.get(owner) {
+  let detail = if self.transcripts.volatile_usage.contains(owner) && base_codec::json_get(kept, "session") is Some(s) {
+    present::cj_with(kept, "session", self.apply_volatile_usage(st, key, s))
+  } else { kept }
+  let tr = self.transcripts
+  tr.history_clock += 1L
+  let memo = match tr.histories.get(owner) {
     Some(m) => m
     None => {
-      let kept = self.transcripts.histories
-      if kept.length() >= 8 { kept.remove(kept.keys()[0]) }
+      let kept = tr.histories
+      if kept.length() >= HISTORIES_KEPT {
+        let mut oldest = tr.history_clock + 1L
+        let mut evict = ""
+        for k in kept.keys() {
+          let used = tr.history_used.get(k).unwrap_or(0L)
+          if used < oldest { oldest = used; evict = k }
+        }
+        kept.remove(evict)
+      }
+      for k in tr.history_used.keys() { if !kept.contains(k) { tr.history_used.remove(k); tr.history_md_span.remove(k) } }
       let m = present::HistoryMemo::new(fixed_markdown=true)
       kept.set(owner, m)
       m
     }
   }
-  present::history_topic_value(
-    self.live_value(st, key),
+  memo.set_raw_md(raw_md_bus)
+  tr.history_used.set(owner, tr.history_clock)
+  let cached = self.live_timeline_of(st, key)
+  let md = self.md_store_for(st)
+  let now_ms = self.choose_now()
+  // (kept as the session's own, `s:`, so a chat's cache let go of and a newer reading ahead both find them)
+  let of_ = "s:" + key
+  let titles : Map[String, Option[String]] = Map::new()
+  let md_preload = Some(fn(texts : Array[String]) -> Unit { views::md_preload_texts(md, texts, older=false) })
+  let prefetch_chat_titles = Some(fn(links : Array[String]) -> Unit {
+    let missing : Array[String] = []
+    let seen : Map[String, Bool] = Map::new()
+    for link in links {
+      if !titles.contains(link) && !seen.contains(link) {
+        seen.set(link, true)
+        missing.push(link)
+      }
+    }
+    if missing.length() == 0 { return }
+    let found = self.chat_find_by_links(missing, here=st, columns_only=true, check_chats_key=true)
+    for link in missing {
+      match found.get(link) {
+        Some(row) => titles.set(link, Some(views::chat_title_or_new(row.title, self.lang)))
+        None => titles.set(link, None)
+      }
+    }
+  })
+  let tree_of = fn(text : String) -> base_codec::Json {
+    if raw_md_bus { views::md_of_kept(md, text, 0, now_ms, raw=true, exact=true, of_=of_).0 }
+    else { views::md_for_origin(views::md_of_exact(md, text, of_, now_ms), self.cloud_origin) }
+  }
+  let value = present::history_topic_value(
+    self.live_fields(st, key, cached, include_activity=false),
     detail,
-    self.choose_overview_or_null(st),
+    self.chat_overview_warm(st).unwrap_or(base_codec::Json::Null),
     self.live_members_index(present::choose_scope_of(st)),
     self.station_names(present::choose_scope_of(st)),
-    self.choose_now().to_double(),
+    now_ms.to_double(),
     self.utc_offset_min,
     self.lang,
     self.host_brand(),
-    fn(link : String) -> Option[String] { self.chat_title_of_link(link, st) },
+    fn(link : String) -> Option[String] {
+      match titles.get(link) {
+        Some(t) => t
+        None => { let t = self.chat_title_of_link(link, st); titles.set(link, t); t }
+      }
+    },
     fn(path : String) -> Option[String] { self.agy_text_of(st, path) },
     fn(text : String) -> (base_codec::Json, String) {
-      let tree = views::parse_md_ast(text)
+      let tree = tree_of(text)
+      if raw_md_bus && tree is base_codec::Json::Str(raw) {
+        match present::md_line_of_raw(raw, text) {
+          Some(line) => return (tree, line)
+          None => {
+            let full = views::md_of_exact(md, text, of_, now_ms)
+            return (full, present::md_line_of(full, text))
+          }
+        }
+      }
       (tree, present::md_line_of(tree, text))
     },
+    md_only=Some(tree_of),
     slack_names=self.slack_names_of(st),
     memo=Some(memo),
+    log=Some(cached.log),
+    md_preload=md_preload,
+    prefetch_chat_titles=prefetch_chat_titles,
   )
+  if shaped { memo.shaped_history(value) } else { value }
+}
+
+/// The most histories whose making is held (`histories`), the least recently shown let go of first.
+let HISTORIES_KEPT : Int = 32
+
+/// `session_detail`'s session and threads, all a history reads of it, held while the tables they come of stand.
+fn ClientCore::history_detail_value(self : ClientCore, st : String, key : String) -> base_codec::Json {
+  let cache = self.transcripts.history_detail_cache
+  let owner = tk(st, key)
+  match cache.hit(self.db, owner) {
+    Some(d) => return d.unwrap_or(base_codec::Json::Null)
+    None => ()
+  }
+  let d = match store::session_detail_session_and_threads(self.db, st, key) {
+    Some((session, threads)) => Some(base_codec::json_obj([("session", session), ("threads", base_codec::json_arr(threads))]))
+    None => None
+  }
+  if cache.is_current(self.db) { cache.put(owner, d) }
+  d.unwrap_or(base_codec::Json::Null)
 }
 
 // ── calls ──
@@ -513,4 +578,110 @@ fn ClientCore::call_history_detail(self : ClientCore, id : Int64, params : base_
     }
   })
   None
+}
+
+/// What was kept of agents' transcripts let go of (`cache.clear` of a chat: its `sessions`; `cache.clearAll`: every one,
+/// None) on the stations `at` says: each `live` page open of them (its history, its agent's card) begun again at its
+/// latest page, its first item and the page before it forgotten, its latest read from its station as one shown is
+/// (`transcript_bring`), and told; never left on nothing. TS station/topics.ts `forgotten`'s `#lives`.
+pub fn ClientCore::live_forgotten(self : ClientCore, at : (String) -> Bool, sessions : Option[Array[String]]) -> Unit {
+  let of_it = fn(st : String, key : String) -> Bool {
+    let mine = match sessions {
+      Some(ss) => ss.contains(key)
+      None => true
+    }
+    mine && at(st)
+  }
+  let gone : Map[String, (String, String)] = Map::new()
+  let held : Array[String] = []
+  for k in self.transcripts.firsts.keys() {
+    held.push(k)
+  }
+  for k in self.transcripts.olders.keys() {
+    held.push(k)
+  }
+  for k in held {
+    let i = k.index_of("\n")
+    if i < 0 {
+      continue
+    }
+    let st = k.slice(0, i)
+    let key = k.slice(i + 1, k.length())
+    if of_it(st, key) {
+      gone.set(k, (st, key))
+    }
+  }
+  for k in gone.keys() {
+    match gone.get(k) {
+      Some(p) => {
+        self.transcripts.firsts.remove(k)
+        self.transcripts.olders.remove(k)
+        self.transcripts.timelines.remove(k)
+        self.transcript_bring(p.0, p.1, false)
+      }
+      None => ()
+    }
+  }
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { shows_transcript(t) && of_it(topic_text(t, "station"), topic_text(t, "key")) })
+}
+
+/// Only these history fields may stand for kept Markdown. Copy only the
+/// ancestors of a marker, including when the tree cache has since evicted it.
+pub fn materialize_raw_md_history(v : base_codec::Json, trees : store::MdTrees) -> base_codec::Json {
+  history_restore(v, trees, "view")
+}
+
+fn history_restore(v : base_codec::Json, trees : store::MdTrees, path : String) -> base_codec::Json {
+  match v {
+    base_codec::Json::Arr(xs) => {
+      let mut out = xs
+      for i, x in xs {
+        let next = history_restore(x, trees, path)
+        if !physical_equal(next, x) {
+          if physical_equal(out, xs) { out = xs.copy() }
+          out[i] = next
+        }
+      }
+      if physical_equal(out, xs) { v } else { base_codec::json_arr(out) }
+    }
+    base_codec::Json::Obj(fs) => {
+      let mut out = fs
+      for i, f in fs {
+        let next = match (path, f.0) {
+          ("view", "items") => history_restore(f.1, trees, "item")
+          ("item", "body") => history_restore(f.1, trees, "body")
+          ("body", "content") => match base_codec::json_obj_get(fs, "kind") {
+            Some(base_codec::Json::Str("text")) | Some(base_codec::Json::Str("post")) => history_restore(f.1, trees, "text")
+            Some(base_codec::Json::Str("received")) => history_restore(f.1, trees, "received")
+            Some(base_codec::Json::Str("group")) => history_restore(f.1, trees, "group")
+            _ => continue
+          }
+          ("received", "messages") => history_restore(f.1, trees, "text")
+          ("received", "tasks") => history_restore(f.1, trees, "result")
+          ("group", "rows") => history_restore(f.1, trees, "row")
+          ("row", "content") if base_codec::json_obj_get(fs, "kind") is Some(base_codec::Json::Str("thought")) => history_restore(f.1, trees, "text")
+          ("text", "md") | ("result", "md") => {
+            let md = f.1
+            if !(md is base_codec::Json::Str(_)) { continue }
+            let src = match base_codec::json_obj_get(fs, path) { Some(base_codec::Json::Str(t)) => t; _ => "" }
+            let kept = if trees.raw_if_same(src, md).is_some() { trees.get(src) } else { None }
+            match kept {
+              Some(t) => t
+              None => {
+                guard trees.raw_of(src, md) is Some(raw) && base_codec::json_parse(raw) is base_codec::JsonParseResult::Ok(t) else { continue }
+                t
+              }
+            }
+          }
+          _ => continue
+        }
+        if !physical_equal(next, f.1) {
+          if physical_equal(out, fs) { out = fs.copy() }
+          out[i] = (f.0, next)
+        }
+      }
+      if physical_equal(out, fs) { v } else { base_codec::json_obj(out) }
+    }
+    _ => v
+  }
 }

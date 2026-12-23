@@ -1,0 +1,553 @@
+// A job's own schedule as the store keeps it (`jobs.kind` 'schedule': `schedule_json`, `prompt`, `paused`,
+// `next_run_at`, `last_slot`): set as it starts, paused (`state` 'paused', watching nothing, no next run), resumed,
+// stopped, and fired as it comes due. A fire takes its slot in the transaction that opens its run (`trigger_kind`
+// 'schedule'), so a slot is run once however often it is looked at (a restart, a hand-over, two looks at once); a run
+// asked by hand (`manual`) changes neither its slot nor its next run. What runs on it is the station's to start
+// (`ScheduleFired`): its agent woken with the prompt (`wake`), or its command run once (`command`).
+//
+// The same statements as the Node station's (station/src/store/job-runs.ts `fireSchedules` and the rest).
+
+import "base_codec"
+import "sql_db"
+
+/// How many due schedules one look fires at most (the rest at once after).
+pub let SCHEDULES_FIRED_MOST : Int = 32
+
+/// What a fire (or a run asked by hand) started: the job, its session and name, how it runs, the run it opened.
+pub struct ScheduleFired {
+  job_id : String
+  session : String
+  name : String
+  mode : String
+  prompt : String
+  command : String
+  run_id : String
+  manual : Bool
+}
+
+/// How many jobs a chat may have up at once, its schedules (paused ones too) among them.
+pub let JOBS_HELD_MOST : Int = 20
+
+/// How many paused schedules session `session` has, counted at most JOBS_HELD_MOST (`jobs_schedule_paused`): what a
+/// chat's jobs up count beside its running ones (the store's running-jobs read, `chat_jobs_full`), a pause making no room.
+pub fn schedules_paused_of(db : sql_db::Db, session : String) -> Result[Int, sql_db::SqlError] {
+  match db.first(SCHEDULES_PAUSED_SQL, [base_codec::json_str(session), base_codec::json_int(JOBS_HELD_MOST)]) {
+    Ok(Some(r)) => Ok(ss_i64(r, "n").to_int())
+    Ok(None) => Ok(0)
+    Err(e) if e.message.contains("no such index: jobs_schedule_paused") || e.message.contains("no such column: kind") => Ok(0)
+    Err(e) => Err(e)
+  }
+}
+
+pub let SCHEDULES_PAUSED_SQL : String = "SELECT COUNT(*) AS n FROM (SELECT 1 FROM jobs INDEXED BY jobs_schedule_paused WHERE session_key = ?1 AND kind = 'schedule' AND state = 'paused' LIMIT ?2)"
+
+/// Job `job_id` (its row kept already) made a schedule: `spec_json` (schedule.pion `schedule_json`), its `prompt`
+/// ("" none), watched as running, its first run at `next_run_at`.
+pub fn schedule_set_in_tx(t : sql_db::Db, job_id : String, spec_json : String, prompt : String, next_run_at : Option[Int64]) -> Result[Bool, sql_db::SqlError] {
+  let n = t.run(
+    "UPDATE jobs SET kind = 'schedule', schedule_json = ?2, prompt = ?3, paused = 0, next_run_at = ?4, watch = 1 WHERE id = ?1",
+    [base_codec::json_str(job_id), base_codec::json_str(spec_json), opt_text(prompt), match next_run_at { Some(at) => sql_db::int64_to_json(at); None => base_codec::json_null() }],
+  )?
+  Ok(n > 0)
+}
+
+/// Schedule `job_id` over, exited 0, no next run (a once whose time passed on a move's way). False where it was not
+/// running.
+pub fn schedule_over_in_tx(t : sql_db::Db, job_id : String, now_ms : Int64) -> Result[Bool, sql_db::SqlError] {
+  let n = t.run(
+    "UPDATE jobs SET state = 'exited', ended_at = ?2, exit_code = 0, next_run_at = NULL WHERE id = ?1 AND kind = 'schedule' AND state = 'running'",
+    [base_codec::json_str(job_id), sql_db::int64_to_json(now_ms)],
+  )?
+  Ok(n > 0)
+}
+
+/// Schedule `job_id` paused: no next run, watching nothing (out of the chat's watches and what keeps the machine up),
+/// kept with its runs. False where it is no running schedule.
+pub fn schedule_pause_in_tx(t : sql_db::Db, job_id : String) -> Result[Bool, sql_db::SqlError] {
+  let n = t.run(
+    "UPDATE jobs SET state = 'paused', watch = 0, paused = 1, next_run_at = NULL WHERE id = ?1 AND kind = 'schedule' AND state = 'running'",
+    [base_codec::json_str(job_id)],
+  )?
+  Ok(n > 0)
+}
+
+/// Schedule `job_id` going on, next at `next_run_at`. With none: a once fired already goes on running till its command's
+/// end settles it (its code kept); one whose time passed unfired is over, exited 0. False where it is no paused schedule.
+pub fn schedule_resume_in_tx(t : sql_db::Db, job_id : String, next_run_at : Option[Int64], now_ms : Int64) -> Result[Bool, sql_db::SqlError] {
+  let n = match next_run_at {
+    Some(at) => t.run(
+      "UPDATE jobs SET state = 'running', watch = 1, paused = 0, next_run_at = ?2 WHERE id = ?1 AND kind = 'schedule' AND state = 'paused'",
+      [base_codec::json_str(job_id), sql_db::int64_to_json(at)],
+    )?
+    None => t.run(
+      "UPDATE jobs SET state = CASE WHEN COALESCE(last_slot = CAST(json_extract(schedule_json, '$.atMs') AS TEXT), 0) THEN 'running' ELSE 'exited' END, watch = CASE WHEN COALESCE(last_slot = CAST(json_extract(schedule_json, '$.atMs') AS TEXT), 0) THEN 1 ELSE watch END, paused = 0, next_run_at = NULL, ended_at = CASE WHEN COALESCE(last_slot = CAST(json_extract(schedule_json, '$.atMs') AS TEXT), 0) THEN ended_at ELSE ?2 END, exit_code = CASE WHEN COALESCE(last_slot = CAST(json_extract(schedule_json, '$.atMs') AS TEXT), 0) THEN exit_code ELSE 0 END WHERE id = ?1 AND kind = 'schedule' AND state = 'paused'",
+      [base_codec::json_str(job_id), sql_db::int64_to_json(now_ms)],
+    )?
+  }
+  Ok(n > 0)
+}
+
+/// Schedule `job_id` with a new schedule, prompt or both (`""`/none: as it was), its next run read again where it runs.
+pub fn schedule_update_in_tx(t : sql_db::Db, job_id : String, spec_json : Option[String], prompt : Option[String], next_run_at : Option[Int64]) -> Result[Bool, sql_db::SqlError] {
+  let mut n = 0
+  match spec_json {
+    Some(s) => {
+      n = n + t.run(
+        // (a new rule's slots are its own: the last of the one before let go; the same rule in another zone keeps it, a
+        // once fired keeping its own time's)
+        "UPDATE jobs SET last_slot = CASE WHEN json_remove(schedule_json, '$.tz') = json_remove(?2, '$.tz') THEN last_slot ELSE NULL END, schedule_json = ?2, next_run_at = CASE WHEN state = 'running' THEN ?3 ELSE NULL END WHERE id = ?1 AND kind = 'schedule' AND state IN ('running', 'paused')",
+        [base_codec::json_str(job_id), base_codec::json_str(s), match next_run_at { Some(at) => sql_db::int64_to_json(at); None => base_codec::json_null() }],
+      )?
+    }
+    None => ()
+  }
+  match prompt {
+    Some(p) => {
+      n = n + t.run(
+        "UPDATE jobs SET prompt = ?2 WHERE id = ?1 AND kind = 'schedule' AND state IN ('running', 'paused')",
+        [base_codec::json_str(job_id), opt_text(p)],
+      )?
+    }
+    None => ()
+  }
+  Ok(n > 0)
+}
+
+/// Schedule `job_id` stopped (by hand, or as its chat is archived or deleted): no next run. False where it was not
+/// running or paused.
+pub fn schedule_stop_in_tx(t : sql_db::Db, job_id : String, now_ms : Int64) -> Result[Bool, sql_db::SqlError] {
+  let n = t.run(
+    "UPDATE jobs SET state = 'stopped', ended_at = ?2, paused = 0, next_run_at = NULL WHERE id = ?1 AND kind = 'schedule' AND state IN ('running', 'paused')",
+    [base_codec::json_str(job_id), sql_db::int64_to_json(now_ms)],
+  )?
+  Ok(n > 0)
+}
+
+/// The schedules of session `session` stopped (its chat archived or deleted): the ids stopped.
+pub fn schedules_stop_of_session_in_tx(t : sql_db::Db, session : String, now_ms : Int64) -> Result[Array[String], sql_db::SqlError] {
+  let out : Array[String] = []
+  // (a store from before schedules has none to stop)
+  let rows = match t.all(
+    "UPDATE jobs SET state = 'stopped', ended_at = ?2, paused = 0, next_run_at = NULL WHERE session_key = ?1 AND kind = 'schedule' AND state IN ('running', 'paused') RETURNING id",
+    [base_codec::json_str(session), sql_db::int64_to_json(now_ms)],
+  ) {
+    Ok(rs) => rs
+    Err(e) if e.message.contains("no such column") => return Ok(out)
+    Err(e) => return Err(e)
+  }
+  for r in rows {
+    out.push(ss_str(r, "id"))
+  }
+  Ok(out)
+}
+
+/// When the next running schedule is due (none: none is).
+pub fn schedule_next_due(db : sql_db::Db) -> Result[Option[Int64], sql_db::SqlError] {
+  match db.first(JOBS_NEXT_DUE, []) {
+    Ok(Some(r)) => Ok(match r.get("at") { Some(base_codec::Json::Num(_, _)) => Some(ss_i64(r, "at")); _ => None })
+    Ok(None) => Ok(None)
+    Err(e) if e.message.contains("no such index") || e.message.contains("no such column") => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+/// A due schedule as `schedules_due` reads it: its job, when it was due, its schedule.
+pub struct ScheduleDue {
+  job_id : String
+  next_run_at : Int64
+  spec_json : String
+  /// Its row (with `next_run_at`, where a page after it goes on: `schedules_due`'s `after`).
+  row : Int64
+}
+
+/// The running schedules due by `now_ms`, the most overdue first (then as kept), at most SCHEDULES_FIRED_MOST, a page
+/// after `after` (the `(next_run_at, row)` of the last one before).
+pub fn schedules_due(db : sql_db::Db, now_ms : Int64, after~ : Option[(Int64, Int64)] = None) -> Result[Array[ScheduleDue], sql_db::SqlError] {
+  let out : Array[ScheduleDue] = []
+  let (at, row) = match after { Some(c) => c; None => (-1L, -1L) }
+  for r in db.all(
+    "SELECT id, rowid AS row, next_run_at, COALESCE(schedule_json, '') AS schedule_json FROM jobs INDEXED BY jobs_schedule_due WHERE kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at IS NOT NULL AND next_run_at <= ?1 AND (next_run_at > ?2 OR (next_run_at = ?2 AND rowid > ?3)) ORDER BY next_run_at, rowid LIMIT ?4",
+    [sql_db::int64_to_json(now_ms), sql_db::int64_to_json(at), sql_db::int64_to_json(row), base_codec::json_int(SCHEDULES_FIRED_MOST)],
+  )? {
+    out.push(ScheduleDue::{ job_id: ss_str(r, "id"), next_run_at: ss_i64(r, "next_run_at"), spec_json: ss_str(r, "schedule_json"), row: ss_i64(r, "row") })
+  }
+  Ok(out)
+}
+
+fn schedule_fire_or_advance_in_tx(t : sql_db::Db, job_id : String, due_at : Int64, slot : String, next : Option[Int64], now_ms : Int64) -> Result[(Option[ScheduleFired], Bool), sql_db::SqlError] {
+  let p = [base_codec::json_str(job_id), base_codec::json_str(slot), sql_db::int64_to_json(due_at), sql_db::int64_to_json(now_ms)]
+  let took = match next {
+    Some(at) => {
+      p.push(sql_db::int64_to_json(at))
+      t.all(
+        "UPDATE jobs SET last_slot = ?2, next_run_at = ?5 WHERE id = ?1 AND kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at = ?3 AND next_run_at <= ?4 AND COALESCE(last_slot, '') <> ?2 RETURNING " + FIRED_COLUMNS,
+        p,
+      )?
+    }
+    None => t.all(
+      "UPDATE jobs SET last_slot = ?2, next_run_at = NULL, " + ONCE_OVER + " WHERE id = ?1 AND kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at = ?3 AND next_run_at <= ?4 AND COALESCE(last_slot, '') <> ?2 RETURNING " + FIRED_COLUMNS,
+      p,
+    )?
+  }
+  if took.length() == 0 {
+    // (its slot taken already, as a clock set back or a move bringing it says: on to its next, never due again at once)
+    let n = match next {
+      Some(at) => t.run(
+        "UPDATE jobs SET next_run_at = ?4 WHERE id = ?1 AND kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at = ?3 AND last_slot = ?2",
+        [base_codec::json_str(job_id), base_codec::json_str(slot), sql_db::int64_to_json(due_at), sql_db::int64_to_json(at)],
+      )?
+      None => t.run(
+        "UPDATE jobs SET next_run_at = NULL, " + ONCE_OVER + " WHERE id = ?1 AND kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at = ?3 AND last_slot = ?2",
+        [base_codec::json_str(job_id), base_codec::json_str(slot), sql_db::int64_to_json(due_at), sql_db::int64_to_json(now_ms)],
+      )?
+    }
+    return Ok((None, n > 0))
+  }
+  let r = took[0]
+  let fired = fired_of(r, "", false)
+  let run = job_run_open_in_tx(t, job_id, "schedule", now_ms, fired.prompt)?
+  Ok((Some(ScheduleFired::{ ..fired, run_id: run }), true))
+}
+
+/// Schedule `job_id`, due as of `due_at` (its `next_run_at` as read), fired for slot `slot` at `now_ms`: the slot taken
+/// and its next run kept (`next`; none: it ran once and is over, exited 0), a run opened (`schedule`) with what woke it
+/// `text`. None where another look took the slot first, it was paused, stopped or changed meanwhile.
+pub fn schedule_fire_in_tx(t : sql_db::Db, job_id : String, due_at : Int64, slot : String, next : Option[Int64], now_ms : Int64) -> Result[Option[ScheduleFired], sql_db::SqlError] {
+  let (fired, _) = schedule_fire_or_advance_in_tx(t, job_id, due_at, slot, next, now_ms)?
+  Ok(fired)
+}
+
+fn schedule_unreadable_changed_in_tx(t : sql_db::Db, job_id : String) -> Result[Bool, sql_db::SqlError] {
+  let n = t.run("UPDATE jobs SET next_run_at = NULL WHERE id = ?1 AND kind = 'schedule' AND state = 'running'", [base_codec::json_str(job_id)])?
+  Ok(n > 0)
+}
+
+/// A due schedule whose next run cannot be read any more (its zone gone, its schedule unreadable): its next run let go,
+/// so it is not looked at again until changed.
+pub fn schedule_unreadable_in_tx(t : sql_db::Db, job_id : String) -> Result[Unit, sql_db::SqlError] {
+  let _ = schedule_unreadable_changed_in_tx(t, job_id)?
+  Ok(())
+}
+
+/// Schedule `job_id` run once now by hand (running or paused): a run opened (`manual`), its slot and next run as they
+/// were. None where it is no schedule running or paused.
+pub fn schedule_trigger_in_tx(t : sql_db::Db, job_id : String, now_ms : Int64) -> Result[Option[ScheduleFired], sql_db::SqlError] {
+  let rows = t.all("SELECT " + FIRED_COLUMNS + " FROM jobs WHERE id = ?1 AND kind = 'schedule' AND state IN ('running', 'paused')", [base_codec::json_str(job_id)])?
+  if rows.length() == 0 {
+    return Ok(None)
+  }
+  let fired = fired_of(rows[0], "", true)
+  let run = job_run_open_in_tx(t, job_id, "manual", now_ms, fired.prompt)?
+  Ok(Some(ScheduleFired::{ ..fired, run_id: run }))
+}
+
+/// Run `run_id` of a schedule's command ended `exit_code` at `now_ms`, unless a report said what came of it first:
+/// `ok` (0) or `failed` with `summary` (the end of what it wrote); a once's job over with it in the same write.
+pub fn schedule_run_exited_in_tx(t : sql_db::Db, run_id : String, exit_code : Int64, summary : String, now_ms : Int64) -> Result[Bool, sql_db::SqlError] {
+  let n = t.run(
+    "UPDATE job_runs SET outcome = ?2, summary = ?3, exit_code = ?4, ended_at = ?5 WHERE id = ?1 AND outcome = 'running'",
+    [
+      base_codec::json_str(run_id),
+      base_codec::json_str(if exit_code == 0L { "ok" } else { "failed" }),
+      base_codec::json_str(job_run_summary_of(summary, JOB_RUN_SUMMARY_MOST)),
+      sql_db::int64_to_json(exit_code),
+      sql_db::int64_to_json(now_ms),
+    ],
+  )?
+  if n == 0 {
+    // (a report said it: its exit code kept beside what it said)
+    let _ = t.run("UPDATE job_runs SET exit_code = COALESCE(exit_code, ?2) WHERE id = ?1", [base_codec::json_str(run_id), sql_db::int64_to_json(exit_code)])?
+  }
+  once_settle_in_tx(t, run_id, exit_code, now_ms)?
+  Ok(n > 0)
+}
+
+/// Run `run_id` of a schedule's command with a prompt ended 0: its agent to be woken, the run left `running` for the
+/// turn it wakes, its code kept so a restart before that tells it again (`schedule_wakes_untold`); a once's job over
+/// with it in the same write.
+pub fn schedule_run_waking_in_tx(t : sql_db::Db, run_id : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run("UPDATE job_runs SET exit_code = 0 WHERE id = ?1 AND outcome = 'running'", [base_codec::json_str(run_id)])?
+  once_settle_in_tx(t, run_id, 0L, now_ms)
+}
+
+/// Run `run_id` of a schedule's command not started (its last still running, or it could not be): ended at once,
+/// `outcome` (`noop`, `failed`) with `summary`; a once's job over with it (1 a failed start, 0 one skipped).
+pub fn schedule_run_skipped_in_tx(t : sql_db::Db, run_id : String, outcome : String, summary : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run(
+    "UPDATE job_runs SET outcome = ?2, summary = ?3, ended_at = ?4 WHERE id = ?1 AND outcome = 'running'",
+    [base_codec::json_str(run_id), base_codec::json_str(outcome), base_codec::json_str(job_run_summary_of(summary, JOB_RUN_SUMMARY_MOST)), sql_db::int64_to_json(now_ms)],
+  )?
+  // (a once's own time skipped as a run asked by hand was under way: over, never left running with no time to come)
+  once_settle_in_tx(t, run_id, if outcome == "failed" { 1L } else { 0L }, now_ms)?
+  Ok(())
+}
+
+pub let SCHEDULE_CUT_OFF_SQL : String = "UPDATE job_runs SET outcome = 'failed', summary = 'cut off by restart', ended_at = ?1 WHERE outcome = 'running' AND turn_id IS NULL AND exit_code IS NULL AND trigger_kind IN ('schedule', 'manual') AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = job_runs.job_id AND j.kind = 'schedule' AND COALESCE(j.command, '') <> '') RETURNING job_id, trigger_kind"
+
+/// The runs of schedules' commands a restart cut off (under way, bound to no turn, their command not ended: a 0 with a
+/// prompt waits to be told, `schedule_wakes_untold`): failed, a once's job over with them, exited -1. The jobs whose
+/// runs were.
+pub fn schedule_runs_cut_off_in_tx(t : sql_db::Db, now_ms : Int64) -> Result[Array[String], sql_db::SqlError] {
+  let out : Array[String] = []
+  for r in t.all(
+    SCHEDULE_CUT_OFF_SQL,
+    [sql_db::int64_to_json(now_ms)],
+  )? {
+    let j = ss_str(r, "job_id")
+    if !out.contains(j) { out.push(j) }
+    // (a once's own time's run cut off: its job over with it; one asked by hand settles nothing)
+    if ss_str(r, "trigger_kind") == "schedule" { let _ = t.run(ONCE_SETTLE, [base_codec::json_str(j), sql_db::int64_to_json(-1L), sql_db::int64_to_json(now_ms)])? }
+  }
+  Ok(out)
+}
+
+/// What a schedule's agent is told as it is woken (its run's prompt): `<job> is due: <prompt>`.
+pub fn schedule_wake_text(name : String, job_id : String, prompt : String, manual : Bool) -> String {
+  "Job \"" + name + "\" (" + job_id + ")" + (if manual { " was run by hand: " } else { " is due: " }) + prompt
+}
+
+/// What a schedule's agent is told as its command failed: `<job> failed (exit <code>): <its output's end>`.
+pub fn schedule_failed_text(name : String, job_id : String, exit_code : Int64, tail : String) -> String {
+  "Job \"" + name + "\" (" + job_id + ") failed (exit " + exit_code.to_string() + ")" + (if tail.trim() == "" { "." } else { ":\n" + tail.trim() })
+}
+
+// A once's last fire: a wake's job over at once (exited 0); a command's left running till its command ends
+// (`ONCE_SETTLE`), stopped or cut off, with no next run so never fired again. `?4` the time.
+let ONCE_OVER : String = "state = CASE WHEN COALESCE(command, '') = '' THEN 'exited' ELSE state END, ended_at = CASE WHEN COALESCE(command, '') = '' THEN ?4 ELSE ended_at END, exit_code = CASE WHEN COALESCE(command, '') = '' THEN 0 ELSE exit_code END"
+
+// A once's command run for its time (fired: its slot taken, no next) ended `?2`: its job over with it, in the write
+// that settles its run, paused meanwhile or not; nothing for a schedule with times to come, or one stopped.
+let ONCE_SETTLE : String = "UPDATE jobs SET state = 'exited', ended_at = ?3, exit_code = ?2, paused = 0 WHERE id = ?1 AND kind = 'schedule' AND state IN ('running', 'paused') AND next_run_at IS NULL AND json_extract(schedule_json, '$.type') = 'once' AND last_slot = CAST(json_extract(schedule_json, '$.atMs') AS TEXT)"
+
+fn once_settle_in_tx(t : sql_db::Db, run_id : String, exit_code : Int64, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
+  // (only a run its time fired, never one asked by hand)
+  match t.first("SELECT job_id FROM job_runs WHERE id = ?1 AND trigger_kind = 'schedule'", [base_codec::json_str(run_id)])? {
+    Some(r) => { let _ = t.run(ONCE_SETTLE, [base_codec::json_str(ss_str(r, "job_id")), sql_db::int64_to_json(exit_code), sql_db::int64_to_json(now_ms)])? }
+    None => ()
+  }
+  Ok(())
+}
+
+let FIRED_COLUMNS : String = "id, session_key, name, COALESCE(command, '') AS command, COALESCE(prompt, '') AS prompt, COALESCE(schedule_json, '') AS schedule_json"
+
+fn fired_of(r : Map[String, base_codec::Json], run : String, manual : Bool) -> ScheduleFired {
+  let command = ss_str(r, "command")
+  ScheduleFired::{
+    job_id: ss_str(r, "id"),
+    session: ss_str(r, "session_key"),
+    name: ss_str(r, "name"),
+    mode: if command.trim() == "" { "wake" } else { "command" },
+    prompt: ss_str(r, "prompt"),
+    command,
+    run_id: run,
+    manual,
+  }
+}
+
+fn opt_text(s : String) -> base_codec::Json {
+  if s == "" { base_codec::json_null() } else { base_codec::json_str(s) }
+}
+
+fn ss_str(row : Map[String, base_codec::Json], name : String) -> String {
+  match row.get(name) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn ss_i64(row : Map[String, base_codec::Json], name : String) -> Int64 {
+  match row.get(name) {
+    Some(base_codec::Json::Num(d, repr)) => if repr.length() > 0 { match sql_db::parse_int64_strict(repr) { Some(v) => v; None => d.to_int64() } } else { d.to_int64() }
+    _ => 0L
+  }
+}
+
+/// The schedules due by `now_ms` fired, each for its newest slot due (schedule.pion `due_slot`: a station asleep through
+/// many runs one), its run opened, a transaction each; one whose schedule cannot be read any more let go of its next run.
+pub fn schedules_fire_due(w : World, db : sql_db::Db, now_ms : Int64, held~ : Array[String] = []) -> Result[SchedulesFired, sql_db::SqlError] {
+  let out : Array[ScheduleFired] = []
+  let updated : Array[(String, Bool)] = []
+  let failed : Array[String] = []
+  let mut looked = 0
+  let mut full = false
+  let mut after : Option[(Int64, Int64)] = None
+  while true {
+    let page = schedules_due(db, now_ms, after~)?
+    for d in page {
+      after = Some((d.next_run_at, d.row))
+      // (one held back, its last command's group still made to end or its last write failed a moment ago: left due,
+      // its slot not taken, the ones after it looked at all the same)
+      if held.contains(d.job_id) { continue }
+      if looked >= SCHEDULES_FIRED_MOST {
+        full = true
+        break
+      }
+      looked = looked + 1
+      let slot = match schedule_of_json(d.spec_json) {
+        Some(spec) => match due_slot(w, spec, now_ms, d.next_run_at) {
+          Some(s) if s.next.is_some() || spec.kind == "once" => Some(s)
+          _ => None
+        }
+        None => None
+      }
+      // (each its own write: one that fails leaves those fired before it fired, told as ever, and is held back a while)
+      match slot {
+        None => match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { schedule_unreadable_changed_in_tx(t, d.job_id) }) {
+          Ok(true) => updated.push((d.job_id, true))
+          Ok(false) => ()
+          Err(_) => failed.push(d.job_id)
+        }
+        Some(s) => match db.tx(fn(t : sql_db::Db) -> Result[(Option[ScheduleFired], Bool), sql_db::SqlError] { schedule_fire_or_advance_in_tx(t, d.job_id, d.next_run_at, s.slot, s.next, now_ms) }) {
+          Ok((Some(f), _)) => out.push(f)
+          Ok((None, true)) => updated.push((d.job_id, true))
+          Ok((None, false)) => ()
+          Err(_) => failed.push(d.job_id)
+        }
+      }
+    }
+    if full || page.length() < SCHEDULES_FIRED_MOST { break }
+  }
+  Ok(SchedulesFired::{ fired: out, updated, failed, full })
+}
+
+/// What a look at the schedules due fired, updated without opening a new run (`(job_id, was_running)`), whose write
+/// failed, and whether more not held are due still (it looked at as many as one look does).
+pub struct SchedulesFired {
+  pub fired : Array[ScheduleFired]
+  pub updated : Array[(String, Bool)]
+  pub failed : Array[String]
+  pub full : Bool
+}
+
+pub let SCHEDULE_WAKES_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM job_runs r CROSS JOIN jobs j ON j.id = r.job_id WHERE r.rowid > ?1 AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND j.kind = 'schedule' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) ORDER BY r.rowid LIMIT ?2"
+
+/// How many runs one page of `schedule_wakes_untold` reads.
+pub let SCHEDULE_WAKES_PAGE : Int = 200
+
+/// The runs of schedules to wake their agent, opened (fired or run by hand) but handed to no turn yet: a wake's, and a
+/// command's ended 0 with a prompt; what a process that ended before telling its agent left, told again as the next
+/// starts (by their runs, never twice), each with the words it fired with (`trigger_text`, not the schedule's prompt as
+/// it reads since); every one, a page at a time.
+pub fn schedule_wakes_untold(db : sql_db::Db) -> Array[ScheduleFired] {
+  let out : Array[ScheduleFired] = []
+  let mut after = 0L
+  while true {
+    let rows = match db.all(
+      SCHEDULE_WAKES_SQL,
+      [sql_db::int64_to_json(after), base_codec::json_int(SCHEDULE_WAKES_PAGE)],
+    ) {
+      Ok(rows) => rows
+      Err(_) => return out
+    }
+    for r in rows { out.push(fired_of(r, ss_str(r, "run_id"), ss_str(r, "trigger_kind") == "manual")) }
+    if rows.length() < SCHEDULE_WAKES_PAGE { return out }
+    after = ss_i64(rows[rows.length() - 1], "n")
+  }
+  out
+}
+
+/// How many of a schedule's runs a move carries: all it keeps, newest first, within SCHEDULE_RUNS_CARRIED_BYTES of what
+/// they say (a move's message is one line of the mesh's at most a MiB).
+pub let SCHEDULE_RUNS_CARRIED : Int = JOB_RUNS_KEEP
+pub let SCHEDULE_RUNS_CARRIED_BYTES : Int = 262144
+
+/// Schedule `job_id`'s runs as a move carries them (`CarriedSchedule.runs`), newest first: all a run says, so the panel
+/// there reads as here.
+pub fn schedule_runs_carried(db : sql_db::Db, job_id : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let mut bytes = 0
+  match db.all(
+    "SELECT id, trigger_kind, started_at, ended_at, outcome, summary, exit_code, trigger_text, turn_id, bound_at, history_entry, message_seq FROM job_runs INDEXED BY job_runs_by_job WHERE job_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT ?2",
+    [base_codec::json_str(job_id), base_codec::json_int(SCHEDULE_RUNS_CARRIED)],
+  ) {
+    Ok(rows) => {
+      for r in rows {
+        let num = fn(k : String) -> base_codec::Json { match r.get(k) { Some(base_codec::Json::Num(n, s)) => base_codec::Json::Num(n, s); _ => base_codec::json_null() } }
+        let text = fn(k : String) -> base_codec::Json { match r.get(k) { Some(base_codec::Json::Str(v)) => base_codec::json_str(v); _ => base_codec::json_null() } }
+        let run = base_codec::json_obj([
+          ("id", base_codec::json_str(ss_str(r, "id"))),
+          ("triggerKind", base_codec::json_str(ss_str(r, "trigger_kind"))),
+          ("startedAt", num("started_at")),
+          ("endedAt", num("ended_at")),
+          ("outcome", base_codec::json_str(ss_str(r, "outcome"))),
+          ("summary", base_codec::json_str(ss_str(r, "summary"))),
+          ("exitCode", num("exit_code")),
+          ("triggerText", base_codec::json_str(ss_str(r, "trigger_text"))),
+          ("turnId", text("turn_id")),
+          ("boundAt", num("bound_at")),
+          ("historyEntry", num("history_entry")),
+          ("messageSeq", num("message_seq")),
+        ])
+        bytes = bytes + base_codec::json_stringify(run).to_bytes().length()
+        if bytes > SCHEDULE_RUNS_CARRIED_BYTES { break }
+        out.push(run)
+      }
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+/// What a move brought of schedule `job_id`'s runs kept with it here: how many it had (`run_count`) and its runs (by
+/// their own ids, once however often they come; one under way there is said cut off by its move); its newest
+/// JOB_RUNS_KEEP kept.
+pub fn schedule_runs_adopt_in_tx(t : sql_db::Db, job_id : String, run_count : Int64, runs : Array[base_codec::Json], now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
+  for r in runs {
+    let s = fn(k : String) -> String { match base_codec::json_get(r, k) { Some(base_codec::Json::Str(v)) => v; _ => "" } }
+    let n = fn(k : String) -> base_codec::Json { match base_codec::json_get(r, k) { Some(base_codec::Json::Num(v, rep)) => base_codec::Json::Num(v, rep); _ => base_codec::json_null() } }
+    let id = s("id")
+    if id == "" { continue }
+    let running = s("outcome") == "running"
+    let turn = match base_codec::json_get(r, "turnId") { Some(base_codec::Json::Str(v)) => base_codec::json_str(v); _ => base_codec::json_null() }
+    let _ = t.run(
+      "INSERT OR IGNORE INTO job_runs (id, job_id, trigger_kind, started_at, ended_at, outcome, summary, exit_code, trigger_text, turn_id, bound_at, history_entry, message_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+      [
+        base_codec::json_str(id), base_codec::json_str(job_id), base_codec::json_str(s("triggerKind")), n("startedAt"),
+        if running { sql_db::int64_to_json(now_ms) } else { n("endedAt") },
+        base_codec::json_str(if running { "failed" } else { s("outcome") }),
+        base_codec::json_str(if running { "cut off by its move" } else { s("summary") }),
+        n("exitCode"), base_codec::json_str(s("triggerText")), turn, n("boundAt"), n("historyEntry"), n("messageSeq"),
+      ],
+    )?
+  }
+  let _ = t.run("UPDATE jobs SET run_count = MAX(run_count, ?2) WHERE id = ?1", [base_codec::json_str(job_id), sql_db::int64_to_json(run_count)])?
+  let _ = t.run(JOB_RUNS_TRIM, [base_codec::json_str(job_id), base_codec::json_int(JOB_RUNS_KEEP)])?
+  Ok(())
+}
+
+// ── a move back's stop of a schedule (`move_job_stops`) ──
+
+/// How many move backs' stops are kept, the newest.
+pub let MOVE_JOB_STOPS_KEPT : Int = 4096
+
+/// What the stop of move back `op` of schedule `job_id` of `session` kept (its snapshot), none where it made none.
+pub fn move_job_stop_said(t : sql_db::Db, op : String, session : String, job_id : String) -> Result[Option[String], sql_db::SqlError] {
+  match t.first(
+    "SELECT snapshot FROM move_job_stops WHERE op = ?1 AND session_key = ?2 AND job_id = ?3",
+    [base_codec::json_str(op), base_codec::json_str(session), base_codec::json_str(job_id)],
+  )? {
+    Some(r) => Ok(Some(ss_str(r, "snapshot")))
+    None => Ok(None)
+  }
+}
+
+/// Schedule `job_id` of `session` stopped for move back `op` with `snapshot` (what it was) kept beside, in the one write:
+/// false (nothing written) where it is no schedule of that chat running or paused. The newest MOVE_JOB_STOPS_KEPT kept.
+pub fn move_job_stop_in_tx(t : sql_db::Db, op : String, session : String, job_id : String, snapshot : String, now_ms : Int64) -> Result[Bool, sql_db::SqlError] {
+  let n = t.run(
+    "UPDATE jobs SET state = 'stopped', ended_at = ?3, paused = 0, next_run_at = NULL WHERE id = ?1 AND session_key = ?2 AND kind = 'schedule' AND state IN ('running', 'paused') AND (?4 = '' OR move_lease IS NULL OR move_lease = '' OR move_lease = ?4)",
+    [base_codec::json_str(job_id), base_codec::json_str(session), sql_db::int64_to_json(now_ms), base_codec::json_str(op)],
+  )?
+  if n == 0 { return Ok(false) }
+  if op != "" {
+    let _ = t.run(
+      "INSERT INTO move_job_stops (op, session_key, job_id, snapshot, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+      [base_codec::json_str(op), base_codec::json_str(session), base_codec::json_str(job_id), base_codec::json_str(snapshot), sql_db::int64_to_json(now_ms)],
+    )?
+    let _ = t.run(
+      "DELETE FROM move_job_stops WHERE rowid IN (SELECT rowid FROM move_job_stops ORDER BY rowid DESC LIMIT -1 OFFSET ?1)",
+      [base_codec::json_int(MOVE_JOB_STOPS_KEPT)],
+    )?
+  }
+  Ok(true)
+}

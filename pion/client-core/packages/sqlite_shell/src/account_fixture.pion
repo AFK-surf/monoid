@@ -1,0 +1,42 @@
+// Only for tests that start with an empty, current account. The test binary has one
+// schema. Build the image with that binary's real open and never lend it to a test.
+// Tests of creation, recovery and migration open their databases directly.
+import "effect"
+import "sql"
+import "sqlite_ffi"
+import "store"
+
+let EMPTY_ACCOUNT : Array[sqlite_ffi::Db] = []
+
+/// The empty account image, made once a test process. Only ever read: it is copied, never lent.
+fn ensure_empty_account() -> sqlite_ffi::Db {
+  if EMPTY_ACCOUNT.length() == 0 {
+    let builder = SqliteShell::new(effect::Runtime::new(), install_waiting=false)
+    let h = match store::open_account_db(builder.sh, ":memory:") {
+      sql::SqlResult::Ok(h) => h
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let src = match builder.db_of(h.db.id) { Some(d) => d; None => panic("no account database") }
+    let image = match builder.open_beside(":memory:") { Ok(d) => d; Err(e) => panic(e) }
+    match image.backup_from(src) { Ok(_) => (); Err(e) => panic(e.message) }
+    h.db.close()
+    builder.dispose()
+    EMPTY_ACCOUNT.push(image)
+  }
+  EMPTY_ACCOUNT[0]
+}
+
+pub fn SqliteShell::seed_empty_account(self : SqliteShell, name : String) -> Unit {
+  if self.has(name) { return }
+  let dst = match self.open_beside(name) { Ok(d) => d; Err(e) => panic(e) }
+  match dst.backup_from(ensure_empty_account()) { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = dst.close()
+}
+
+/// The empty account written to a new file at `path`, for a test whose shell opens files on disk itself.
+pub fn seed_empty_account_file(path : String) -> Unit {
+  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_NO_MUTEX
+  let dst = match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  match dst.backup_from(ensure_empty_account()) { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = dst.close()
+}

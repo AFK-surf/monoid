@@ -1,0 +1,194 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "host_upkeep"
+import "station_ops"
+import "station_sys"
+
+// A token Telegram refuses on a call a connect makes stops that connect at once, as its poll's own 401 would: the real live
+// connects run over a loopback stand-in for the Bot API (`STILLFAIL_TELEGRAM_API_URL`) whose `getUpdates` hangs until the
+// reader goes. A post answered 401 ends tg1's hanging poll and tg1 becomes `StoppedAuth` with the bad-token words, and the
+// post says the same words. Not stopped by it: tg2 (another token), a file's download answered 404 (its path may be gone as
+// well as its token), and a connect's own check of a token (`report=false`). `Reconnect` makes tg1 ask for updates again.
+// Event-driven: every step waits for the stand-in's word or the connects' change channel, never the clock.
+
+struct TgRefusedCtx {
+  dir : String
+  words : host_upkeep::Words
+  ctl : host_connects::ConnectsCtlQueue
+  // The stand-in's words: "poll:<token>" as a `getUpdates` came, "closed:<token>" as its client went.
+  ev : Channel[String]
+}
+
+fn tgtr_reply(w : World, fd : Int, status : String, body : String) -> Unit {
+  let _ = tcp_write(w, fd, "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+}
+
+// One connection of the stand-in: `/bot<token>/<method>` or `/file/bot<token>/<path>`.
+fn tgtr_serve(w : World, fd : Int, ctx : TgRefusedCtx) -> Unit {
+  let (path, _, _) = slack_e2e_read_http_req(w, fd)
+  let parts = path.split("/")
+  if parts.length() >= 4 && parts[1] == "file" {
+    tgtr_reply(w, fd, "404 Not Found", "{\"ok\":false,\"error_code\":404,\"description\":\"Not Found\"}")
+    tcp_close(w, fd)
+    return
+  }
+  let token = if parts.length() >= 3 && parts[1].starts_with("bot") { parts[1].slice(3, parts[1].length()) } else { "" }
+  let method = if parts.length() >= 3 { parts[2] } else { "" }
+  if method == "getUpdates" && token.starts_with("3:") {
+    // (a webhook is set, and asking about it is refused: the token is what is bad)
+    tgtr_reply(w, fd, "409 Conflict", "{\"ok\":false,\"error_code\":409,\"description\":\"Conflict: can't use getUpdates method while webhook is active; use deleteWebhook to delete the webhook first\"}")
+  } else if method == "getUpdates" {
+    let _ = ctx.ev.send("poll:" + token)
+    while tcp_read(w, fd, 1) != "" {}
+    let _ = ctx.ev.send("closed:" + token)
+  } else if method == "getFile" {
+    tgtr_reply(w, fd, "200 OK", "{\"ok\":true,\"result\":{\"file_path\":\"photos/x.jpg\"}}")
+  } else {
+    tgtr_reply(w, fd, "401 Unauthorized", "{\"ok\":false,\"error_code\":401,\"description\":\"Unauthorized\"}")
+  }
+  tcp_close(w, fd)
+}
+
+// The next word of the stand-in must be `want`.
+fn tgtr_expect(ctx : TgRefusedCtx, want : String) -> Result[Unit, String] {
+  let got = ctx.ev.recv().unwrap_or("none")
+  if got != want { return Err("the stand-in said " + got + ", not " + want) }
+  Ok(())
+}
+
+// Both connects ask for updates, in either order.
+fn tgtr_both_polling(ctx : TgRefusedCtx) -> Result[Unit, String] {
+  let a = ctx.ev.recv().unwrap_or("none")
+  let b = ctx.ev.recv().unwrap_or("none")
+  if !((a == "poll:1:tokA" && b == "poll:2:tokB") || (a == "poll:2:tokB" && b == "poll:1:tokA")) {
+    return Err("expected both connects to poll, got " + a + " and " + b)
+  }
+  Ok(())
+}
+
+// The overview of connect `id`: its status and last error.
+fn tgtr_overview(h : host_connects::ConnectsHandle, id : String) -> (String, String) {
+  let root = match base_codec::json_parse(h.overviews_json()) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return ("", "")
+  }
+  let items = match base_codec::json_get(root, "connects") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => []
+  }
+  for o in items {
+    let same = match base_codec::json_get(o, "id") {
+      Some(base_codec::Json::Str(s)) => s == id
+      _ => false
+    }
+    if same {
+      let status = match base_codec::json_get(o, "status") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      let err = match base_codec::json_get(o, "lastError") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      return (status, err)
+    }
+  }
+  ("", "")
+}
+
+fn tgtr_cases(w : World, ctx : TgRefusedCtx, h : host_connects::ConnectsHandle, on_change : Channel[Bool]) -> Result[Unit, String] {
+  tgtr_both_polling(ctx)?
+  // a webhook conflict whose webhook lookup is refused says the bad token's words, not the webhook's
+  let mut seen3 = tgtr_overview(h, "tg3")
+  while seen3.0 != "stopped_auth" {
+    if on_change.recv().unwrap_or(false) == false { return Err("the connects' changes ended") }
+    seen3 = tgtr_overview(h, "tg3")
+  }
+  if seen3.1 != host_upkeep::config_lang(w, ctx.dir).tr("station.telegram.badToken", []) { return Err("tg3 stopped with: " + seen3.1) }
+  // a file's download answered 404 is no word on tg2's token
+  match host_connects::tg_download("2:tokB", "f1", 1048576L, -1) {
+    Ok(_) => return Err("a download answered 404 went through")
+    Err(e) => if e.method != "download" || e.status != 404 { return Err("the download's refusal: " + e.text()) }
+  }
+  // a connect's own check of a token (`report=false`) is no word on tg1's
+  match host_connects::tg_api("1:tokA", "getMe", base_codec::json_obj([]), report=false) {
+    Ok(_) => return Err("a check answered 401 went through")
+    Err(e) => if e.status != 401 { return Err("the check's refusal: " + e.text()) }
+  }
+  // a post of tg1 answered 401: said as a bad token, and tg1 stops itself
+  let synth = host_connects::connect_call_stop(ctx.dir, "tg1", host_runtime::CancelToken::new())
+  let bad = ctx.words.tr("station.telegram.badToken", [])
+  match host_connects::telegram_post(w, synth, ctx.words, "1:tokA", "tg_5", "tg_5", None, "hi", None, []) {
+    Ok(_) => return Err("a post answered 401 went through")
+    Err(e) => if e != bad { return Err("the post's refusal was not the bad token's words: " + e) }
+  }
+  tgtr_expect(ctx, "closed:1:tokA")?
+  let mut seen = tgtr_overview(h, "tg1")
+  while seen.0 != "stopped_auth" {
+    if on_change.recv().unwrap_or(false) == false { return Err("the connects' changes ended") }
+    seen = tgtr_overview(h, "tg1")
+  }
+  // (the connect says it in the config's language, a post in the words it is given)
+  let said = host_upkeep::config_lang(w, ctx.dir).tr("station.telegram.badToken", [])
+  if seen.1 != said { return Err("tg1 stopped with: " + seen.1) }
+  let tg2 = tgtr_overview(h, "tg2")
+  // (tg2's poll hangs at the stand-in, so it never opened: it is only not stopped, and its poll is not cut: the next word is tg1's)
+  if tg2.0 == "stopped_auth" { return Err("tg2 stopped with tg1") }
+  // connected again, tg1 asks for updates anew (a cut poll of tg2 would have said "closed" first)
+  if !ctx.ctl.send(host_connects::ConnectsCtl::Reconnect("tg1")) { return Err("the connects took no reconnect") }
+  tgtr_expect(ctx, "poll:1:tokA")?
+  Ok(())
+}
+
+fn test_telegram_token_refused_e2e(w : World, base : String) -> Result[Unit, String] {
+  let dir = base + "/tg-token-refused"
+  if !station_sys::mkdir_p(dir) { return Err("mkdir " + dir) }
+  let _ = station_sys::mkdir_p(dir + "/mesh")
+  let _ = station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"origin\":\"https://cloud.test\",\"station\":\"st\",\"workspace\":\"ws\",\"workspace_name\":\"Team\",\"name\":\"s0\"}".to_bytes())
+  let bot = fn(id : String, token : String, bot_id : String) -> String {
+    "{\"id\":\"" + id + "\",\"kind\":\"telegram\",\"enabled\":true,\"telegram\":{\"botToken\":\"" + token + "\",\"botId\":\"" + bot_id + "\",\"username\":\"b" + bot_id + "_bot\",\"botName\":\"B" + bot_id + "\",\"users\":[]}}"
+  }
+  let _ = station_sys::write_file_atomic(dir + "/config.json", ("{\"connects\":[" + bot("tg1", "1:tokA", "1") + "," + bot("tg2", "2:tokB", "2") + "," + bot("tg3", "3:tokW", "3") + "]}").to_bytes())
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  if listener < 0 { return Err("tcp_listen failed") }
+  let port = tcp_local_port(w, listener)
+  let _ = setenv("STILLFAIL_TELEGRAM_API_URL".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+  let ctx = TgRefusedCtx::{
+    dir: dir,
+    words: host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() },
+    ctl: host_connects::ConnectsCtlQueue::new(),
+    ev: Channel::new(64),
+  }
+  let stop = host_runtime::CancelToken::new()
+  let mut result : Result[Unit, String] = Err("the connects did not start")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if host_runtime::cancelled(stop) {
+          tcp_close(w, fd)
+          break
+        }
+        spawn(s, fn() -> Unit { tgtr_serve(w, fd, ctx) })
+      }
+    })
+    let ran = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
+      let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(32)
+      let on_change : Channel[Bool] = Channel::new(64)
+      host_connects::start_live_connects(w, s, dir, h, taken_by_actor(s, inbound, stop), on_change, stop, ctx.ctl)
+      result = tgtr_cases(w, ctx, h, on_change)
+      host_runtime::cancel(stop)
+      ctx.ctl.close()
+    })
+    if ran is Err(e) { result = Err("the connects: " + e) }
+    host_runtime::cancel(stop)
+    ctx.ctl.close()
+    let sentinel = tcp_connect(w, "127.0.0.1", port)
+    if sentinel >= 0 { tcp_close(w, sentinel) }
+  })
+  tcp_close(w, listener)
+  let _ = unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr())
+  result
+}

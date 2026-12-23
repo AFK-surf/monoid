@@ -1,7 +1,9 @@
 // Device preferences view projection (`prefs` topic & `prefs.get`), aligned with
 // `client/core-ts/src/prefs.ts` and `client/core-ts/src/shapes/prefs.ts`.
 // Reads persisted preferences from SQLite `account_doc("prefs")` via `store::get_device_prefs`
-// and projects normalized `reader`, `bars`, `badgeKinds`, `device`, and `railView`.
+// and projects normalized `reader`, `bars`, `badgeKinds`, `device`, and `railView`. A caller holding a `PrefsViewMemo`
+// gets back what was made last, by reference, for whatever is made of inputs the same as then: the whole view, or its
+// `faces` (each kept font file's path asked of the host's storage), `keymap`, `railView` and the features.
 
 import "base_codec"
 import "i18n"
@@ -112,6 +114,130 @@ pub fn build_rail_view(lang : String, rail : Option[base_codec::Json] = None, ra
   ])
 }
 
+/// What `project_prefs` made last of a part of the view, and what it made it of (`key`, none till made once).
+pub struct PrefsPart {
+  mut key : Array[base_codec::Json]
+  mut value : base_codec::Json
+  /// How often it was made (not taken as it was).
+  pub mut made : Int
+}
+
+fn PrefsPart::new() -> PrefsPart {
+  PrefsPart::{ key: [], value: base_codec::Json::Null, made: 0 }
+}
+
+/// The part as made last where `key` is what it was made of, else `make`'s, kept.
+fn PrefsPart::of(self : PrefsPart, key : Array[base_codec::Json], make : () -> base_codec::Json) -> base_codec::Json {
+  if prefs_key_same(self.key, key) {
+    return self.value
+  }
+  let v = make()
+  self.key = key
+  self.value = v
+  self.made += 1
+  v
+}
+
+/// What a caller of `project_prefs` holds across calls (`memo`): the whole view, and the parts dear to make.
+pub struct PrefsViewMemo {
+  pub whole : PrefsPart
+  pub faces : PrefsPart
+  pub keymap : PrefsPart
+  pub rail : PrefsPart
+  pub experimental : PrefsPart
+  pub features : PrefsPart
+  pub items : PrefsPart
+}
+
+pub fn PrefsViewMemo::new() -> PrefsViewMemo {
+  PrefsViewMemo::{
+    whole: PrefsPart::new(),
+    faces: PrefsPart::new(),
+    keymap: PrefsPart::new(),
+    rail: PrefsPart::new(),
+    experimental: PrefsPart::new(),
+    features: PrefsPart::new(),
+    items: PrefsPart::new(),
+  }
+}
+
+fn prefs_key_same(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> Bool {
+  if a.length() == 0 || a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if !prefs_json_same(a[i], b[i]) {
+      return false
+    }
+  }
+  true
+}
+
+/// Whether `a` and `b` say the very same JSON: keys in the same order, each number as the same text (stricter than
+/// `json_eq`, which takes `1` and `1.0` as one), so what is made of either is the same to the byte.
+fn prefs_json_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  if physical_equal(a, b) {
+    return true
+  }
+  match a {
+    base_codec::Json::Null => b is base_codec::Json::Null
+    base_codec::Json::Bool(x) =>
+    match b {
+      base_codec::Json::Bool(y) => x == y
+      _ => false
+    }
+    base_codec::Json::Num(x, rx) =>
+    match b {
+      // (`-0` and `0` written alike only where both are said as text)
+      base_codec::Json::Num(y, ry) => x == y && rx == ry && (x != 0.0 || rx.length() > 0 || 1.0 / x == 1.0 / y)
+      _ => false
+    }
+    base_codec::Json::Str(x) =>
+    match b {
+      base_codec::Json::Str(y) => x == y
+      _ => false
+    }
+    base_codec::Json::Arr(xs) =>
+    match b {
+      base_codec::Json::Arr(ys) => {
+        if xs.length() != ys.length() {
+          return false
+        }
+        for i in 0..<xs.length() {
+          if !prefs_json_same(xs[i], ys[i]) {
+            return false
+          }
+        }
+        true
+      }
+      _ => false
+    }
+    base_codec::Json::Obj(xs) =>
+    match b {
+      base_codec::Json::Obj(ys) => {
+        if xs.length() != ys.length() {
+          return false
+        }
+        for i in 0..<xs.length() {
+          if xs[i].0 != ys[i].0 || !prefs_json_same(xs[i].1, ys[i].1) {
+            return false
+          }
+        }
+        true
+      }
+      _ => false
+    }
+  }
+}
+
+/// A key's part that may be absent, told apart from one kept as `null`.
+fn prefs_key_opt(v : Option[base_codec::Json]) -> base_codec::Json {
+  match v {
+    Some(x) => base_codec::json_arr([x])
+    None => base_codec::Json::Null
+  }
+}
+
 /// Project full `PrefsView` from SQLite `account_doc("prefs")` + device metadata.
 pub fn project_prefs(
   db : sql::Sql,
@@ -128,6 +254,10 @@ pub fn project_prefs(
   own_built_at : Int64 = 0L,
   traced : Bool = false,
   stored_override : Option[base_codec::Json] = None,
+  classic_override : Option[store::ClassicSyncDoc] = None,
+  classic_by_account : Option[base_codec::Json] = None,
+  memo : Option[PrefsViewMemo] = None,
+  font_storage_gen : Int = 0,
 ) -> sql::SqlResult[base_codec::Json] {
   let stored = match stored_override {
     Some(j) => j
@@ -136,6 +266,58 @@ pub fn project_prefs(
       sql::SqlResult::Ok(j) => j
     }
   }
+  let effective_classic = match classic_override {
+    Some(doc) => store::classic_sync_effective(doc)
+    None =>
+    match store::get_classic_sync_doc(db) {
+      sql::SqlResult::Ok(Some(doc)) => store::classic_sync_effective(doc)
+      sql::SqlResult::Ok(None) | sql::SqlResult::Err(_) => None
+    }
+  }
+  // (`font_storage_gen`: what the host's storage keeps of the fonts' files, moved as any is written or let go of, so
+  // `font_path` answers as it did while it stands)
+  let m = match memo {
+    Some(m) => m
+    None => PrefsViewMemo::new()
+  }
+  let stale = is_build_stale(own_built_at, now_ms)
+  let whole_key = [
+    stored,
+    prefs_key_opt(effective_classic),
+    prefs_key_opt(classic_by_account),
+    base_codec::json_str(default_workspace),
+    base_codec::json_str(device_app),
+    base_codec::json_str(device_locale),
+    base_codec::json_bool(device_phone),
+    base_codec::json_str(font_origin_of),
+    base_codec::json_bool(test_channel),
+    base_codec::json_str(product_name),
+    base_codec::json_str(product),
+    base_codec::json_bool(stale),
+    base_codec::json_bool(traced),
+    base_codec::json_int(font_storage_gen),
+  ]
+  sql::SqlResult::Ok(m.whole.of(whole_key, fn() { project_prefs_of(m, stored, effective_classic, classic_by_account, default_workspace, device_app, device_locale, device_phone, font_origin_of, font_path, test_channel, product_name, product, stale, traced, font_storage_gen) }))
+}
+
+fn project_prefs_of(
+  m : PrefsViewMemo,
+  stored : base_codec::Json,
+  effective_classic : Option[base_codec::Json],
+  classic_by_account : Option[base_codec::Json],
+  default_workspace : String,
+  device_app : String,
+  device_locale : String,
+  device_phone : Bool,
+  font_origin_of : String,
+  font_path : (String) -> Option[String],
+  test_channel : Bool,
+  product_name : String,
+  product : String,
+  stale : Bool,
+  traced : Bool,
+  font_storage_gen : Int,
+) -> base_codec::Json {
   let prefs_m : Map[String, base_codec::Json] = Map::new()
   match stored {
     base_codec::Json::Obj(fs) => {
@@ -203,11 +385,30 @@ pub fn project_prefs(
     Some(f) => f
     None => base_codec::json_obj([])
   }
+  let fonts = store::font_chosen(fonts_kept)
+  // Match sfbase's ui_cjk_shown without changing the stored choice.
+  let win_polish_cjk = if j_str(fonts, "uiCjk") == "" && store::feature_enabled("winTextPolish", stored, test_channel) {
+    ["noto-sans-sc"]
+  } else {
+    []
+  }
   // (as kept, said only where kept: `prefs.ts` `shown` passes it on as `set` left it and fills in none)
   let badge_kinds_norm = match prefs_m.get("badgeKinds") {
     Some(bk) => Some(store::badge_kinds_of(prefs_m, bk))
     None => None
   }
+  let origin = font_origin(font_origin_of)
+  let faces_key = [fonts_kept, base_codec::json_str(origin), base_codec::json_str(lang_val), base_codec::json_bool(win_polish_cjk.length() > 0), base_codec::json_int(font_storage_gen)]
+  let faces = m.faces.of(faces_key, fn() { fonts_shown(fonts_kept, origin, lang_val, path_of=font_path, extra_cjk=win_polish_cjk) })
+  let keymap_in = base_codec::json_obj([
+    ("device", device_val),
+    ("keys", match prefs_m.get("keys") { Some(k) => k; None => base_codec::Json::Null }),
+    ("sendKey", match prefs_m.get("sendKey") { Some(k) => k; None => base_codec::Json::Null }),
+  ])
+  let rail_kept = prefs_m.get("rail")
+  let rails_kept = prefs_m.get("rails")
+  // (all three read only what is kept of `experimental`, `experimental_of`)
+  let features_key = [prefs_key_opt(base_codec::json_get(stored, "experimental")), base_codec::json_bool(test_channel)]
 
   let fields : Array[(String, base_codec::Json)] = [
     ("onlyMine", base_codec::json_bool(false)),
@@ -218,7 +419,6 @@ pub fn project_prefs(
     ("boardShowEmpty", base_codec::json_obj([])),
     ("boardDrafts", base_codec::json_obj([])),
     ("listFilter", base_codec::json_obj([])),
-    ("listGroups", base_codec::json_obj([])),
     ("groupCollapsed", base_codec::json_obj([])),
     ("appearance", base_codec::json_str(appearance_val)),
     ("rowPicture", base_codec::json_str("auto")),
@@ -229,6 +429,7 @@ pub fn project_prefs(
     ("moveTo", base_codec::json_obj([])),
     ("saveTo", base_codec::json_obj([])),
     ("webPartitions", base_codec::json_obj([])),
+    ("speechConfig", base_codec::json_obj([])),
     ("openChat", base_codec::json_obj([])),
     ("chatTabs", base_codec::json_obj([])),
     ("dropFiles", base_codec::json_obj([])),
@@ -252,23 +453,29 @@ pub fn project_prefs(
     ("rails", base_codec::json_obj([])),
     ("bars", bars_norm),
     ("barsBy", bars_by_of(prefs_m.get("barsBy"))),
-    ("fonts", store::font_chosen(fonts_kept)),
+    ("fonts", fonts),
     ("typography", store::typography_of(typography_kept, fonts_kept)),
-    ("faces", fonts_shown(fonts_kept, font_origin(font_origin_of), lang_val, path_of=font_path)),
-    ("keymap", keymap_view(base_codec::json_obj([
-      ("device", device_val),
-      ("keys", match prefs_m.get("keys") { Some(k) => k; None => base_codec::Json::Null }),
-      ("sendKey", match prefs_m.get("sendKey") { Some(k) => k; None => base_codec::Json::Null }),
-    ]), lang_val)),
-    ("railView", build_rail_view(lang_val, rail=prefs_m.get("rail"), rails=prefs_m.get("rails"))),
+    ("faces", faces),
+    ("keymap", m.keymap.of([keymap_in, base_codec::json_str(lang_val)], fn() { keymap_view(keymap_in, lang_val) })),
+    ("railView", m.rail.of([base_codec::json_str(lang_val), prefs_key_opt(rail_kept), prefs_key_opt(rails_kept)], fn() {
+      build_rail_view(lang_val, rail=rail_kept, rails=rails_kept)
+    })),
     // (the device's features as the registry says them of what is kept and the channel: `features.ts`)
-    ("experimental", store::experimental_json(stored)),
-    ("features", store::features_of(stored, test_channel)),
-    ("experimentalItems", store::experimental_items_of(stored, test_channel)),
+    ("experimental", m.experimental.of(features_key, fn() { store::experimental_json(stored) })),
+    ("features", m.features.of(features_key, fn() { store::features_of(stored, test_channel) })),
+    ("experimentalItems", m.items.of(features_key, fn() { store::experimental_items_of(stored, test_channel) })),
   ]
 
   match badge_kinds_norm {
     Some(bk) => fields.push(("badgeKinds", bk))
+    None => ()
+  }
+  match effective_classic {
+    Some(c) => fields.push(("classic", c))
+    None => ()
+  }
+  match classic_by_account {
+    Some(cba) => fields.push(("classicByAccount", cba))
     None => ()
   }
   if traced { fields.push(("traced", base_codec::json_bool(true))) }
@@ -307,7 +514,7 @@ pub fn project_prefs(
       None => ()
     }
   }
-  if is_build_stale(own_built_at, now_ms) {
+  if stale {
     if merged.get("staleBuild").is_none() {
       order.push("staleBuild")
     }
@@ -321,14 +528,16 @@ pub fn project_prefs(
       None => ()
     }
   }
-  sql::SqlResult::Ok(base_codec::json_obj(out_fields))
+  base_codec::json_obj(out_fields)
 }
 
 /// What the view makes of the prefs kept rather than passing on as kept (`prefs.ts` `view`'s fields after `...v`).
 fn prefs_view_made(k : String) -> Bool {
   [
     "workspace", "reader", "bars", "barsBy", "badgeKinds", "lang", "device", "typography", "fonts", "faces", "productName", "product",
-    "testChannel", "experimental", "features", "experimentalItems", "keymap", "railView", "staleBuild",
+    "testChannel", "experimental", "features", "experimentalItems", "classic", "classicByAccount", "keymap", "railView", "staleBuild",
+    // (the list grouped by project or not, retired for the Arc sidebar: what an older app kept is let go of here)
+    "listGroups",
   ].contains(k)
 }
 

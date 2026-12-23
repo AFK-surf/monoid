@@ -1,0 +1,496 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// Targeted tests for CMFT Router no-auto convergence and auto-tier monotonic model fallback.
+
+fn ctf_check(ok : Bool, why : String) -> Unit { if !ok { panic(why) } }
+
+test "cmft_resolve_auto_target falls back monotonically: unserved low -> medium -> bind -> runtime_default, never inverting to None while served fallback exists" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-cmft-fb-" + host_shim::pid().to_string()
+  ctf_check(station_sys::mkdir_p(data), "mkdir")
+  let cfg_text = "{\"profiles\":[{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"h-agy\",\"models\":[\"gemini-4-hydrogen\",\"gemini-4-neon\"]},{\"id\":\"p-cc\",\"runtime\":\"claude\",\"home\":\"h-cc\",\"models\":[\"claude-sonnet-5-5\"]}]}"
+  ctf_check(station_sys::write_file_mode(data + "/config.json", cfg_text.to_bytes(), 420, false), "config")
+  let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(_) => panic("cfg") }
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  ctf_check(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  let accounts = cmft_accounts(w, data, cfg, None, None)
+  let snap = ProfileStatusSnapshot::load(db)
+
+  let low_unserved = CmftTarget::{ runtime: "agy", model: Some("gemini-3.8-flash"), effort: "", profiles: None, from_bind: true }
+  let med_served = CmftTarget::{ runtime: "agy", model: Some("gemini-4-hydrogen"), effort: "", profiles: None, from_bind: true }
+  let med_unserved = CmftTarget::{ runtime: "agy", model: Some("gemini-3.9-missing"), effort: "", profiles: None, from_bind: true }
+  let bind_served = CmftTarget::{ runtime: "claude", model: Some("claude-sonnet-5-5"), effort: "", profiles: None, from_bind: true }
+  let bind_unserved = CmftTarget::{ runtime: "agy", model: Some("gemini-3.9-missing"), effort: "", profiles: None, from_bind: true }
+
+  // 1. Unserved low -> served medium (never model = None).
+  let (eff1, fb1) = cmft_resolve_auto_target(snap, cfg, data, accounts, low_unserved, Some(med_served), [bind_served])
+  ctf_check(eff1.runtime == "agy" && eff1.model == Some("gemini-4-hydrogen"), "falls back to served medium: got " + eff1.runtime + "/" + eff1.model.unwrap_or("None") + " accounts=" + accounts.length().to_string())
+  ctf_check(fb1 == Some(("medium", "gemini-3.8-flash")), "reports medium fallback")
+
+  // 2. Unserved low + unserved medium -> served explicit bind.
+  let (eff2, fb2) = cmft_resolve_auto_target(snap, cfg, data, accounts, low_unserved, Some(med_unserved), [bind_served])
+  ctf_check(eff2.runtime == "claude" && eff2.model == Some("claude-sonnet-5-5"), "falls back to served bind")
+  ctf_check(fb2 == Some(("bind", "gemini-3.8-flash")), "reports bind fallback")
+
+  // 3. Unserved low + unserved medium + unserved bind -> runtime_default fallback with explicit model=None and warning metadata.
+  let (eff3, fb3) = cmft_resolve_auto_target(snap, cfg, data, accounts, low_unserved, Some(med_unserved), [bind_unserved])
+  ctf_check(eff3.runtime == "agy" && eff3.model.is_none(), "runtime_default clears unserved model to None")
+  ctf_check(fb3 == Some(("runtime_default", "gemini-3.8-flash")), "reports runtime_default fallback")
+
+  // 4. Explicit model = None preserves original semantics (no fallback triggered).
+  let explicit_none = CmftTarget::{ runtime: "agy", model: None, effort: "", profiles: None, from_bind: true }
+  let (eff4, fb4) = cmft_resolve_auto_target(snap, cfg, data, accounts, explicit_none, Some(med_served), [bind_served])
+  ctf_check(eff4.runtime == "agy" && eff4.model.is_none() && fb4.is_none(), "explicit None model untouched")
+
+  // 5. Served target passes through unchanged.
+  let (eff5, fb5) = cmft_resolve_auto_target(snap, cfg, data, accounts, med_served, None, [bind_served])
+  ctf_check(eff5.runtime == "agy" && eff5.model == Some("gemini-4-hydrogen") && fb5.is_none(), "served target unchanged")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "cmft_dispatch: persistent Router ignores bind.auto and self-heals legacy _auto_tier + auto signature back to bind" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-cmft-router-noauto-" + host_shim::pid().to_string()
+  ctf_check(station_sys::mkdir_p(data), "mkdir")
+  let cfg_text = "{\"profiles\":[{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"h-agy\",\"models\":[\"gemini-4-hydrogen\",\"gemini-4-neon\"]},{\"id\":\"p-cc\",\"runtime\":\"claude\",\"home\":\"h-cc\",\"models\":[\"claude-sonnet-5-5\",\"claude-opus-5-5\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-3.8-flash\"},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\"},\"high\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}}}}}]}"
+  ctf_check(station_sys::write_file_mode(data + "/config.json", cfg_text.to_bytes(), 420, false), "config")
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  ctf_check(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  let owner = wt_test_owner(data)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+
+  // Seed a legacy Router session that was previously stuck on model=NULL with stale _auto_tier="low" and ["auto",...] sig.
+  let router_key = "channel:c:comma-2:cmft:router:proj-1"
+  ctf_check(db.run("INSERT INTO sessions(key,connect,scope,title,runtime,profile,model,workspace,token,created_at,last_active_at,ws) VALUES(?1,'channel','all','Router','agy','p-agy',NULL,'/w','tok',1,1,'ws-1')", [base_codec::json_str(router_key)]).is_ok(), "seed session")
+  ctf_check(db.run("INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:router:proj-1','mcp_only',1,'','{}',?2,'connect','comma-2',1)", [
+    base_codec::json_str(router_key),
+    base_codec::json_str("{\"_auto_tier\":\"low\",\"_applied_target_sig\":\"[\\\"auto\\\",\\\"x\\\"]\"}"),
+  ]).is_ok(), "seed cc")
+
+  scope(w, fn(s : Scope) -> Unit {
+    let _ = owner.tiers.hold(router_key, owner.mono_ms())
+    let frame = "{\"id\":\"r-heal-1\",\"thread_key\":\"cmft:router:proj-1\",\"text\":\"route this\",\"metadata\":{\"role\":\"router\"}}"
+    let res = cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", frame)
+    ctf_check(res.is_ok(), "dispatch ok: " + res.unwrap_or("err"))
+
+    let srow = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(router_key)]) { Ok(Some(r)) => r; _ => panic("session") }
+    ctf_check(text_column(srow, "runtime") == "agy" && text_column(srow, "model") == "gemini-4-hydrogen", "legacy router self-healed to bind model: " + text_column(srow, "model"))
+    let cc = match cmft_session_row(db, router_key) { Some(r) => r; None => panic("cc") }
+    let meta = text_column(cc, "meta_json")
+    ctf_check(cmft_read_auto_tier(meta).is_none(), "stale _auto_tier cleared from router meta_json: " + meta)
+    ctf_check(cmft_read_target_sig(meta) == Some("[\"agy\",\"gemini-4-hydrogen\",\"\",[]]"), "target sig overwritten to explicit bind: " + meta)
+
+    // New Router session also starts directly on bind without auto tiering.
+    let frame_new = "{\"id\":\"r-new-1\",\"thread_key\":\"cmft:router:proj-2\",\"text\":\"design everything\",\"metadata\":{\"role\":\"router\"}}"
+    let res_new = cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", frame_new)
+    ctf_check(res_new.is_ok(), "new router ok")
+    let router2 = "channel:c:comma-2:cmft:router:proj-2"
+    let srow2 = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(router2)]) { Ok(Some(r)) => r; _ => panic("session2") }
+    ctf_check(text_column(srow2, "runtime") == "agy" && text_column(srow2, "model") == "gemini-4-hydrogen", "new router uses bind directly")
+    ctf_check(!owner.tiers.holds(router2), "new router not held for tiering")
+  })
+  engine.close()
+  admin.stop()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "tier_decided: unserved cross-runtime low tier falls back to medium and records _auto_tier=low + auto_fb(medium)" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-cmft-tier-dec-" + host_shim::pid().to_string()
+  ctf_check(station_sys::mkdir_p(data), "mkdir")
+  let cfg_text = "{\"profiles\":[{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"h-agy\",\"models\":[\"gemini-4-hydrogen\"]},{\"id\":\"p-cc\",\"runtime\":\"claude\",\"home\":\"h-cc\",\"models\":[\"claude-sonnet-5-5\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"}}]}"
+  ctf_check(station_sys::write_file_mode(data + "/config.json", cfg_text.to_bytes(), 420, false), "config")
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  ctf_check(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  ctf_check(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  let owner = wt_test_owner(data)
+  let key = "channel:c:comma-2:cmft:worker:w1"
+  ctf_check(db.run("INSERT INTO sessions(key,connect,scope,title,runtime,profile,model,workspace,token,created_at,last_active_at,ws) VALUES(?1,'channel','all','W1','claude','p-cc','claude-sonnet-5-5','/w','tok',1,1,'ws-1')", [base_codec::json_str(key)]).is_ok(), "seed session")
+  ctf_check(db.run("INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:worker:w1','mcp_only',1,'','{}','{\"_auto_tier\":\"medium\"}','connect','comma-2',1)", [base_codec::json_str(key)]).is_ok(), "seed cc")
+
+  let now = owner.mono_ms()
+  let due = owner.tiers.hold(key, now)
+  let targets : Map[String, CmftTarget] = Map::new()
+  let med_t = CmftTarget::{ runtime: "claude", model: Some("claude-sonnet-5-5"), effort: "", profiles: None, from_bind: true }
+  targets.set("low", CmftTarget::{ runtime: "agy", model: Some("gemini-3.8-flash"), effort: "", profiles: None, from_bind: true })
+  targets.set("medium", med_t)
+  targets.set("high", med_t)
+
+  let decided = TierDecided::{
+    key, kind: "cmft", tier: "low", decided: true, why: "", targets: cmft_targets_json(targets),
+    hidden: false, held: true, thread: 0L, due_mono_ms: due,
+  }
+  tier_decided(w, db, owner, decided)
+
+  let srow = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("session") }
+  ctf_check(text_column(srow, "runtime") == "claude" && text_column(srow, "model") == "claude-sonnet-5-5", "cross-runtime unserved low must not switch to agy/NULL; got " + text_column(srow, "runtime") + "/" + text_column(srow, "model"))
+  let cc = match cmft_session_row(db, key) { Some(r) => r; None => panic("cc") }
+  let meta = text_column(cc, "meta_json")
+  ctf_check(cmft_read_auto_tier(meta) == Some("low"), "unserved low preserves requested _auto_tier=low for future recovery: " + meta)
+  let expected_fb_sig = cmft_auto_fallback_signature(cmft_auto_signature(targets), med_t)
+  ctf_check(cmft_read_target_sig(meta) == Some(expected_fb_sig), "unserved low writes auto_fb(medium) sig: " + meta)
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "cmft_target_served respects bound profiles and existing Worker with unchanged sig converges when tier model becomes unserved" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-cmft-pinned-fb-" + host_shim::pid().to_string()
+  ctf_check(station_sys::mkdir_p(data), "mkdir")
+  // p-restricted only serves gemini-4-hydrogen; p-other serves gemini-3.8-flash, but low is pinned to p-restricted.
+  let cfg_text = "{\"profiles\":[{\"id\":\"p-restricted\",\"runtime\":\"agy\",\"home\":\"h-r\",\"models\":[\"gemini-4-hydrogen\"]},{\"id\":\"p-other\",\"runtime\":\"agy\",\"home\":\"h-o\",\"models\":[\"gemini-3.8-flash\",\"gemini-4-hydrogen\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\",\"profiles\":[\"p-restricted\"]},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\",\"profiles\":[\"p-restricted\"],\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-3.8-flash\",\"profiles\":[\"p-restricted\"]},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\",\"profiles\":[\"p-restricted\"]},\"high\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\",\"profiles\":[\"p-restricted\"]}}}}}]}"
+  ctf_check(station_sys::write_file_mode(data + "/config.json", cfg_text.to_bytes(), 420, false), "config")
+  let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(_) => panic("cfg") }
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  ctf_check(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  let accounts = cmft_accounts(w, data, cfg, None, None)
+  let snap = ProfileStatusSnapshot::load(db)
+
+  let low_pinned = CmftTarget::{ runtime: "agy", model: Some("gemini-3.8-flash"), effort: "", profiles: Some(["p-restricted"]), from_bind: true }
+  let med_pinned = CmftTarget::{ runtime: "agy", model: Some("gemini-4-hydrogen"), effort: "", profiles: Some(["p-restricted"]), from_bind: true }
+  ctf_check(!cmft_target_served(snap, cfg, data, accounts, low_pinned), "p-other must not satisfy target pinned to p-restricted")
+  let (eff, fb) = cmft_resolve_auto_target(snap, cfg, data, accounts, low_pinned, Some(med_pinned), [])
+  ctf_check(eff.model == Some("gemini-4-hydrogen") && fb == Some(("medium", "gemini-3.8-flash")), "pinned unserved low falls back to served medium")
+
+  // Existing Worker with prev_sig == next_sig and stale model=NULL converges to served fallback even when sig_changed == false.
+  let owner = wt_test_owner(data)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+  let wkey = "channel:c:comma-2:cmft:worker:stale-sig"
+  let targets : Map[String, CmftTarget] = Map::new()
+  targets.set("low", low_pinned)
+  targets.set("medium", med_pinned)
+  targets.set("high", med_pinned)
+  let same_sig = cmft_auto_signature(targets)
+  ctf_check(db.run("INSERT INTO sessions(key,connect,scope,title,runtime,profile,model,profiles,workspace,token,created_at,last_active_at,ws) VALUES(?1,'channel','all','W','agy','p-restricted',NULL,'[\"p-restricted\"]','/w','tok',1,1,'ws-1')", [base_codec::json_str(wkey)]).is_ok(), "seed worker")
+  let meta_seed = base_codec::json_stringify(base_codec::json_obj([("_auto_tier", base_codec::json_str("low")), ("_applied_target_sig", base_codec::json_str(same_sig))]))
+  ctf_check(db.run("INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:worker:stale-sig','mcp_only',1,'','{}',?2,'connect','comma-2',1)", [base_codec::json_str(wkey), base_codec::json_str(meta_seed)]).is_ok(), "seed cc")
+
+  scope(w, fn(s : Scope) -> Unit {
+    let _ = owner.tiers.hold(wkey, owner.mono_ms())
+    let frame = "{\"id\":\"ws-1\",\"thread_key\":\"cmft:worker:stale-sig\",\"text\":\"still running\"}"
+    let res = cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", frame)
+    ctf_check(res.is_ok(), "dispatch ok")
+    let row = match db.first("SELECT runtime, model, profile FROM sessions WHERE key=?1", [base_codec::json_str(wkey)]) { Ok(Some(r)) => r; _ => panic("row") }
+    ctf_check(text_column(row, "runtime") == "agy" && text_column(row, "model") == "gemini-4-hydrogen" && text_column(row, "profile") == "p-restricted", "converged to fallback via auto_fb sig")
+    let cc = match cmft_session_row(db, wkey) { Some(r) => r; None => panic("cc") }
+    let expected_fb_sig = cmft_auto_fallback_signature(same_sig, med_pinned)
+    ctf_check(cmft_read_target_sig(text_column(cc, "meta_json")) == Some(expected_fb_sig), "recorded auto_fb sig")
+
+    // Manual model switch (or accounts.takeAcross) while stably in fallback state must NOT be overwritten.
+    ctf_check(db.run("UPDATE sessions SET model='gemini-4-manual' WHERE key=?1", [base_codec::json_str(wkey)]).is_ok(), "manual switch")
+    let res2 = cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ws-2\",\"thread_key\":\"cmft:worker:stale-sig\",\"text\":\"keep manual\"}")
+    ctf_check(res2.is_ok(), "dispatch 2 ok")
+    let row2 = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(wkey)]) { Ok(Some(r)) => r; _ => panic("row2") }
+    ctf_check(text_column(row2, "model") == "gemini-4-manual", "fallback sig stability preserves manual model change")
+
+    // Once p-restricted serves gemini-3.8-flash again, next_sig flips back to auto and self-heals to requested low.
+    let cfg_restored = "{\"profiles\":[{\"id\":\"p-restricted\",\"runtime\":\"agy\",\"home\":\"h-r\",\"models\":[\"gemini-3.8-flash\",\"gemini-4-hydrogen\"]},{\"id\":\"p-other\",\"runtime\":\"agy\",\"home\":\"h-o\",\"models\":[\"gemini-3.8-flash\",\"gemini-4-hydrogen\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\",\"profiles\":[\"p-restricted\"]},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\",\"profiles\":[\"p-restricted\"],\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-3.8-flash\",\"profiles\":[\"p-restricted\"]},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\",\"profiles\":[\"p-restricted\"]},\"high\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\",\"profiles\":[\"p-restricted\"]}}}}}]}"
+    ctf_check(station_sys::write_file_mode(data + "/config.json", cfg_restored.to_bytes(), 420, false), "restore config")
+    let res3 = cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ws-3\",\"thread_key\":\"cmft:worker:stale-sig\",\"text\":\"model back\"}")
+    ctf_check(res3.is_ok(), "dispatch 3 ok")
+    let row3 = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(wkey)]) { Ok(Some(r)) => r; _ => panic("row3") }
+    ctf_check(text_column(row3, "model") == "gemini-3.8-flash", "self-healed back to requested low when served again")
+    let cc3 = match cmft_session_row(db, wkey) { Some(r) => r; None => panic("cc3") }
+    ctf_check(cmft_read_target_sig(text_column(cc3, "meta_json")) == Some(same_sig), "sig flipped back to plain auto")
+  })
+  engine.close()
+  admin.stop()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "first-turn auto-tier end-to-end: Path A (unserved low recovers when served) and Path B (unserved medium -> served low -> offline low)" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-cmft-first-turn-" + host_shim::pid().to_string()
+  ctf_check(station_sys::mkdir_p(data), "mkdir")
+  let cfg_a1 = "{\"profiles\":[{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"h-agy\",\"models\":[\"gemini-4-hydrogen\"]},{\"id\":\"p-cc\",\"runtime\":\"claude\",\"home\":\"h-cc\",\"models\":[\"claude-sonnet-5-5\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-3.8-flash\"},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\"},\"high\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"}}}}}]}"
+  ctf_check(station_sys::write_file_mode(data + "/config.json", cfg_a1.to_bytes(), 420, false), "config a1")
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  ctf_check(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  let owner = wt_test_owner(data)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+
+  scope(w, fn(s : Scope) -> Unit {
+    // Path A: brand-new Worker -> medium served -> async decides low (unserved) -> falls back to medium,
+    // writes _auto_tier="low" + auto_fb(medium) -> low becomes served -> next dispatch converges back to low.
+    let key_a = "channel:c:comma-2:cmft:worker:path-a"
+    let due_a = owner.tiers.hold(key_a, owner.mono_ms())
+    ctf_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"a-1\",\"thread_key\":\"cmft:worker:path-a\",\"text\":\"hi\"}").is_ok(), "a1")
+    let targets_a : Map[String, CmftTarget] = Map::new()
+    let med_a = CmftTarget::{ runtime: "agy", model: Some("gemini-4-hydrogen"), effort: "", profiles: None, from_bind: true }
+    targets_a.set("low", CmftTarget::{ runtime: "agy", model: Some("gemini-3.8-flash"), effort: "", profiles: None, from_bind: true })
+    targets_a.set("medium", med_a)
+    targets_a.set("high", CmftTarget::{ runtime: "claude", model: Some("claude-sonnet-5-5"), effort: "", profiles: None, from_bind: true })
+    tier_decided(w, db, owner, TierDecided::{ key: key_a, kind: "cmft", tier: "low", decided: true, why: "", targets: cmft_targets_json(targets_a), hidden: false, held: true, thread: 0L, due_mono_ms: due_a })
+    let row_a1 = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(key_a)]) { Ok(Some(r)) => r; _ => panic("row_a1") }
+    ctf_check(text_column(row_a1, "model") == "gemini-4-hydrogen", "Path A lands on medium fallback")
+    let cc_a1 = match cmft_session_row(db, key_a) { Some(r) => r; None => panic("cc_a1") }
+    let meta_a1 = text_column(cc_a1, "meta_json")
+    ctf_check(cmft_read_auto_tier(meta_a1) == Some("low"), "Path A records _auto_tier=low")
+    ctf_check(cmft_read_target_sig(meta_a1) == Some(cmft_auto_fallback_signature(cmft_auto_signature(targets_a), med_a)), "Path A records auto_fb(medium)")
+
+    // Restore low model availability -> next dispatch automatically converges back to low.
+    let cfg_a2 = "{\"profiles\":[{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"h-agy\",\"models\":[\"gemini-3.8-flash\",\"gemini-4-hydrogen\"]},{\"id\":\"p-cc\",\"runtime\":\"claude\",\"home\":\"h-cc\",\"models\":[\"claude-sonnet-5-5\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-3.8-flash\"},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\"},\"high\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"}}}}}]}"
+    ctf_check(station_sys::write_file_mode(data + "/config.json", cfg_a2.to_bytes(), 420, false), "config a2")
+    let _ = owner.tiers.hold(key_a, owner.mono_ms())
+    ctf_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"a-2\",\"thread_key\":\"cmft:worker:path-a\",\"text\":\"now low is back\"}").is_ok(), "a2")
+    let row_a2 = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(key_a)]) { Ok(Some(r)) => r; _ => panic("row_a2") }
+    ctf_check(text_column(row_a2, "model") == "gemini-3.8-flash", "Path A auto-recovers to low when served")
+    let cc_a2 = match cmft_session_row(db, key_a) { Some(r) => r; None => panic("cc_a2") }
+    ctf_check(cmft_read_target_sig(text_column(cc_a2, "meta_json")) == Some(cmft_auto_signature(targets_a)), "Path A sig flips back to plain auto")
+
+    // Path B: brand-new Worker with unserved medium -> initial dispatch lands on bind + auto_fb(bind) ->
+    // async decides low (served) -> lands on low + rewrites sig to plain auto -> manual switch preserved ->
+    // low goes offline -> next dispatch converges back to bind!
+    let cfg_b1 = "{\"profiles\":[{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"h-agy\",\"models\":[\"gemini-3.8-flash\"]},{\"id\":\"p-cc\",\"runtime\":\"claude\",\"home\":\"h-cc\",\"models\":[\"claude-sonnet-5-5\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-missing\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-3.8-flash\"},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-missing\"},\"high\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"}}}}}]}"
+    ctf_check(station_sys::write_file_mode(data + "/config.json", cfg_b1.to_bytes(), 420, false), "config b1")
+    let key_b = "channel:c:comma-2:cmft:worker:path-b"
+    let due_b = owner.tiers.hold(key_b, owner.mono_ms())
+    ctf_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"b-1\",\"thread_key\":\"cmft:worker:path-b\",\"text\":\"hi\"}").is_ok(), "b1")
+    let row_b0 = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(key_b)]) { Ok(Some(r)) => r; _ => panic("row_b0") }
+    ctf_check(text_column(row_b0, "runtime") == "claude" && text_column(row_b0, "model") == "claude-sonnet-5-5", "Path B initial falls back to bind")
+    let targets_b : Map[String, CmftTarget] = Map::new()
+    targets_b.set("low", CmftTarget::{ runtime: "agy", model: Some("gemini-3.8-flash"), effort: "", profiles: None, from_bind: true })
+    targets_b.set("medium", CmftTarget::{ runtime: "agy", model: Some("gemini-4-missing"), effort: "", profiles: None, from_bind: true })
+    targets_b.set("high", CmftTarget::{ runtime: "claude", model: Some("claude-sonnet-5-5"), effort: "", profiles: None, from_bind: true })
+    tier_decided(w, db, owner, TierDecided::{ key: key_b, kind: "cmft", tier: "low", decided: true, why: "", targets: cmft_targets_json(targets_b), hidden: false, held: true, thread: 0L, due_mono_ms: due_b })
+    let row_b1 = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(key_b)]) { Ok(Some(r)) => r; _ => panic("row_b1") }
+    ctf_check(text_column(row_b1, "runtime") == "agy" && text_column(row_b1, "model") == "gemini-3.8-flash", "Path B async lands on served low")
+    let cc_b1 = match cmft_session_row(db, key_b) { Some(r) => r; None => panic("cc_b1") }
+    let meta_b1 = text_column(cc_b1, "meta_json")
+    ctf_check(cmft_read_auto_tier(meta_b1) == Some("low"), "Path B records _auto_tier=low")
+    ctf_check(cmft_read_target_sig(meta_b1) == Some(cmft_auto_signature(targets_b)), "Path B rewrites sig from auto_fb(bind) to plain auto")
+
+    // Manual switch preserved while low stays served.
+    ctf_check(db.run("UPDATE sessions SET model='gemini-4-manual' WHERE key=?1", [base_codec::json_str(key_b)]).is_ok(), "manual b")
+    let _ = owner.tiers.hold(key_b, owner.mono_ms())
+    ctf_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"b-2\",\"thread_key\":\"cmft:worker:path-b\",\"text\":\"keep manual\"}").is_ok(), "b2")
+    let row_b2 = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(key_b)]) { Ok(Some(r)) => r; _ => panic("row_b2") }
+    ctf_check(text_column(row_b2, "model") == "gemini-4-manual", "Path B preserves manual model switch")
+
+    // Now low goes offline -> next dispatch converges back to bind!
+    let cfg_b2 = "{\"profiles\":[{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"h-agy\",\"models\":[\"gemini-4-other\"]},{\"id\":\"p-cc\",\"runtime\":\"claude\",\"home\":\"h-cc\",\"models\":[\"claude-sonnet-5-5\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-missing\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-3.8-flash\"},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-missing\"},\"high\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"}}}}}]}"
+    ctf_check(station_sys::write_file_mode(data + "/config.json", cfg_b2.to_bytes(), 420, false), "config b2")
+    let _ = owner.tiers.hold(key_b, owner.mono_ms())
+    ctf_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"b-3\",\"thread_key\":\"cmft:worker:path-b\",\"text\":\"low offline\"}").is_ok(), "b3")
+    let row_b3 = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(key_b)]) { Ok(Some(r)) => r; _ => panic("row_b3") }
+    ctf_check(text_column(row_b3, "runtime") == "claude" && text_column(row_b3, "model") == "claude-sonnet-5-5", "Path B converges to bind when low goes offline")
+  })
+  engine.close()
+  admin.stop()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "tier_decided clears effort and pinned profile on same-model low tier; cmft_pick_with isolates bound pool; bind fallback preserves Cue effort and runtime_default stabilizes" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-cmft-effort-pool-" + host_shim::pid().to_string()
+  ctf_check(station_sys::mkdir_p(data), "mkdir")
+  let cfg_text = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"home\":\"h-1\",\"models\":[\"claude-sonnet-5-5\"]},{\"id\":\"p2\",\"runtime\":\"claude\",\"home\":\"h-2\",\"models\":[\"claude-sonnet-5-5\",\"claude-opus-5-5\"]},{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"h-agy\",\"models\":[\"gemini-4-hydrogen\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"},\"workerBind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\",\"effort\":\"high\",\"profiles\":[\"p1\"],\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"},\"medium\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\",\"effort\":\"high\",\"profiles\":[\"p1\"]},\"high\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}}}}}]}"
+  ctf_check(station_sys::write_file_mode(data + "/config.json", cfg_text.to_bytes(), 420, false), "config")
+  let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(_) => panic("cfg") }
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  ctf_check(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  let owner = wt_test_owner(data)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+
+  // 1. Bound profile pool isolation: bound=["p1"] (no opus) must NOT escape to p2 (has opus).
+  let accounts = cmft_accounts(w, data, cfg, None, None)
+  let picked = cmft_pick_with(db, cfg, data, accounts, "claude", Some("claude-opus-5-5"), Some(["p1"]), fn(_rt, _m, listed) -> String { listed[0] })
+  match picked {
+    Ok(p) => ctf_check(p.profile == "p1" && p.model.is_none(), "bound pool must stay on p1 with model=None, got " + p.profile + "/" + p.model.unwrap_or("None"))
+    Err(e) => panic("pick err: " + e)
+  }
+
+  scope(w, fn(s : Scope) -> Unit {
+    // 2. Same-model medium (effort=high, pinned p1) -> low (no effort, no profiles) clears effort, profile_pinned, profiles.
+    let key1 = "channel:c:comma-2:cmft:worker:clear-effort"
+    let due1 = owner.tiers.hold(key1, owner.mono_ms())
+    let ce1_res = cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ce-1\",\"thread_key\":\"cmft:worker:clear-effort\",\"text\":\"hi\"}")
+    ctf_check(ce1_res.is_ok(), "ce1: " + match ce1_res { Ok(_) => ""; Err(e) => e })
+    let targets1 : Map[String, CmftTarget] = Map::new()
+    targets1.set("low", CmftTarget::{ runtime: "claude", model: Some("claude-sonnet-5-5"), effort: "", profiles: None, from_bind: true })
+    targets1.set("medium", CmftTarget::{ runtime: "claude", model: Some("claude-sonnet-5-5"), effort: "high", profiles: Some(["p1"]), from_bind: true })
+    targets1.set("high", CmftTarget::{ runtime: "claude", model: Some("claude-opus-5-5"), effort: "", profiles: None, from_bind: true })
+    tier_decided(w, db, owner, TierDecided::{ key: key1, kind: "cmft", tier: "low", decided: true, why: "", targets: cmft_targets_json(targets1), hidden: false, held: true, thread: 0L, due_mono_ms: due1 })
+    let r1 = match db.first("SELECT effort, profile_pinned, profiles FROM sessions WHERE key=?1", [base_codec::json_str(key1)]) { Ok(Some(r)) => r; _ => panic("r1") }
+    ctf_check(text_column(r1, "effort") == "" && row_flag(r1, "profile_pinned") != Some(true) && text_column(r1, "profiles") == "", "low tier cleared effort, profile_pinned, profiles")
+
+    // 3. Unserved medium + Cue explicit effort="high" falling back to bind (claude-sonnet-5-5) preserves effort="high".
+    let cfg_eff = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"home\":\"h-1\",\"models\":[\"claude-sonnet-5-5\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-missing\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-3.8-flash\"},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-missing\"},\"high\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"}}}}}]}"
+    ctf_check(station_sys::write_file_mode(data + "/config.json", cfg_eff.to_bytes(), 420, false), "config eff")
+    let key2 = "channel:c:comma-2:cmft:worker:cue-effort"
+    let _ = owner.tiers.hold(key2, owner.mono_ms())
+    ctf_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ef-1\",\"thread_key\":\"cmft:worker:cue-effort\",\"text\":\"think hard\",\"effort\":\"high\"}").is_ok(), "ef1")
+    let r2 = match db.first("SELECT runtime, model, effort FROM sessions WHERE key=?1", [base_codec::json_str(key2)]) { Ok(Some(r)) => r; _ => panic("r2") }
+    ctf_check(text_column(r2, "runtime") == "claude" && text_column(r2, "model") == "claude-sonnet-5-5" && text_column(r2, "effort") == "high", "bind fallback preserves Cue explicit effort=high")
+
+    // 4. runtime_default last-resort: all models unserved -> model=NULL, auto_fb sig recorded, manual switch preserved.
+    let cfg_rd = "{\"profiles\":[{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"h-agy\",\"models\":[\"gemini-4-other\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-missing\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-missing\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-3.8-flash\"},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-missing\"},\"high\":{\"runtime\":\"agy\",\"model\":\"gemini-4-missing\"}}}}}]}"
+    ctf_check(station_sys::write_file_mode(data + "/config.json", cfg_rd.to_bytes(), 420, false), "config rd")
+    let key3 = "channel:c:comma-2:cmft:worker:runtime-default"
+    let _ = owner.tiers.hold(key3, owner.mono_ms())
+    ctf_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"rd-1\",\"thread_key\":\"cmft:worker:runtime-default\",\"text\":\"hi\"}").is_ok(), "rd1")
+    let r3 = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(key3)]) { Ok(Some(r)) => r; _ => panic("r3") }
+    ctf_check(text_column(r3, "runtime") == "agy" && text_column(r3, "model") == "", "runtime_default lands on model=NULL")
+    let cc3 = match cmft_session_row(db, key3) { Some(r) => r; None => panic("cc3") }
+    let sig3 = cmft_read_target_sig(text_column(cc3, "meta_json")).unwrap_or("")
+    ctf_check(sig3.starts_with("[\"auto_fb\","), "runtime_default records auto_fb sig: " + sig3)
+    ctf_check(db.run("UPDATE sessions SET model='gemini-4-manual' WHERE key=?1", [base_codec::json_str(key3)]).is_ok(), "manual rd")
+    let _ = owner.tiers.hold(key3, owner.mono_ms())
+    ctf_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"rd-2\",\"thread_key\":\"cmft:worker:runtime-default\",\"text\":\"keep manual\"}").is_ok(), "rd2")
+    let r3b = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(key3)]) { Ok(Some(r)) => r; _ => panic("r3b") }
+    ctf_check(text_column(r3b, "model") == "gemini-4-manual", "runtime_default preserves manual switch")
+  })
+  engine.close()
+  admin.stop()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "first-turn partial landing preserves _auto_tier: downgraded effort counts as landed; offline bound profile clears sig for retry" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-cmft-partial-" + host_shim::pid().to_string()
+  ctf_check(station_sys::mkdir_p(data), "mkdir")
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  ctf_check(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  let owner = wt_test_owner(data)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+
+  // Case 1: Only bind (claude-haiku-5-5, only allows low/medium effort) is served; Cue passes effort="high";
+  // first-turn async decides low (unserved) -> lands on bind with effort=NULL, _auto_tier="low", sig=auto_fb(...).
+  // Then low (claude-sonnet-5-5, allows high effort) becomes served -> 2nd frame with effort="high" converges to low + effort="high" + sig=auto;
+  // 3rd frame omits effort and remains on low.
+  let cfg1 = "{\"profiles\":[{\"id\":\"p-bind\",\"runtime\":\"claude\",\"home\":\"h-b\",\"models\":[\"claude-haiku-5-5\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-haiku-5-5\"},\"workerBind\":{\"runtime\":\"claude\",\"model\":\"claude-med-missing\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"},\"medium\":{\"runtime\":\"claude\",\"model\":\"claude-med-missing\"},\"high\":{\"runtime\":\"claude\",\"model\":\"claude-opus-missing\"}}}}}]}"
+  ctf_check(station_sys::write_file_mode(data + "/config.json", cfg1.to_bytes(), 420, false), "cfg1")
+  ctf_check(db.run("INSERT OR REPLACE INTO profile_status(profile,check_json) VALUES('p-bind','{\"state\":\"ok\",\"modelEfforts\":{\"claude\":{\"claude-haiku-5-5\":[\"low\",\"medium\"]}}}')", []).is_ok(), "p-bind status")
+
+  scope(w, fn(s : Scope) -> Unit {
+    let key1 = "channel:c:comma-2:cmft:worker:partial-effort"
+    let due1 = owner.tiers.hold(key1, owner.mono_ms())
+    ctf_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"pe-1\",\"thread_key\":\"cmft:worker:partial-effort\",\"text\":\"hi\",\"effort\":\"high\"}").is_ok(), "pe1")
+    let targets1 : Map[String, CmftTarget] = Map::new()
+    targets1.set("low", CmftTarget::{ runtime: "claude", model: Some("claude-sonnet-5-5"), effort: "high", profiles: None, from_bind: true })
+    targets1.set("medium", CmftTarget::{ runtime: "claude", model: Some("claude-med-missing"), effort: "high", profiles: None, from_bind: true })
+    targets1.set("high", CmftTarget::{ runtime: "claude", model: Some("claude-opus-missing"), effort: "high", profiles: None, from_bind: true })
+    tier_decided(w, db, owner, TierDecided::{ key: key1, kind: "cmft", tier: "low", decided: true, why: "", targets: cmft_targets_json(targets1, effort="high"), hidden: false, held: true, thread: 0L, due_mono_ms: due1 })
+
+    let s1 = match db.first("SELECT runtime, model, effort FROM sessions WHERE key=?1", [base_codec::json_str(key1)]) { Ok(Some(r)) => r; _ => panic("s1") }
+    ctf_check(text_column(s1, "model") == "claude-haiku-5-5" && text_column(s1, "effort") == "", "Case 1 lands on bind with effort=NULL")
+    let cc1 = match cmft_session_row(db, key1) { Some(r) => r; None => panic("cc1") }
+    let meta1 = text_column(cc1, "meta_json")
+    ctf_check(cmft_read_auto_tier(meta1) == Some("low"), "Case 1 preserves _auto_tier=low: " + meta1)
+    ctf_check(cmft_read_target_sig(meta1).unwrap_or("").starts_with("[\"auto_fb\","), "Case 1 records auto_fb sig: " + meta1)
+
+    // Restore low (claude-sonnet-5-5 supporting high effort) -> 2nd frame converges to low + effort="high" + sig=auto.
+    let cfg1b = "{\"profiles\":[{\"id\":\"p-bind\",\"runtime\":\"claude\",\"home\":\"h-b\",\"models\":[\"claude-haiku-5-5\",\"claude-sonnet-5-5\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-haiku-5-5\"},\"workerBind\":{\"runtime\":\"claude\",\"model\":\"claude-med-missing\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"},\"medium\":{\"runtime\":\"claude\",\"model\":\"claude-med-missing\"},\"high\":{\"runtime\":\"claude\",\"model\":\"claude-opus-missing\"}}}}}]}"
+    ctf_check(station_sys::write_file_mode(data + "/config.json", cfg1b.to_bytes(), 420, false), "cfg1b")
+    ctf_check(db.run("INSERT OR REPLACE INTO profile_status(profile,check_json) VALUES('p-bind','{\"state\":\"ok\",\"modelEfforts\":{\"claude\":{\"claude-haiku-5-5\":[\"low\",\"medium\"],\"claude-sonnet-5-5\":[\"low\",\"medium\",\"high\"]}}}')", []).is_ok(), "p-bind status 2")
+    let _ = owner.tiers.hold(key1, owner.mono_ms())
+    ctf_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"pe-2\",\"thread_key\":\"cmft:worker:partial-effort\",\"text\":\"low back\",\"effort\":\"high\"}").is_ok(), "pe2")
+    let s1b = match db.first("SELECT model, effort FROM sessions WHERE key=?1", [base_codec::json_str(key1)]) { Ok(Some(r)) => r; _ => panic("s1b") }
+    ctf_check(text_column(s1b, "model") == "claude-sonnet-5-5" && text_column(s1b, "effort") == "high", "Case 1 recovers to low + effort=high")
+    let cc1b = match cmft_session_row(db, key1) { Some(r) => r; None => panic("cc1b") }
+    ctf_check(cmft_read_target_sig(text_column(cc1b, "meta_json")).unwrap_or("").starts_with("[\"auto\","), "Case 1 sig flips to auto")
+
+    // 3rd frame omits effort -> remains on low.
+    let _ = owner.tiers.hold(key1, owner.mono_ms())
+    ctf_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"pe-3\",\"thread_key\":\"cmft:worker:partial-effort\",\"text\":\"follow up\"}").is_ok(), "pe3")
+    let s1c = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(key1)]) { Ok(Some(r)) => r; _ => panic("s1c") }
+    ctf_check(text_column(s1c, "model") == "claude-sonnet-5-5", "Case 1 stays on low when effort omitted")
+
+    // Case 2: medium/bind unserved, only profile A (default model) online, low bound to [B] (offline);
+    // first-turn async decides low -> borrows A (model=NULL, profile=A, profiles=[B]), writes _auto_tier="low" + sig="".
+    // Then B comes online serving low -> 2nd frame immediately converges to profile=B, model=low, sig=auto.
+    let cfg2a = "{\"profiles\":[{\"id\":\"p-a\",\"runtime\":\"agy\",\"home\":\"h-a\",\"models\":[\"gemini-other\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"agy\",\"model\":\"gemini-bind-missing\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-med-missing\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-low\",\"profiles\":[\"p-b\"]},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-med-missing\"},\"high\":{\"runtime\":\"agy\",\"model\":\"gemini-high-missing\"}}}}}]}"
+    ctf_check(station_sys::write_file_mode(data + "/config.json", cfg2a.to_bytes(), 420, false), "cfg2a")
+    let key2 = "channel:c:comma-2:cmft:worker:partial-bound"
+    let due2 = owner.tiers.hold(key2, owner.mono_ms())
+    ctf_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"pb-1\",\"thread_key\":\"cmft:worker:partial-bound\",\"text\":\"hi\"}").is_ok(), "pb1")
+    let targets2 : Map[String, CmftTarget] = Map::new()
+    targets2.set("low", CmftTarget::{ runtime: "agy", model: Some("gemini-low"), effort: "", profiles: Some(["p-b"]), from_bind: true })
+    targets2.set("medium", CmftTarget::{ runtime: "agy", model: Some("gemini-med-missing"), effort: "", profiles: None, from_bind: true })
+    targets2.set("high", CmftTarget::{ runtime: "agy", model: Some("gemini-high-missing"), effort: "", profiles: None, from_bind: true })
+    tier_decided(w, db, owner, TierDecided::{ key: key2, kind: "cmft", tier: "low", decided: true, why: "", targets: cmft_targets_json(targets2), hidden: false, held: true, thread: 0L, due_mono_ms: due2 })
+
+    let s2a = match db.first("SELECT profile, model, profiles FROM sessions WHERE key=?1", [base_codec::json_str(key2)]) { Ok(Some(r)) => r; _ => panic("s2a") }
+    ctf_check(text_column(s2a, "profile") == "p-a" && text_column(s2a, "model") == "" && text_column(s2a, "profiles") == "[\"p-b\"]", "Case 2 borrows A with model=NULL and profiles=[p-b]")
+    let cc2a = match cmft_session_row(db, key2) { Some(r) => r; None => panic("cc2a") }
+    let meta2a = text_column(cc2a, "meta_json")
+    ctf_check(cmft_read_auto_tier(meta2a) == Some("low"), "Case 2 persists _auto_tier=low: " + meta2a)
+    ctf_check(cmft_read_target_sig(meta2a) == Some(""), "Case 2 clears _applied_target_sig on partial landing: " + meta2a)
+
+    // Enable p-b serving gemini-low -> 2nd frame immediately converges to p-b + gemini-low + sig=auto.
+    let cfg2b = "{\"profiles\":[{\"id\":\"p-a\",\"runtime\":\"agy\",\"home\":\"h-a\",\"models\":[\"gemini-other\"]},{\"id\":\"p-b\",\"runtime\":\"agy\",\"home\":\"h-b\",\"models\":[\"gemini-low\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"agy\",\"model\":\"gemini-bind-missing\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-med-missing\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-low\",\"profiles\":[\"p-b\"]},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-med-missing\"},\"high\":{\"runtime\":\"agy\",\"model\":\"gemini-high-missing\"}}}}}]}"
+    ctf_check(station_sys::write_file_mode(data + "/config.json", cfg2b.to_bytes(), 420, false), "cfg2b")
+    let _ = owner.tiers.hold(key2, owner.mono_ms())
+    ctf_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"pb-2\",\"thread_key\":\"cmft:worker:partial-bound\",\"text\":\"b online\"}").is_ok(), "pb2")
+    let s2b = match db.first("SELECT profile, model FROM sessions WHERE key=?1", [base_codec::json_str(key2)]) { Ok(Some(r)) => r; _ => panic("s2b") }
+    ctf_check(text_column(s2b, "profile") == "p-b" && text_column(s2b, "model") == "gemini-low", "Case 2 converges to p-b + gemini-low")
+    let cc2b = match cmft_session_row(db, key2) { Some(r) => r; None => panic("cc2b") }
+    let meta2b = text_column(cc2b, "meta_json")
+    ctf_check(cmft_read_auto_tier(meta2b) == Some("low"), "Case 2 keeps _auto_tier=low")
+    ctf_check(cmft_read_target_sig(meta2b) == Some(cmft_auto_signature(targets2)), "Case 2 records plain auto sig")
+
+    // Case 3: cross-runtime ACP low tier bound to disabled profile p-acp -> keeps runnable A/NULL row,
+    // persists _auto_tier="low" + sig=""; enabling p-acp converges on next dispatch.
+    let cfg3a = "{\"profiles\":[{\"id\":\"p-a\",\"runtime\":\"agy\",\"home\":\"h-a\",\"models\":[\"gemini-other\"]},{\"id\":\"p-acp\",\"enabled\":false,\"runtime\":\"acp\",\"home\":\"h-acp\",\"access\":{\"kind\":\"env\"},\"models\":[\"acp-low\"],\"acp\":{\"command\":\"fixture\"}}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"agy\",\"model\":\"gemini-bind-missing\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-med-missing\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"acp\",\"model\":\"acp-low\",\"profiles\":[\"p-acp\"]},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-med-missing\"},\"high\":{\"runtime\":\"agy\",\"model\":\"gemini-high-missing\"}}}}}]}"
+    ctf_check(station_sys::write_file_mode(data + "/config.json", cfg3a.to_bytes(), 420, false), "cfg3a")
+    let key3 = "channel:c:comma-2:cmft:worker:partial-acp"
+    let due3 = owner.tiers.hold(key3, owner.mono_ms())
+    ctf_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "", "https://salix.example.com", "{\"id\":\"pa-1\",\"thread_key\":\"cmft:worker:partial-acp\",\"text\":\"hi\"}").is_ok(), "pa1")
+    let targets3 : Map[String, CmftTarget] = Map::new()
+    targets3.set("low", CmftTarget::{ runtime: "acp", model: Some("acp-low"), effort: "", profiles: Some(["p-acp"]), from_bind: true })
+    targets3.set("medium", CmftTarget::{ runtime: "agy", model: Some("gemini-med-missing"), effort: "", profiles: None, from_bind: true })
+    targets3.set("high", CmftTarget::{ runtime: "agy", model: Some("gemini-high-missing"), effort: "", profiles: None, from_bind: true })
+    tier_decided(w, db, owner, TierDecided::{ key: key3, kind: "cmft", tier: "low", decided: true, why: "", targets: cmft_targets_json(targets3), hidden: false, held: true, thread: 0L, due_mono_ms: due3 })
+
+    let s3a = match db.first("SELECT runtime, profile, model FROM sessions WHERE key=?1", [base_codec::json_str(key3)]) { Ok(Some(r)) => r; _ => panic("s3a") }
+    ctf_check(text_column(s3a, "runtime") == "agy" && text_column(s3a, "profile") == "p-a" && text_column(s3a, "model") == "", "Case 3 keeps runnable A/NULL row")
+    let cc3a = match cmft_session_row(db, key3) { Some(r) => r; None => panic("cc3a") }
+    let meta3a = text_column(cc3a, "meta_json")
+    ctf_check(cmft_read_auto_tier(meta3a) == Some("low"), "Case 3 preserves _auto_tier=low: " + meta3a)
+    ctf_check(cmft_read_target_sig(meta3a) == Some(""), "Case 3 clears _applied_target_sig: " + meta3a)
+
+    let cfg3b = "{\"profiles\":[{\"id\":\"p-a\",\"runtime\":\"agy\",\"home\":\"h-a\",\"models\":[\"gemini-other\"]},{\"id\":\"p-acp\",\"enabled\":true,\"runtime\":\"acp\",\"home\":\"h-acp\",\"access\":{\"kind\":\"env\"},\"models\":[\"acp-low\"],\"acp\":{\"command\":\"fixture\"}}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"agy\",\"model\":\"gemini-bind-missing\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-med-missing\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"acp\",\"model\":\"acp-low\",\"profiles\":[\"p-acp\"]},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-med-missing\"},\"high\":{\"runtime\":\"agy\",\"model\":\"gemini-high-missing\"}}}}}]}"
+    ctf_check(station_sys::write_file_mode(data + "/config.json", cfg3b.to_bytes(), 420, false), "cfg3b")
+    let _ = owner.tiers.hold(key3, owner.mono_ms())
+    ctf_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "", "https://salix.example.com", "{\"id\":\"pa-2\",\"thread_key\":\"cmft:worker:partial-acp\",\"text\":\"acp online\"}").is_ok(), "pa2")
+    let s3b = match db.first("SELECT runtime, profile, model FROM sessions WHERE key=?1", [base_codec::json_str(key3)]) { Ok(Some(r)) => r; _ => panic("s3b") }
+    ctf_check(text_column(s3b, "runtime") == "acp" && text_column(s3b, "profile") == "p-acp" && text_column(s3b, "model") == "acp-low", "Case 3 converges to acp/p-acp/acp-low")
+    let cc3b = match cmft_session_row(db, key3) { Some(r) => r; None => panic("cc3b") }
+    let meta3b = text_column(cc3b, "meta_json")
+    ctf_check(cmft_read_auto_tier(meta3b) == Some("low"), "Case 3 keeps _auto_tier=low")
+    ctf_check(cmft_read_target_sig(meta3b) == Some(cmft_auto_signature(targets3)), "Case 3 records plain auto sig")
+  })
+  engine.close()
+  admin.stop()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

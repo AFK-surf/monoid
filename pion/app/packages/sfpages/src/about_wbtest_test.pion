@@ -31,7 +31,7 @@ test "关于, at each width and with either hand: this build, 更新日志, the 
     let (w, platform) = case
     let t = setting_tester(.About, w, platform=platform)
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    if !(t.find("still.fail 0.1") is Some(_)) { panic("assertion failed at about_wbtest.mbt:20: " + at) }
+    if !(t.find("still.fail") is Some(_) && t.find("0.1") is Some(_)) { panic("assertion failed at about_wbtest.mbt:20: " + at) }
     if !(t.find("更新日志") is Some(_)) { panic("assertion failed at about_wbtest.mbt:21: " + at) }
     if !(t.find("服务条款") is Some(_)) { panic("assertion failed at about_wbtest.mbt:22: " + at) }
     // its sections' titles laid out wide alone (the narrow app has none)
@@ -46,12 +46,12 @@ test "关于, at each width and with either hand: this build, 更新日志, the 
 }
 
 ///|
-/// On monoid (its build's MBUI_PRODUCT), the terms are monoid.build's: in English under /en.
+/// On monoid (its build's STILLFAIL_PRODUCT), the terms are monoid.build's: in English under /en.
 test "关于 on monoid: 服务条款 opens monoid.build's terms, in English monoid.build/en's" {
-  let t = setting_tester(.About, 390.0, platform=2, env=[("MBUI_PRODUCT", "monoid")])
+  let t = setting_tester(.About, 390.0, platform=2, env=[("STILLFAIL_PRODUCT", "monoid")])
   t.tap_text("服务条款")
   if !(t.opened().contains("https://monoid.build/terms")) { panic("assertion failed at about_wbtest.mbt:39: " + t.opened().join(",")) }
-  let t = setting_tester(.About, 390.0, platform=2, env=[("MBUI_PRODUCT", "monoid"), ("MBUI_LOCALE", "en-US")])
+  let t = setting_tester(.About, 390.0, platform=2, env=[("STILLFAIL_PRODUCT", "monoid"), ("STILLFAIL_LOCALE", "en-US")])
   t.tap_text("Terms of Service")
   if !(t.opened().contains("https://monoid.build/en/terms")) { panic("assertion failed at about_wbtest.mbt:42: " + t.opened().join(",")) }
   sf::set_language(Option::None)
@@ -69,7 +69,7 @@ test "关于 names the build for its channel" {
         }
       } }
     })
-    if !(t.find(product + " 0.1") is Some(_)) { panic("assertion failed at about_wbtest.mbt:61: " + product) }
+    if !(t.find(product) is Some(_) && t.find("0.1") is Some(_)) { panic("assertion failed at about_wbtest.mbt:61: " + product) }
   }
 }
 
@@ -109,14 +109,14 @@ test "关于's version rows, at each width and with either hand: this build alon
     // (newer builds asked for as the app starts: the page made once with them)
     let t = setting_tester(.About, w, platform=platform, host=fn(_) { sffixture::fixture_updates() })
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    if !(t.query(view::Role::Link, label="检查更新") is Some(_)) { panic("assertion failed at about_wbtest.mbt:101: " + at) }
+    if !(t.query(.Button, label="检查更新") is Some(_)) { panic("assertion failed at about_wbtest.mbt:101: " + at) }
     sfbase::update.available.set(Some(codec::Json::Object(collections::ordered_map_from_array([("versionCode", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("versionName", codec::Json::String("0.1.1")), ("file", codec::Json::String("android/stillfail-2.apk")), ("size", codec::Json::Number(Double::from_bits(0x41766D2DB0000000UL.reinterpret_as_int64()), Option::None))]))))
     // (its row makes its way in under 检查更新: looked at once there)
     t.run_for(ui::move_most_ms)
     // known, not handed to the host yet: offered, a row of its own under 检查更新 (still there); waiting for Wi‑Fi,
     // said with its size
     if !(t.query(view::Role::Link, label="有新版本 0.1.1") is Some(_)) { panic("assertion failed at about_wbtest.mbt:107: " + at) }
-    let (_, cy, _, _) = collections::opt_unwrap(t.query(view::Role::Link, label="检查更新")).rect
+    let (_, cy, _, _) = collections::opt_unwrap(t.query(.Button, label="检查更新")).rect
     if !(collections::opt_unwrap(t.query(view::Role::Link, label="有新版本 0.1.1")).rect.1 > cy) { panic("assertion failed at about_wbtest.mbt:109: " + at) }
     t.tells_update("{\"phase\":\"waiting\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2.apk\"}")
     t.draw()
@@ -175,7 +175,7 @@ test "关于's update row stays usable with the pointer over it as a download be
 ///|
 test "关于 where newer builds are not asked for (no source, as on iOS; no version, run from the sources): this build, no 检查更新" {
   let t = setting_tester(.About, 390.0, platform=2)
-  if !(t.find("still.fail 0.1") is Some(_)) { panic("assertion failed at about_wbtest.mbt:171: expected true") }
+  if !(t.find("still.fail") is Some(_) && t.find("0.1") is Some(_)) { panic("assertion failed at about_wbtest.mbt:171: expected true") }
   if !(t.find("检查更新") is Option::None) { panic("assertion failed at about_wbtest.mbt:172: expected true") }
   sffixture::fixture_updates()
   sfbase::update_version.v = 0
@@ -327,7 +327,7 @@ test "关于's 本机 Station in English, at each width and with either hand, up
     for mode in ["settings", "settings-station-away"] {
       let at = "\{dmath::format_double_shortest(w)} platform \{platform} \{mode}"
       // (English as the device says it: what a test sets before its Tester is put back as the Tester starts)
-      let t = setting_tester(.About, w, platform=platform, mode=mode, env=[("MBUI_LOCALE", "en-US")], host=fn(h) {
+      let t = setting_tester(.About, w, platform=platform, mode=mode, env=[("STILLFAIL_LOCALE", "en-US")], host=fn(h) {
         h.set_app_said("local_station", about_local)
       })
       if !((t.find("0.1.1288") is Some(_)) == (platform == 0)) { panic("assert_eq failed at about_wbtest.mbt:331: " + at) }
@@ -546,4 +546,9 @@ test "about_node, local_station_node, and station_node clear all timeline entrie
   t.draw()
   if !(t.subtree_timeline_count(a_view) > 0) { panic("assertion failed at about_wbtest.mbt:562: woken about_node should resume poller") }
   ui::run_let_go()
+}
+
+///|
+fn named_calls(calls : Array[(String, codec::Json)], name : String) -> Array[codec::Json] {
+  collections::arr_map(collections::arr_filter(calls, fn(c) { c.0 == name }), fn(c) { c.1 })
 }

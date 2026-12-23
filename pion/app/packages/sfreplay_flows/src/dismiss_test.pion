@@ -26,7 +26,7 @@ test "23-dismiss" {
     f.answered("decision.dismiss", 1, loc="src/sfreplay/flows/dismiss_test.mbt:21:5-21:38@stillfail")
     f.gone("=忽略", loc="src/sfreplay/flows/dismiss_test.mbt:22:5-22:18@stillfail")
     f.see("=先合 B 083209", loc="src/sfreplay/flows/dismiss_test.mbt:23:5-23:26@stillfail")
-    // (its options closing as it was let go: to their end, mbui's view/list_motion.mbt)
+    // (its options closing as it was let go: to their end, Invar's view/list_motion.pion)
     // Dismissal closes first; the options and outcome can then move as the view update arrives.
     for _ in 0..<4 {
       let closing = sfbase::under_rest()

@@ -80,12 +80,13 @@ function splitIntoQuarters(
 }
 
 /// Commits `cpuSegs` and `memSegs` into `host_15m` idempotently against each quarter's `cpu_last_at` and `mem_last_at`,
-/// and prunes quarters older than 35 days (`curQuarter - 3360`). Returns whether any row changed.
+/// and optionally prunes quarters older than 35 days (`curQuarter - 3360`). Returns whether any row changed.
 export function flushHost15m(
   db: DatabaseSync,
   cpuSegs: readonly CpuSegment[],
   memSegs: readonly MemSegment[],
   nowMs: number,
+  opts?: { prune?: boolean },
 ): boolean {
   const byQ = splitIntoQuarters(cpuSegs, memSegs);
   const cutoffQuarter = floorQuarter(nowMs) - HOST_RETENTION_QUARTERS;
@@ -107,7 +108,7 @@ export function flushHost15m(
       mem_peak_kib = excluded.mem_peak_kib,
       cpus = CASE WHEN excluded.cpus > 0 THEN excluded.cpus ELSE host_15m.cpus END,
       mem_total_kib = CASE WHEN excluded.mem_total_kib > 0 THEN excluded.mem_total_kib ELSE host_15m.mem_total_kib END`);
-  const pruneStmt = db.prepare("DELETE FROM host_15m WHERE quarter < ?");
+  const prune = opts?.prune ?? true;
 
   let wrote = false;
   db.exec("PRAGMA busy_timeout = 0");
@@ -185,7 +186,7 @@ export function flushHost15m(
           wrote = true;
         }
       }
-      pruneStmt.run(cutoffQuarter);
+      if (prune) db.prepare("DELETE FROM host_15m WHERE quarter < ?").run(cutoffQuarter);
       db.exec("COMMIT");
     } catch (error) {
       try { db.exec("ROLLBACK"); } catch {}
@@ -228,6 +229,7 @@ export class HostWorkloadAccumulator {
   private prevMemAt: number | null = null;
   private heldMem: { usedKib: number; totalKib: number; sampledAt: number } | null = null;
   private lastFlushAt = -Infinity;
+  private lastPrunedQuarter: number | null = null;
   private lastFlushedQuarter: number | null = null;
   private cpuBuf: CpuSegment[] = [];
   private memBuf: MemSegment[] = [];
@@ -324,7 +326,9 @@ export class HostWorkloadAccumulator {
     }
     const cpus = [...this.cpuBuf];
     const mems = [...this.memBuf];
-    const wrote = flushHost15m(db, cpus, mems, nowMs);
+    const shouldPrune = this.lastPrunedQuarter !== null && curQ !== this.lastPrunedQuarter;
+    const wrote = flushHost15m(db, cpus, mems, nowMs, { prune: shouldPrune });
+    this.lastPrunedQuarter = curQ;
     this.cpuBuf.splice(0, cpus.length);
     this.memBuf.splice(0, mems.length);
     this.lastFlushAt = nowMs;

@@ -825,3 +825,16 @@ test "app.update: an explicit check (now: true) times out at UPDATE_NOW_TIMEOUT_
   ak_must(core.drain_pending_wire_events().length() == 0, "no duplicate event from late reply")
   ak_must(ak_s(ak_ok(core, 3, "app.update", ak_update(1100, false)), "versionCode") == "1200", "cached 1200 preserved")
 }
+
+test "app.update: a Linux build from 12680 on offered with no signed words is refused" {
+  let mut sha = ""
+  for _ in 0..<64 {
+    sha = sha + "a"
+  }
+  let raw = match base_codec::json_parse("{\"versionCode\":12680,\"versionName\":\"0.1.12680\",\"file\":\"desktop/stillfail-0.1.12680-linux.tar.gz\",\"sha256\":\"" + sha + "\",\"size\":10000}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  let got = feed_release("linux", Some(raw), [], 1800000000000L)
+  ak_must(got.refused, "refused")
+}

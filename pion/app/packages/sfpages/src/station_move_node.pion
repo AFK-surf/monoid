@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -45,21 +46,24 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
   let to = fn() { settings::move_target(core, address) }
   let base = fn() { settings::move_of(core, address, to(), "") }
   let view = fn() { base().value }
-  let targets = fn() { settings::items(view(), "targets") }
+  let targets = fn() { sfbase::move_targets_of(view()) }
   let chosen = fn() {
     let t = to()
-    t != "" && collections::arr_iter(targets()).any(fn(x) { settings::text(Some(x), "station") == t && move_target_can(x) })
+    t != "" && move_target_named(targets(), t) is Some(_)
   }
-  let modules = fn() { settings::items(view(), "modules") }
+  let modules = fn() { sfbase::move_modules_of(view()) }
   // (the module open: the one pressed open, else the first that opens by itself; "" none)
   let pressed : signals::Signal[Option[String]] = signals::signal(Option::None, same=fn(a, b) { a == b })
   let open = fn() {
     match pressed.get() {
       Some(m) => m
-      Option::None =>
-      match collections::arr_iter(modules()).find_first(fn(m) { settings::flag(Some(m), "opens") }) {
-        Some(m) => settings::text(Some(m), "id")
-        None => ""
+      Option::None => {
+        for m in modules() {
+          if m.opens {
+            return m.id
+          }
+        }
+        ""
       }
     }
   }
@@ -68,29 +72,27 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
   let rows = fn() {
     match open() {
       "" => Option::None
-      m => move_module_of(settings::move_of(core, address, to(), m, limit=limit.get()).value, m)
+      m => sfbase::move_module_of(settings::move_of(core, address, to(), m, limit=limit.get()).value, m)
     }
   }
-  let shown_items = fn(m : String) {
+  let shown_items = fn(m : String) -> ImmArray[core_bus::TypedMoveItem] {
     match rows() {
-      Some(r) if open() == m => settings::items(Some(r), "items")
-      _ => []
+      Some(r) if open() == m => r.items
+      _ => ImmArray::new()
     }
   }
-  let module_of = fn(id : String) -> Option[codec::Json] {
-    let ms = modules()
-    for let mut i = 0; i < ms.length(); i = i + 1 {
-      if settings::text(Some(ms[i]), "id") == id {
-        return Some(ms[i])
+  let module_of = fn(id : String) -> Option[core_bus::TypedMoveModule] {
+    for m in modules() {
+      if m.id == id {
+        return Some(m)
       }
     }
     Option::None
   }
-  let item_of = fn(m : String, id : String) -> Option[codec::Json] {
-    let xs = shown_items(m)
-    for let mut i = 0; i < xs.length(); i = i + 1 {
-      if settings::text(Some(xs[i]), "id") == id {
-        return Some(xs[i])
+  let item_of = fn(m : String, id : String) -> Option[core_bus::TypedMoveItem] {
+    for x in shown_items(m) {
+      if x.id == id {
+        return Some(x)
       }
     }
     Option::None
@@ -116,18 +118,18 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
       out.push("now")
     }
     // (every module empty: its card's one line)
-    if modules().is_empty() {
+    if modules().length() == 0 {
       if settings::text(view(), "nothing") != "" {
         out.push("nothing")
       }
       return out
     }
     for m in modules() {
-      let id = settings::text(Some(m), "id")
+      let id = m.id
       out.push("m/" + id)
       if open() == id {
         for x in shown_items(id) {
-          out.push("i/" + id + "/" + settings::text(Some(x), "id"))
+          out.push("i/" + id + "/" + x.id)
         }
       }
     }
@@ -180,7 +182,7 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
       |> ignore
     }, loc="src/sfpages/station_move_node.pion@stillfail")
   }
-  sf::page_node(v, title, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, actions=actions, near_foot=(400.0, fn() { collections::opt_map(rows(), fn(r) { settings::flag(Some(r), "more") }).unwrap_or(false) && limit.get() < settings::move_shown_most }, fn() {
+  sf::page_node(v, title, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, actions=actions, near_foot=(400.0, fn() { collections::opt_map(rows(), fn(r) { r.more }).unwrap_or(false) && limit.get() < settings::move_shown_most }, fn() {
     let now = limit.untracked()
     limit.set(collections::cmp_minimum(now + settings::move_page, settings::move_shown_most))
   }), blocks, fn(b, key) {
@@ -201,16 +203,22 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
         } }
       })
       "now" =>
-      station_move_now_node(b, fn() { settings::field(view(), "moving") }, fn() {
-        call("move.stop", [])
-      }, fn() { settings::is_doing(core, ["move.stop"], [("station", address)]) })
+      station_move_now_node(b, fn() { settings::field(view(), "moving") }, fn() { settings::flag(view(), "canMove") }, fn(op) { call(op, []) }, fn(op) { settings::is_doing(core, [op], [("station", address)]) })
       _ if key.starts_with("m/") => {
         let id = utf16::substr(key, start=2, end=utf16::len(key))
-        let first = signals::untracked(fn() { settings::text(collections::arr_get(modules(), 0), "id") }) == id
+        let first = signals::untracked(fn() {
+          let ms = modules()
+          if ms.length() > 0 { ms[0].id } else { "" }
+        }) == id
         sf::card_piece_node(b, fn() { if first { sf::CardTop } else { sf::CardBetween } }, wide_list=true, fn(card) {
           station_move_module_node(card, id, fn() { module_of(id) }, fn() { open() == id }, fn() { toggle(id) }, fn(action) {
             module_act(id, action)
           }, fn() { settings::is_doing(core, calls, module_on(id)) }, fn() { settings::failed_of(core, calls, module_on(id)) })
+          if id == "chats" {
+            sf::link_row_node(card, fn() { sf::t("web-main.station.batchChats.menu") }, fn() {
+              open_station_chats_batch_panel(core, address, initial_to=signals::untracked(to))
+            }, goes=true, loc="src/sfpages/station_move_node.pion@stillfail")
+          }
         }, loc="src/sfpages/station_move_node.pion@stillfail")
       }
       "foot" => sf::card_piece_node(b, fn() { sf::CardFoot }, wide_list=true, fn(_) { }, loc="src/sfpages/station_move_node.pion@stillfail")
@@ -238,21 +246,20 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
 }
 
 ///|
-/// The module `id` of what was read (`v`: a stationMove value), as the open module's items come in it.
-fn move_module_of(v : Option[codec::Json], id : String) -> Option[codec::Json] {
-  let ms = settings::items(v, "modules")
-  for let mut i = 0; i < ms.length(); i = i + 1 {
-    if settings::text(Some(ms[i]), "id") == id {
-      return Some(ms[i])
-    }
-  }
-  Option::None
+/// Whether the things may go to `x`, a station the core lists (none: its `why` says what stands in the way).
+fn move_target_can(x : core_bus::TypedMoveTarget) -> Bool {
+  x.why == ""
 }
 
 ///|
-/// Whether the things may go to `x`, a station the core lists (none: its `why` says what stands in the way).
-fn move_target_can(x : codec::Json) -> Bool {
-  settings::text(Some(x), "why") == ""
+/// The station `id` of `ts` the things may go to, None where there is none or it may not.
+fn move_target_named(ts : ImmArray[core_bus::TypedMoveTarget], id : String) -> Option[core_bus::TypedMoveTarget] {
+  for x in ts {
+    if x.station == id && move_target_can(x) {
+      return Some(x)
+    }
+  }
+  Option::None
 }
 
 ///|
@@ -261,17 +268,12 @@ fn move_target_can(x : codec::Json) -> Bool {
 /// there is no other; at its end the page's main action once one is
 /// chosen (`v`, what the core says of it then): 全部迁移, asked once; with all of it there, 移出 workspace (`remove`, the
 /// station's own); none while a turn runs, nor the chevron or the choice.
-fn station_move_to_node(b : view::View, core : settings::Core, address : String, to : () -> String, targets : () -> Array[codec::Json], v : () -> Option[codec::Json], remove : () -> Unit) -> Unit {
+fn station_move_to_node(b : view::View, core : settings::Core, address : String, to : () -> String, targets : () -> ImmArray[core_bus::TypedMoveTarget], v : () -> Option[codec::Json], remove : () -> Unit) -> Unit {
   let name = fn() {
-    let t = to()
-    let ts = targets()
-    for let mut i = 0; i < ts.length(); i = i + 1 {
-      let x = ts[i]
-      if settings::text(Some(x), "station") == t && move_target_can(x) {
-        return settings::text(Some(x), "name")
-      }
+    match move_target_named(targets(), to()) {
+      Some(x) => x.name
+      Option::None => sf::t("web-pages.stations.move.choose")
     }
-    sf::t("web-pages.stations.move.choose")
   }
   // (what the action at its end is now: none, 全部迁移, 移出 workspace)
   let main = fn() {
@@ -295,19 +297,19 @@ fn station_move_to_node(b : view::View, core : settings::Core, address : String,
             let (topic, params) = sfbase::station_rows_ask(settings::workspace_of(address))
             sfbase::stations_of((core.topic)(topic, params).get().value)
           })
-          let all = collections::arr_map(signals::untracked(targets), fn(x) {
-            let id = settings::text(Some(x), "station")
+          let all = []
+          for x in signals::untracked(targets) {
             // (a station's id here, its address its workspace's and that: topics.ts #moveShown)
-            let there = settings::workspace_of(address) + "/" + id
+            let there = settings::workspace_of(address) + "/" + x.station
             let (emoji, icon) = sfbase::station_mark_in(marks, there)
-            sfbase::station_choice(id, settings::text(Some(x), "name"), emoji, icon, address=there, note=settings::text(Some(x), "why"), value=settings::text(Some(x), "free"), disabled=!move_target_can(x))
-          })
+            all.push(sfbase::station_choice(x.station, x.name, emoji, icon, address=there, note=x.why, value=x.free, disabled=!move_target_can(x)))
+          }
           guard !all.is_empty() else { return }
           sf::pick("", all, signals::untracked(to), fn(id) { settings::move_target_set(core, address, id) }, from=.Node(at), along=.End)
         }
       }, fn(s) {
-        s.value(fn() { if targets().is_empty() { sf::t("web-pages.stations.move.none") } else { name() } })
-        s.tail(fn(e) { station_move_chevron(e, fn() { "chevron-right" }) }, shown=fn() { !targets().is_empty() && !(settings::field(v(), "moving") is Some(codec::Json::Object(_))) })
+        s.value(fn() { if targets().length() == 0 { sf::t("web-pages.stations.move.none") } else { name() } })
+        s.tail(fn(e) { station_move_chevron(e, fn() { "chevron-right" }) }, shown=fn() { targets().length() > 0 && !(settings::field(v(), "moving") is Some(codec::Json::Object(_))) })
         if acts {
           s.control(fn(c : view::View) {
             c.pick(main, fn(a, what) {
@@ -316,7 +318,7 @@ fn station_move_to_node(b : view::View, core : settings::Core, address : String,
               } else {
                 sf::button_node(a, fn() { sf::t("web-pages.stations.move.all") }, fn() {
                   station_move_all_confirm(core, address, signals::untracked(v), false)
-                }, tone=.Primary, loc="src/sfpages/station_move_node.pion@stillfail")
+                }, tone=.Primary, busy=fn() { settings::is_doing(core, ["move.start", "move.back"], [("station", address)]) }, loc="src/sfpages/station_move_node.pion@stillfail")
                 |> ignore
               }
             }, loc="src/sfpages/station_move_node.pion@stillfail")
@@ -328,16 +330,46 @@ fn station_move_to_node(b : view::View, core : settings::Core, address : String,
 }
 
 ///|
-/// What moves now (in `b`): its module, its item and how far, in a line with a spinner before it (its bar is its item's,
-/// in its module's list: one line here, 停止 across its middle in its card's corner as a row's own); 停止 at its end
-/// (`stop`), 正在停止… and not to be pressed once asked (the core's `stopping`) or while the call goes (`asking`).
-fn station_move_now_node(b : view::View, moving : () -> Option[codec::Json], stop : () -> Unit, asking : () -> Bool) -> Unit {
-  let stopping = fn() { settings::flag(moving(), "stopping") || asking() }
+/// Keep the icon on the first line. Give the transfer details the full width above the controls.
+fn station_move_now_node(b : view::View, moving : () -> Option[codec::Json], can_move : () -> Bool, call : (String) -> Unit, asking : (String) -> Bool) -> Unit {
+  let stopping = fn() { settings::flag(moving(), "stopping") }
+  let held = fn() { settings::flag(moving(), "held") }
+  let paused = fn() { settings::flag(moving(), "paused") && !stopping() }
+  let files = fn() { settings::text(moving(), "module") == "chats" }
+  let note = fn() {
+    if paused() { sf::t("web-pages.stations.move.paused") }
+    else if files() && held() && !stopping() { sf::t("web-pages.stations.move.switching") }
+    else { "" }
+  }
   sf::group_node(b, fn(g) {
-    sf::link_row_node(g, fn() { settings::text(moving(), "line") }, fn() { }, goes=false, lead=.LeadLine(fn(l) { sf::spinner_node(l, size=st_row_glyph, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore }), control=fn(c) {
-      sf::row_end_button_node(c, fn() { sf::t(if settings::flag(moving(), "stopping") { "web-pages.stations.move.stopping" } else { "web-pages.stations.move.stop" }) }, stop, disabled=stopping, loc="src/sfpages/station_move_node.pion@stillfail")
+    g.box(fn(content) {
+      content.row(.Is(true), loc="src/sfpages/station_move_node.pion@stillfail")
+      .lines_up(.Is(Some(.Start)), loc="src/sfpages/station_move_node.pion@stillfail")
+      .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/station_move_node.pion@stillfail")
+      .padding(.Is((sf::text_in, ui::Space::S3.px(), sf::text_in, ui::Space::S3.px())), loc="src/sfpages/station_move_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/station_move_node.pion@stillfail")
+      content.box(fn(lead) {
+        lead.height(.By(fn() { Some(ui::sp_at(lead.words_scale(), sf::theme().t.meta_line)) }), loc="src/sfpages/station_move_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_move_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+        lead.show(paused, at_once=true, fn(icon) {
+          sf::icon_node(icon, "pause", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_move_node.pion@stillfail")
+        lead.show(fn() { !paused() }, at_once=true, fn(spin) {
+          sf::spinner_node(spin, size=st_row_glyph, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_move_node.pion@stillfail")
+      }, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+      content.box(fn(words) {
+        words.grow(.Is(1.0), loc="src/sfpages/station_move_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_move_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+        sf::words_node(words, fn() { settings::text(moving(), "line") }, fn() { moving_route_words }, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+        words.show(fn() { note() != "" }, at_once=true, fn(n) {
+          sf::words_node(n, note, fn() { moving_detail_words }, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_move_node.pion@stillfail")
+        words.show(can_move, at_once=true, fn(actions) {
+          actions.padding(.Is((0.0, ui::Space::S2.px(), 0.0, 0.0)), loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+          move_controls(actions, files, held, paused, stopping, call, asking)
+        }, loc="src/sfpages/station_move_node.pion@stillfail")
+      }, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/station_move_node.pion@stillfail")
 }
 
@@ -358,18 +390,20 @@ fn station_move_bar(r : view::View, part : () -> Option[Double]) -> Unit {
 /// that line's words (line_end_node), so the row is as tall with its action or without it, a refusal coming under it or
 /// not; pressed, its items open or shut (`toggle`); a refusal of its action in place of what it needs while the core
 /// keeps it, in amber.
-fn station_move_module_node(card : view::View, id : String, m : () -> Option[codec::Json], is_open : () -> Bool, toggle : () -> Unit, act : (String) -> Unit, doing : () -> Bool, failed : () -> Option[String]) -> Unit {
+fn station_move_module_node(card : view::View, id : String, m : () -> Option[core_bus::TypedMoveModule], is_open : () -> Bool, toggle : () -> Unit, act : (String) -> Unit, doing : () -> Bool, failed : () -> Option[String]) -> Unit {
   let needs = fn() {
-    match settings::strings(m(), "needs") {
-      xs if xs.length() == 0 => ""
-      all =>
-      sf::t("web-pages.stations.move.needs", args=[("names", collections::arr_map(all, fn(n) { sf::t("web-pages.stations.move.need." + n) }).join(sf::t("web-main.list.separator")))])
+    let names : Array[String] = []
+    if m() is Some(x) {
+      for n in x.needs {
+        names.push(sf::t("web-pages.stations.move.need." + n))
+      }
     }
+    if names.length() == 0 { "" } else { sf::t("web-pages.stations.move.needs", args=[("names", names.join(sf::t("web-main.list.separator")))]) }
   }
-  let act_now = fn() { settings::text(m(), "action") }
+  let act_now = fn() { collections::opt_map(m(), fn(x) { x.action }).unwrap_or("") }
   // (made again only as a refusal comes or goes, its note's ink with it: its action at its end comes and goes in it)
   card.pick(fn() { failed() is Some(_) }, fn(r, refused) {
-    sf::link_row_node(r, fn() { sf::t("web-pages.stations.move.module." + id) }, toggle, value=fn() { settings::text(m(), "count") }, note=fn() { failed().unwrap_or(needs()) }, lacks=refused, folds=is_open, control=fn(e) {
+    sf::link_row_node(r, fn() { sf::t("web-pages.stations.move.module." + id) }, toggle, value=fn() { collections::opt_map(m(), fn(x) { x.count }).unwrap_or("") }, note=fn() { failed().unwrap_or(needs()) }, lacks=refused, folds=is_open, control=fn(e) {
       sf::line_end_node(e, fn(c) {
         c.show(fn() { act_now() != "" }, fn(a) {
           sf::row_end_button_node(a, fn() { sf::t(if act_now() == "back" { "web-pages.stations.move.back" } else { "web-pages.stations.move.move" }) }, fn() { act(signals::untracked(act_now)) }, busy=doing, disabled=doing, loc="src/sfpages/station_move_node.pion@stillfail")
@@ -386,7 +420,7 @@ fn station_move_module_node(card : view::View, id : String, m : () -> Option[cod
 fn station_move_chevron(e : view::View, mark : () -> String) -> Unit {
   e.box(fn(c) {
     c.row(.Is(true), loc="src/sfpages/station_move_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
-    sf::icon_node(c, mark(), sf::pg_chevron, .By(fn() { sf::theme().p.subtle }), name_now=mark, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+    sf::icon_node(c, "chevron-down", sf::pg_chevron, .By(fn() { sf::theme().p.subtle }), name_now=mark, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/station_move_node.pion@stillfail")
   |> ignore
 }
@@ -399,26 +433,27 @@ fn station_move_chevron(e : view::View, mark : () -> String) -> Unit {
 /// runs), on its first line as high as that line's words (the row's own line_end, its lines being under it), so the
 /// row is as tall with it or without it; a refusal of it under
 /// it, in amber.
-fn station_move_item_node(card : view::View, x : () -> Option[codec::Json], act : (String) -> Unit, doing : () -> Bool, failed : () -> Option[String]) -> Unit {
-  let state = fn() { settings::text(x(), "state") }
+fn station_move_item_node(card : view::View, x : () -> Option[core_bus::TypedMoveItem], act : (String) -> Unit, doing : () -> Bool, failed : () -> Option[String]) -> Unit {
+  let state = fn() { collections::opt_map(x(), fn(i) { i.state }).unwrap_or("") }
   let value = fn() {
-    match settings::text(settings::field(x(), "progress"), "text") {
-      "" => settings::text(x(), "stateText")
-      p => settings::text(x(), "stateText") + " · " + p
+    match x() {
+      Some(i) => if i.progress_text == "" { i.state_text } else { i.state_text + " · " + i.progress_text }
+      Option::None => ""
     }
   }
   let note = fn() {
     match failed() {
       Some(why) => why
-      Option::None => settings::text(x(), "note")
+      Option::None => collections::opt_map(x(), fn(i) { i.note }).unwrap_or("")
     }
   }
   let part = fn() {
-    let p = settings::field(x(), "progress")
-    let total = settings::number(p, "total")
-    if total > 0.0 { Some(settings::number(p, "done") / total) } else { None }
+    match x() {
+      Some(i) if i.progress_total > 0.0 => Some(i.progress_done / i.progress_total)
+      _ => None
+    }
   }
-  let action = fn() { settings::text(x(), "action") }
+  let action = fn() { collections::opt_map(x(), fn(i) { i.action }).unwrap_or("") }
   // (made again only as there comes to be an action at its end or none: which it is, and its bar as it moves or not,
   // follow it in the row)
   card.pick(fn() { action() != "" }, fn(r, acts) {
@@ -430,7 +465,7 @@ fn station_move_item_node(card : view::View, x : () -> Option[codec::Json], act 
         _ => "web-pages.stations.move.move"
       }
     }
-    sf::link_row_node(r, fn() { settings::text(x(), "label") }, fn() { }, value=value, value_bad=bad, value_wraps=true, note=note, lacks=true, goes=false, below=fn(b) { station_move_bar(b, part) }, below_open=fn() { if state() == "moving" { 1.0 } else { 0.0 } }, control?=if !acts {
+    sf::link_row_node(r, fn() { collections::opt_map(x(), fn(i) { i.label }).unwrap_or("") }, fn() { }, value=value, value_bad=bad, value_wraps=true, note=note, lacks=true, goes=false, below=fn(b) { station_move_bar(b, part) }, below_open=fn() { if state() == "moving" { 1.0 } else { 0.0 } }, control?=if !acts {
       Option::None
     } else {
       // (the button alone: with lines always under its first (`below`), the row puts it on that line, as high as it,

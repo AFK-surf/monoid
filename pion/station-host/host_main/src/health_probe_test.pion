@@ -15,7 +15,8 @@ fn hp_tmp(tag : String) -> String {
   dir
 }
 
-test "parity(ops-health): peer probe filters formerly alias, times out on real deadline, reconnects at 15s, never deadlocks on full mesh inbox, and supervise never starves events or drops event loopLag" {
+test "parity(ops-health): peer probe filters formerly alias, times out on real deadline, reconnects at 15s, never deadlocks on full mesh inbox, and supervise never starves events or drops event loopLag" (w : World) {
+  station_sys::set_world(w)
   let dir = hp_tmp("probe")
   let cloud_raw = "{\"station\":\"self-id\",\"workspace\":\"ws-home\",\"peers\":[{\"id\":\"self-id\",\"name\":\"self\",\"version\":\"0.1.12184\"},{\"id\":\"alias-self\",\"name\":\"alias\",\"version\":\"0.1.12184\"},{\"id\":\"offline-peer\",\"name\":\"off\",\"online\":false},{\"id\":\"peer-a\",\"name\":\"a\"},{\"id\":\"peer-a\",\"name\":\"a-dup\"},{\"id\":\"peer-b\",\"name\":\"b\"},{\"id\":\"peer-c\",\"name\":\"c\"}],\"joined\":[{\"workspace\":\"ws-customer\",\"peers\":[{\"id\":\"guest-peer\",\"name\":\"guest\"}]}]}"
   debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud_raw.to_bytes()), "write cloud.json")
@@ -52,7 +53,7 @@ test "parity(ops-health): peer probe filters formerly alias, times out on real d
       // Reply arrives 14ms later (never delayed to 1s heartbeat).
       clock_ms += 14L
       let ans = host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)
-      let _ = q.try_send(host_mesh::PeerReply::{ token: tok, result: Ok(ans), unreached: false, stopped: false, stopping: false, no_bytes: false })
+      let _ = q.try_send(host_mesh::PeerReply::{ token: tok, result: Ok(ans), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
       true
     },
   }
@@ -125,7 +126,7 @@ test "parity(ops-health): peer probe filters formerly alias, times out on real d
   }
   let recv_elapsed_ms = (clock_monotonic_us() - t_recv0) / 1000L
   debug_assert(recv_elapsed_ms < 200L, "recv_next returned immediately without sleeping: " + recv_elapsed_ms.to_string())
-  idle_plane.stop(100L)
+  idle_plane.stop(0L)
 
   // 5b) Interleaving 2 (full 256-slot mesh inbox): `PlaneInbox::try_ask_to` + `probe_transport_of(plane)` NEVER block
   //     on a full `plane.input`, a 2nd concurrent probe gets immediate `busy` rejection, `plane.stop` cleans up
@@ -143,7 +144,7 @@ test "parity(ops-health): peer probe filters formerly alias, times out on real d
     Ok(Some(r)) => match r.result { Err(e) => debug_assert(e == "station mesh busy", "busy error: " + e); _ => panic("expected busy err") }
     _ => panic("expected immediate busy reply on q_full2")
   }
-  full_plane.stop(100L)
+  full_plane.stop(0L)
   match q_full1.try_recv() {
     Ok(Some(r)) => match r.result { Err(e) => debug_assert(e == "station mesh stopped", "stopped error: " + e); _ => panic("expected stopped err") }
     _ => panic("expected plane.stop to drain probe_ask and fail q_full1")
@@ -195,7 +196,8 @@ test "parity(ops-health): peer probe filters formerly alias, times out on real d
     Err(e) => panic(e)
   }
 
-  // (b) Fresh monitor: 0ms heartbeats + one 200ms stall inside between-heartbeat event handler -> health.json maxMs >= 200.
+  // (b) Fresh monitor: 0ms heartbeats + one 49ms stall (excluded) + one 200ms stall (counted) inside
+  //     between-heartbeat event handlers -> health.json maxMs >= 200 and over50msCount == 1.
   let mon_ev = HealthMonitor::new()
   let mut ev_us = 0L
   let mut ev_hb = 1000000L
@@ -209,17 +211,24 @@ test "parity(ops-health): peer probe filters formerly alias, times out on real d
       mon_ev,
       fn() -> Result[Bool, String] { Ok(true) },
       fn(wait_ms : Int) -> Result[Array[String], String] {
-        if i == 2 {
+        if i == 1 {
           ev_us += 100000L
-          Ok(["dir-event"])
+          Ok(["dir-event-49ms"])
+        } else if i == 2 {
+          ev_us += 100000L
+          Ok(["dir-event-200ms"])
         } else {
           if wait_ms > 0 { ev_us += wait_ms.to_int64() * 1000L }
           Ok([])
         }
       },
-      fn(_evs : Array[String]) -> Result[Bool, String] {
-        // 200ms stall inside Directory event handler between heartbeats!
-        ev_us += 200000L
+      fn(evs : Array[String]) -> Result[Bool, String] {
+        // 49ms stall (below 50ms threshold) vs 200ms stall inside Directory event handler between heartbeats!
+        if evs.length() > 0 && evs[0] == "dir-event-49ms" {
+          ev_us += 49000L
+        } else {
+          ev_us += 200000L
+        }
         Ok(true)
       },
     )
@@ -244,6 +253,17 @@ test "parity(ops-health): peer probe filters formerly alias, times out on real d
   let parsed = match base_codec::json_parse(raw_json) { Ok(j) => j; Err(e) => panic(e) }
   let lp = match base_codec::json_get(parsed, "loopLag") { Some(j) => j; None => panic("loopLag missing") }
   debug_assert(match base_codec::json_get(lp, "maxMs") { Some(base_codec::Json::Num(v, _)) => v >= 200.0; _ => false }, "loopLag.maxMs reflects 200ms between-heartbeat event stall")
+  debug_assert(match base_codec::json_get(lp, "over50msCount") { Some(base_codec::Json::Num(v, _)) => v == 1.0; _ => false }, "loopLag.over50msCount counts 200ms stall and excludes 49ms stall")
+
+  // (c) HealthMonitor::drain_trend_loop_lag accumulates across record_loop_lag calls and resets on drain.
+  let mon_trend = HealthMonitor::new()
+  debug_assert(mon_trend.drain_trend_loop_lag() == (0, 0, 0L), "empty trend accum is zeros")
+  mon_trend.record_loop_lag(-5L)
+  mon_trend.record_loop_lag(49L)
+  mon_trend.record_loop_lag(50L)
+  mon_trend.record_loop_lag(200L)
+  debug_assert(mon_trend.drain_trend_loop_lag() == (4, 2, 200L), "trend accum counts samples, >=50ms, and maxMs")
+  debug_assert(mon_trend.drain_trend_loop_lag() == (0, 0, 0L), "drain_trend_loop_lag resets accum to zeros")
 
   // 7) Fake-clock scheduler test (`advance_peer_probe_heartbeat` + `run_live_peer_probe_once`):
   //    (a) Failed probe records ok=false (including closed-fallback Hub `"the Hub is not connected"`);
@@ -263,13 +283,13 @@ test "parity(ops-health): peer probe filters formerly alias, times out on real d
     sample_peer_rtts: fn() -> Array[(String, Double)] { [] },
     ask_describe: fn(_ws : String, _peer : String, q : host_mesh::ReplyQueue, tok : Int64) -> Bool {
       if sched_mode[0] == "hub_disconnected" {
-        let _ = q.send(host_mesh::PeerReply::{ token: tok, result: Err("the Hub is not connected"), unreached: true, stopped: false, stopping: false, no_bytes: false })
+        let _ = q.send(host_mesh::PeerReply::{ token: tok, result: Err("the Hub is not connected"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false })
       } else if sched_mode[0] == "busy" {
-        let _ = q.send(host_mesh::PeerReply::{ token: tok, result: Err(host_mesh::PEER_TRANSPORT_BUSY), unreached: true, stopped: false, stopping: false, no_bytes: false })
+        let _ = q.send(host_mesh::PeerReply::{ token: tok, result: Err(host_mesh::PEER_TRANSPORT_BUSY), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false })
       } else {
         sched_clock += 7L
         let ans = host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)
-        let _ = q.send(host_mesh::PeerReply::{ token: tok, result: Ok(ans), unreached: false, stopped: false, stopping: false, no_bytes: false })
+        let _ = q.send(host_mesh::PeerReply::{ token: tok, result: Ok(ans), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
       }
       true
     },

@@ -18,6 +18,13 @@ export const FANOUT_WAIT_MS = 6_000;
 /// How long an unreachable peer (no active mesh connection when fan-out fails) is skipped on subsequent all-station
 /// fan-outs, avoiding repeated multi-second dials on back-to-back searches. Cleared on inbound traffic or direct retry.
 export const UNREACHABLE_COOLDOWN_MS = 60_000;
+/// What a peer that names no budget (one from before) is given to search.
+export const PEER_BUDGET_MS = 5_000;
+/// A station searching is given a second less than it is waited for, so it answers with what it read in time rather
+/// than none: between 1 s and 15 s (fan-out 5 s, one station 15 s).
+export const searchBudgetMs = (waitMs: number) => Math.min(15_000, Math.max(1_000, waitMs - 1_000));
+/// A peer's asked budget, within 500 ms..15 s.
+const peerBudgetMs = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.min(15_000, Math.max(500, v)) : PEER_BUDGET_MS);
 /// What is said of each kind at most, and of each hit.
 const SHOWN = 5;
 const TEXT_CHARS = 200;
@@ -65,7 +72,7 @@ export async function searchForPeer(deps: Pick<SearchDeps, "search" | "link">, r
   const kinds = asked.length > 0 ? asked : KINDS;
   const limit = typeof request?.limit === "number" ? request.limit : SHOWN;
   const asker: Asker = { workspace: ws ?? home ?? "", home: ws === null || ws === home, scopes: ["write"] };
-  const found = await deps.search.query(query, asker, { kinds, limit });
+  const found = await deps.search.query(query, asker, { kinds, limit, budgetMs: peerBudgetMs(request?.budgetMs) });
   return { groups: linked(found.groups, deps.link), building: found.building };
 }
 
@@ -186,7 +193,8 @@ export function searchTools(deps: SearchDeps): Tool[] {
           ? `did not answer within ${Math.round(peerTimeoutMs / 1000)} s; ask this station alone`
           : `did not answer within ${Math.round(peerTimeoutMs / 1000)} s`;
         // (through the hub: every station online asked in one request, one asleep or away said so, none waited on)
-        const request = { method: SEARCH, session, workspace: place.workspace, query, kinds: remoteKinds, limit };
+        const budgetMs = searchBudgetMs(peerTimeoutMs);
+        const request = { method: SEARCH, session, workspace: place.workspace, query, kinds: remoteKinds, limit, budgetMs };
         const viaHub = isFanout && deps.fanout && chosen.some((s) => !s.here)
           ? await deps.fanout(place.workspace, request, peerTimeoutMs).catch(() => null)
           : null;
@@ -195,7 +203,7 @@ export function searchTools(deps: SearchDeps): Tool[] {
             const name = s.here ? `${s.name} (this station)` : s.name;
             try {
               if (s.here) {
-                const found = await deps.search.query(query, { ...place, scopes: ["write"] }, { kinds, limit });
+                const found = await deps.search.query(query, { ...place, scopes: ["write"] }, { kinds, limit, budgetMs });
                 return said(name, linked(found.groups, deps.link), s.id || s.name);
               }
               if (viaHub !== null) {

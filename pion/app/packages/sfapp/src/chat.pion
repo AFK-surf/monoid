@@ -12,7 +12,7 @@ import "view"
 // wrong over them in red.
 //
 // What the page tells the core of the reader (the chat shown and its end seen: `client.focus`, which marks it read;
-// where it was left: `chat.place`) is not said with MBUI_READONLY=1 (Source.readonly): a run on a real account then
+// where it was left: `chat.place`) is not said with STILLFAIL_READONLY=1 (Source.readonly): a run on a real account then
 // changes nothing in it. The composer at its foot is composer.mbt's.
 
 ///|
@@ -29,7 +29,7 @@ import "view"
 /// Where the chat's bar ends, from the list's top (the list runs on under it), and what the list keeps over its first
 /// row: 14 under the bar.
 fn bar_foot_at(width : Double) -> Double {
-  status_top_now(width) + chat_bar_h
+  status_top_now(width) + bar_h_now()
 }
 
 ///|
@@ -67,7 +67,7 @@ pub fn open_chat_at(r : sfbase::ChatRef, seq : Double, held? : Bool) -> Unit {
     return
   }
   sfbase::history_push()
-  sfbase::go_to(r, seq, keep_place=false)
+  sfbase::go_to(r, seq, keep_place=false, ask=true)
   sfbase::app.nav.push(sfbase::Page::Chat(r))
 }
 
@@ -111,7 +111,9 @@ fn chat_left(src : sfbase::Source, r : sfbase::ChatRef, saved? : Option[sfbase::
   (src.leave)("chat", sfbase::chat_params(r), sfbase::TopicLeave::Legacy)
   (src.leave)("chatJobs", sfbase::chat_params(r), sfbase::TopicLeave::Legacy)
   (src.leave)("chatJobs", sfbase::chat_jobs_summary_params(r), sfbase::TopicLeave::Legacy)
+  (src.leave)("chatSubchats", sfbase::subchats_all_params(r), sfbase::TopicLeave::Legacy)
   (src.leave)("chatFeedback", sfbase::chat_params(r), sfbase::TopicLeave::Legacy)
+  (src.leave)("chatGpus", sfbase::chat_gpus_params(r), sfbase::TopicLeave::Legacy)
   // what its agents' lines and its jobs' sheets read: their work as it goes, their logs as they grow
   sfbase::let_go(src, sfbase::chat_scope(r.station, r.session))
   sfbase::let_go(src, sfbase::jobs_scope(r.station))
@@ -134,7 +136,7 @@ fn chat_left(src : sfbase::Source, r : sfbase::ChatRef, saved? : Option[sfbase::
 // moved to 00_init_order.pion: bar_drop_people
 
 ///|
-/// MBUI_CHAT_BENCH=1: once the chat is in place, the pages before are brought in (held at its top) until it has 3000
+/// STILLFAIL_CHAT_BENCH=1: once the chat is in place, the pages before are brought in (held at its top) until it has 3000
 /// messages or no more (a minute at most); then from its end it is scrolled up 600 frames at 40 a frame, and the
 /// frames' times are said (CHATBENCH …) and the app ends.
 // moved to 00_init_order.pion: bench_on

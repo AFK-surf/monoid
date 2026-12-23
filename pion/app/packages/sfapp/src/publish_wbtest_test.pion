@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "comma_ui"
 import "dmath"
 import "halt"
 import "hostapi"
@@ -209,7 +210,7 @@ test "分享图片 on an iPhone Duo: the system's tabs put away, its way back an
       }
     }
     // (its title upright, in the bar across the top; on its side none, the system floating it over the page's top)
-    if !(said.contains("\"title\":\"分享图片") == (side == 0.0)) { panic("assert_eq failed at publish_wbtest.mbt:190: " + said) }
+    if !(said.contains("\"title\":\"生成长图") == (side == 0.0)) { panic("assert_eq failed at publish_wbtest.mbt:190: " + said) }
     // (none of the tabs' own buttons while it is up: the chat's)
     if said.contains("page/chat/") { panic("assertion failed at publish_wbtest.mbt:192: " + said) }
     // (none of its own: no bar across the top, no band of 取消 and 保存到相册 at the foot)
@@ -719,4 +720,143 @@ test "分享图片: message and attachment selection stays fixed while a picture
   if !sfpages::publish_left_out("f0") || !sfpages::publish_message_left_out(3.0) {
     panic("selection should be editable again after export")
   }
+}
+
+///|
+test "分享图片 (Comma): dimmed outgoing bubble and tail share one unclipped group_alpha layer and align checkbox" {
+  new_run()
+  let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let made = fn() {
+    match kept.v {
+      Some(s) => s
+      Option::None => {
+        let base = sffixture::fixture("chat-detail")
+        let s = sfbase::Source::{ ..base, call: fn(name, params, done) {
+          match name {
+            "chat.publishPreview" => done(Ok(sffixture::fix_preview()))
+            _ => done(Ok(codec::Json::Object(collections::ordered_map_new())))
+          }
+        } }
+        publish_src.v = Some(s)
+        open_fixture_over("chat-detail", s)
+        kept.v = Some(s)
+        s
+      }
+    }
+  }
+  let t = ui::Tester::new(
+    fn(c) { view(c, made()) },
+    tree=fn(root) { app_tree(made())(root) },
+    w=390.0,
+    h=844.0,
+    platform=2,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/publish_wbtest_test.pion:0@stillfail",
+  )
+  let fail = fn(msg : String) {
+    sf::set_comma_look(false)
+    panic(msg)
+  }
+  if !sf::comma_look_now() {
+    fail("expected Comma look to be active")
+  }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfpages::open_publish(collections::opt_unwrap(publish_src.v), r, 7.0, picked=Some(6.0))
+  t.frame()
+  t.run_for(sf::presented_rest() - t.time())
+  t.run_for(sfpages::publish_in_ms)
+  t.run_for(ui::move_most_ms)
+  if !sfpages::publish_message_left_out(4.0) || sfpages::publish_message_left_out(6.0) {
+    fail("expected first outgoing message (seq=4) dimmed and seq=6 selected")
+  }
+  // Verify checkbox stays aligned with the Comma bubble's first line and stays at opacity 1.0.
+  if !ticks_before_words(t, 0.0) {
+    fail("Comma checkbox not aligned with outgoing bubble first line")
+  }
+  let (tx, ty, tw, th) = t.all(.Checkbox, label="放进图片")[0].rect
+  let laid = t.boxes_held()
+  let by_index : collections::OrderedMap[Int, ui::Laid] = collections::ordered_map_new()
+  for b in laid {
+    by_index.set(b.index, b)
+  }
+  let mut tick_alpha = 0.0
+  for b in laid {
+    if (b.x - tx).abs() < 0.5 && (b.y - ty).abs() < 0.5 && (b.w - tw).abs() < 0.5 && (b.h - th).abs() < 0.5 {
+      let mut a = 1.0
+      let mut at = Some(b)
+      while at is Some(n) {
+        a = a * n.opacity
+        at = collections::ordered_map_get_mapkey(by_index, n.parent)
+      }
+      tick_alpha = sf::dmax(tick_alpha, a)
+    }
+  }
+  if tick_alpha != 1.0 {
+    fail("dimmed message checkbox faded: alpha=\{tick_alpha}")
+  }
+  // Verify the dimmed outgoing bubble (kind 0) and its hanging tail (kind 11) sit inside one
+  // passthrough group_alpha layer (kind 14/15) at full alpha 1.0, and the layer covers the tail.
+  let sc = t.scene()
+  let bubble_color = comma_ui::colors().button_primary_bg
+  let want_r = ((bubble_color >> 24) & 0xFFL).to_double() / 255.0
+  let want_g = ((bubble_color >> 16) & 0xFFL).to_double() / 255.0
+  let want_b = ((bubble_color >> 8) & 0xFFL).to_double() / 255.0
+  let is_bubble_rgb = fn(b : Int) -> Bool {
+    (sc.inst[b + 8].to_double() - want_r).abs() < 0.02 &&
+    (sc.inst[b + 9].to_double() - want_g).abs() < 0.02 &&
+    (sc.inst[b + 10].to_double() - want_b).abs() < 0.02
+  }
+  let mut found_layer = false
+  let stack : Array[Int] = []
+  let mut i = 0
+  while i < sc.ninst {
+    let b = i * ui::inst_size
+    let kind = sc.inst[b + 5].to_double()
+    if kind == 14.0 {
+      stack.push(i)
+    } else if kind == 15.0 && !stack.is_empty() {
+      let push_i = collections::opt_unwrap(stack.pop())
+      let pb = push_i * ui::inst_size
+      let pop_a = sc.inst[b + 11].to_double()
+      if (sc.inst[pb + 6].to_double() - 1.0).abs() < 0.01 &&
+      sc.inst[pb + 7].to_double().abs() < 0.01 &&
+      (pop_a - 0.45).abs() < 0.02 {
+        let mut saw_bubble = false
+        let mut saw_tail = false
+        let mut bubble_a = -1.0
+        let mut tail_a = -1.0
+        let mut tail_bottom = -1.0
+        let mut j = push_i + 1
+        while j < i {
+          let jb = j * ui::inst_size
+          let jk = sc.inst[jb + 5].to_double()
+          if jk == 0.0 && sc.inst[jb + 2].to_double() > 100.0 && is_bubble_rgb(jb) {
+            saw_bubble = true
+            bubble_a = sc.inst[jb + 11].to_double()
+          } else if jk == 11.0 && is_bubble_rgb(jb) {
+            saw_tail = true
+            tail_a = sc.inst[jb + 11].to_double()
+            let tb = sc.inst[jb + 1].to_double() + sc.inst[jb + 3].to_double()
+            if tb > tail_bottom { tail_bottom = tb }
+          }
+          j += 1
+        }
+        if saw_bubble && saw_tail {
+          found_layer = true
+          if (bubble_a - 1.0).abs() > 0.01 || (tail_a - 1.0).abs() > 0.01 {
+            fail("bubble/tail inside group_alpha layer were pre-faded: bubble=\{bubble_a} tail=\{tail_a}")
+          }
+          let layer_bottom = sc.inst[pb + 1].to_double() + sc.inst[pb + 3].to_double()
+          if layer_bottom < tail_bottom - 0.5 {
+            fail("group_alpha layer clips hanging tail: layer_bottom=\{layer_bottom} tail_bottom=\{tail_bottom}")
+          }
+        }
+      }
+    }
+    i += 1
+  }
+  if !found_layer {
+    fail("missing passthrough group_alpha (0.45) layer wrapping Comma dimmed bubble and tail")
+  }
+  sf::set_comma_look(false)
 }

@@ -9,6 +9,7 @@
 //    truncating `stillfail.db-wal` via `wal_checkpoint_hard` (`station/test/storage-classes.test.ts`).
 
 import "station_drivers"
+import "station_sys"
 
 extern "C" fn host_unix_listen_0600(path : Ptr) -> Int
 extern "C" fn getpid() -> Int
@@ -130,6 +131,8 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
       None => panic("expected mid-turn waitOver steer after 61s")
     }
     rig_assert(s1.contains("waiting on work you started (60 seconds)"), "steer 1 text: " + s1)
+    t1.mark_written()
+    t1.mark_read()
 
     // 2. Re-declaring waiting (30s) while still in the same open turn arms a fresh timer.
     rig_assert(rig.mcp(t1.credential, "chat_state", base_codec::json_obj([
@@ -143,6 +146,8 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
       None => panic("expected second mid-turn waitOver steer after 31s")
     }
     rig_assert(s2.contains("waiting on work you started (30 seconds)"), "steer 2 text: " + s2)
+    t1.mark_written()
+    t1.mark_read()
 
     // 2b. Live tool-call event slides the mid-turn waiting timer (`waiting-progress.test.ts:51-76`).
     rig_assert(rig.mcp(t1.credential, "chat_state", base_codec::json_obj([
@@ -162,6 +167,8 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
       None => panic("expected slid mid-turn waitOver steer after 65s post-tool")
     }
     rig_assert(s_slid.contains("waiting on work you started (60 seconds)"), "slid steer text: " + s_slid)
+    t1.mark_written()
+    t1.mark_read()
 
     // 2c. Live 10-minute silent progress reminder on mid-turn wait (`waiting-progress.test.ts:492-508`).
     rig_assert(rig.mcp(t1.credential, "chat_state", base_codec::json_obj([
@@ -176,6 +183,8 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
     }
     rig_assert(s_rem.contains("waiting on work you started (600 seconds)"), "600s steer text: " + s_rem)
     rig_assert(s_rem.contains("You have not posted in the chat for"), "600s steer carries silent progress reminder: " + s_rem)
+    t1.mark_written()
+    t1.mark_read()
 
     // 2d. SQLITE_BUSY off-actor StateWriteRetryJob causal ordering: HTTP 200 arrives ONLY after
     //     actor processes StateWriteDone and arms MID_TURN_WAITS at current virtual clock.
@@ -216,6 +225,8 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
         None => panic("expected busy-retried mid-turn waitOver steer after 61s")
       }
       rig_assert(s_busy.contains("waiting on work you started (60 seconds)"), "busy-retried steer text: " + s_busy)
+      t1.mark_written()
+      t1.mark_read()
     }
 
     // 2e. Explicit SQLITE_BUSY during poll_mid_turn_waits expiry: holding BEGIN IMMEDIATE defers the
@@ -262,7 +273,7 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
     let dir = rig.data
     rig.stop_keep_dir()
 
-    let sock_path = "/tmp/sf-mr-" + station_sys::random_hex(6).unwrap_or("0") + ".sock"
+    let sock_path = station_sys::tmpdir() + "/sf-mr-" + station_sys::random_hex(6).unwrap_or("0") + ".sock"
     let _ = station_sys::unlink(sock_path)
     let lfd = host_unix_listen_0600(sock_path.as_cstr())
     rig_assert(lfd >= 0, "host_unix_listen_0600 fake runner socket")
@@ -289,13 +300,13 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
           match base_codec::json_parse(ln) {
             Ok(j) => {
               let op = match base_codec::json_get(j, "op") { Some(Str(v)) => v; _ => "" }
-              if op == "write" {
+              if op == "leave" || op == "done" {
+                host_runtime::cancel(runner_stop)
+              } else if op == "write" {
                 let raw_b64 = match base_codec::json_get(j, "data") { Some(Str(v)) => v; _ => "" }
                 match base_codec::base64_decode_strict(raw_b64) {
                   Some(decoded) => {
                     let _ = steer_rx.send(decoded.to_string())
-                    let _ = tcp_write(w, cfd, "{\"op\":\"exit\"}\n")
-                    host_runtime::cancel(runner_stop)
                   }
                   None => ()
                 }
@@ -333,12 +344,12 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
     let rmeta = "{\"runner\":" + getpid().to_string() + ",\"socket\":\"" + sock_path + "\"}"
     rig_assert(station_sys::write_file_atomic(rdir + "/" + rid + ".json", rmeta.to_bytes()), "write runner json")
     let ho_json =
-      "{\"sessions\":[{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"agent\":null," +
-      "\"turn\":{\"id\":\"" + ho_turn + "\",\"authRetried\":false,\"codexRetried\":false," +
-      "\"by\":{\"profile\":null,\"person\":null,\"thread\":null},\"declared\":\"waiting\",\"wait\":60}," +
-      "\"workingFor\":[],\"notices\":[],\"waitingMs\":null,\"waitingSeconds\":0," +
-      "\"midWaitingMs\":35000,\"midWaitingSeconds\":60,\"nudges\":0,\"stopRequested\":false,\"idleMs\":0}]," +
-      "\"keptSends\":[]}"
+    "{\"sessions\":[{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"agent\":null," +
+    "\"turn\":{\"id\":\"" + ho_turn + "\",\"authRetried\":false,\"codexRetried\":false," +
+    "\"by\":{\"profile\":null,\"person\":null,\"thread\":null},\"declared\":\"waiting\",\"wait\":60}," +
+    "\"workingFor\":[],\"notices\":[],\"waitingMs\":null,\"waitingSeconds\":0," +
+    "\"midWaitingMs\":35000,\"midWaitingSeconds\":60,\"nudges\":0,\"stopRequested\":false,\"idleMs\":0}]," +
+    "\"keptSends\":[]}"
     rig_assert(station_sys::write_file_atomic(dir + "/run/handover.json", ho_json.to_bytes()), "write handover.json")
 
     let rig2 = HubTestRig::start_in_dir(w, s, dir, initial_wall_ms=1700000025000L, initial_mono_ms=2000000L)
@@ -351,9 +362,12 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
     }
     rig_assert(got_ho.contains("waiting on work you started (60 seconds)"), "adopted steer text: " + got_ho)
 
+    // Keep the fake runner socket open until rig2.close() sends `leave` (or EOF), matching real
+    // stillfail-runner: closing after an early `exit` frame while peer.pid == getpid() races
+    // runner_close_fds() into waiting 6 s on our own PID (3 s exit handle + 3 s wait_pid_exited).
+    rig2.close()
     host_runtime::cancel(runner_stop)
     let _ = station_sys::unlink(sock_path)
-    rig2.close()
   })
 }
 
@@ -381,25 +395,27 @@ fn suite_wave7_wal_upkeep_patrol(w : World) -> Unit {
   rig_assert(wal_before > 0L, "wal non-empty before patrol")
 
   scope(w, fn(s : Scope) -> Unit {
-    let cfg = host_upkeep::UpkeepConfig::{ database: db_path, data: dir, routes: None, patrol: None }
+    let cfg = host_upkeep::UpkeepConfig::{ database: db_path, data: dir }
     let upkeep = match host_upkeep::UpkeepHandle::start(w, s, cfg) {
       Ok(h) => h
       Err(e) => panic("UpkeepHandle::start: " + e)
     }
     let ticked : Channel[Bool] = Channel::new(4)
-    let started = upkeep.start_forewarn_patrol(
-      w,
-      s,
-      dir,
-      fn() -> Bool { true },
-      fn(warn : host_upkeep::ForewarnWarning) -> Unit {
-        if warn.message.contains("relay") {
-          let _ = ticked.send(true)
-        }
-      },
-      interval_ms=20,
-      wal_cap=1L,
-    )
+    let started = host_upkeep::start_monitor(fn(ready) {
+      spawn(s, fn() -> Unit {
+        upkeep.run_forewarn_patrol(w, ready,
+          dir,
+          fn() -> Bool { true },
+          fn(warn : host_upkeep::ForewarnWarning) -> Unit {
+            if warn.message.contains("relay") {
+              let _ = ticked.send(true)
+            }
+          },
+          interval_ms=20,
+          wal_cap=1L,
+        )
+      })
+    })
     match started {
       Ok(_) => ()
       Err(e) => panic("start_forewarn_patrol: " + e)

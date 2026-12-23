@@ -9,7 +9,8 @@ fn ceiling_git(cwd : String, args : Array[String]) -> (Int, String) {
   wqu_run_sync(args[0], rest, cwd, Some(["PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + cwd, "GIT_CONFIG_NOSYSTEM=1"]))
 }
 
-test "a clone with a broken .git is no repository to upkeep, even inside another one; a whole clone still is" {
+test "a clone with a broken .git is no repository to upkeep, even inside another one; a whole clone still is" (w : World) {
+  station_sys::set_world(w)
   let outer = wqu_tmp_dir("ceiling")
   let plain = fn(dir : String, args : Array[String]) -> (Int, String) {
     let argv = ["git", "-c", "user.name=T", "-c", "user.email=t@example.com", "-C", dir]

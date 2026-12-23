@@ -95,7 +95,7 @@ void *pion_sfr_trace_read(const void *name_p, int64_t name_len) {
 
   int64_t ok = 0;
   char *out = NULL;
-  const char *mod = getenv("MBUI_APP_MOD");
+  const char *mod = getenv("STILLFAIL_APP_MOD");
   if (mod && *mod) {
     out = pion_sfr_under(mod, name, &ok);
   }

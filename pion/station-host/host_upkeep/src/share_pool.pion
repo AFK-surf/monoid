@@ -1,6 +1,8 @@
 import "base_codec"
 import "host_http"
 import "host_mesh"
+import "jscase"
+import "sql_db"
 import "station_common"
 
 // An account pool across workspaces, this station its pool (station/src/share/pool.ts, share/index.ts
@@ -11,8 +13,469 @@ import "station_common"
 // consumer's trusted hosts are refused (501), and hosts a Node station kept (a handover) are said unsupported
 // (`supported: false`, `error`), never taken for a consumer that borrows.
 
-let POOL_CONSUMER_UNSUPPORTED : String = "pion station consumer pool leases not yet supported"
 let POOL_NOT_KEPT : String = "the pool config could not be kept; what it takes away stands, the rest is not taken"
+pub let POOL_PROFILE_OPS_MOST : Int = 64
+pub let POOL_PROFILE_OPS_KEPT : Int = 256
+pub let POOL_PROFILE_NAME_MOST : Int = 200
+pub let POOL_APPLIED_OPS_STATE_MOST : Int = 64
+pub let POOL_ACCOUNT_EGRESS_MOST : Int = 512
+pub let POOL_ACCOUNT_EGRESS_HOSTS_MOST : Int = 32
+
+pub enum PoolEgressRoute {
+  EgressDefault
+  EgressProxy(String, Array[String])
+  EgressBind(String, Option[String], Array[String])
+  EgressCgroup(String)
+  EgressRefused(String)
+}
+
+/// Validates a Linux cgroup v2 directory path (`^/sys/fs/cgroup/[A-Za-z0-9_./-]{1,200}$`, no `..`).
+/// Validates a Linux cgroup v2 directory path (`^/sys/fs/cgroup/[A-Za-z0-9_.@/-]{1,200}$`, allowing systemd `user@<uid>.service`, no `..`).
+pub fn pool_is_cgroup_path(s : String) -> Bool {
+  let prefix = "/sys/fs/cgroup/"
+  if !s.starts_with(prefix) { return false }
+  let tail = s.slice(prefix.length(), s.length())
+  let n = tail.length()
+  if n < 1 || n > 200 { return false }
+  if s.contains("..") { return false }
+  for i in 0..<n {
+    let c = tail.code_unit_at(i)
+    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 46 || c == 64 || c == 47 || c == 45
+    if !ok { return false }
+  }
+  true
+}
+
+pub fn pool_is_egress_host(s : String) -> Bool {
+  let n = s.length()
+  if n < 1 || n > 253 { return false }
+  let first = s.code_unit_at(0)
+  let last = s.code_unit_at(n - 1)
+  if first == 46 || first == 45 || last == 46 || last == 45 { return false }
+  let mut prev_dot = false
+  for i in 0..<n {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 46 || c == 45
+    if !ok { return false }
+    if c == 46 {
+      if prev_dot { return false }
+      prev_dot = true
+    } else {
+      prev_dot = false
+    }
+  }
+  true
+}
+
+fn pool_egress_entry_hosts(entry : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match jget(entry, "hosts") {
+    Arr(items) => {
+      for item in items {
+        if out.length() >= POOL_ACCOUNT_EGRESS_HOSTS_MOST { break }
+        match item {
+          Str(h) if pool_is_egress_host(h) && !out.contains(h) => out.push(h)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn pool_egress_same_hosts(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  let ha = pool_egress_entry_hosts(a)
+  let hb = pool_egress_entry_hosts(b)
+  if ha.length() != hb.length() { return false }
+  for i in 0..<ha.length() {
+    if ha[i] != hb[i] { return false }
+  }
+  true
+}
+
+pub let POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS : Int64 = 60000L
+
+struct PoolLoginEgressOverride {
+  proxy_url : String
+  prev_config_url : String
+  mut done : Bool
+  mut finished_at_ms : Int64
+}
+
+let POOL_EGRESS_LIVE : Mutex[Map[String, String]] = Mutex::new(Map::new())
+// Temporary per-profile `proxy_url` override active during fresh-login / re-login (takes priority over stale `account_egress`).
+let POOL_LOGIN_EGRESS_OVERRIDE : Mutex[Map[String, Map[String, PoolLoginEgressOverride]]] = Mutex::new(Map::new())
+
+pub fn pool_login_egress_override_set(data : String, profile_id : String, proxy_url : String) -> Unit {
+  if data == "" || profile_id == "" || !pool_is_proxy_url(proxy_url) { return }
+  let live : Option[String] = POOL_EGRESS_LIVE.with_lock(fn(m) { m.get(data) })
+  let pool_opt : Option[base_codec::Json] = match live {
+    Some(raw) => match base_codec::json_parse(raw) { Ok(j) => Some(j); Err(_) => None }
+    None => read_json_disk(data + "/share/pool.json")
+  }
+  let prev_config_url = match pool_opt {
+    Some(pool) => jstr(jget(jget(pool, "account_egress"), profile_id), "proxy_url")
+    None => ""
+  }
+  POOL_LOGIN_EGRESS_OVERRIDE.with_lock(fn(outer) {
+    let inner = match outer.get(data) {
+      Some(m) => m
+      None => {
+        let m : Map[String, PoolLoginEgressOverride] = Map::new()
+        outer.set(data, m)
+        m
+      }
+    }
+    inner.set(profile_id, PoolLoginEgressOverride::{ proxy_url, prev_config_url, done: false, finished_at_ms: -1L })
+  })
+}
+
+pub fn pool_login_egress_override_mark_done(data : String, profile_id : String, now_ms~ : Int64 = -1L) -> Unit {
+  if data == "" || profile_id == "" { return }
+  let ts = if now_ms >= 0L { now_ms } else { host_shim::wall_ms() }
+  POOL_LOGIN_EGRESS_OVERRIDE.with_lock(fn(outer) {
+    match outer.get(data) {
+      Some(inner) => match inner.get(profile_id) {
+        Some(entry) => {
+          entry.done = true
+          entry.finished_at_ms = ts
+        }
+        None => ()
+      }
+      None => ()
+    }
+  })
+}
+
+pub fn pool_login_egress_override_clear(data : String, profile_id : String) -> Unit {
+  if data == "" || profile_id == "" { return }
+  POOL_LOGIN_EGRESS_OVERRIDE.with_lock(fn(outer) {
+    match outer.get(data) {
+      Some(inner) => {
+        let _ = inner.remove(profile_id)
+        if inner.length() == 0 { let _ = outer.remove(data) }
+      }
+      None => ()
+    }
+  })
+}
+
+pub fn pool_login_egress_override_clear_all(data : String) -> Unit {
+  if data == "" { return }
+  POOL_LOGIN_EGRESS_OVERRIDE.with_lock(fn(outer) { let _ = outer.remove(data) })
+}
+
+fn pool_login_egress_override_get(data : String, key : String, now_ms : Int64) -> Option[String] {
+  if data == "" || key == "" { return None }
+  POOL_LOGIN_EGRESS_OVERRIDE.with_lock(fn(outer) {
+    match outer.get(data) {
+      Some(inner) => match inner.get(key) {
+        Some(entry) => {
+          if entry.done && entry.finished_at_ms >= 0L && now_ms - entry.finished_at_ms >= POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS {
+            let _ = inner.remove(key)
+            if inner.length() == 0 { let _ = outer.remove(data) }
+            None
+          } else {
+            Some(entry.proxy_url)
+          }
+        }
+        None => None
+      }
+      None => None
+    }
+  })
+}
+
+fn pool_login_egress_override_prune_synced(data : String, account_egress : base_codec::Json, now_ms~ : Int64 = -1L) -> Unit {
+  if data == "" { return }
+  let ts = if now_ms >= 0L { now_ms } else { host_shim::wall_ms() }
+  POOL_LOGIN_EGRESS_OVERRIDE.with_lock(fn(outer) {
+    match outer.get(data) {
+      Some(inner) => {
+        let drop : Array[String] = []
+        for pid in inner.keys() {
+          let entry = inner[pid]
+          if !entry.done || entry.finished_at_ms < 0L { continue }
+          let current_url = match base_codec::json_get(account_egress, pid) {
+            Some(Obj(_)) => jstr(jget(account_egress, pid), "proxy_url")
+            _ => ""
+          }
+          if current_url == entry.proxy_url || (current_url != "" && current_url != entry.prev_config_url) || ts - entry.finished_at_ms >= POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS {
+            drop.push(pid)
+          }
+        }
+        for pid in drop { let _ = inner.remove(pid) }
+        if inner.length() == 0 { let _ = outer.remove(data) }
+      }
+      None => ()
+    }
+  })
+}
+
+/// Returns whether `egress_strict` is enabled for `data` (fails closed as `true` if pool state is unreadable/corrupted).
+pub fn pool_egress_is_strict(w : Option[World], data : String) -> Bool {
+  if data == "" { return false }
+  let live : Option[String] = POOL_EGRESS_LIVE.with_lock(fn(m) { m.get(data) })
+  match live {
+    Some(raw) => match base_codec::json_parse(raw) {
+      Ok(Obj(f)) => jtrue(base_codec::json_obj(f), "egress_strict")
+      _ => true
+    }
+    None => match sh_read_json(w, data + "/share/pool.json") {
+      Ok(Obj(f)) => jtrue(base_codec::json_obj(f), "egress_strict")
+      Ok(_) => true
+      Err(_) => true
+    }
+  }
+}
+
+fn pool_egress_snapshot(pool : base_codec::Json) -> String {
+  let f : Array[(String, base_codec::Json)] = [("role", jget(pool, "role"))]
+  if jtrue(pool, "egress_strict") {
+    f.push(("egress_strict", base_codec::json_bool(true)))
+  }
+  match jget(pool, "account_egress") {
+    Obj(entries) => f.push(("account_egress", base_codec::json_obj(entries)))
+    _ => ()
+  }
+  base_codec::json_stringify(base_codec::json_obj(f))
+}
+
+/// Publishes the active in-memory `Sharing.pool` egress state (including `pool_meet` recovery state) keyed by `data`.
+pub fn pool_egress_publish(data : String, pool : base_codec::Json) -> Unit {
+  if data == "" { return }
+  let snap = pool_egress_snapshot(pool)
+  POOL_EGRESS_LIVE.with_lock(fn(m) { m.set(data, snap) })
+}
+
+/// Publishes a fail-closed corrupt-pool sentinel for `data` when `<data>/share/pool.json` exists on disk
+/// but cannot be read or parsed, preventing startup from silently downgrading to open egress.
+pub fn pool_egress_publish_corrupt(data : String, reason : String) -> Unit {
+  if data == "" { return }
+  let snap = base_codec::json_stringify(base_codec::json_obj([
+    ("role", base_codec::json_str("pool")),
+    ("egress_strict", base_codec::json_bool(true)),
+    ("corrupt_reason", base_codec::json_str(reason)),
+  ]))
+  POOL_EGRESS_LIVE.with_lock(fn(m) { m.set(data, snap) })
+}
+
+pub enum PoolEgressTcpHubCmd {
+  EnsureBind(String, ImmArray[String], Channel[Result[String, String]])
+  EnsureUpstream(String, ImmArray[String], Channel[Result[String, String]])
+  OpenLogin(String, Channel[Result[(String, String), String]])
+  CloseLogin(String)
+}
+
+let POOL_EGRESS_TCP_HUB_CH : Mutex[Option[Channel[PoolEgressTcpHubCmd]]] = Mutex::new(None)
+
+/// Registers the process-lifetime loopback TCP egress proxy hub channel (wired by `host_connects::start_pool_egress_tcp_hub`).
+pub fn pool_egress_register_tcp_hub(ch : Channel[PoolEgressTcpHubCmd]) -> Unit {
+  let _ = POOL_EGRESS_TCP_HUB_CH.lock()
+  POOL_EGRESS_TCP_HUB_CH.set(Some(ch))
+  POOL_EGRESS_TCP_HUB_CH.unlock()
+}
+
+/// Clears the registered loopback TCP egress proxy hub channel when the proxy hub stops.
+pub fn pool_egress_clear_tcp_hub() -> Unit {
+  let _ = POOL_EGRESS_TCP_HUB_CH.lock()
+  POOL_EGRESS_TCP_HUB_CH.set(None)
+  POOL_EGRESS_TCP_HUB_CH.unlock()
+}
+
+fn pool_egress_ensure_bind_proxy(source_ip : String, hosts : Array[String]) -> Result[String, String] {
+  let tx_opt = POOL_EGRESS_TCP_HUB_CH.lock()
+  POOL_EGRESS_TCP_HUB_CH.unlock()
+  let tx = match tx_opt {
+    Some(ch) => ch
+    None => return Err("pool egress TCP proxy hub is not running")
+  }
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let _ = tx.send(PoolEgressTcpHubCmd::EnsureBind(source_ip, hosts.to_imm(), reply))
+  match reply.recv_timeout(5000L) {
+    Ok(Some(res)) => res
+    _ => Err("timed out starting pool egress TCP proxy")
+  }
+}
+
+fn pool_egress_ensure_upstream_proxy(upstream_url : String, hosts : Array[String]) -> Result[String, String] {
+  let tx_opt = POOL_EGRESS_TCP_HUB_CH.lock()
+  POOL_EGRESS_TCP_HUB_CH.unlock()
+  let tx = match tx_opt {
+    Some(ch) => ch
+    None => return Err("pool egress TCP proxy hub is not running")
+  }
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let _ = tx.send(PoolEgressTcpHubCmd::EnsureUpstream(upstream_url, hosts.to_imm(), reply))
+  match reply.recv_timeout(5000L) {
+    Ok(Some(res)) => res
+    _ => Err("timed out starting pool egress TCP proxy")
+  }
+}
+
+/// Removes a `data` directory's in-memory egress snapshot (for tests / shutdown cleanup).
+pub fn pool_egress_unpublish(data : String) -> Unit {
+  if data == "" { return }
+  POOL_EGRESS_LIVE.with_lock(fn(m) { let _ = m.remove(data) })
+  pool_login_egress_override_clear_all(data)
+}
+
+/// Resolves outbound `proxy_url` or `source_ip` (and optional `dns_server` and `hosts` filter) binding for a profile.
+/// Checks `POOL_LOGIN_EGRESS_OVERRIDE` first (active login/re-login takes priority over possibly stale `account_egress`),
+/// then prefers the live in-memory `Sharing.pool` snapshot (preserving `pool_meet` recovery state after write failures),
+/// falling back to `<data>/share/pool.json` when unregistered, failing closed (`EgressRefused`) if `pool.json` exists
+/// on disk but is unreadable or corrupted, or if a configured `proxy_url` is invalid.
+pub fn pool_egress_for(
+  w : Option[World],
+  data : String,
+  profile_id : String,
+  share_id~ : String = "",
+  pool_borrowed~ : Option[Bool] = None,
+  now_ms~ : Int64 = -1L,
+) -> PoolEgressRoute {
+  if data == "" || (profile_id == "" && share_id == "") { return PoolEgressRoute::EgressDefault }
+  let now = if now_ms >= 0L { now_ms } else { host_shim::wall_ms() }
+  let keys : Array[String] = []
+  if profile_id != "" { keys.push(profile_id) }
+  if share_id != "" && share_id != profile_id { keys.push(share_id) }
+  for k in keys {
+    match pool_login_egress_override_get(data, k, now) {
+      Some(u) if pool_is_proxy_url(u) => return PoolEgressRoute::EgressProxy(u, [])
+      Some(_) => return PoolEgressRoute::EgressRefused("invalid login egress override proxy_url for " + k)
+      None => ()
+    }
+  }
+  let live : Option[String] = POOL_EGRESS_LIVE.with_lock(fn(m) { m.get(data) })
+  let pool = match live {
+    Some(raw) => match base_codec::json_parse(raw) {
+      Ok(Obj(f)) => {
+        let obj = base_codec::json_obj(f)
+        let corrupt = jstr(obj, "corrupt_reason")
+        if corrupt != "" { return PoolEgressRoute::EgressRefused(corrupt) }
+        obj
+      }
+      _ => return PoolEgressRoute::EgressRefused("in-memory pool egress snapshot is invalid; refusing outbound request")
+    }
+    None => match sh_read_json(w, data + "/share/pool.json") {
+      Ok(Obj(f)) => base_codec::json_obj(f)
+      Ok(_) => return PoolEgressRoute::EgressRefused("pool.json is invalid (expected JSON object); refusing outbound request")
+      Err(e) => return PoolEgressRoute::EgressRefused("pool.json is unreadable or corrupted: " + e)
+    }
+  }
+  let role = jstr(pool, "role")
+  let strict = jtrue(pool, "egress_strict")
+  let egress_map = jget(pool, "account_egress")
+  for k in keys {
+    match base_codec::json_get(egress_map, k) {
+      Some(Obj(_)) => {
+        let entry = jget(egress_map, k)
+        let cgroup_opt = match base_codec::json_get(entry, "cgroup_path") {
+          Some(Null) | None => None
+          Some(Str(cg)) if pool_is_cgroup_path(cg) => Some(cg)
+          Some(_) => return PoolEgressRoute::EgressRefused("account_egress." + k + ": invalid cgroup_path")
+        }
+        match base_codec::json_get(entry, "proxy_url") {
+          Some(Null) | None => ()
+          Some(Str(u)) if pool_is_proxy_url(u) => {
+            let hosts = pool_egress_entry_hosts(entry)
+            return PoolEgressRoute::EgressProxy(u, hosts)
+          }
+          Some(_) => return PoolEgressRoute::EgressRefused("account_egress." + k + ": invalid proxy_url")
+        }
+        let ip = jstr(entry, "source_ip")
+        if pool_is_ip_literal(ip) {
+          let dns = jstr(entry, "dns_server")
+          let dns_opt = if dns != "" && pool_is_ip_literal(dns) { Some(dns) } else { None }
+          let hosts = pool_egress_entry_hosts(entry)
+          return PoolEgressRoute::EgressBind(ip, dns_opt, hosts)
+        }
+        if let Some(cg) = cgroup_opt {
+          return PoolEgressRoute::EgressCgroup(cg)
+        }
+      }
+      _ => ()
+    }
+  }
+  if strict {
+    if role == "consumer" {
+      let is_borrowed = match pool_borrowed {
+        Some(b) => b
+        None => {
+          if profile_id == "" {
+            false
+          } else {
+            match profile_by_id_read(w, data, profile_id) {
+              Ok(Some(p)) => is_pool_borrowed_profile(p)
+              Ok(None) => false
+              Err(e) => return PoolEgressRoute::EgressRefused("egress_strict: cannot verify profile " + profile_id + " in config.json: " + e)
+            }
+          }
+        }
+      }
+      if !is_borrowed {
+        return PoolEgressRoute::EgressDefault
+      }
+    }
+    let label = if profile_id != "" { profile_id } else { share_id }
+    return PoolEgressRoute::EgressRefused("egress_strict: pool profile " + label + " has no egress proxy_url or source_ip configured")
+  }
+  PoolEgressRoute::EgressDefault
+}
+
+/// Resolves the optional Linux `cgroup_path` configured in `account_egress` for a profile.
+/// Returns `Ok(None)` while a temporary login egress override is active (or when no `cgroup_path` is set),
+/// and `Err(...)` fail-closed if `pool.json` is unreadable/corrupted or `cgroup_path` is invalid.
+pub fn pool_egress_cgroup_for(
+  w : Option[World],
+  data : String,
+  profile_id : String,
+  share_id~ : String = "",
+  now_ms~ : Int64 = -1L,
+) -> Result[Option[String], String] {
+  if data == "" || (profile_id == "" && share_id == "") { return Ok(None) }
+  let now = if now_ms >= 0L { now_ms } else { host_shim::wall_ms() }
+  let keys : Array[String] = []
+  if profile_id != "" { keys.push(profile_id) }
+  if share_id != "" && share_id != profile_id { keys.push(share_id) }
+  for k in keys {
+    if pool_login_egress_override_get(data, k, now).is_some() {
+      return Ok(None)
+    }
+  }
+  let live : Option[String] = POOL_EGRESS_LIVE.with_lock(fn(m) { m.get(data) })
+  let pool = match live {
+    Some(raw) => match base_codec::json_parse(raw) {
+      Ok(Obj(f)) => {
+        let obj = base_codec::json_obj(f)
+        let corrupt = jstr(obj, "corrupt_reason")
+        if corrupt != "" { return Err(corrupt) }
+        obj
+      }
+      _ => return Err("in-memory pool egress snapshot is invalid; refusing outbound request")
+    }
+    None => match sh_read_json(w, data + "/share/pool.json") {
+      Ok(Obj(f)) => base_codec::json_obj(f)
+      Ok(_) => return Err("pool.json is invalid (expected JSON object); refusing outbound request")
+      Err(e) => return Err("pool.json is unreadable or corrupted: " + e)
+    }
+  }
+  let egress_map = jget(pool, "account_egress")
+  for k in keys {
+    match base_codec::json_get(egress_map, k) {
+      Some(Obj(_)) => {
+        let entry = jget(egress_map, k)
+        match base_codec::json_get(entry, "cgroup_path") {
+          Some(Null) | None => ()
+          Some(Str(cg)) if pool_is_cgroup_path(cg) => return Ok(Some(cg))
+          Some(_) => return Err("account_egress." + k + ": invalid cgroup_path")
+        }
+      }
+      _ => ()
+    }
+  }
+  Ok(None)
+}
 
 fn pool_code(s : String, i : Int) -> Int { s.code_unit_at(i) }
 
@@ -134,9 +597,30 @@ fn pool_array(j : base_codec::Json, k : String) -> Array[base_codec::Json] { mat
 pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
   let body = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return Err("the pool config is not JSON") }
   match body { Obj(_) => (); _ => return Err("the pool config is a JSON object") }
-  pool_only(body, ["revision", "role", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login"], "pool config")?
-  // (the console's sign-in on this pool station as it wants it now, never kept with the rest: share_pool_login.pion)
-  let login = match jget(body, "login") { Null => None; v => Some(parse_pool_login_directive(v)?) }
+  pool_only(body, ["revision", "role", "profile_mode", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login", "logins", "profile_ops", "account_egress", "egress_strict"], "pool config")?
+  let has_login = !(jget(body, "login") is Null)
+  let has_logins = !(jget(body, "logins") is Null)
+  if has_login && has_logins { return Err("give login or logins, not both") }
+  // (the console's sign-ins on this pool station as it wants them now, never kept with the rest: share_pool_login.pion)
+  let login = if has_login { Some(parse_pool_login_directive(jget(body, "login"))?) } else { None }
+  let logins : Option[Array[PoolLoginAsk]] = if has_logins {
+    match jget(body, "logins") {
+      Arr(items) if items.length() <= POOL_LOGIN_DIRECTIVES_MOST => {
+        let parsed : Array[PoolLoginAsk] = []
+        let seen_ids : Array[String] = []
+        for item in items {
+          let d = parse_pool_login_directive(item)?
+          if seen_ids.contains(d.id) { return Err("logins: duplicate id " + d.id) }
+          seen_ids.push(d.id)
+          parsed.push(d)
+        }
+        Some(parsed)
+      }
+      _ => return Err("logins must be an array of at most " + POOL_LOGIN_DIRECTIVES_MOST.to_string())
+    }
+  } else {
+    None
+  }
   let owner_ok = match jget(body, "workspace_trusted_hosts_owner") { Null => true; Str(o) => o.length() >= 1 && o.length() <= 64; _ => false }
   if !owner_ok { return Err("workspace_trusted_hosts_owner must be a string of 1 to 64 characters") }
   let revision = match jget(body, "revision") {
@@ -145,6 +629,15 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
   }
   let role = jstr(body, "role")
   if role != "pool" && role != "consumer" && role != "none" { return Err("role must be pool, consumer or none") }
+  let profile_mode = match jget(body, "profile_mode") {
+    Null => ""
+    Str("standard") => "standard"
+    Str("console_only") => "console_only"
+    _ => return Err("profile_mode must be standard or console_only")
+  }
+  if role == "pool" && profile_mode == "console_only" {
+    return Err("profile_mode console_only is not allowed for a pool station")
+  }
   let leases_in = match jget(body, "leases") { Arr(xs) => xs; Null => []; _ => return Err("leases must be an array of at most 512") }
   let hosts_in = match jget(body, "trusted_hosts") { Arr(xs) => xs; Null => []; _ => return Err("trusted_hosts must be an array of at most 64") }
   if leases_in.length() > 512 { return Err("leases must be an array of at most 512") }
@@ -221,6 +714,7 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
     ("revision", base_codec::json_num(revision.to_double())), ("role", base_codec::json_str(role)),
     ("leases", base_codec::json_arr(out_leases)), ("trusted_hosts", base_codec::json_arr(hosts)),
   ]
+  if profile_mode != "" { out.push(("profile_mode", base_codec::json_str(profile_mode))) }
   // (those the whole workspace trusts, apart from this machine's own: pool.ts `PoolConfig`)
   match jget(body, "workspace_trusted_hosts") {
     Null => ()
@@ -238,6 +732,146 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
     _ => return Err("workspace_trusted_hosts must be an array of at most 64")
   }
   match login { Some(a) => out.push(("login", pool_login_ask_json(a))); None => () }
+  match logins {
+    Some(xs) => {
+      let arr : Array[base_codec::Json] = []
+      for a in xs { arr.push(pool_login_ask_json(a)) }
+      out.push(("logins", base_codec::json_arr(arr)))
+    }
+    None => ()
+  }
+  match jget(body, "profile_ops") {
+    Null => ()
+    Arr(raw_ops) => {
+      if raw_ops.length() > POOL_PROFILE_OPS_MOST { return Err("profile_ops must be an array of at most " + POOL_PROFILE_OPS_MOST.to_string()) }
+      if role != "pool" && raw_ops.length() > 0 { return Err("profile_ops are only for a pool station") }
+      let ops_out : Array[base_codec::Json] = []
+      let seen_op_ids : Array[String] = []
+      for raw_op in raw_ops {
+        match raw_op { Obj(_) => (); _ => return Err("a profile_op is an object") }
+        pool_only(raw_op, ["id", "profile_id", "name", "enabled"], "profile_op")?
+        let op_id = match jget(raw_op, "id") { Str(s) if pl_is_id(s, false) => s; _ => return Err("profile_op: id must be an id of at most 128 characters") }
+        if seen_op_ids.contains(op_id) { return Err("profile_op: duplicate id " + op_id) }
+        seen_op_ids.push(op_id)
+        let pid = match jget(raw_op, "profile_id") { Str(s) if pool_is_id(s, true) => s; _ => return Err("profile_op: profile_id must be a profile id") }
+        let has_name = base_codec::json_get(raw_op, "name").is_some()
+        let has_enabled = base_codec::json_get(raw_op, "enabled").is_some()
+        if !has_name && !has_enabled { return Err("profile_op: give name or enabled") }
+        let op_fields : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(op_id)), ("profile_id", base_codec::json_str(pid))]
+        if has_name {
+          match base_codec::json_get(raw_op, "name") {
+            Some(Str(s)) => {
+              let trimmed = jscase::trim(s)
+              if trimmed == "" || station_common::truncate_utf16(trimmed, POOL_PROFILE_NAME_MOST) != trimmed {
+                return Err("profile_op: name must be a string of 1 to " + POOL_PROFILE_NAME_MOST.to_string() + " characters")
+              }
+              op_fields.push(("name", base_codec::json_str(trimmed)))
+            }
+            _ => return Err("profile_op: name must be a string of 1 to " + POOL_PROFILE_NAME_MOST.to_string() + " characters")
+          }
+        }
+        if has_enabled {
+          match base_codec::json_get(raw_op, "enabled") {
+            Some(Bool(b)) => op_fields.push(("enabled", base_codec::json_bool(b)))
+            _ => return Err("profile_op: enabled must be a boolean")
+          }
+        }
+        ops_out.push(base_codec::json_obj(op_fields))
+      }
+      out.push(("profile_ops", base_codec::json_arr(ops_out)))
+    }
+    _ => return Err("profile_ops must be an array of at most " + POOL_PROFILE_OPS_MOST.to_string())
+  }
+  match jget(body, "egress_strict") {
+    Null => ()
+    Bool(b) => out.push(("egress_strict", base_codec::json_bool(b)))
+    _ => return Err("egress_strict must be a boolean")
+  }
+  match jget(body, "account_egress") {
+    Null => ()
+    Obj(entries) => {
+      if entries.length() > POOL_ACCOUNT_EGRESS_MOST {
+        return Err("account_egress must have at most " + POOL_ACCOUNT_EGRESS_MOST.to_string() + " entries")
+      }
+      let parsed_egress : Array[(String, base_codec::Json)] = []
+      for kv in entries {
+        let (pid, raw) = kv
+        if !pool_is_id(pid, true) { return Err("account_egress: key must be a profile id") }
+        match raw { Obj(_) => (); _ => return Err("account_egress: entry must be an object") }
+        pool_only(raw, ["proxy_url", "source_ip", "dns_server", "hosts", "cgroup_path"], "account_egress")?
+        let efields : Array[(String, base_codec::Json)] = []
+        let mut has_proxy = false
+        match jget(raw, "proxy_url") {
+          Null => ()
+          Str(u) if pool_is_proxy_url(u) => {
+            efields.push(("proxy_url", base_codec::json_str(u)))
+            has_proxy = true
+          }
+          _ => return Err("account_egress: proxy_url must be a valid private/loopback http:// proxy URL with port")
+        }
+        let mut src_ip = ""
+        match jget(raw, "source_ip") {
+          Null => ()
+          Str(ip) if pool_is_ip_literal(ip) => {
+            src_ip = ip
+            efields.push(("source_ip", base_codec::json_str(ip)))
+          }
+          _ => return Err("account_egress: source_ip must be a valid IPv4 or IPv6 literal")
+        }
+        let mut has_cgroup = false
+        match jget(raw, "cgroup_path") {
+          Null => ()
+          Str(cg) if pool_is_cgroup_path(cg) => {
+            efields.push(("cgroup_path", base_codec::json_str(cg)))
+            has_cgroup = true
+          }
+          _ => return Err("account_egress: cgroup_path must be a valid /sys/fs/cgroup/ path")
+        }
+        if !has_proxy && src_ip == "" {
+          return Err("account_egress: entry must specify proxy_url or source_ip")
+        }
+        match jget(raw, "dns_server") {
+          Null => ()
+          Str(dns) if pool_is_ip_literal(dns) => {
+            if src_ip == "" {
+              return Err("account_egress: dns_server requires source_ip")
+            }
+            if src_ip.contains(":") != dns.contains(":") {
+              return Err("account_egress: source_ip and dns_server must use the same IP family")
+            }
+            efields.push(("dns_server", base_codec::json_str(dns)))
+          }
+          _ => return Err("account_egress: dns_server must be a valid IPv4 or IPv6 literal")
+        }
+        match jget(raw, "hosts") {
+          Null => ()
+          Arr(items) => {
+            if items.length() > POOL_ACCOUNT_EGRESS_HOSTS_MOST {
+              return Err("account_egress: hosts must have at most " + POOL_ACCOUNT_EGRESS_HOSTS_MOST.to_string() + " entries")
+            }
+            let kept_hosts : Array[String] = []
+            for item in items {
+              match item {
+                Str(h) if pool_is_egress_host(h) => {
+                  if !kept_hosts.contains(h) { kept_hosts.push(h) }
+                }
+                _ => return Err("account_egress: hosts entries must be lowercase DNS hostnames")
+              }
+            }
+            if kept_hosts.length() > 0 {
+              efields.push(("hosts", station_common::json_str_arr(kept_hosts)))
+            }
+          }
+          _ => return Err("account_egress: hosts must be an array of hostnames")
+        }
+        parsed_egress.push((pid, base_codec::json_obj(efields)))
+      }
+      if parsed_egress.length() > 0 {
+        out.push(("account_egress", base_codec::json_obj(parsed_egress)))
+      }
+    }
+    _ => return Err("account_egress must be a JSON object")
+  }
   Ok(base_codec::json_obj(out))
 }
 
@@ -255,8 +889,9 @@ fn pool_hosts_parsed(hosts_in : Array[base_codec::Json], what : String) -> Resul
   Ok(hosts)
 }
 
-// pool.json as kept (pool.ts `readPoolKept`'s fields; one that cannot be read: none).
-fn load_pool(w : Option[World], data : String) -> base_codec::Json {
+// pool.json as kept (pool.ts `readPoolKept`'s fields), distinguishing missing file (`None` error)
+// from an existing unreadable/corrupted file (`Some(reason)`) so startup never downgrades to open egress.
+fn load_pool_checked(w : Option[World], data : String) -> (base_codec::Json, Option[String]) {
   match sh_read_json(w, data + "/share/pool.json") {
     Ok(Obj(f)) => {
       let pool = pool_heard_fresh(base_codec::json_obj(f))
@@ -265,10 +900,19 @@ fn load_pool(w : Option[World], data : String) -> base_codec::Json {
       // (a pool trusts no pool host, whatever a file from before says: its workspace's records kept, index.ts
       // `readPool`)
       if jstr(pool, "role") == "pool" { base_codec::json_obj_set(obj_fields(pool), "hosts", base_codec::json_arr([])) }
-      pool
+      let pm = if jstr(pool, "profile_mode") == "console_only" && jstr(pool, "role") != "pool" { "console_only" } else { "standard" }
+      base_codec::json_obj_set(obj_fields(pool), "profile_mode", base_codec::json_str(pm))
+      (pool, None)
     }
-    _ => pool_empty()
+    Ok(_) => (pool_empty(), Some("pool.json is invalid (expected JSON object); refusing outbound request"))
+    Err(e) => (pool_empty(), Some("pool.json is unreadable or corrupted: " + e))
   }
+}
+
+// pool.json as kept (pool.ts `readPoolKept`'s fields; one that cannot be read: none).
+fn load_pool(w : Option[World], data : String) -> base_codec::Json {
+  let (pool, _) = load_pool_checked(w, data)
+  pool
 }
 
 // The managers' hosts of `pool` not made a record yet (pool.ts `legacyHostsOf`): those kept aside (`legacyHosts`) and
@@ -295,15 +939,44 @@ fn pool_keep_legacy(pool : base_codec::Json, hosts : Array[base_codec::Json]) ->
   if hosts.length() > 0 { base_codec::json_obj_set(obj_fields(pool), "legacyHosts", base_codec::json_arr(hosts)) } else { remove_key(obj_fields(pool), "legacyHosts") }
 }
 
+fn pool_applied_ops_of(pool : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for id in json_strings(jget(pool, "applied_profile_ops")) {
+    if pl_is_id(id, false) && !out.contains(id) { out.push(id) }
+  }
+  if out.length() > POOL_PROFILE_OPS_KEPT {
+    let trimmed : Array[String] = []
+    for i in (out.length() - POOL_PROFILE_OPS_KEPT)..<out.length() { trimmed.push(out[i]) }
+    return trimmed
+  }
+  out
+}
+
+fn pool_applied_ops_tail(ops : Array[String], limit : Int) -> Array[String] {
+  if ops.length() <= limit { return ops }
+  let out : Array[String] = []
+  for i in (ops.length() - limit)..<ops.length() { out.push(ops[i]) }
+  out
+}
+
 fn pool_empty() -> base_codec::Json {
   base_codec::json_obj([
-    ("revision", base_codec::json_int(0)), ("role", base_codec::json_str("none")), ("leases", base_codec::json_arr([])),
+    ("revision", base_codec::json_int(0)), ("role", base_codec::json_str("none")), ("profile_mode", base_codec::json_str("standard")), ("leases", base_codec::json_arr([])),
     ("hosts", base_codec::json_arr([])), ("told", base_codec::json_obj([])), ("owed", base_codec::json_obj([])),
     ("heard", base_codec::json_obj([])), ("records", base_codec::json_obj([])), ("local", base_codec::json_arr([])), ("paused", base_codec::json_bool(false)),
+    ("applied_profile_ops", base_codec::json_arr([])),
   ])
 }
 
+fn Sharing::publish_pool_egress(self : Sharing) -> Unit {
+  match self.pool_read_error {
+    Some(reason) => pool_egress_publish_corrupt(self.data, reason)
+    None => pool_egress_publish(self.data, self.pool)
+  }
+}
+
 fn Sharing::save_pool(self : Sharing, w : Option[World]) -> Unit {
+  if self.pool_read_error.is_some() { return }
   if !sh_mkdir_p(w, self.data + "/share") { sh_log(w, "share: cannot create share directory"); return }
   match write_private(self.data + "/share/pool.json", base_codec::json_stringify(self.pool)) {
     Ok(_) => ()
@@ -313,8 +986,27 @@ fn Sharing::save_pool(self : Sharing, w : Option[World]) -> Unit {
 
 fn Sharing::pool_role(self : Sharing) -> String { jstr(self.pool, "role") }
 
+fn Sharing::pool_profile_mode(self : Sharing) -> String {
+  if jstr(self.pool, "profile_mode") == "console_only" && self.pool_role() != "pool" { "console_only" } else { "standard" }
+}
+
+fn Sharing::pool_console_only(self : Sharing) -> Bool { self.pool_profile_mode() == "console_only" }
+
 fn Sharing::pool_leases(self : Sharing) -> Array[base_codec::Json] {
   if self.pool_role() == "pool" { pool_array(self.pool, "leases") } else { [] }
+}
+
+// A pool keeps a lease in pool.json, leaving the local profile unchanged (index.ts shareIdOf).
+fn Sharing::share_id_of(self : Sharing, p : base_codec::Json) -> String {
+  if jget(p, "share") is Obj(_) {
+    return if borrowed_profile(p) { "" } else { jstr(jget(p, "share"), "id") }
+  }
+  let profile = jstr(p, "id")
+  if profile == "" { return "" }
+  for l in self.pool_leases() {
+    if jstr(l, "profile_id") == profile { return jstr(l, "share_id") }
+  }
+  ""
 }
 
 fn Sharing::pool_lease(self : Sharing, id : String) -> Option[base_codec::Json] {
@@ -359,21 +1051,30 @@ fn pool_lend_most(runtime : String) -> Int64 { if runtime == "codex" { 950400000
 // Whether a sign-in may go to a pool's target as it is (index.ts `poolLent`): one that ends, within its provider's own.
 fn pool_lent_ok(runtime : String, expires : Int64, now : Int64) -> Bool { expires > 0L && expires - now <= pool_lend_most(runtime) }
 
+fn slot_lease(s : Sharing, index : Option[SlotConfigIndex], id : String) -> Option[base_codec::Json] {
+  match index { Some(idx) => idx.leases.get(id); None => s.pool_lease(id) }
+}
+
+fn slot_profile(s : Sharing, index : Option[SlotConfigIndex], id : String) -> Option[base_codec::Json] {
+  match index { Some(idx) => idx.profiles.get(id); None => profile_by_id_disk(s.data, id) }
+}
+
 // Whether `station` of workspace `ws` may borrow pool share `id` now (index.ts `externalAllowed`): a target of its
 // lease, named or heard of a whole workspace it names (share_pool_zone.pion `pool_concrete`).
-fn Sharing::pool_allows(self : Sharing, id : String, ws : String, station : String) -> Bool {
-  match self.pool_lease(id) {
+fn Sharing::pool_allows(self : Sharing, id : String, ws : String, station : String, index~ : Option[SlotConfigIndex] = None) -> Bool {
+  match slot_lease(self, index, id) {
     None => false
-    Some(l) => self.pool_lends(l, ws, station) && pool_refusal(self.data, profile_by_id_disk(self.data, jstr(l, "profile_id"))).is_none()
+    Some(l) => self.pool_lends(l, ws, station) && pool_refusal(self.data, slot_profile(self, index, jstr(l, "profile_id"))).is_none()
   }
 }
 
 // Profiles the pool lends that no station of this one's workspaces shares (`allow: []`, index.ts `shares`).
-fn Sharing::pool_shares(self : Sharing, own : Map[String, base_codec::Json]) -> Unit {
+fn Sharing::pool_shares(self : Sharing, own : Map[String, base_codec::Json], index~ : Option[SlotConfigIndex] = None) -> Unit {
   for l in self.pool_leases() {
     let id = jstr(l, "share_id")
+    if let Some(idx) = index { if !idx.leases.contains(id) { idx.leases.set(id, l) } }
     if id == "" || own.contains(id) { continue }
-    match profile_by_id_disk(self.data, jstr(l, "profile_id")) {
+    match slot_profile(self, index, jstr(l, "profile_id")) {
       Some(p) if jstr(jget(p, "share"), "id") == "" => {
         let fields = obj_fields(p).copy()
         base_codec::json_obj_set(fields, "share", base_codec::json_obj([("id", base_codec::json_str(id)), ("allow", base_codec::json_arr([]))]))
@@ -384,15 +1085,22 @@ fn Sharing::pool_shares(self : Sharing, own : Map[String, base_codec::Json]) -> 
   }
 }
 
-// The stations of other workspaces the pool reaches: its targets and those owed a `gone` (index.ts `reachesOutside`).
+// The stations of other workspaces the pool reaches: trusted pool hosts, its lease targets, and those owed a `gone`
+// (index.ts `reachesOutside`).
 fn Sharing::pool_reach(self : Sharing) -> Unit {
   let pairs : Array[(String, String)] = []
+  for h in pool_array(self.pool, "hosts") {
+    let st = jstr(h, "station")
+    let ws = jstr(h, "workspace")
+    if st != "" && ws != "" { pairs.push((st, ws)) }
+  }
   for l in self.pool_leases() { for t in pool_concrete(self.pool, l) { pairs.push((t.1, t.0)) } }
   for kv in obj_fields(jget(self.pool, "owed")) {
     for key in json_strings(kv.1) { match pool_target_of(key) { Some((ws, st)) => pairs.push((st, ws)); None => () } }
   }
   self.plane.reach_pool(pairs)
   self.pool_said_role()
+  self.publish_pool_egress()
 }
 
 fn pool_section(pool : base_codec::Json, k : String) -> Array[(String, base_codec::Json)] {
@@ -419,8 +1127,6 @@ fn pool_unowe(pool : base_codec::Json, id : String, key : String) -> Unit {
 
 // PUT /v1/pool/config (index.ts `putPoolConfig`): taken whole, one of an older revision answered with what stands.
 fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_codec::Json) -> Result[base_codec::Json, String] {
-  // (a consumer's trusted hosts: this host borrows from no pool yet, so it takes none rather than seem to: 501)
-  if jstr(given, "role") == "consumer" && (pool_array(given, "trusted_hosts").length() > 0 || pool_array(given, "workspace_trusted_hosts").length() > 0) { return Err(POOL_CONSUMER_UNSUPPORTED) }
   let revision = match jget(given, "revision") { Num(n, _) => n; _ => 0.0 }
   let had = match jget(self.pool, "revision") { Num(n, _) => n; _ => 0.0 }
   if revision < had { return Ok(self.pool_state(w)) }
@@ -446,25 +1152,90 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
     fields.push(("targets", jget(l, "targets")))
     leases.push(base_codec::json_obj(fields))
   }
-  let next = base_codec::json_obj([
-    ("revision", jget(given, "revision")), ("role", base_codec::json_str(role)), ("leases", base_codec::json_arr(leases)),
-    ("hosts", base_codec::json_arr([])), ("told", pool_clone(jget(self.pool, "told"))),
-    ("owed", pool_clone(jget(self.pool, "owed"))), ("heard", pool_clone(jget(self.pool, "heard"))),
-    ("records", pool_clone(jget(self.pool, "records"))), ("local", base_codec::json_arr([])), ("owned", pool_clone(jget(self.pool, "owned"))),
-    // (paused by its console: `role` none, nothing said of its workspace's hosts, index.ts `putPoolConfigNow`)
-    ("paused", base_codec::json_bool(jget(given, "revision") is Num(n, _) && n > 0.0 && role == "none" && jget(given, "workspace_trusted_hosts") is Null)),
-  ])
-  // (managers' hosts not made a record yet, whatever the role: kept until a Node station makes them one)
-  pool_keep_legacy(next, pool_legacy_of(self.pool, self.rosters.home))
-  // (a machine's console is one owner's at a time, index.ts `putPoolConfigNow`: one said takes over the home
-  // workspace's from the one before, whose records another station's word may change again)
+  let home = self.rosters.home
+  let me = self.rosters.station
+  let records = self.pool_records(self.pool)
+  let owned = pool_clone(jget(self.pool, "owned"))
+  let owner = match jget(given, "workspace_trusted_hosts_owner") { Str(o) => o; _ => "default" }
+  let wanted : Map[String, Array[base_codec::Json]] = Map::new()
   match jget(given, "workspace_trusted_hosts") {
-    Arr(_) if self.rosters.home != "" => {
-      let owner = match jget(given, "workspace_trusted_hosts_owner") { Str(o) => o; _ => "default" }
-      base_codec::json_obj_set(pool_section(next, "owned"), self.rosters.home, station_common::json_str_arr([owner]))
+    Arr(zone_in) => {
+      if home != "" { wanted.set(home, []) }
+      for h in zone_in {
+        let ws = if jstr(h, "consumer_workspace") != "" { jstr(h, "consumer_workspace") } else { home }
+        if ws == "" { return Err("this station is in no workspace yet") }
+        let list = match wanted.get(ws) { Some(xs) => xs; None => { let xs : Array[base_codec::Json] = []; wanted.set(ws, xs); xs } }
+        let mut seen = false
+        for x in list {
+          if jstr(x, "station") == jstr(h, "station") && jstr(x, "workspace") == jstr(h, "workspace") { seen = true }
+        }
+        if !seen {
+          list.push(base_codec::json_obj([
+            ("station", base_codec::json_str(jstr(h, "station"))),
+            ("workspace", base_codec::json_str(jstr(h, "workspace"))),
+            ("name", base_codec::json_str(jstr(h, "name"))),
+          ]))
+        }
+      }
+      if me != "" {
+        for kv in obj_fields(records) {
+          let prev_c = jget(jget(kv.1, "consoles"), owner)
+          if jstr(prev_c, "station") == me && !wanted.contains(kv.0) { wanted.set(kv.0, []) }
+        }
+      }
     }
     _ => ()
   }
+  let recorded : Array[String] = []
+  for ws in wanted.keys() {
+    if me == "" { return Err("this station is in no workspace yet") }
+    base_codec::json_obj_set(obj_fields(owned), ws, station_common::json_str_arr([owner]))
+    let hosts_w = wanted[ws]
+    let was = jget(jget(jget(records, ws), "consoles"), owner)
+    if !(was is Null) && pool_same_hosts(pool_array(was, "hosts"), hosts_w) { continue }
+    if was is Null && hosts_w.length() == 0 { continue }
+    let was_at = match jget(was, "at") { Num(n, _) => n.to_int64(); _ => 0L }
+    let now_ms = host_shim::wall_ms()
+    let at = if now_ms > was_at { now_ms } else { was_at + 1L }
+    let signed = self.pool_sign_record(ws, "console", owner, at, hosts_w)?
+    let by = match jget(records, ws) { Obj(f) => f; _ => [] }
+    let consoles = match base_codec::json_obj_get(by, "consoles") { Some(Obj(f)) => f; _ => [] }
+    base_codec::json_obj_set(consoles, owner, signed)
+    base_codec::json_obj_set(by, "consoles", base_codec::json_obj(consoles))
+    base_codec::json_obj_set(obj_fields(records), ws, base_codec::json_obj(by))
+    recorded.push(ws)
+  }
+  let paused = jget(given, "revision") is Num(n, _) && n > 0.0 && role == "none" && jget(given, "workspace_trusted_hosts") is Null
+  let prev_applied = self.pool_applied_ops_merged()
+  let pending_ops : Array[base_codec::Json] = []
+  if role == "pool" {
+    let seen = prev_applied.copy()
+    for op in pool_array(given, "profile_ops") {
+      let op_id = jstr(op, "id")
+      if op_id != "" && !seen.contains(op_id) {
+        seen.push(op_id)
+        pending_ops.push(op)
+      }
+    }
+  }
+  let profile_mode = if jstr(given, "profile_mode") == "console_only" && role != "pool" { "console_only" } else { "standard" }
+  let capped_applied = pool_applied_ops_tail(prev_applied, POOL_PROFILE_OPS_KEPT)
+  let next = base_codec::json_obj([
+    ("revision", jget(given, "revision")), ("role", base_codec::json_str(role)), ("profile_mode", base_codec::json_str(profile_mode)), ("leases", base_codec::json_arr(leases)),
+    ("hosts", base_codec::json_arr([])), ("told", pool_clone(jget(self.pool, "told"))),
+    ("owed", pool_clone(jget(self.pool, "owed"))), ("heard", pool_clone(jget(self.pool, "heard"))),
+    ("records", records), ("local", base_codec::json_arr([])), ("owned", owned),
+    ("paused", base_codec::json_bool(paused)),
+    ("applied_profile_ops", station_common::json_str_arr(capped_applied)),
+  ])
+  match jget(given, "account_egress") {
+    Obj(entries) if entries.length() > 0 => base_codec::json_obj_set(obj_fields(next), "account_egress", pool_clone(jget(given, "account_egress")))
+    _ => ()
+  }
+  if jtrue(given, "egress_strict") {
+    base_codec::json_obj_set(obj_fields(next), "egress_strict", base_codec::json_bool(true))
+  }
+  pool_keep_legacy(next, pool_legacy_of(self.pool, home))
   // (a target taken off, named or of a whole workspace: owed a `gone`, refused from now, its slots let go)
   for old in before {
     let id = jstr(old, "share_id")
@@ -492,25 +1263,131 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
   }
   // (a target put back on its lease is owed nothing)
   for l in leases { for t in pool_concrete(next, l) { pool_unowe(next, jstr(l, "share_id"), pool_target_key(t.0, t.1)) } }
-  // (a consumer's hosts kept as given, the members' too, for the Node station a handover hands it back to)
-  let hosts : Array[base_codec::Json] = []
-  for h in pool_array(given, "trusted_hosts") {
-    let f : Array[(String, base_codec::Json)] = [("station", jget(h, "station")), ("workspace", jget(h, "workspace")), ("name", base_codec::json_str(jstr(h, "name"))), ("source", base_codec::json_str("local"))]
-    match jget(h, "consumer_workspace") { Str(s) => f.push(("consumerWorkspace", base_codec::json_str(s))); _ => () }
-    hosts.push(base_codec::json_obj(f))
+  let local : Array[base_codec::Json] = []
+  if role == "consumer" {
+    for h in pool_array(given, "trusted_hosts") {
+      let f : Array[(String, base_codec::Json)] = [("station", jget(h, "station")), ("workspace", jget(h, "workspace")), ("name", base_codec::json_str(jstr(h, "name"))), ("source", base_codec::json_str("local"))]
+      match jget(h, "consumer_workspace") { Str(s) => f.push(("consumerWorkspace", base_codec::json_str(s))); _ => () }
+      local.push(base_codec::json_obj(f))
+    }
   }
-  for h in pool_array(self.pool, "hosts") { if jstr(h, "source") == "member" { hosts.push(h) } }
-  // (a pool borrows nothing: none trusted, the workspace's records kept and told on as ever, pool.ts `hostsOf`)
-  if role == "pool" { hosts.clear() }
-  base_codec::json_obj_set(obj_fields(next), "hosts", base_codec::json_arr(hosts))
+  base_codec::json_obj_set(obj_fields(next), "local", base_codec::json_arr(local))
+  base_codec::json_obj_set(obj_fields(next), "hosts", base_codec::json_arr(pool_hosts_of(next, home)))
+  let before_paused = jtrue(self.pool, "paused")
+  let before_role = self.pool_role()
+  let before_console_only = self.pool_console_only()
+  let before_blocked = jtrue(self.pool, "borrowBlocked")
+  let before_local = pool_array(self.pool, "local")
   // Kept before it is said taken (index.ts `putPoolConfig`): one not written stands only as far as it takes away, its
   // revision not confirmed (500), so a station started again never lends what was taken back here.
   let kept = self.write_pool(w, next)
-  self.pool = if kept { next } else { pool_meet(self.pool, next) }
+  if kept { self.pool_read_error = None }
+  self.pool = if kept { next } else { self.pool_meet_resign(self.pool, next, home) }
+  self.publish_pool_egress()
+  if self.pool_role() != "pool" {
+    pool_login_egress_override_clear_all(self.data)
+  } else {
+    pool_login_egress_override_prune_synced(self.data, jget(self.pool, "account_egress"))
+  }
+  if kept && pending_ops.length() > 0 {
+    for op in pending_ops {
+      if jget(op, "enabled") is Bool(true) {
+        let pid = jstr(op, "profile_id")
+        if pid != "" { let _ = self.lending.keep_refused.remove(pid) }
+      }
+    }
+    if self.lending.events.is_none() {
+      let settled = self.apply_pool_profile_ops_disk(w, pending_ops)
+      if settled.length() > 0 { self.record_applied_profile_ops(w, settled) }
+    }
+  }
   self.pool_reach()
+  let entered_console_only = !before_console_only && self.pool_console_only()
+  if kept {
+    self.pool_hosts_changed(w, recorded)
+    if (before_paused && !paused) || (before_role == "pool" && role != "pool") || before_blocked || entered_console_only || (local.length() > 0 && !pool_same_hosts(before_local, local)) {
+      self.pool_list_soon(w)
+    }
+  }
+  if entered_console_only { let _ = self.drop_peer_borrowed_profiles(w) }
+  let _ = self.drop_untrusted_pool(w)
   self.pass(w)
   if !kept { return Err(POOL_NOT_KEPT) }
   Ok(self.pool_state(w))
+}
+
+fn Sharing::pool_applied_ops_merged(self : Sharing) -> Array[String] {
+  let out = pool_applied_ops_of(self.pool)
+  match self.lending.events {
+    Some(q) => {
+      for id in q.applied_profile_ops() {
+        if id != "" && !out.contains(id) { out.push(id) }
+      }
+    }
+    None => ()
+  }
+  pool_applied_ops_tail(out, POOL_PROFILE_OPS_KEPT)
+}
+
+fn Sharing::record_applied_profile_ops(self : Sharing, w : Option[World], ids : Array[String]) -> Unit {
+  if ids.length() == 0 || self.pool_read_error.is_some() { return }
+  let merged = pool_applied_ops_of(self.pool)
+  let mut added = false
+  for id in ids {
+    if id != "" && !merged.contains(id) {
+      merged.push(id)
+      added = true
+    }
+  }
+  if !added { return }
+  let capped = pool_applied_ops_tail(merged, POOL_PROFILE_OPS_KEPT)
+  let next_pool = pool_clone(self.pool)
+  base_codec::json_obj_set(obj_fields(next_pool), "applied_profile_ops", station_common::json_str_arr(capped))
+  if !self.write_pool(w, next_pool) { return }
+  self.pool = next_pool
+  match self.lending.events { Some(q) => q.add_applied_profile_ops(ids); None => () }
+}
+
+fn Sharing::apply_pool_profile_ops_disk(self : Sharing, w : Option[World], ops : Array[base_codec::Json]) -> Array[String] {
+  let settled : Array[String] = []
+  let world = match w { Some(x) => x; None => return settled }
+  for op in ops {
+    let op_id = jstr(op, "id")
+    let pid = jstr(op, "profile_id")
+    if pid == "" { continue }
+    let has_name = base_codec::json_get(op, "name").is_some()
+    let has_enabled = base_codec::json_get(op, "enabled").is_some()
+    let res = update_config(world, self.data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+      let mut changed = false
+      let next_ps : Array[base_codec::Json] = []
+      match base_codec::json_get(base_codec::json_obj(fields), "profiles") {
+        Some(Arr(ps)) => {
+          for p in ps {
+            if jstr(p, "id") == pid && !borrowed_profile(p) && !(jget(p, "machine") is Bool(true)) {
+              let pfs = obj_fields(p).copy()
+              let was_enabled = !(jget(p, "enabled") is Bool(false))
+              if has_name { base_codec::json_obj_set(pfs, "name", jget(op, "name")); changed = true }
+              if has_enabled {
+                match jget(op, "enabled") {
+                  Bool(false) => { base_codec::json_obj_set(pfs, "enabled", base_codec::json_bool(false)); remove_key(pfs, "withheld"); changed = true }
+                  Bool(true) => { remove_key(pfs, "enabled"); if !was_enabled { remove_key(pfs, "withheld") }; changed = true }
+                  _ => ()
+                }
+              }
+              next_ps.push(base_codec::json_obj(pfs))
+            } else {
+              next_ps.push(p)
+            }
+          }
+        }
+        _ => ()
+      }
+      if changed { base_codec::json_obj_set(fields, "profiles", base_codec::json_arr(next_ps)) }
+      Ok(changed)
+    })
+    if res.is_ok() && op_id != "" { settled.push(op_id) }
+  }
+  settled
 }
 
 fn Sharing::write_pool(self : Sharing, w : Option[World], pool : base_codec::Json) -> Bool {
@@ -551,12 +1428,40 @@ fn pool_meet(before : base_codec::Json, next : base_codec::Json) -> base_codec::
       if pool_same_target(h, b) && jstr(h, "source") == jstr(b, "source") && jstr(h, "consumerWorkspace") == jstr(b, "consumerWorkspace") { hosts.push(h); break }
     }
   }
+  let role = if jstr(next, "role") == jstr(before, "role") { jstr(next, "role") } else { "none" }
+  let pm = if role != "pool" && (jstr(before, "profile_mode") == "console_only" || jstr(next, "profile_mode") == "console_only") { "console_only" } else { "standard" }
   let out = base_codec::json_obj([
-    ("revision", jget(before, "revision")), ("role", base_codec::json_str(if jstr(next, "role") == jstr(before, "role") { jstr(next, "role") } else { "none" })),
+    ("revision", jget(before, "revision")), ("role", base_codec::json_str(role)), ("profile_mode", base_codec::json_str(pm)),
     ("leases", base_codec::json_arr(leases)), ("hosts", base_codec::json_arr(hosts)), ("told", jget(next, "told")), ("owed", jget(next, "owed")),
     ("heard", jget(next, "heard")), ("records", jget(next, "records")), ("local", jget(next, "local")), ("owned", jget(before, "owned")),
     ("paused", base_codec::json_bool(jtrue(before, "paused") || jtrue(next, "paused"))),
+    ("applied_profile_ops", station_common::json_str_arr(pool_applied_ops_of(before))),
   ])
+  let both : Array[(String, base_codec::Json)] = []
+  match (jget(before, "account_egress"), jget(next, "account_egress")) {
+    (Obj(b_entries), Obj(_)) => {
+      let next_map = jget(next, "account_egress")
+      for kv in b_entries {
+        let (pid, b_val) = kv
+        match base_codec::json_get(next_map, pid) {
+          Some(Obj(_)) => {
+            let n_val = jget(next_map, pid)
+            if jstr(b_val, "proxy_url") == jstr(n_val, "proxy_url") && jstr(b_val, "source_ip") == jstr(n_val, "source_ip") && jstr(b_val, "dns_server") == jstr(n_val, "dns_server") && pool_egress_same_hosts(b_val, n_val) {
+              both.push((pid, pool_clone(b_val)))
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  if both.length() > 0 {
+    base_codec::json_obj_set(obj_fields(out), "account_egress", base_codec::json_obj(both))
+  }
+  if jtrue(before, "egress_strict") || jtrue(next, "egress_strict") {
+    base_codec::json_obj_set(obj_fields(out), "egress_strict", base_codec::json_bool(true))
+  }
   pool_keep_legacy(out, pool_array(next, "legacyHosts"))
   // (nothing borrowed where either is a pool or one before was, until a config is written: index.ts `poolMeet`)
   if either_pool || jtrue(before, "borrowBlocked") { base_codec::json_obj_set(obj_fields(out), "borrowBlocked", base_codec::json_bool(true)) }
@@ -565,12 +1470,12 @@ fn pool_meet(before : base_codec::Json, next : base_codec::Json) -> base_codec::
 
 // The targets of pool share `id` its slot counts go to (index.ts `broadcastSlotsForAccount`), by station, each with
 // its workspace: those told of it and those answered a count, while the lease still lends to them.
-fn Sharing::pool_slot_peers(self : Sharing, id : String) -> Map[String, String] {
+fn Sharing::pool_slot_peers(self : Sharing, id : String, index~ : Option[SlotConfigIndex] = None) -> Map[String, String] {
   let out : Map[String, String] = Map::new()
-  let lease = match self.pool_lease(id) { Some(l) => l; None => return out }
+  let lease = match slot_lease(self, index, id) { Some(l) => l; None => return out }
   let told = obj_fields(jget(jget(self.pool, "told"), id))
   let counted = match self.slots.counted.get(id) { Some(m) => m; None => Map::new() }
-  let lendable = pool_refusal(self.data, profile_by_id_disk(self.data, jstr(lease, "profile_id"))).is_none()
+  let lendable = pool_refusal(self.data, slot_profile(self, index, jstr(lease, "profile_id"))).is_none()
   for t in pool_concrete(self.pool, lease) {
     let (ws, st) = t
     let heard = base_codec::json_obj_get(told, pool_target_key(ws, st)).is_some() || counted.contains(st)
@@ -624,7 +1529,7 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
       let active = pool_targets_said(named, zone)
       let counts = pool_workspace_counts(named, zone)
       let named_told = pool_named_told(named)
-      let email = match email_of(w, self.data, p) { Some(e) => base_codec::json_str(pool_clip(e, 320)); None => base_codec::json_null() }
+      let email = match email_of(w, self.data, p, cache=Some(self.slots.email_cache)) { Some(e) => base_codec::json_str(pool_clip(e, 320)); None => base_codec::json_null() }
       let label = pool_clip(if jstr(p, "name") != "" { jstr(p, "name") } else { pid }, 200)
       // (its check and allowance as the station last found them, never asked anew)
       let status = self.status_answer(p)
@@ -645,6 +1550,8 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
         ("active_targets", base_codec::json_arr(active)),
       ]))
       let fields = obj_fields(accounts[accounts.length() - 1])
+      let plan = pool_first([jscase::trim(jstr(quota, "plan")), jscase::trim(jstr(check, "plan"))])
+      if plan != "" { fields.push(("plan", base_codec::json_str(station_common::truncate_utf16(plan, 64)))) }
       match counts { Some(c) => base_codec::json_obj_set(fields, "workspace_counts", c); None => () }
       match named_told { Some(b) => base_codec::json_obj_set(fields, "named_told", base_codec::json_str(b)); None => () }
       said_of.push((fields, named, zone))
@@ -654,20 +1561,85 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
   let trusted : Array[base_codec::Json] = []
   let own = match jget(self.pool, "local") { Arr(xs) => xs; _ => { let xs : Array[base_codec::Json] = []; for h in pool_array(self.pool, "hosts") { if jstr(h, "source") == "local" { xs.push(h) } }; xs } }
   for h in own { trusted.push(base_codec::json_obj([("station", jget(h, "station")), ("workspace", jget(h, "workspace")), ("name", base_codec::json_str(jstr(h, "name")))])) }
-  // (a consumer's side is not this host's yet: said unsupported, so the console never takes it for one that borrows)
-  let unsupported = role == "consumer" || pool_array(self.pool, "hosts").length() > 0
+  let borrowed : Array[base_codec::Json] = []
+  let disk_profiles = config_profiles_disk(self.data)
+  for id in self.state.borrowed.keys() {
+    let had = base_codec::json_obj(self.state.borrowed[id])
+    if !jtrue(had, "pool") { continue }
+    let mut rt = ""
+    for p in disk_profiles {
+      let s = jget(p, "share")
+      if jstr(s, "id") == id && jtrue(s, "borrowed") && jstr(s, "origin") == "pool" {
+        rt = jstr(p, "runtime")
+        break
+      }
+    }
+    if rt == "" { continue }
+    let host = jstr(had, "host")
+    let hws = jstr(had, "hostWorkspace")
+    if borrowed.length() < 512 {
+      borrowed.push(base_codec::json_obj([
+        ("share_id", base_codec::json_str(id)),
+        ("host", base_codec::json_str(host)),
+        ("host_workspace", if hws == "" { base_codec::json_null() } else { base_codec::json_str(hws) }),
+        ("runtime", base_codec::json_str(pool_clip(rt, 32))),
+        ("reachable", base_codec::json_bool(!self.is_host_unreachable_now(host))),
+      ]))
+    }
+  }
   let station = self.rosters.station
-  let home = self.rosters.home
+  let home = if self.rosters.removed { "" } else { self.rosters.home }
+  let origin = self.rosters.origin
   let out = base_codec::json_obj([
-    ("supported", base_codec::json_bool(!unsupported)), ("consumer_supported", base_codec::json_bool(false)), ("workspace_targets_supported", base_codec::json_bool(true)), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
+    ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("profile_mode_supported", base_codec::json_bool(true)), ("egress_bind_supported", base_codec::json_bool(true)), ("consumer_egress_bind_supported", base_codec::json_bool(true)), ("egress_proxy_supported", base_codec::json_bool(true)), ("login_env_supported", base_codec::json_bool(true)), ("cgroup_egress_supported", base_codec::json_bool(station_sys::os_name() == "linux" && sh_exists(w, "/sys/fs/cgroup/cgroup.controllers"))), ("profile_mode", base_codec::json_str(self.pool_profile_mode())), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
     ("station", if station == "" { base_codec::json_null() } else { base_codec::json_str(station) }),
-    ("workspace", if home == "" || self.rosters.removed { base_codec::json_null() } else { base_codec::json_str(home) }),
-    ("origin", base_codec::json_null()),
-    ("accounts", base_codec::json_arr(pool_capped(accounts))), ("trusted_hosts", base_codec::json_arr(trusted)), ("borrowed_leases", base_codec::json_arr([])),
-    ("error", if unsupported { base_codec::json_str(POOL_CONSUMER_UNSUPPORTED) } else { base_codec::json_null() }),
-    // (the console's sign-in on this pool station, as the sessions actor said it: never a credential)
+    ("workspace", if home == "" { base_codec::json_null() } else { base_codec::json_str(home) }),
+    ("origin", if origin == "" { base_codec::json_null() } else { base_codec::json_str(origin) }),
+    ("accounts", base_codec::json_arr(pool_capped(accounts))), ("trusted_hosts", base_codec::json_arr(trusted)), ("borrowed_leases", base_codec::json_arr(borrowed)),
+    ("error", base_codec::json_null()),
+    // (the console's sign-ins on this pool station, as the sessions actor said them: never a credential)
     ("login", if reserve { base_codec::json_str(pool_room_mark()) } else { self.pool_login_now() }),
+    ("logins", if reserve { base_codec::json_arr([]) } else { self.pool_logins_now() }),
   ])
+  if role == "pool" {
+    base_codec::json_obj_set(obj_fields(out), "browser_supported", base_codec::json_bool(true))
+    base_codec::json_obj_set(obj_fields(out), "account_ops_supported", base_codec::json_bool(true))
+    base_codec::json_obj_set(obj_fields(out), "applied_profile_ops", station_common::json_str_arr(pool_applied_ops_tail(self.pool_applied_ops_merged(), POOL_APPLIED_OPS_STATE_MOST)))
+    base_codec::json_obj_set(obj_fields(out), "login_slots", base_codec::json_int(POOL_LOGIN_SLOTS))
+  }
+  let name = jscase::trim(self.rosters.home_name)
+  if home != "" && name != "" { base_codec::json_obj_set(obj_fields(out), "workspace_name", base_codec::json_str(station_common::truncate_utf16(name, 200))) }
+  let st_name = jscase::trim(self.rosters.station_name)
+  if !self.rosters.removed && station != "" && st_name != "" && st_name != station { base_codec::json_obj_set(obj_fields(out), "station_name", base_codec::json_str(station_common::truncate_utf16(st_name, 200))) }
+  let rev_by : Map[String, base_codec::Json] = Map::new()
+  let rev_keys : Array[String] = []
+  for kv in obj_fields(jget(self.pool, "owed")) {
+    let sid = kv.0
+    for k in json_strings(kv.1) {
+      match pool_target_of(k) {
+        Some((ws, st)) => {
+          let dk = sid + "\x00" + ws + "\x00" + st
+          if !rev_by.contains(dk) {
+            rev_keys.push(dk)
+            rev_by.set(dk, base_codec::json_obj([
+              ("share_id", base_codec::json_str(sid)),
+              ("workspace", base_codec::json_str(ws)),
+              ("station", base_codec::json_str(st)),
+            ]))
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  if rev_keys.length() > 0 {
+    rev_keys.sort()
+    let revs : Array[base_codec::Json] = []
+    for dk in rev_keys {
+      if revs.length() < POOL_TARGETS_MOST { revs.push(rev_by[dk]) }
+    }
+    base_codec::json_obj_set(obj_fields(out), "pending_revocations", base_codec::json_arr(revs))
+  }
   pool_state_budgeted(out, accounts, said_of)
   if reserve { base_codec::json_obj_set(obj_fields(out), "login", base_codec::json_null()) }
   out
@@ -696,16 +1668,19 @@ fn Sharing::serve_pool(self : Sharing, w : Option[World], req : host_mesh::PeerR
   let p = match self.shares(w).get(id) { Some(p) => p; None => { req.answer(Err(NOT_FOR_IT)); return true } }
   let version = match self.state.hosted.get(id) { Some(h) => version_of(h); None => base_codec::json_int(0) }
   // (counted as having it only once it says it put it in place, answering `share.changed`: `pool_told`)
-  let email = if subscription(p) { email_of(w, self.data, p) } else { None }
+  let email = if subscription(p) { email_of(w, self.data, p, cache=Some(self.slots.email_cache)) } else { None }
   let quota = match self.state.hosted.get(id) { Some(h) => base_codec::json_obj_get(h, "quotaRevision").unwrap_or(base_codec::json_int(0)); None => base_codec::json_int(0) }
-  let ak = resolve_account_key(self.data, p)
-  let cap = resolve_account_cap(self.data, p, self.slots)
-  let other_active = self.host_other_active_for(ak, req.peer, sh_now(w))
+  let idx = self.build_slot_index(include_pool=false)
+  let ak = self.slots.account_key(self.data, p)
+  let cap = profile_cap(self.slots, p, idx.account_cap.get(ak).unwrap_or(None))
+  idx.count_remote(self.slots, sh_now(w))
+  let other_active = idx.other_active(ak, req.peer)
   self.slots.answered(id, req.peer, slot_sig(other_active, cap))
   // (to a pool's target: no environment of this station's, the workspace it borrows for alone)
   let lent = obj_fields(borrow_profile_for(p, policy_capable(request))).copy()
   base_codec::json_obj_set(lent, "env", base_codec::json_obj([]))
   answer_json(req, base_codec::json_obj([
+    ("status", self.status_answer(p)),
     ("version", version), ("profile", base_codec::json_obj(lent)),
     ("email", match email { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
     ("allow", base_codec::json_null()), ("workspaces", station_common::json_str_arr([as_ws])), ("quotaRevision", quota),
@@ -795,37 +1770,91 @@ fn Sharing::pool_keep_delay(self : Sharing, now : Int64) -> Int64 {
   if self.lending.keep_at > now { self.lending.keep_at - now } else { 0L }
 }
 
-// Every subscription of this pool station's own (lent or not, paused or not) kept signed in (index.ts
+// Whether a profile's cached `profile_status` (check, quota) is in a terminal signed-out or blocked state
+// (accounts/index.ts `quotaPollingPaused`, host_sessions `profiles_member.pion` `quota_polling_paused`).
+fn profile_status_is_terminal(check : base_codec::Json, quota : base_codec::Json) -> Bool {
+  jstr(check, "state") == "login" || jtrue(check, "codexRevoked") || jstr(quota, "state") == "blocked"
+}
+
+// Reads `profile_status` for profile `id` on an already-open `stillfail.db` connection and reports whether it is
+// terminal (`login`, `codexRevoked`, or `blocked`). Fails open (false) if the row is absent or unreadable.
+fn profile_status_terminal_in(db : sql_db::Db, id : String) -> Bool {
+  let row = db.first("SELECT check_json,quota_json FROM profile_status WHERE profile=?1", [base_codec::json_str(id)])
+  let parsed = fn(r : Map[String, base_codec::Json], k : String) -> base_codec::Json {
+    match r.get(k) {
+      Some(Str(t)) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => base_codec::json_null() }
+      _ => base_codec::json_null()
+    }
+  }
+  match row {
+    Ok(Some(r)) => profile_status_is_terminal(parsed(r, "check_json"), parsed(r, "quota_json"))
+    _ => false
+  }
+}
+
+// Whether profile `id` is still on the same credential expiry that was permanently refused; if `expires` changed
+// (e.g. an external `/login` replaced the file on disk), clears the refusal and fails open.
+fn Sharing::pool_keep_refused_same(self : Sharing, id : String, expires : Int64) -> Bool {
+  match self.lending.keep_refused.get(id) {
+    Some(refused_exp) => {
+      if refused_exp == expires { return true }
+      let _ = self.lending.keep_refused.remove(id)
+      false
+    }
+    None => false
+  }
+}
+
+// Every enabled, unblocked signed-in subscription of this pool station's own (lent or not) kept signed in (index.ts
 // `keepPoolSignedIn`): renewed as a lend would renew it, only near its end (Claude CLAUDE_LEND_MS, Codex
 // CODEX_LEND_MS, the Antigravity CLI AGY_LEND_MS), through the one renewal of each login there is (`renew_once`,
-// `renew_agy_once`), never racing a lend or a session's own. One with no expiry said (a setup token, none signed in)
-// is left as it is; one found over is said so by its renewal (`renewed`).
+// `renew_agy_once`), never racing a lend or a session's own. Disabled profiles, terminal signed-out or blocked
+// profiles, and ones with no expiry said (a setup token, none signed in) are skipped; one found over is said so by
+// its renewal (`renewed`).
 fn Sharing::pool_keep_due(self : Sharing, w : Option[World], now : Int64) -> Unit {
   if self.pool_role() != "pool" { self.lending.keep_at = -1L; return }
   if self.lending.keep_at > now { return }
   if self.sessions.is_none() { self.lending.keep_at = now + POOL_KEEP_SOON_MS; return }
   self.lending.keep_at = now + POOL_KEEP_MS
+  let mut db : Option[sql_db::Db] = None
+  let mut db_tried = false
   for p in config_profiles_disk(self.data) {
     if borrowed_profile(p) || !subscription(p) { continue }
+    if jtrue(p, "disabled") || jget(p, "enabled") is Bool(false) { continue }
     let id = jstr(p, "id")
     if id == "" { continue }
-    match jstr(p, "runtime") {
+    let rt = jstr(p, "runtime")
+    if rt != "claude" && rt != "codex" && rt != "agy" { continue }
+    if !db_tried {
+      db_tried = true
+      db = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=2000) { Ok(d) => Some(d); Err(_) => None }
+    }
+    match db {
+      Some(d) => if profile_status_terminal_in(d, id) { continue }
+      None => ()
+    }
+    match rt {
       "claude" => {
-        let (token, expires) = claude_auth(w, home_of(self.data, p))
-        if token != "" && expires != 0L && expires - now < CLAUDE_LEND_MS { let _ = self.renew_once(w, id) }
+        let (token, expires) = claude_login(w, self.data, p)
+        if token != "" && expires != 0L && !self.pool_keep_refused_same(id, expires) && expires - now < CLAUDE_LEND_MS { let _ = self.renew_once(w, id) }
       }
       "codex" => {
         let (_, expires) = codex_auth(w, codex_file(w, self.data, p))
-        if expires != 0L && expires - now < CODEX_LEND_MS { let _ = self.renew_once(w, id) }
+        if expires != 0L && !self.pool_keep_refused_same(id, expires) && expires - now < CODEX_LEND_MS { let _ = self.renew_once(w, id) }
       }
       "agy" => {
         let home = home_of(self.data, p)
         let (_, expires) = agy_auth(w, home)
-        if expires != 0L && expires - now < AGY_LEND_MS { let _ = self.renew_agy_once(w, id, home) }
+        if expires != 0L && !self.pool_keep_refused_same(id, expires) && expires - now < AGY_LEND_MS { let _ = self.renew_agy_once(w, id, home) }
+      }
+      "vibe" => {
+        let (tokens, expires) = vibe_auth(w, home_of(self.data, p))
+        if expires != 0L && expires - now < vibe_thresholds(tokens).lend_ms { let _ = self.renew_once(w, id) }
       }
       _ => ()
     }
   }
+  match db { Some(d) => d.close(); None => () }
 }
 
 // Whether a target's refusal of a `gone` says it keeps nothing of the pool's (pool.ts `POOL_GONE_SETTLED`): any other
@@ -861,6 +1890,10 @@ pub fn register_pool_routes(routes : host_http::Routes, share : ShareHandle) -> 
 }
 
 fn Sharing::pool_asked(self : Sharing, w : Option[World], config : Option[String], done : host_http::Pending) -> Unit {
+  if self.rosters_unreadable {
+    let _ = done.send(reply_json(503, base_codec::json_obj([("error", base_codec::json_str("the station is starting; ask again"))])))
+    return
+  }
   match config {
     None => { let _ = done.send(reply_json(200, self.pool_state(w))) }
     Some(text) => match base_codec::json_parse(text) {
@@ -869,15 +1902,37 @@ fn Sharing::pool_asked(self : Sharing, w : Option[World], config : Option[String
         // (its `login` handed on unless the put was of an older revision; whatever came of the put, the sessions actor
         // told in turn, so a station out of the pool's role ends the sign-in under way: index.ts `putPoolConfig`)
         let stale = match (jget(cfg, "revision"), jget(self.pool, "revision")) { (Num(a, _), Num(b, _)) => a < b; _ => false }
+        let before_applied = self.pool_applied_ops_merged()
+        let pending_ops : Array[base_codec::Json] = []
+        if !stale && jstr(cfg, "role") == "pool" {
+          let seen_ops = before_applied.copy()
+          for op in pool_array(cfg, "profile_ops") {
+            let op_id = jstr(op, "id")
+            if op_id != "" && !seen_ops.contains(op_id) {
+              seen_ops.push(op_id)
+              pending_ops.push(op)
+            }
+          }
+        }
         let got = self.put_pool_config(w, cfg)
-        let login = match (got, jget(cfg, "login")) { (Ok(_), Obj(f)) if !stale => base_codec::json_stringify(base_codec::json_obj(f)); _ => "" }
-        // (its answer the sessions actor's once it acted on the login, so it says what the put did, within the budget with
-        // room kept for that login: index.ts `putPoolConfig`)
+        let login = match got {
+          Ok(_) if !stale => match jget(cfg, "logins") {
+            Arr(xs) => base_codec::json_stringify(base_codec::json_arr(xs))
+            _ => match jget(cfg, "login") { Obj(f) => base_codec::json_stringify(base_codec::json_obj(f)); _ => "" }
+          }
+          _ => ""
+        }
+        let ops_json = match got {
+          Ok(_) if !stale && pending_ops.length() > 0 => base_codec::json_stringify(base_codec::json_arr(pending_ops))
+          _ => ""
+        }
+        // (its answer the sessions actor's once it acted on the logins & profile_ops, so it says what the put did,
+        // within the budget with room kept for logins: index.ts `putPoolConfig`)
         let state = match got { Ok(_) => base_codec::json_stringify(self.pool_state(w, reserve=true)); Err(_) => "" }
-        let given = self.pool_configured(login, state, match got { Ok(_) => Some(done); Err(_) => None })
+        let given = self.pool_configured(login, ops_json, state, match got { Ok(_) => Some(done); Err(_) => None })
         match got {
           Ok(v) => if !given { let _ = done.send(reply_json(200, v)) }
-          Err(e) => { let _ = done.send(reply_json(if e == POOL_CONSUMER_UNSUPPORTED { 501 } else if e == POOL_NOT_KEPT { 500 } else { 400 }, base_codec::json_obj([("error", base_codec::json_str(e))]))) }
+          Err(e) => { let _ = done.send(reply_json(if e == POOL_NOT_KEPT { 500 } else { 400 }, base_codec::json_obj([("error", base_codec::json_str(e))]))) }
         }
       }
       Err(_) => { let _ = done.send(reply_json(400, base_codec::json_obj([("error", base_codec::json_str("the pool config is not JSON"))]))) }

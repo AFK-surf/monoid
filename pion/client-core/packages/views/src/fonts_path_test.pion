@@ -1,5 +1,24 @@
 import "base_codec"
+import "sql"
 import "store"
+
+test "fonts_shown lists Geist Mono and resolves it for code" {
+  let choices = base_codec::json_obj([("code", base_codec::json_str("geist-mono"))])
+  let shown = fonts_shown(choices, "https://app.still.fail", "en")
+  let code = base_codec::json_get(shown, "code").unwrap_or(base_codec::json_null())
+  if j_str(code, "id") != "geist-mono" || j_str(code, "family") != "SF Geist Mono" {
+    panic("selected code face should be Geist Mono")
+  }
+  for face in j_arr(shown, "list") {
+    if j_str(face, "id") == "geist-mono" {
+      if !j_bool(face, "mono") || j_opt_bool(face, "hasCjk") != Some(false) {
+        panic("Geist Mono should appear only as a Latin code face")
+      }
+      return
+    }
+  }
+  panic("Geist Mono missing from the catalog")
+}
 
 test "font preferences expose only resolved file paths for the renderer" {
   let ui = match store::font_entry("inter") { Some(e) => e; None => panic("Inter missing") }
@@ -18,6 +37,14 @@ test "font preferences expose only resolved file paths for the renderer" {
   if shown_ui.length() == 0 || j_opt_str(shown_ui[0], "path") != Some("/assets/inter.ttf") {
     panic("selected Inter file should have its path")
   }
+  check_catalog_paths(shown)
+  let cjk_paths = base_codec::json_get(shown, "cjkPaths").unwrap_or(base_codec::json_null())
+  if j_opt_str(cjk_paths, cjk.files[0].sha256) != Some("/assets/wenkai.ttf") {
+    panic("selected CJK face should have its path")
+  }
+}
+
+fn check_catalog_paths(shown : base_codec::Json) -> Unit {
   let list = j_arr(shown, "list")
   for face in list {
     for file in j_arr(face, "files") {
@@ -26,8 +53,41 @@ test "font preferences expose only resolved file paths for the renderer" {
       }
     }
   }
-  let cjk_paths = base_codec::json_get(shown, "cjkPaths").unwrap_or(base_codec::json_null())
-  if j_opt_str(cjk_paths, cjk.files[0].sha256) != Some("/assets/wenkai.ttf") {
-    panic("selected CJK face should have its path")
+}
+
+test "prefs include the Windows default CJK path only when the interface uses it" {
+  let fake = Batch3FakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "font-paths") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let noto = match store::font_entry("noto-sans-sc") { Some(e) => e; None => panic("Noto missing") }
+  let wenkai = match store::font_entry("lxgw-wenkai") { Some(e) => e; None => panic("WenKai missing") }
+  for pair in [(false, ""), (true, ""), (true, "lxgw-wenkai")] {
+    let (enabled, chosen) = pair
+    let stored = base_codec::json_obj([
+      ("experimental", base_codec::json_obj([("winTextPolish", base_codec::json_bool(enabled))])),
+      ("fonts", if chosen == "" { base_codec::json_obj([]) } else { base_codec::json_obj([("uiCjk", base_codec::json_str(chosen))]) }),
+    ])
+    let prefs = match project_prefs(db, stored_override=Some(stored), font_path=fn(hash : String) -> Option[String] {
+      Some("/assets/" + hash)
+    }) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => panic(e.to_string())
+    }
+    let faces = base_codec::json_get(prefs, "faces").unwrap_or(base_codec::Json::Null)
+    check_catalog_paths(faces)
+    if j_str(faces, "uiCjk") != chosen { panic("the default must not change the selection") }
+    let paths = base_codec::json_get(faces, "cjkPaths").unwrap_or(base_codec::Json::Null)
+    let expected : Array[(String, base_codec::Json)] = []
+    if enabled {
+      let face = if chosen == "" { noto } else { wenkai }
+      for file in face.files {
+        expected.push((file.sha256, base_codec::json_str("/assets/" + file.sha256)))
+      }
+    }
+    if base_codec::json_stringify(paths) != base_codec::json_stringify(base_codec::json_obj(expected)) {
+      panic("unexpected CJK paths: " + base_codec::json_stringify(paths))
+    }
   }
 }

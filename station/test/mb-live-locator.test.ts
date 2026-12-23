@@ -13,12 +13,13 @@ import { rememberCodexRollout, transcriptSources } from "./reference/transcript-
 import { LiveLocator } from "../src/sessions/live-locator.ts";
 import { Store } from "../src/store/store.ts";
 import { Worker } from "node:worker_threads";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
 const put = (path: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, ""); };
 
-test("the reader's live locator finds what the worker finds", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader's live locator finds what the worker finds", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-live-locator-")), store = Store.open(join(data, "stillfail.db"));
   const own = join(data, "own-home"), linked = join(data, "linked-home"), real = join(data, "real-work");
   const profiles = [{ id: "own", home: own }, { id: "linked", home: linked }, { id: "gone", home: join(data, "no-home") }];

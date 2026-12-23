@@ -35,10 +35,9 @@ test "is_legacy_flat_marker detects legacy-flat source markers" {
 }
 
 test "a trial seen gone is committed by the receipt it left for this attempt and pid" {
-  // `pionc test` links no `updater_sys` natives: this covers the pure match `read_exited_trial_health` applies to
-  // `health.json`, which asks nothing of the pid's liveness (`read_matching_health` adds that on top).
-  let receipt = updater_core::HealthReceipt::{ build: 451L, pid: 31337L, nonce: "nonce-451-2", recorded_at: 7L }
-  let text = match updater_core::health_to_json_string_checked(receipt) {
+  // This covers the pure match `read_exited_trial_health` applies to `health.json`, which asks nothing of the pid's liveness (`read_matching_health` adds that on top).
+  let receipt = updater::HealthReceipt::{ build: 451L, pid: 31337L, nonce: "nonce-451-2", recorded_at: 7L }
+  let text = match health_to_json_string_checked(receipt) {
     Ok(t) => t
     Err(_) => ""
   }
@@ -52,4 +51,27 @@ test "a trial seen gone is committed by the receipt it left for this attempt and
   debug_assert(exited_trial_receipt(text, 451L, "nonce-451-2", 0L).is_none(), "an unknown trial pid is refused")
   debug_assert(exited_trial_receipt(text, 451L, "", 31337L).is_none(), "an empty nonce is refused")
   debug_assert(exited_trial_receipt("{not json", 451L, "nonce-451-2", 31337L).is_none(), "a torn file is refused")
+}
+
+test "station-plan defaults, installer inputs and invalid options" {
+  debug_assert(version_line().contains("station-plan") && usage_line().contains("station-plan"), "advertise command")
+  let opts = match station_plan_args(["--origin", "https://example.com/", "--platform", "linux-x64"], "env-key", "C:/Temp") {
+    Ok(o) => o
+    Err(e) => panic(e)
+  }
+  debug_assert(opts.origin == "https://example.com" && opts.feed_url == "https://example.com/releases/station.json", "normalized URL")
+  debug_assert(opts.lang == "en" && opts.keys == "env-key" && !opts.allow_downgrade, "defaults")
+  debug_assert(opts.work_dir == "C:/Temp", "inherit the system temporary directory")
+  match station_plan_args(["--origin", "x", "--platform", "p", "--work-dir", "nested/downloads"], "", "C:/Temp") {
+    Ok(o) => debug_assert(o.work_dir == "nested/downloads", "explicit work directory wins")
+    Err(e) => panic(e)
+  }
+  let line = station_plan_json(opts, StationFeedOutcome::UpToDate)
+  debug_assert(line.contains("\"currentBuild\":0") && !line.contains("\"env\""), "current build has no installer")
+  debug_assert(station_plan_args(["--origin", "x"], "", "C:/Temp").is_err(), "platform required")
+  debug_assert(station_plan_args(["--platform", "linux-x64"], "", "C:/Temp").is_err(), "origin required")
+  debug_assert(station_plan_args(["--origin", "x", "--platform", "p", "--manifest", "f", "--feed-url", "u"], "", "C:/Temp").is_err(), "ambiguous source")
+  debug_assert(station_plan_args(["--origin", "x", "--platform", "p", "--current-build", "-1"], "", "C:/Temp").is_err(), "invalid build")
+  debug_assert(station_plan_args(["--origin", "x", "--platform", "p", "--lang", "fr"], "", "C:/Temp").is_err(), "invalid language")
+  debug_assert(station_plan_args(["--origin", "x", "--platform", "p", "--bad-builds"], "", "C:/Temp").is_err(), "missing value")
 }

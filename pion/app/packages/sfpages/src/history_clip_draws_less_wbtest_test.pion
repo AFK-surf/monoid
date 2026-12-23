@@ -1,0 +1,72 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "utf16"
+
+///|
+fn probe_insts(lines : Int) -> Int {
+  steps_reset()
+  sf::set_words(sfbase::fill)
+  let base = sffixture::fixture("history")
+  let sb = StringBuilder::new()
+  for i in 0..<lines {
+    sb.write_string("[00]0004.0728::2026-12-18 11:33:15.523696700 [Microsoft-Windows-PktMon] drop PktGroupId \{i} DropReason INET: session state error\n")
+  }
+  let big = sb.to_string()
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(n, params, reply) {
+    if n == "history.tool" {
+      reply(Ok(codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::Array([])), ("result", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("output")), ("text", codec::Json::String(big))]))]))]))))
+    } else {
+      (base.call)(n, params, reply)
+    }
+  } }
+  let rows : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("step")), ("content", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Bash")), ("said", codec::Json::String("probe step")), ("result", codec::Json::String(big)), ("entries", codec::Json::Array([codec::Json::Number(1.0, Option::None), codec::Json::Number(2.0, Option::None)]))])))]))]
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    group_rows_each_node(root, src, "ws/st1", "b", fn() { "g" }, fn() { rows })
+  }, w=420.0, h=700.0, platform=3)
+  t.draw()
+  t.tap_text("probe step")
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  let n = t.frame_perf().insts
+  steps_reset()
+  n
+}
+
+///|
+// A clipped output block holds 14 lines of what it draws however long the output: the glyphs it hides are never in a frame
+// (each window frame costs by its instances, so one long output slowed every scroll beside it).
+test "a long output opened in a history draws no more than its clip shows" {
+  let few = probe_insts(40)
+  let many = probe_insts(400)
+  if many > few + few / 10 {
+    panic("a 400-line output draws \{many} instances, a 40-line one \{few}: the clip's hidden text is drawn")
+  }
+}
+
+///|
+test "clip preview cuts Chinese output before the 24th newline" {
+  // The newline is at byte 876 in a string of 731 UTF-16 code units.
+  let row = utf16::str_repeat("a", 27) + "中文行\n"
+  let preview = utf16::str_repeat(row, 23) + utf16::str_repeat("b", 13) + "最后一行"
+  if clip_preview(preview + "\n") != preview {
+    panic("expected exactly 24 lines")
+  }
+}
+
+///|
+test "clip preview stops at the first line or UTF-16 limit without splitting emoji" {
+  let prefix = utf16::str_repeat("中", 2399)
+  if clip_preview(prefix + "😀尾") != prefix {
+    panic("emoji crosses the limit")
+  }
+  let lines = utf16::str_repeat("中文😀\n", 23) + utf16::str_repeat("文", 900)
+  if clip_preview(lines + "\n" + prefix) != lines {
+    panic("line limit comes first")
+  }
+}

@@ -1,0 +1,29 @@
+import "base_codec"
+
+test "dedup request defaults, zero budgets, min/max and trimmed keys" {
+  let j = dedup_args("{\"sessionKey\":\"  ws:x  \",\"maxWalkEntries\":0,\"maxMs\":0,\"maxBytesHashed\":-1}")
+  let l = dedup_limits(j, 0L)
+  assert(dedup_key(j) == "ws:x" && dedup_key(base_codec::json_null()) == "default")
+  assert(l.min == 16384L && l.max == 268435456L && l.walk == 50000L && l.total == 500000L)
+  assert(l.hash == 268435456L && l.dedup == 536870912L && l.ms == 4000L)
+  assert(dedup_limits(dedup_args("{\"minFileBytes\":0}"), 0L).min == 0L)
+  assert(dedup_limits(dedup_args("{\"minFileBytes\":50,\"maxFileBytes\":4}"), 0L).max == 50L)
+}
+
+test "dedup groups by device and size, sorts large files first and removes duplicate inodes" {
+  let l = dedup_limits(base_codec::json_null(), 0L)
+  let s = new_dedup_session([], l)
+  for dev in [1L, 2L] {
+    for size in [40000L, 60000L] {
+      for name in ["b", "a", "z"] {
+        s.add(dev, DedupFile::{ root: dev.to_int(), rel: name, size: size, ino: if name == "a" { 1L } else { 2L }, sec: 0L, ns: 0L })
+      }
+    }
+  }
+  s.group()
+  assert(s.buckets.length() == 4 && s.buckets[0][0].size == 60000L && s.buckets[2][0].size == 40000L)
+  for bucket in s.buckets {
+    assert(bucket.length() == 2 && bucket[0].rel == "a" && bucket[1].rel == "b")
+    assert(bucket[0].root == bucket[1].root)
+  }
+}

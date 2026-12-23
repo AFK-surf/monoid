@@ -1,0 +1,111 @@
+// What a chat list costs where moves were ever made: 12 stations of 40 chats each and 15 sessions moved away, none
+// left on its origin. Three reads, each after the write that brings it: the list and the person's own (S1), the list
+// after its top chat is archived (S2), grouped by project (S3); how long each takes and its statements by what they
+// read. Once a round, five rounds; `OV_BENCH=<n>` runs each read `n` times a round and prints what it measured.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "views"
+
+extern "C" fn ob_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn ob_puts(line : Ptr) -> Int = "puts"
+
+fn ob_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = ob_puts(str_data_ptr(held))
+}
+
+fn ob_times() -> Int {
+  let p = ob_getenv(str_data_ptr("OV_BENCH\u{0}"))
+  if ptr_is_null(p) { return 0 }
+  match cstr_to_str(p).to_int() { Some(n) if n > 0 => n; _ => 0 }
+}
+
+fn ob_count(s : sqlite_shell::SqliteShell, at : Int) -> String {
+  "visible=" + co_ran(s, at, "OR session IS NULL OR instr(?3").to_string() +
+  " recent=" + (co_ran(s, at, "INDEXED BY chat_recent WHERE") + co_ran(s, at, "INDEXED BY chat_mine WHERE") + co_ran(s, at, "FROM json_each(?1) k CROSS JOIN chat c INDEXED BY chat_visible")).to_string() +
+  " apart=" + co_ran(s, at, "FROM json_each(?8) AS k CROSS JOIN chat AS c INDEXED BY chat_thread").to_string() +
+  " moved=" + (co_ran(s, at, "FROM moved WHERE station IN") + co_ran(s, at, "FROM moved AS m WHERE") + co_ran(s, at, "FROM moved_listed WHERE")).to_string() +
+  " pending=" + co_ran(s, at, "FROM pending WHERE").to_string() + " draft=" + co_ran(s, at, "FROM draft WHERE").to_string() +
+  " changing=" + co_ran(s, at, "FROM changing WHERE").to_string() + " all=" + (s.ran.length() - at).to_string()
+}
+
+test "a chat list with past moves: refresh, a departure and groups" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "moved-bench")
+  let db = core.db
+  let stations : Array[views::StationBrief] = []
+  for i in 0..<12 { stations.push(cf_brief("ws/s" + (if i < 10 { "0" } else { "" }) + i.to_string(), "Station " + i.to_string())) }
+  // (chats shown: `cf_doc`'s hidden and led ones left out)
+  for st in stations { for n in 0..<46 { if n % 17 != 3 && n % 19 != 4 { cf_put(core, st.address, n, n) } } }
+  mt_run(db, "UPDATE chat SET last_active = 100000 + rowid")
+  for k in 0..<15 {
+    mt_run(db, "INSERT INTO moved (station, session, there_station, thread, there, at, came) VALUES (?, ?, 'ws/elsewhere', NULL, NULL, 0, 0)",
+      params=[base_codec::json_str(stations[k % 12].address), base_codec::json_str("gone-" + k.to_string())])
+  }
+  mt_run(db, "UPDATE chat SET mine = 1 WHERE id IN ('c-1', 'c-9', 'c-12')")
+  let read = fn(mine : Bool, groups : Bool) -> base_codec::Json {
+    let filter = views::ChatFilter::{ ..views::chat_filter_none(), group_by_project: groups }
+    match views::project_chats(db, "ws", stations, rt.now(), core.rows_memo, core.viewer_marks, window_limit=50, mine_only=mine, filter~) {
+      sql::SqlResult::Ok(j) => j
+      sql::SqlResult::Err(e) => panic("moved bench: " + e.message)
+    }
+  }
+  let bump = [900000]
+  let touch = fn() -> Unit {
+    bump[0] = bump[0] + 1
+    mt_run(db, "UPDATE chat SET last_active = ? WHERE station = 'ws/s05' AND id = 'c-30'", params=[base_codec::json_int(bump[0])])
+  }
+  let archive_top = fn() -> Unit {
+    let top = mt_rows(db, "SELECT station, id FROM chat INDEXED BY chat_recent WHERE archived = 0 ORDER BY pinned_at DESC, last_active DESC LIMIT 1")
+    mt_run(db, "UPDATE chat SET archived = 1 WHERE station = ? AND archived = 0 AND id = ?", params=[top[0][0], top[0][1]])
+  }
+  let _ = read(false, false)
+  let _ = read(true, false)
+  let _ = read(false, true)
+  let times = ob_times()
+  let n = if times > 0 { times } else { 1 }
+  for round in 0..<5 {
+    let mut s1 = 0L
+    let mut s2 = 0L
+    let mut s3 = 0L
+    let mut c1 = ""
+    let mut c2 = ""
+    let mut c3 = ""
+    for _ in 0..<n {
+      touch()
+      let at1 = s.ran.length()
+      let t1 = clock_monotonic_us()
+      let a = read(false, false)
+      let b = read(true, false)
+      s1 = s1 + (clock_monotonic_us() - t1)
+      c1 = ob_count(s, at1)
+      ts_must(present_rows(a) > 0 && present_rows(b) > 0, "S1 rows")
+      archive_top()
+      let at2 = s.ran.length()
+      let t2 = clock_monotonic_us()
+      let _ = read(false, false)
+      s2 = s2 + (clock_monotonic_us() - t2)
+      c2 = ob_count(s, at2)
+      touch()
+      let at3 = s.ran.length()
+      let t3 = clock_monotonic_us()
+      let _ = read(false, true)
+      s3 = s3 + (clock_monotonic_us() - t3)
+      c3 = ob_count(s, at3)
+    }
+    if times > 0 {
+      ob_say("OVB round=" + round.to_string() + " n=" + n.to_string() + " S1_us=" + (s1 / n.to_int64()).to_string() + " S2_us=" + (s2 / n.to_int64()).to_string() + " S3_us=" + (s3 / n.to_int64()).to_string())
+      ob_say("OVB S1 " + c1)
+      ob_say("OVB S2 " + c2)
+      ob_say("OVB S3 " + c3)
+    }
+  }
+  s.dispose()
+}
+
+fn present_rows(j : base_codec::Json) -> Int {
+  base_codec::json_stringify(j).length()
+}

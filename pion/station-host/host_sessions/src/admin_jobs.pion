@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_http"
 import "sql_db"
@@ -45,8 +46,8 @@ fn AdminJobStatJob::run_with(self : AdminJobStatJob, probe : (Int) -> Bool) -> U
     Some(p) => {
       let ready = self.is_up && probe(p)
       base_codec::json_obj_set(fields, "ready", base_codec::json_bool(ready))
-      match station_sys::read_file_strict(self.data_dir + "/mesh/cloud.json") {
-        Ok(b) => match base_codec::json_parse(b.to_string()) {
+      match host_native::cloud_snapshot(self.data_dir) {
+        Ok(b) => match base_codec::json_parse(b.raw) {
           Ok(_) => match sql_db::Db::attach(self.data_dir + "/stillfail.db") {
             Ok(db) => {
               match session_page_for(self.data_dir, db, self.session, self.now_ms.to_double() / 1000.0) {
@@ -77,7 +78,7 @@ fn admin_get_job_async(w : World, db : sql_db::Db, jobs : station_jobs::JobManag
 }
 
 fn admin_get_job_async_at(now_ms : Int64, db : sql_db::Db, jobs : station_jobs::JobManager, waits : WaitPool, id : String, done : host_http::Pending) -> Option[host_http::Reply] {
-  let job = match jobs.get(id) {
+  let job = match known_job(db, jobs, id) {
     Some(j) => j
     None => return Some(reply(404, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown job"))]))))
   }
@@ -117,8 +118,9 @@ fn admin_get_job_async_at(now_ms : Int64, db : sql_db::Db, jobs : station_jobs::
   Some(reply(503, "{\"error\":\"station is busy\"}"))
 }
 
-fn admin_job_log_async(jobs : station_jobs::JobManager, waits : WaitPool, id : String, lines : Int, done : host_http::Pending) -> Option[host_http::Reply] {
-  let job = match jobs.get(id) {
+fn admin_job_log_async(jobs : station_jobs::JobManager, waits : WaitPool, id : String, lines : Int, done : host_http::Pending, db~ : Option[sql_db::Db] = None) -> Option[host_http::Reply] {
+  let found = match db { Some(d) => known_job(d, jobs, id); None => jobs.get(id) }
+  let job = match found {
     Some(j) => j
     None => return Some(reply(404, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown job: " + id))]))))
   }
@@ -132,14 +134,14 @@ fn admin_job_log_async(jobs : station_jobs::JobManager, waits : WaitPool, id : S
 struct AdminChatWatchStat {
   chat_idx : Int
   agent_idx : Int
-  log_paths : Array[String]
-  started_ats : Array[Int64]
+  log_paths : ImmArray[String]
+  started_ats : ImmArray[Int64]
   base_at : Int64
 }
 
 struct AdminListChatsStatJob {
   chats_json : String
-  watches : Array[AdminChatWatchStat]
+  watches : ImmArray[AdminChatWatchStat]
   done : host_http::Pending
 }
 
@@ -174,8 +176,8 @@ fn AdminListChatsStatJob::run(self : AdminListChatsStatJob) -> Unit {
 fn admin_list_chats_async(db : sql_db::Db, jobs : station_jobs::JobManager, waits : WaitPool, done : host_http::Pending) -> Option[host_http::Reply] {
   // Precompute active watch jobs per session
   let watch_by_sess : Map[String, Array[station_jobs::JobRecord]] = Map::new()
-  for j in jobs.list() {
-    if j.watch && station_jobs::job_state_is_up(j.state) {
+  for j in jobs.up_jobs() {
+    if j.watch {
       let arr = watch_by_sess.get(j.session).unwrap_or([])
       arr.push(j)
       watch_by_sess.set(j.session, arr)
@@ -229,8 +231,8 @@ fn admin_list_chats_async(db : sql_db::Db, jobs : station_jobs::JobManager, wait
           watches.push(AdminChatWatchStat::{
             chat_idx: chat_idx,
             agent_idx: agent_idx,
-            log_paths: log_paths,
-            started_ats: started_ats,
+            log_paths: log_paths.to_imm(),
+            started_ats: started_ats.to_imm(),
             base_at: at,
           })
           afields.push(("watch", base_codec::json_obj([
@@ -257,7 +259,7 @@ fn admin_list_chats_async(db : sql_db::Db, jobs : station_jobs::JobManager, wait
   if watches.length() == 0 {
     return Some(reply(200, encoded))
   }
-  if waits.submit(Job::AdminListChatsStat(AdminListChatsStatJob::{ chats_json: encoded, watches: watches, done: done })) {
+  if waits.submit(Job::AdminListChatsStat(AdminListChatsStatJob::{ chats_json: encoded, watches: watches.to_imm(), done: done })) {
     return None
   }
   Some(reply(503, "{\"error\":\"station is busy\"}"))
@@ -266,13 +268,37 @@ fn admin_list_chats_async(db : sql_db::Db, jobs : station_jobs::JobManager, wait
 // `POST /admin-api/jobs/:id/stop` on the station's own door.
 fn admin_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, id : String) -> host_http::Reply {
   if id == "" { return reply(400,"{\"error\":\"missing job id\"}") }
+  // (a schedule's stop is the store's: no process of its own, job_schedules.pion)
+  match is_schedule_job(db, id) {
+    Ok(true) => return match schedule_stop(db, jobs, id, clock_now_ms(w)) {
+      Ok(_) => reply(200,"{\"ok\":true}")
+      Err(e) => reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+    }
+    Err(e) => return reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+    Ok(false) => ()
+  }
   match jobs.stop(id,clock_now_ms(w),true) {
     Ok(j) => {
-      let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
-      let _ = station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(clock_now_ms(w)), j.ran_at, Some(j.restarts.to_int64()), Some(j.token))
+      if !job_stop_already_persisted(db, j) {
+        let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
+        let was_running = job_store_state(db, j.id) == "running"
+        match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(clock_now_ms(w)), j.ran_at, Some(j.restarts.to_int64()), Some(j.token)) {
+          Ok(true) => note_job_committed(jobs, j.id, prev_running=Some(was_running))
+          _ => ()
+        }
+      }
       reply(200,"{\"ok\":true}")
     }
     Err(e) => reply(400,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])))
+  }
+}
+
+// `POST /admin-api/jobs/:id/{pause,resume,trigger}` (and the members' `/jobs/:id/…`): a schedule paused, resumed or
+// run now, its view answered (Node's routes/hub.ts, as job_manage does).
+fn admin_manage_schedule(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, id : String, action : String, now : Int64) -> host_http::Reply {
+  match schedule_manage(db, jobs, notices, id, action, base_codec::json_obj([]), now) {
+    Ok(v) => reply(200, base_codec::json_stringify(v))
+    Err((code, e)) => reply(code, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
   }
 }
 
@@ -301,10 +327,14 @@ fn stop_job_under_pressure_with(
   }
   match jobs.stop(id, now_ms, true) {
     Ok(j) => {
-      let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
-      match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now_ms), j.ran_at, Some(j.restarts.to_int64()), Some(j.token)) {
-        Ok(_) => ()
-        Err(e) => on_warn("memory: failed to persist stopped job " + j.id + ": " + e.message)
+      if !job_stop_already_persisted(db, j) {
+        let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
+        let was_running = job_store_state(db, j.id) == "running"
+        match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now_ms), j.ran_at, Some(j.restarts.to_int64()), Some(j.token)) {
+          Ok(true) => note_job_committed(jobs, j.id, prev_running=Some(was_running))
+          Ok(false) => ()
+          Err(e) => on_warn("memory: failed to persist stopped job " + j.id + ": " + e.message)
+        }
       }
     }
     Err(e) => on_warn("memory: failed to stop job " + id + ": " + e)
@@ -338,7 +368,7 @@ fn validate_admin_job_start(db : sql_db::Db, owner : TurnOwner, sess : String, c
     }
     None => ()
   }
-  match station_store::running_jobs_at_least(db, sess, 20) {
+  match chat_jobs_full(db, sess) {
     Ok(true) => return Some(reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("this chat has 20 jobs already"))]))))
     Ok(false) => ()
     Err(e) => return Some(reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))]))))
@@ -350,9 +380,15 @@ fn spawn_admin_job_start(w : World, db : sql_db::Db, jobs : station_jobs::JobMan
   let now = clock_now_ms(w)
   let req = station_jobs::JobStartRequest::{session:sess,name:name,command:cmd,cwd:cwd,port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
   match jobs.start(req, now) {
-    Ok(j) => match station_store::insert_job(db, saved_job(j)) {
-      Ok(_) => reply(200, base_codec::json_stringify(job_view(w, db, jobs.data_dir, j)))
-      Err(e) => { let _ = jobs.stop(j.id, now, true); reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))]))) }
+    Ok(j) => {
+      let saved = saved_job(j)
+      match station_store::insert_job(db, saved) {
+        Ok(_) => {
+          note_job_committed(jobs, j.id, prev_running=Some(false))
+          reply(200, base_codec::json_stringify(job_view(w, db, jobs.data_dir, j)))
+        }
+        Err(e) => { let _ = jobs.stop(j.id, now, true); reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))]))) }
+      }
     }
     Err(e) => reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
   }

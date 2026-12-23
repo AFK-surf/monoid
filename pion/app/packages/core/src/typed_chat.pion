@@ -1,0 +1,177 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "signals"
+
+// A chat handed typed (`core_bus::TypedView::Chat`, `core::typed_views`): its value is what it says beside its messages
+// (the view's `head`, read as JSON as ever), and its messages are kept by key as `core_bus::TypedChatMsg`s beside the
+// subscription's keyed lists (Sub::typed_messages), each the very one the core read where it did not change: so a
+// message streaming in tells its own key alone, and no message is read into JSON here until what shows it asks
+// (sfbase's ChatMessages, bus_json_to_codec of its `raw`). Keys are the JSON lists' own (key_text of its `seq` and
+// `outgoing`), so what is kept of a chat by key is the same whichever way its messages came.
+
+///|
+/// The key `m` is kept by in a chat's messages (Sub::keyed's of `["seq", "outgoing"]`, key_text's), read of those two
+/// fields of what crossed alone.
+pub fn typed_msg_key(m : core_bus::TypedChatMsg) -> String {
+  let seq = typed_field(m.raw, "seq")
+  let outgoing = typed_field(m.raw, "outgoing")
+  "[" + json_key_text(seq) + "," + json_key_text(outgoing) + "]"
+}
+
+///|
+/// Field `key` of `j` (its last where said twice, as the app's JSON keeps it), read into JSON alone; null where none.
+fn typed_field(j : core_bus::BusJson, key : String) -> codec::Json {
+  match j {
+    core_bus::BusJson::Obj(fields) => {
+      let mut i = fields.length() - 1
+      while i >= 0 {
+        if fields[i].0 == key {
+          return bus_json_to_codec(fields[i].1)
+        }
+        i -= 1
+      }
+      codec::Json::Null
+    }
+    _ => codec::Json::Null
+  }
+}
+
+///|
+/// The messages of the chat a subscription holds, kept by key (Sub::typed_messages): the list, and each message as last
+/// taken with its key, so a key is worked out only for a message that crossed anew.
+struct TypedMessages {
+  list : signals::KeyedList[String, core_bus::TypedChatMsg]
+  mut keyed : Array[(core_bus::TypedChatMsg, String)]
+}
+
+///|
+/// How many keys the typed lists here worked out (typed_msg_key): what a test of the work a change costs counts.
+// moved to 00_init_order.pion: typed_keys_made
+
+///|
+/// The list taken from value `value` (Sub.value): a chat's messages where it came typed (typed_of), none else (a value
+/// said as JSON keeps its messages in its own keyed list).
+fn TypedMessages::take(self : TypedMessages, value : Option[codec::Json]) -> Unit {
+  let msgs = match value {
+    Some(v) =>
+    match typed_of(v) {
+      Some(core_bus::TypedView::Chat(snap)) => Some(snap.messages)
+      _ => Option::None
+    }
+    Option::None => Option::None
+  }
+  guard msgs is Some(msgs) else {
+    if self.list.peek_keys().length() > 0 {
+      self.list.reset([], collections::ordered_map_new())
+    }
+    self.keyed = []
+    return
+  }
+  let prev = self.keyed
+  // (older ones come before: what was there before stands that many further on)
+  let shift = msgs.length() - prev.length()
+  // The old messages must form one unchanged run with distinct keys.
+  if shift > 0 && prev.length() > 0 && self.list.peek_keys().length() == prev.length() {
+    let offset = if physical_equal(prev[0].0, msgs[0]) { 0 } else { shift }
+    let mut unchanged = true
+    for i in 0..<prev.length() {
+      if !physical_equal(prev[i].0, msgs[i + offset]) {
+        unchanged = false
+        break
+      }
+    }
+    // Keep the short tail path free of a second map and an extra batch array.
+    if unchanged && offset == 0 && shift <= 4 {
+      let mut append = true
+      let tail : Array[(core_bus::TypedChatMsg, String)] = []
+      for i in (prev.length())..<msgs.length() {
+        let key = typed_msg_key(msgs[i])
+        if self.list.peek(key) is Some(_) {
+          append = false
+          break
+        }
+        for item in tail {
+          if item.1 == key {
+            append = false
+          }
+        }
+        tail.push((msgs[i], key))
+      }
+      if append {
+        typed_keys_made.v += shift
+        prev.extend(tail)
+        signals::start_batch()
+        for item in tail {
+          self.list.put(item.1, item.0)
+        }
+        signals::end_batch()
+        return
+      }
+    } else if unchanged {
+      let start = if offset == 0 { prev.length() } else { 0 }
+      let added : Array[(String, core_bus::TypedChatMsg)] = Array::with_capacity(shift)
+      let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_with_capacity_str(shift)
+      for i in start..<(start + shift) {
+        let key = typed_msg_key(msgs[i])
+        if self.list.peek(key) is Some(_) || collections::ordered_map_contains_mapkey(seen, key) {
+          break
+        }
+        seen.set(key, true)
+        added.push((key, msgs[i]))
+      }
+      if added.length() == shift {
+        typed_keys_made.v += shift
+        let next = if offset == 0 { prev } else { Array::with_capacity(msgs.length()) }
+        for item in added {
+          next.push((item.1, item.0))
+        }
+        if offset != 0 {
+          next.extend(prev)
+        }
+        self.keyed = next
+        self.list.put_many(added, before=(if offset == 0 { None } else { Some(prev[0].1) }))
+        return
+      }
+    }
+  }
+  let keyed : Array[(core_bus::TypedChatMsg, String)] = Array::with_capacity(msgs.length())
+  let had = self.list.peek_keys()
+  let mut same_keys = msgs.length() == had.length()
+  for i in 0..<msgs.length() {
+    let m = msgs[i]
+    let k = if i < prev.length() && physical_equal(prev[i].0, m) {
+      prev[i].1
+    } else if i - shift >= 0 && i - shift < prev.length() && physical_equal(prev[i - shift].0, m) {
+      prev[i - shift].1
+    } else {
+      typed_keys_made.v += 1
+      typed_msg_key(m)
+    }
+    keyed.push((m, k))
+    if same_keys && !physical_equal(had[i], k) && had[i] != k {
+      same_keys = false
+    }
+  }
+  self.keyed = keyed
+  if same_keys && prev.length() == msgs.length() {
+    // (the same keys in the same order, as a message streams: those that crossed anew put alone, one told each)
+    signals::start_batch()
+    for i in 0..<keyed.length() {
+      if !physical_equal(prev[i].0, keyed[i].0) {
+        self.list.put(keyed[i].1, keyed[i].0)
+      }
+    }
+    signals::end_batch()
+    return
+  }
+  let keys : Array[String] = Array::with_capacity(msgs.length())
+  let vals : collections::OrderedMap[String, core_bus::TypedChatMsg] = collections::ordered_map_with_capacity_str(msgs.length())
+  for e in keyed {
+    if !collections::ordered_map_contains_mapkey(vals, e.1) {
+      keys.push(e.1)
+      vals.set(e.1, e.0)
+    }
+  }
+  self.list.reset(keys, vals)
+}

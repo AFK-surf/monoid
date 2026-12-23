@@ -45,9 +45,36 @@ fn ClientCore::vault_settled(self : ClientCore, ws : String, id : String, outcom
       }
     }
   }
+  // (the chat that asked kept in 待处理 as handled, however its card was answered: read before the request goes)
+  self.vault_keep_asking_chat(ws, id)
   self.vault_drop_request(ws, id)
   self.vault.chats_touched = true
   self.vault.cache_gen += 1
+}
+
+/// The chat request `id` of `ws` was asked in (its `session`, on the station that asked) kept in 待处理 as handled
+/// (`inbox_auto_keep_chat_by_session`): nothing where the inbox is off or the request is not held.
+fn ClientCore::vault_keep_asking_chat(self : ClientCore, ws : String, id : String) -> Unit {
+  if !self.inbox_feature_enabled() || self.workspace_marks.is_ask_settled("vault:" + id) {
+    return
+  }
+  let h = match self.vault_held(ws) {
+    Ok(x) => VaultHeldEdit::of(x)
+    Err(_) => return
+  }
+  let r = match h.get_in("requests", id) {
+    Some(r) => r
+    None => return
+  }
+  let asked = match vj_str(h.get_in("asked", id)) {
+    Some(s) if s.length() > 0 => s
+    _ => vj_text(r, "station")
+  }
+  let session = vj_text(r, "session")
+  if asked.length() == 0 || session.length() == 0 {
+    return
+  }
+  self.inbox_auto_keep_chat_by_session(ws + "/" + asked, session)
 }
 
 /// How a request decided here went, where it was (`vaultOutcome`).
@@ -131,7 +158,8 @@ fn ClientCore::vault_request_k(self : ClientCore, ws : String, id : String, k : 
     k(found())
     return
   }
-  // (every station read again, done as soon as one brought it, `OTHERS_MS` after one that did not)
+  // (every station read again, done as soon as one brought it, as all were read, or `TAKEN_MS` at most: never
+  // `OTHERS_MS` after one that did not, as only the station that asked has it and every other says so at once)
   self.vault_fan_k(self.vault_station_ids(ws), fn(s : String, got : (VaultSaid) -> Unit) -> Unit {
     self.vault_read_station_k(ws + "/" + s, true, fn() -> Unit {
       match found() {
@@ -139,7 +167,7 @@ fn ClientCore::vault_request_k(self : ClientCore, ws : String, id : String, k : 
         Err(e) => got(VaultSaid::Refused(s, 0, e))
       }
     })
-  }, fn(_all : Array[VaultSaid]) -> Unit { k(found()) })
+  }, fn(_all : Array[VaultSaid]) -> Unit { k(found()) }, refusal_deadline=false)
 }
 
 /// A decision told to the station that asked (`#postDecision`): one it says is gone let go of here, and that station
@@ -149,7 +177,7 @@ fn ClientCore::vault_post_decision_k(self : ClientCore, ws : String, station : S
     match r {
       Err(e) =>
       if e.code == "vault_refused" {
-        if (vault_core::request_gone(e.code, e.message) || self.said_as(e, ["station.refused.request.gone", "station.refused.request.granted", "station.refused.request.denied", "station.refused.request.expired", "station.refused.request.withdrawn"])) && ok() {
+        if self.said_as(e, ["station.refused.request.gone", "station.refused.request.granted", "station.refused.request.denied", "station.refused.request.expired", "station.refused.request.withdrawn"]) && ok() {
           self.vault_drop_request(ws, request)
         }
         self.vault_read_station_k(ws + "/" + station, true, fn() -> Unit { k(Err(e)) })
@@ -329,7 +357,7 @@ fn ClientCore::vault_send_grant_k(self : ClientCore, ws : String, r : base_codec
           k(Err(e))
           return
         }
-        if (vault_core::request_gone(e.code, e.message) || self.said_as(e, ["station.refused.request.gone", "station.refused.request.granted", "station.refused.request.denied", "station.refused.request.expired", "station.refused.request.withdrawn"])) && ok() {
+        if self.said_as(e, ["station.refused.request.gone", "station.refused.request.granted", "station.refused.request.denied", "station.refused.request.expired", "station.refused.request.withdrawn"]) && ok() {
           self.vault_drop_request(ws, id)
         }
         self.vault_read_station_k(ws + "/" + station, true, fn() -> Unit {

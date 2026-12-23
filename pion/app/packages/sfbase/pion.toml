@@ -4,9 +4,12 @@ version = "0.1.0"
 
 [dependencies]
 collections = { workspace = true }
+core_bus = { workspace = true }
 crypto = { workspace = true }
 codec = { workspace = true }
 dmath = { workspace = true }
+effect = { workspace = true }
+flate = { workspace = true }
 folio_text = { workspace = true }
 gallery = { path = "../gallery" }
 halt = { workspace = true }
@@ -24,11 +27,16 @@ utf16 = { workspace = true }
 view = { workspace = true }
 wasm_vm = { workspace = true }
 words = { workspace = true }
-zip = { workspace = true }
+ws_records = { workspace = true }
 
 [dev-dependencies]
 sfplugin_fixture = { path = "../sfplugin_fixture" }
+base_codec = { workspace = true }
 
 [targets]
 "src/adb_texts_android.pion" = ["android"]
 "src/adb_texts_other.pion" = ["macos", "linux", "windows", "ios", "wasm"]
+"src/push_lang_ios.pion" = ["ios"]
+"src/push_lang_other.pion" = ["android", "macos", "linux", "windows", "wasm"]
+"src/push_texts_android.pion" = ["android"]
+"src/push_texts_other.pion" = ["macos", "linux", "windows", "ios", "wasm"]

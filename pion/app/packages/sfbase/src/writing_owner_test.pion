@@ -1,0 +1,26 @@
+import "signals"
+
+test "cached writing created inside a stopped scope stays live across probe commit" {
+  writings_reset()
+  let src = made_source()
+  let made : Array[Writing] = []
+  let stop = signals::effect_scope(fn() {
+    signals::untracked(fn() {
+      made.push(writing(src, "ws1/st1:owner-test"))
+    })
+  })
+  stop()
+  let w = made[0]
+  let fires = signals::ref_new(0)
+  let pf = signals::probe_enter()
+  let initial = w.text.get()
+  let watch = signals::probe_commit_watch(pf, fn(marked) { if !marked { fires.v += 1 } })
+  if initial != "" { panic("initial text should be empty") }
+  if !w.text.watched() { panic("cached draft text must stay watched after creating scope stops") }
+  if !w.following.watched() { panic("cached draft following must stay watched after creating scope stops") }
+  w.state.text.set("hello")
+  if fires.v != 1 { panic("watcher must fire after draft text changes, got \{fires.v}") }
+  if w.text.get() != "hello" { panic("draft text must reflect update") }
+  watch.stop()
+  writings_reset()
+}

@@ -60,7 +60,7 @@ install_zig() {
   local stage
   stage="$(mktemp -d "$zbase/.stage.XXXXXX")" || return 1
   echo "build.sh: downloading zig $zver..." >&2
-  curl -fsSL --retry 5 --retry-all-errors -o "$stage/zig.tar.xz" "${ZIG_URL:-https://ziglang.org/download/$zver/zig-x86_64-linux-$zver.tar.xz}" \
+  curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 20 --retry 5 --retry-all-errors -o "$stage/zig.tar.xz" "${ZIG_URL:-https://ziglang.org/download/$zver/zig-x86_64-linux-$zver.tar.xz}" \
     || { rm -rf "$stage"; echo "build.sh: zig download failed" >&2; return 1; }
   echo "$zsha  $stage/zig.tar.xz" | sha256sum -c --quiet \
     || { rm -rf "$stage"; echo "build.sh: zig archive does not match its pinned SHA-256" >&2; return 1; }
@@ -87,12 +87,14 @@ ensure_zig() {
 
 case "$target" in
   darwin-arm64)
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+    identifier="fail.still.station-pion"
     qbe_target="arm64_apple"
-    cc=(cc -arch arm64 -mmacosx-version-min=11.0)
+    cc=(cc -arch arm64 "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET")
     cc_extra=(-ffunction-sections -fdata-sections)
     part="shell-apple-station"
     libs=(-framework CoreServices -framework SystemConfiguration -framework Security -framework CoreFoundation
-      -framework Foundation -framework CoreGraphics -framework ImageIO -liconv -lobjc -lpthread -lm -Wl,-dead_strip)
+      -framework Foundation -framework CoreGraphics -framework ImageIO -liconv -lobjc -lpthread -lm -Wl,-dead_strip "-Wl,-final_output,$identifier")
     ;;
   linux-x64|linux-arm64)
     zig="$(ensure_zig)" || exit 1
@@ -132,23 +134,47 @@ else
 fi
 [ -f "$shell_lib" ] || { echo "build.sh: missing shell static library: $shell_lib" >&2; exit 1; }
 
-# pionc compiles every package's C sources with this compiler into the static library; the runtime is compiled here
-# for the target (the toolchain's libpionrt.a is the build machine's).
-cat > "$work/cc.sh" <<EOF
-#!/bin/sh
-exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
-EOF
-chmod +x "$work/cc.sh"
-CC="$work/cc.sh" "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$work/libhost.a" "$HOST_DIR/host_main"
-# pionc writes arm64_win's static library with no archive symbol map (pion/station-main/scripts/build.sh): indexed here,
-# or lld takes MinGW's own main for the program's.
-if [ "$target" = "win32-arm64" ]; then "${cc[0]}" ranlib "$work/libhost.a"; fi
 rt_extra=()
 if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then rt_extra+=('-D__builtin_cpu_supports(x)=0'); fi
-"${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
+# The manifest hashes this object before strip. Keep Zig's working directory out of its debug info.
+"${cc[@]}" -std=c11 -O2 -g0 "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
+
+# Use the target runtime for both the manifest and the final link.
+export PION_RT_LIB="$work/pion_rt.o"
+prov=(--emit-provenance-input "$work/provenance.o" --strip)
+if [ "$target" = darwin-arm64 ]; then
+  prov+=(--sign-id "$identifier")
+  libs+=(-Xlinker -sectcreate -Xlinker __PIONPROV -Xlinker __manifest -Xlinker "$work/provenance.o"
+    -Xlinker -segprot -Xlinker __PIONPROV -Xlinker r -Xlinker r)
+else
+  libs+=("$work/provenance.o" -Wl,-u,pion_prov_anchor)
+fi
+# pionc recognizes Zig by name. It selects lld and zig ar, and keys C objects by version and target flags.
+# CC splits on whitespace. Preserve overrides with spaces or a different executable name.
+if [[ "$target" != darwin-arm64 && ( "${cc[0]}" == *[[:space:]]* || "${cc[0]##*/}" != zig ) ]]; then
+  driver="${cc[0]}"
+  [[ "$driver" = /* ]] || driver="$PWD/$driver"
+  ln -s "$driver" "$work/zig"
+  export PATH="$work:$PATH"
+  cc[0]=zig
+fi
+export CC="${cc[*]} ${cc_extra[*]}"
+"$PIONC" build --release --target "$qbe_target" "${prov[@]}" \
+  --emit-staticlib "$work/libhost.a" "$HOST_DIR/host_main"
 mkdir -p "$(dirname "$out")"
-"${cc[@]}" -O2 "${cc_extra[@]}" -o "$out" "$work/libhost.a" "$work/pion_rt.o" "$shell_lib" "${libs[@]}"
-if [ "$target" = "darwin-arm64" ]; then strip "$out"; fi
+"${cc[@]}" -O2 "${cc_extra[@]}" -o "$out" "$work/libhost.a" "$PION_RT_LIB" "$shell_lib" "${libs[@]}"
+if [ "$target" = "darwin-arm64" ] && { [ -n "${STATION_HOST_SYMMAP:-}" ] || [ -n "${STATION_HOST_SYMMAP_DIR:-}" ]; }; then
+  symmap="${STATION_HOST_SYMMAP:-$STATION_HOST_SYMMAP_DIR/station-pion-$target.nm.gz}"
+  mkdir -p "$(dirname "$symmap")"
+  LC_ALL=C nm -n "$out" | gzip -n -c > "$symmap.tmp"
+  mv -f "$symmap.tmp" "$symmap"
+fi
+if [ "$target" = "darwin-arm64" ]; then
+  strip "$out"
+  # Replacing the signature in place can leave bytes from the name strip used.
+  codesign --remove-signature "$out"
+  codesign --force --sign - --identifier "$identifier" "$out"
+fi
 
 # What the binary links: the system's alone.
 fail() { echo "build.sh: $out $1" >&2; rm -f "$out"; exit 1; }
@@ -216,4 +242,5 @@ PY
     [ "$(printf '%s\nGLIBC_2.28\n' "$newest" | sort -V | tail -1)" = "GLIBC_2.28" ] || fail "needs $newest (newer than GLIBC_2.28)"
     ;;
 esac
+sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --verify-provenance "$out" "$qbe_target"
 echo "$out"

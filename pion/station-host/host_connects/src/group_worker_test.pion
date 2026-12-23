@@ -3,7 +3,8 @@ import "connects_proto"
 import "crypto"
 import "station_sys"
 
-test "group protocol helpers: code hash, mentions, thread keys, decision body, card words" {
+test "group protocol helpers: code hash, mentions, thread keys, decision body, card words" (w : World) {
+  station_sys::set_world(w)
   debug_assert(group_code_hash("abcd-efgh-2345-6789") == group_code_hash("ABCDEFGH23456789"), "code hash normalizes")
   debug_assert(group_mentions("hi @Claude please check", "claude"), "case-insensitive mention")
   debug_assert(!group_mentions("hi @claudebot", "claude"), "reject ascii suffix")
@@ -28,7 +29,17 @@ test "group protocol helpers: code hash, mentions, thread keys, decision body, c
   let (words, wlabels) = group_card_words("Proceed?", card, lang="en")
   debug_assert(wlabels.length() == 3 && words.contains("1. Yes") && words.contains("3. No"), "card words fallback en")
   let (words_zh, _) = group_card_words("继续吗？", card, lang="zh")
-  debug_assert(words_zh.contains("直接回复选项序号即可"), "card words localized zh")
+  debug_assert(wlabels.length() == 3 && words.contains("Reply with a number or an option's words to answer."), "card words en says the catalog's")
+  debug_assert(words_zh.contains("回复编号或选项文字即可回答。"), "card words localized zh")
+  let (words_ja, _) = group_card_words("Proceed?", card, lang="ja")
+  debug_assert(words_ja.contains("番号または選択肢のテキストを返信して回答してください。"), "card words localized ja")
+  let text_card = match base_codec::json_parse("{\"type\":\"text\"}") { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let (words_text_en, _) = group_card_words("Name?", text_card, lang="en")
+  debug_assert(words_text_en.contains("Reply to answer."), "text card words en")
+  let (words_text_zh, _) = group_card_words("Name?", text_card, lang="zh")
+  debug_assert(words_text_zh.contains("直接回复即可回答。"), "text card words zh")
+
+  debug_assert(read_station_lang("/nonexistent/station/data") == "zh", "no config says the station's default language, as stationLang() does")
 
   // Safe upload names match Node schema.ts:17 (preserve non-ASCII, 200-byte truncation with ext).
   let u1 = group_safe_upload_name("abcdef1234567890", "报告.pdf")
@@ -215,7 +226,7 @@ test "group bridge pending_delete flag is idempotent for worker exit finalizer" 
 
 test "group bridge close_and_unregister_worker clears stop and ended before respawn" {
   let bridge = GroupBridge::new()
-  let ch1 : Channel[GroupOutboundCmd] = Channel::new(4)
+  let ch1 : host_runtime::BoundedChan[GroupOutboundCmd] = host_runtime::BoundedChan::new(4)
   let stop1 = host_runtime::CancelToken::new()
   let ended1 : Channel[Bool] = Channel::new(1)
   bridge.register_worker("g1", ch1, stop1, ended1)
@@ -227,7 +238,7 @@ test "group bridge close_and_unregister_worker clears stop and ended before resp
   debug_assert(!bridge.has_worker("g1"), "worker 1 unregistered")
   debug_assert(bridge.begin_disconnect("g1").is_none(), "stop/ended cleared atomically with worker")
   // Respawned worker 2 registers its own stop2/ended2; worker 1 signalling its own ended1 must not touch ended2.
-  let ch2 : Channel[GroupOutboundCmd] = Channel::new(4)
+  let ch2 : host_runtime::BoundedChan[GroupOutboundCmd] = host_runtime::BoundedChan::new(4)
   let stop2 = host_runtime::CancelToken::new()
   let ended2 : Channel[Bool] = Channel::new(1)
   bridge.register_worker("g1", ch2, stop2, ended2)
@@ -267,26 +278,26 @@ test "group secret store enforces entry cap, total byte cap, single-entry cap, c
   debug_assert(st.put_bounded("sp_a", "s2", "bbbb".to_bytes(), 2, 16, 32), "put s2")
   debug_assert(st.put_bounded("sp_a", "s3", "cccc".to_bytes(), 2, 16, 32), "put s3 evicts s1")
   debug_assert(st.take_in_space("sp_a", "s1").is_none(), "s1 evicted by entry cap")
-  debug_assert(st.total_bytes == 8 && st.order.length() == 2, "remaining s2+s3 = 8 bytes")
+  debug_assert(st.total_bytes == 8 && st.values.length() == 2, "remaining s2+s3 = 8 bytes")
 
   // 2. Total byte cap: max_total_bytes=10 evicts oldest until new entry fits.
   debug_assert(st.put_bounded("sp_a", "s4", "dddddd".to_bytes(), 4, 16, 10), "put s4 (6 bytes) evicts s2 (4 bytes)")
   debug_assert(st.take_in_space("sp_a", "s2").is_none(), "s2 evicted by total byte cap")
-  debug_assert(st.total_bytes == 10 && st.order.length() == 2, "remaining s3(4)+s4(6) = 10 bytes")
+  debug_assert(st.total_bytes == 10 && st.values.length() == 2, "remaining s3(4)+s4(6) = 10 bytes")
 
   // 3. Single-entry cap: oversized entry rejected without evicting existing entries.
   debug_assert(!st.put_bounded("sp_a", "huge", "0123456789abcdef0".to_bytes(), 4, 16, 32), "oversized entry refused")
-  debug_assert(st.order.length() == 2 && st.total_bytes == 10, "existing entries preserved")
+  debug_assert(st.values.length() == 2 && st.total_bytes == 10, "existing entries preserved")
 
   // 4. Cross-space isolation: sp_b cannot take sp_a's secret, and secret stays intact for sp_a.
   debug_assert(st.take_in_space("sp_b", "s3").is_none(), "cross-space take refused")
-  debug_assert(st.total_bytes == 10 && st.order.length() == 2, "cross-space refusal leaves entry intact")
+  debug_assert(st.total_bytes == 10 && st.values.length() == 2, "cross-space refusal leaves entry intact")
   match st.take_in_space("sp_a", "s3") {
     Some(b) => debug_assert(b.to_string() == "cccc", "s3 content preserved for owning space")
     None => debug_assert(false, "s3 must be present for owning space")
   }
   debug_assert(st.take_in_space("sp_a", "s3").is_none(), "s3 is one-shot")
-  debug_assert(st.total_bytes == 6 && st.order.length() == 1, "total_bytes decremented after take")
+  debug_assert(st.total_bytes == 6 && st.values.length() == 1, "total_bytes decremented after take")
 
   // 5. Global GROUP_SECRETS enforces GROUP_SECRETS_MAX_ENTRIES (256) with FIFO eviction.
   let prefix = "evict-global-"
@@ -315,8 +326,9 @@ test "group secret store enforces entry cap, total byte cap, single-entry cap, c
   debug_assert(group_secret_safe_label("a\u{4E2D}\u{6587}-1.key") == "a__-1.key", "Unicode code points mapped 1:1 to _")
 }
 
-test "strict live connect lookups distinguish torn config.json writes from removed connects" {
-  let dir = "/tmp/stillfail-hc-torn-cfg-" + (clock_monotonic_us() % 100000000L).to_string()
+test "strict live connect lookups distinguish torn config.json writes from removed connects" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/stillfail-hc-torn-cfg-" + getpid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir tmp/mesh")
   debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"ws-home\",\"removed_at\":null}".to_bytes()), "write cloud.json")
 

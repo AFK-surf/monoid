@@ -14,6 +14,9 @@ import { type Level, type Line, writeStderr } from "./log.ts";
 import { scrubMessage } from "./telemetry.ts";
 
 const EVERY_MS = 5_000;
+/// What a detach waits for its flush when the station is handing over: every line is already in `stillfail.log`, and
+/// each millisecond here keeps the next process from taking over its clients' event streams.
+export const HANDOVER_FLUSH_MS = 500;
 /// Lines kept waiting at most (the oldest go first), and sent in one batch at most.
 const MAX_WAITING = 5_000;
 const MAX_BATCH = 500;
@@ -149,9 +152,11 @@ export class LogExport {
   private home = process.env.HOME ?? "";
   private waiting: Line[] = [];
   private dropped = 0;
-  private send: ((body: string) => Promise<unknown>) | null = null;
+  private send: ((body: string, signal: AbortSignal) => Promise<unknown>) | null = null;
   private owner: object | null = null;
   private sending: Promise<void> | null = null;
+  /// Aborts the batch of `sending` in flight (its sender let go).
+  private sendingAbort: AbortController | null = null;
   private stop: (() => void) | null = null;
   private saidFailed = 0;
   private closed = false;
@@ -164,22 +169,33 @@ export class LogExport {
 
   /// How a batch goes (the control plane's, once the station has one). `owner`, when given, lets the plane flush and
   /// detach this sender right before its transport closes so shutdown logs are not lost to `"cloud transport closed"`.
-  sendWith(send: (body: string) => Promise<unknown>, owner?: object) {
+  sendWith(send: (body: string, signal: AbortSignal) => Promise<unknown>, owner?: object) {
     this.send = send;
     this.owner = owner ?? null;
   }
 
   /// Flushes waiting lines while `owner`'s transport is still open, then detaches that sender without closing the
   /// exporter globally (so a later `shutdown()` is a clean no-op and tests reusing the singleton stay unaffected).
-  /// Bounded to 2 s so handover teardown stays well within launcher budgets when the cloud is unreachable.
+  /// Bounded to 2 s (`HANDOVER_FLUSH_MS` while handing over) so teardown stays well within launcher budgets when the cloud
+  /// is slow or unreachable; a batch still in flight then is aborted and let go, never waited for again.
   async flushAndDetach(owner: object, timeoutMs = 2_000) {
     if (this.owner !== owner) return;
-    const sent = this.flush();
-    await Effect.runPromise(Effect.timeoutOption(Effect.promise(() => sent), `${timeoutMs} millis`));
+    if (timeoutMs > 0) {
+      const sent = this.flush();
+      await Effect.runPromise(Effect.timeoutOption(Effect.promise(() => sent), `${timeoutMs} millis`));
+    }
     if (this.owner === owner) {
       this.send = null;
       this.owner = null;
+      this.letGo(new Error("log export detached"));
     }
+  }
+
+  /// Aborts the batch in flight and forgets its flush: a later `flush` or `shutdown` never waits on it.
+  private letGo(reason: Error) {
+    this.sendingAbort?.abort(reason);
+    this.sending = null;
+    this.sendingAbort = null;
   }
 
   add(line: Line) {
@@ -217,26 +233,38 @@ export class LogExport {
 
   /// Sends what waits, a batch at a time.
   flush(): Promise<void> {
-    this.sending ??= this.sendAll().finally(() => (this.sending = null));
-    return this.sending;
+    if (this.sending !== null) return this.sending;
+    const send = this.send;
+    if (send === null) return Promise.resolve();
+    const abort = new AbortController();
+    const run: Promise<void> = this.sendAll(send, this.owner, abort.signal).finally(() => {
+      if (this.sending === run) {
+        this.sending = null;
+        this.sendingAbort = null;
+      }
+    });
+    this.sending = run;
+    this.sendingAbort = abort;
+    return run;
   }
 
-  private async sendAll() {
+  /// Batches through `send` while it is still the sender (of `owner`) and the run is not aborted.
+  private async sendAll(send: (body: string, signal: AbortSignal) => Promise<unknown>, owner: object | null, signal: AbortSignal) {
     while (this.waiting.length > 0) {
+      if (signal.aborted || this.send !== send || this.owner !== owner) return;
       const options = this.options;
-      const send = this.send;
       const station = options?.station() ?? null;
       if (options === null || !options.enabled()) {
         this.waiting = [];
         this.dropped = 0;
         return;
       }
-      if (send === null || station === null) return;
+      if (station === null) return;
       const lines = this.waiting.splice(0, MAX_BATCH);
       const dropped = this.dropped;
       this.dropped = 0;
       try {
-        await send(this.body(lines, station, dropped));
+        await send(this.body(lines, station, dropped), signal);
       } catch (error) {
         // Not there: sent again next round, first, as far as what is kept waiting goes (the oldest go).
         if (!refused(error)) {
@@ -244,6 +272,8 @@ export class LogExport {
           this.dropped += dropped;
           this.trim();
         }
+        // Let go on purpose (a detach past its budget, shutdown): not a failure worth saying.
+        if (signal.aborted) return;
         // Not through the log: that would send itself.
         if (wall.now() - this.saidFailed > SAY_FAILED_MS) {
           this.saidFailed = wall.now();
@@ -258,8 +288,10 @@ export class LogExport {
   async shutdown() {
     this.stop?.();
     this.closed = true;
+    if (this.send === null) return;
     const sent = this.flush();
     await Effect.runPromise(Effect.timeoutOption(Effect.promise(() => sent), "5 seconds"));
+    if (this.sendingAbort !== null) this.letGo(new Error("log export shut down"));
   }
 }
 

@@ -1,0 +1,419 @@
+// A connect's `sessions` held over its station's overview kept (`overview_readings.pion`), on real SQLite
+// (`sqlite_shell`): a patch or an overview told whole moving them alone (beside the counts, or its profiles in their
+// places) writes no `station` row; every page reading the connects whole (`overview`, `stationPart` `connects`,
+// `connects`, `connect`) says them held, as a core writing each whole would, while the projections of them
+// (`stationPart` `part` and `alerts`) and `profileDetail`, whose connects carry no `sessions`, stay as kept. Other connect changes persist
+// in station_overview_field, or in the whole overview on databases without that table.
+
+import "base_codec"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn occ_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("overview connects held: " + msg)
+  }
+}
+
+fn occ_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("overview connects held: unreadable " + text)
+  }
+}
+
+/// Connect `id` as a station tells it (`connect_config.pion`): `sessions` its chats.
+fn occ_connect(id : String, sessions : String, name : String = "Bot", enabled : Bool = true, state : String = "connected") -> base_codec::Json {
+  occ_json(
+    "{\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"enabled\":" + enabled.to_string() + ",\"kind\":\"slack\",\"mode\":\"multi-session\"," +
+    "\"requireMention\":true,\"bind\":{\"runtime\":\"claude\"},\"slack\":{\"appToken\":\"\",\"botToken\":\"\"},\"connection\":{\"state\":\"" + state + "\"}," +
+    "\"sessions\":" + sessions + ",\"moves\":true,\"startsOn\":null,\"startsOnStations\":null}",
+  )
+}
+
+/// The connects of `sessions`, one each (`c0`, `c1`, …).
+fn occ_connects(sessions : Array[Int]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<sessions.length() {
+    out.push(occ_connect("c" + i.to_string(), sessions[i].to_string()))
+  }
+  base_codec::json_arr(out)
+}
+
+/// The overview of `ps` told whole with connects `cs` (each profile used by `c0`).
+fn occ_fields(ps : Array[base_codec::Json], cs : base_codec::Json, counts : base_codec::Json = och_counts(3, 1, 0)) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  for f in och_fields(ps, counts) {
+    out.push(if f.0 == "connects" { ("connects", cs) } else { f })
+  }
+  out
+}
+
+fn occ_used(p : base_codec::Json) -> base_codec::Json {
+  occ_json(base_codec::json_stringify(p).replace("\"usedBy\":[]", "\"usedBy\":[\"c0\"]"))
+}
+
+/// A core as `och_open`'s, Maple's overview told whole again with 3 connects (`sessions` 0, 1, 2), its profiles used by
+/// `c0`, and its pages subscribed: 1 `stations`, 5 `overview`, 8 `station`, 10 `stationPart` `connects`, 11 `connects`,
+/// 12 `connect` `c0`, 13 `profileDetail` of `p-0`, 14 `stationPart` `part`, 15 `stationPart` `alerts`, 16 `profiles`.
+fn occ_open(name : String, legacy : Bool = false) -> OchCore {
+  let o = och_open(name)
+  if legacy { w162_baseline(o.core.db) }
+  for i in 0..<o.ps.length() {
+    o.ps[i] = occ_used(o.ps[i])
+  }
+  owf_whole(o.core, occ_fields(o.ps, occ_connects([0, 1, 2])))
+  // (the accounts made of it, so `profileDetail` is `fresh` and says its station's connects)
+  o.core.pc_settle(CH_WS)
+  o.subscribe_connects()
+  o
+}
+
+/// `profileDetail` of `p-0`: its state, its station's first connect and that connect's `sessions` (none: its shape
+/// carries no `sessions`).
+fn OchCore::detail_sessions(self : OchCore) -> String {
+  let d = self.value(och_topic("profileDetail", [("scope", CH_WS), ("station", och_st()), ("id", "p-0")]))
+  let at = fn(j : base_codec::Json, k : String) -> base_codec::Json { base_codec::json_get(j, k).unwrap_or(base_codec::Json::Null) }
+  let c0 = match at(at(at(d, "station"), "overview"), "connects") {
+    base_codec::Json::Arr(xs) if xs.length() > 0 => base_codec::json_stringify(at(xs[0], "id")) + " " + base_codec::json_stringify(at(xs[0], "sessions"))
+    _ => "none"
+  }
+  base_codec::json_stringify(at(d, "state")) + " " + c0
+}
+
+/// Subscribes the pages `occ_open` names.
+fn OchCore::subscribe_connects(self : OchCore) -> Unit {
+  let o = self
+  o.turns()
+  let ws = "\"scope\":\"" + CH_WS + "\""
+  let st = "\"station\":\"" + och_st() + "\""
+  o.subscribe(1, "{\"topic\":\"stations\"," + ws + "}")
+  o.subscribe(5, "{\"topic\":\"overview\"," + st + "}")
+  o.subscribe(8, "{\"topic\":\"station\"," + ws + "," + st + "}")
+  o.subscribe(10, "{\"topic\":\"stationPart\"," + ws + "," + st + ",\"part\":\"connects\"}")
+  o.subscribe(11, "{\"topic\":\"connects\"," + ws + "}")
+  o.subscribe(12, "{\"topic\":\"connect\"," + ws + "," + st + ",\"id\":\"c0\"}")
+  o.subscribe(13, "{\"topic\":\"profileDetail\"," + ws + "," + st + ",\"id\":\"p-0\"}")
+  o.subscribe(14, "{\"topic\":\"stationPart\"," + ws + "," + st + ",\"part\":\"part\"}")
+  o.subscribe(15, "{\"topic\":\"stationPart\"," + ws + "," + st + ",\"part\":\"alerts\"}")
+  o.subscribe(16, "{\"topic\":\"profiles\"," + ws + "}")
+  o.turns()
+  o.sent.clear()
+}
+
+/// Every page and read of Maple's connects, as text: `overview`'s, `stationPart` `connects`'s, `overview_connects_of`,
+/// `connects`, `connect` `c0`, `profileDetail`, and the projections `stationPart` `part` and `alerts`.
+fn OchCore::connects_shown(self : OchCore) -> Array[String] {
+  let st = och_st()
+  let s = fn(j : base_codec::Json) -> String { base_codec::json_stringify(j) }
+  let at = fn(j : base_codec::Json, k : String) -> String { s(base_codec::json_get(j, k).unwrap_or(base_codec::Json::Null)) }
+  [
+    at(self.value(och_topic("overview", [("station", st)])), "connects"),
+    s(self.value(och_topic("stationPart", [("station", st), ("part", "connects")]))),
+    s(base_codec::json_arr(self.core.overview_connects_of(st))),
+    s(self.value(och_topic("connects", [("scope", CH_WS)]))),
+    s(self.value(och_topic("connect", [("scope", CH_WS), ("station", st), ("id", "c0")]))),
+    at(self.value(och_topic("profileDetail", [("scope", CH_WS), ("station", st), ("id", "p-0")])), "station"),
+    s(self.value(och_topic("stationPart", [("station", st), ("part", "part")]))),
+    s(self.value(och_topic("stationPart", [("station", st), ("part", "alerts")]))),
+  ]
+}
+
+/// The sessions of connect `i` as the overview, its `connects` part and `overview_connects_of` say them.
+fn OchCore::sessions_of(self : OchCore, i : Int) -> Array[String] {
+  let st = och_st()
+  let of = fn(cs : base_codec::Json) -> String {
+    match cs {
+      base_codec::Json::Arr(xs) if i < xs.length() => base_codec::json_stringify(base_codec::json_get(xs[i], "sessions").unwrap_or(base_codec::Json::Null))
+      _ => "none"
+    }
+  }
+  [
+    of(base_codec::json_get(self.value(och_topic("overview", [("station", st)])), "connects").unwrap_or(base_codec::Json::Null)),
+    of(self.value(och_topic("stationPart", [("station", st), ("part", "connects")]))),
+    of(base_codec::json_arr(self.core.overview_connects_of(st))),
+  ]
+}
+
+fn OchCore::all_sessions(self : OchCore, i : Int, n : Int, step : String) -> Unit {
+  let got = self.sessions_of(i)
+  for g in got {
+    occ_must(g == n.to_string(), step + ": c" + i.to_string() + " says " + got.join(",") + ", not " + n.to_string())
+  }
+}
+
+fn occ_kept_connects(core : ClientCore) -> String {
+  match store::get_station_doc(core.db, och_st(), kind="overview") {
+    sql::SqlResult::Ok(Some(row)) => base_codec::json_stringify(base_codec::json_get(occ_json(row.json), "connects").unwrap_or(base_codec::Json::Null))
+    _ => panic("overview connects held: none kept")
+  }
+}
+
+fn occ_held(core : ClientCore) -> Bool {
+  core.overview_readings.connects_of(core.db.id, och_st()) is Some(_)
+}
+
+/// A patch moving connect `i`'s sessions to `n`, the others as `cs` says, beside `more`.
+fn occ_patch(o : OchCore, cs : Array[Int], more : Array[(String, base_codec::Json)] = [], profiles : Array[base_codec::Json] = []) -> Unit {
+  let set : Array[(String, base_codec::Json)] = [("connects", occ_connects(cs))]
+  for m in more {
+    set.push(m)
+  }
+  och_patch(o.core, set, profiles~)
+}
+
+/// Whether nothing was written of the station since `from`, at generation `gen` before.
+fn OchCore::wrote_none(self : OchCore, from : Int, gen : Int64, step : String) -> Unit {
+  occ_must(pcs_asked(self.sh, from, self.sh.ran.length(), "INSERT INTO station ") == 0, step + ": no station row written")
+  occ_must(self.core.db.table_generation("station") == gen, step + ": the station table as it was")
+}
+
+test "overview connects held: sessions alone, beside counts, profiles or told whole write no station row, every page says them" {
+  let o = occ_open("acct-occ-alone")
+  let db = o.core.db
+  let kept = occ_kept_connects(o.core)
+  let before = o.connects_shown()
+  occ_must(o.detail_sessions() == "\"fresh\" \"c0\" null", "the account's page fresh, its connect shown: " + o.detail_sessions())
+  // (alone)
+  let gen = db.table_generation("station")
+  let parts_gen = db.table_generation("station_part")
+  let from = o.sh.ran.length()
+  db.clear_wal_dirty_writes()
+  occ_patch(o, [5, 1, 2])
+  occ_must(och_writes(o.sh, from) == 0 && db.wal_dirty_bytes() == 0L, "sessions alone write nothing: " + och_writes(o.sh, from).to_string())
+  occ_must(db.table_generation("station") == gen && db.table_generation("station_part") == parts_gen, "the station and its parts as they were")
+  occ_must(occ_kept_connects(o.core) == kept && occ_held(o.core), "kept as written, the sessions held")
+  o.turns()
+  // (a `stationPart` page is said through the heavy views' round, which `core_runtime` drains: its value is read below)
+  for id in [5, 8, 11, 12] {
+    occ_must(o.frames(id) == 1, "page " + id.to_string() + " told once: " + o.frames(id).to_string())
+  }
+  for id in [1, 13, 16] {
+    occ_must(o.frames(id) == 0, "page " + id.to_string() + " reads no sessions: told nothing, " + o.frames(id).to_string())
+  }
+  o.all_sessions(0, 5, "alone")
+  let after = o.connects_shown()
+  // (the account's page, fresh: its connects' shape carries no `sessions`, so the same)
+  occ_must(o.detail_sessions() == "\"fresh\" \"c0\" null" && after[5] == before[5], "the account's page: " + o.detail_sessions())
+  for i in 0..<5 {
+    occ_must(after[i] != before[i], "read " + i.to_string() + " says the sessions moved")
+  }
+  // (the projections never carry the connects held: the list part's connections, the alerts)
+  occ_must(after[6] == before[6] && after[7] == before[7], "part and alerts as kept: " + after[6] + " / " + after[7])
+  // (beside the counts)
+  let from2 = o.sh.ran.length()
+  occ_patch(o, [6, 1, 3], more=[("counts", och_counts(4, 2, 0))])
+  o.wrote_none(from2, gen, "beside counts")
+  o.turns()
+  o.all_sessions(0, 6, "beside counts")
+  o.all_sessions(2, 3, "beside counts")
+  // (beside a profile in its place: its slot alone)
+  o.ps[2] = occ_used(sab_profile(2, 61, "ok"))
+  let from3 = o.sh.ran.length()
+  occ_patch(o, [7, 1, 3], profiles=[o.ps[2]])
+  o.wrote_none(from3, gen, "beside a profile")
+  o.turns()
+  o.all_sessions(0, 7, "beside a profile")
+  // (an overview told whole, no tag, moving them alone)
+  let from4 = o.sh.ran.length()
+  owf_whole(o.core, occ_fields(o.ps, occ_connects([8, 1, 4]), counts=och_counts(4, 2, 0)))
+  o.wrote_none(from4, gen, "told whole")
+  o.turns()
+  o.all_sessions(0, 8, "told whole")
+  o.all_sessions(2, 4, "told whole")
+  occ_must(occ_held(o.core), "held still")
+  o.sh.dispose()
+}
+
+test "overview connects held: a connect's put shown is laid over the sessions held" {
+  let o = occ_open("acct-occ-puts")
+  let st = och_st()
+  occ_patch(o, [4, 1, 2])
+  o.turns()
+  let answered = ch_call(o.core, 1, "connect.put", "{\"station\":\"" + st + "\",\"id\":\"c0\",\"input\":{\"defaultVisibility\":\"hide\"}}")
+  occ_must(answered is None, "the put on its way: " + (match answered { Some(a) => base_codec::json_stringify(a); None => "" }))
+  // (read in the same turn: the station's answer, and the overview read after it, not yet come)
+  occ_patch(o, [9, 1, 2])
+  o.all_sessions(0, 9, "under a put shown")
+  let cs = base_codec::json_get(o.core.overview_part(st, "connects").unwrap_or(base_codec::Json::Null), "connects").unwrap_or(base_codec::Json::Null)
+  match cs {
+    base_codec::Json::Arr(xs) => occ_must(base_codec::json_stringify(base_codec::json_get(xs[0], "defaultVisibility").unwrap_or(base_codec::Json::Null)) == "\"hide\"", "the put shown over the sessions held: " + base_codec::json_stringify(xs[0]))
+    _ => occ_must(false, "no connects part")
+  }
+  o.sh.dispose()
+}
+
+test "overview connects held: other connect changes persist in the field row and clear held sessions" {
+  let cases : Array[(String, base_codec::Json)] = [
+    ("name", base_codec::json_arr([occ_connect("c0", "5", name="Other"), occ_connect("c1", "1"), occ_connect("c2", "2")])),
+    ("enabled", base_codec::json_arr([occ_connect("c0", "5", enabled=false), occ_connect("c1", "1"), occ_connect("c2", "2")])),
+    ("state", base_codec::json_arr([occ_connect("c0", "5", state="error"), occ_connect("c1", "1"), occ_connect("c2", "2")])),
+    ("added", occ_connects([5, 1, 2, 0])),
+    ("removed", occ_connects([5, 1])),
+    ("reordered", base_codec::json_arr([occ_connect("c1", "1"), occ_connect("c0", "5"), occ_connect("c2", "2")])),
+    ("fraction", base_codec::json_arr([occ_connect("c0", "1.5"), occ_connect("c1", "1"), occ_connect("c2", "2")])),
+    ("text", base_codec::json_arr([occ_connect("c0", "\"5\""), occ_connect("c1", "1"), occ_connect("c2", "2")])),
+    ("missing", base_codec::json_arr([occ_json("{\"id\":\"c0\"}"), occ_connect("c1", "1"), occ_connect("c2", "2")])),
+  ]
+  for c in cases {
+    let o = occ_open("acct-occ-whole-" + c.0)
+    let db = o.core.db
+    // A durable change replaces the sessions held over the previous field.
+    occ_patch(o, [3, 1, 2])
+    occ_must(occ_held(o.core), c.0 + ": held first")
+    let st_gen = db.table_generation("station")
+    let field_gen = db.table_generation("station_overview_field")
+    let legacy = occ_open("acct-occ-ref-" + c.0, legacy=true)
+    occ_patch(legacy, [3, 1, 2])
+    for side in [o, legacy] {
+      side.turns()
+      side.sent.clear()
+      och_patch(side.core, [("connects", c.1)])
+      side.turns()
+    }
+    occ_must(o.frames(5) > 0 && legacy.frames(5) > 0, c.0 + ": overview frames " + o.frames(5).to_string() + "/" + legacy.frames(5).to_string())
+    let current = o.connects_shown()
+    let reference = legacy.connects_shown()
+    for i in 0..<current.length() { occ_must(current[i] == reference[i], c.0 + ": page " + i.to_string() + " " + current[i] + " vs " + reference[i]) }
+    legacy.sh.dispose()
+    occ_must(db.table_generation("station") == st_gen, c.0 + ": primary unchanged")
+    occ_must(db.table_generation("station_overview_field") != field_gen, c.0 + ": field written")
+    occ_must(occ_kept_connects(o.core) == base_codec::json_stringify(c.1), c.0 + ": kept as told")
+    occ_must(!occ_held(o.core), c.0 + ": none held")
+    o.sh.dispose()
+  }
+}
+
+test "overview connects held: back to the sessions kept, a batch rolled back, an inline overview kept" {
+  let o = occ_open("acct-occ-back")
+  let db = o.core.db
+  occ_patch(o, [5, 1, 2])
+  o.turns()
+  o.sent.clear()
+  // (back to what is kept: none held, the pages told)
+  occ_patch(o, [0, 1, 2])
+  occ_must(!occ_held(o.core), "back to the kept: none held")
+  o.turns()
+  occ_must(o.frames(5) == 1 && o.frames(11) == 1, "the pages told it back")
+  o.all_sessions(0, 0, "back to the kept")
+  // (rolled back: as held before it, told nothing)
+  occ_patch(o, [5, 1, 2])
+  o.turns()
+  match db.exec("CREATE TEMP TRIGGER occ_boom BEFORE UPDATE OF json ON station WHEN new.json LIKE '%\"name\":\"boom\"%' BEGIN SELECT RAISE(ABORT, 'boom'); END") {
+    sql::SqlResult::Err(e) => panic("overview connects held: trigger: " + e.message)
+    _ => ()
+  }
+  o.sent.clear()
+  let moved = base_codec::json_obj([("set", base_codec::json_obj([("connects", occ_connects([9, 1, 2]))]))])
+  let boom = base_codec::json_obj([("set", base_codec::json_obj([("name", base_codec::json_str("boom"))]))])
+  let r = o.core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(moved) },
+    wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(boom) },
+  ])
+  occ_must(r is sql::SqlResult::Err(_), "the batch rolled back")
+  occ_must(!o.core.events.rd.told_connects, "nothing moved: not told")
+  o.turns()
+  o.all_sessions(0, 5, "rolled back")
+  match db.exec("DROP TRIGGER occ_boom") {
+    sql::SqlResult::Err(e) => panic("overview connects held: drop trigger: " + e.message)
+    _ => ()
+  }
+  // (an overview kept inline, as a model's choice reads it: what was held of the old one let go of)
+  occ_must(occ_held(o.core), "held before the inline overview")
+  let ov = base_codec::json_obj(occ_fields(o.ps, occ_connects([2, 2, 2])))
+  o.core.keep_inline_overview(och_st(), ov)
+  occ_must(!occ_held(o.core), "the inline overview lets go of what was held")
+  o.all_sessions(0, 2, "inline overview")
+  o.sh.dispose()
+}
+
+test "overview connects held: the pages' baselines let go of, an overview told whole as held is written whole" {
+  let o = occ_open("acct-occ-reset")
+  let db = o.core.db
+  occ_patch(o, [5, 1, 2])
+  occ_must(occ_held(o.core), "held first")
+  o.core.events.clear_overview_baselines()
+  let gen = db.table_generation("station")
+  owf_whole(o.core, occ_fields(o.ps, occ_connects([5, 1, 2])))
+  occ_must(db.table_generation("station") != gen, "written whole as it fails open")
+  occ_must(occ_kept_connects(o.core) == base_codec::json_stringify(occ_connects([5, 1, 2])), "kept as told: " + occ_kept_connects(o.core))
+  occ_must(!occ_held(o.core), "none held")
+  o.turns()
+  o.all_sessions(0, 5, "written whole")
+  o.sh.dispose()
+}
+
+test "overview connects held: every page says what a core writing each overview whole says, byte for byte" {
+  let o = occ_open("acct-occ-same")
+  let steps : Array[Array[Int]] = [[1, 1, 2], [2, 1, 2], [2, 3, 2], [4, 3, 0], [4, 3, 0], [0, 1, 2], [7, 7, 7]]
+  for i in 0..<steps.length() {
+    if i % 2 == 0 {
+      occ_patch(o, steps[i], more=[("counts", och_counts(3, i, 0))])
+    } else {
+      o.ps[i] = occ_used(sab_profile(i, 30 + i, "ok"))
+      occ_patch(o, steps[i], more=[("counts", och_counts(3, i, 0))], profiles=[o.ps[i]])
+    }
+  }
+  o.core.pc_settle(CH_WS)
+  o.turns()
+  occ_must(occ_held(o.core), "held after the patches")
+  occ_must(o.detail_sessions() == "\"fresh\" \"c0\" null", "the account's page fresh: " + o.detail_sessions())
+  let got = o.connects_shown()
+  // (the same overview told whole, first, to a core holding nothing: written whole)
+  let r = och_open("acct-occ-same-ref")
+  let last = steps.length() - 1
+  owf_whole(r.core, occ_fields(o.ps, occ_connects(steps[last]), counts=och_counts(3, last, 0)))
+  r.core.pc_settle(CH_WS)
+  r.subscribe_connects()
+  occ_must(!occ_held(r.core), "the reference holds nothing")
+  occ_must(r.detail_sessions() == o.detail_sessions(), "the reference's account page fresh: " + r.detail_sessions())
+  let want = r.connects_shown()
+  for i in 0..<want.length() {
+    occ_must(got[i] == want[i], "read " + i.to_string() + " differs:\n" + got[i] + "\n" + want[i])
+  }
+  o.sh.dispose()
+  r.sh.dispose()
+}
+
+test "overview disk held: station and chat frames match the legacy database across a disk step" {
+  let legacy = och_open("disk-page-legacy")
+  let current = och_open("disk-page-current")
+  w162_baseline(legacy.core.db)
+  for o in [legacy, current] {
+    b5cj_seed_chat(o.core, och_st(), 7, "disk-chat", 1, 0, 0)
+    o.subscribe_connects()
+    o.subscribe(17, "{\"topic\":\"chat\",\"station\":\"" + och_st() + "\",\"thread\":7}")
+    o.turns()
+    o.sent.clear()
+    let at = o.sh.ran.length()
+    och_patch(o.core, [("disk", or_disk(501))])
+    occ_must(och_writes(o.sh, at) == 0, "same disk step writes nothing")
+    occ_must(oph_text(base_codec::json_obj_get(o.core.events.rd.held.of(o.core.db.id, och_st()), "disk")) == base_codec::json_stringify(or_disk(501)), "same step held")
+    o.turns()
+    o.sent.clear()
+    let at = o.sh.ran.length()
+    och_patch(o.core, [("disk", or_disk(2))])
+    if store::has_overview_fields(o.core.db) {
+      occ_must(ocs_station_writes(o.sh, at) == 0 && pcs_int(o.core, "SELECT count(*) FROM station_overview_field WHERE field='disk' AND present=1") == 1, "disk step persisted in its field")
+    } else {
+      occ_must(ocs_station_writes(o.sh, at) == 1, "legacy disk step persisted in station")
+    }
+    o.turns()
+  }
+  for id in [1, 17] {
+    let frames = fn(o : OchCore) -> String {
+      let out : Array[String] = []
+      for frame in o.sent { if frame.starts_with("{\"id\":" + id.to_string() + ",") { out.push(frame) } }
+      out.join("\n")
+    }
+    occ_must(frames(current) == frames(legacy), "disk step frames " + id.to_string())
+  }
+  for col in ["row", "chat"] {
+    let read = fn(o : OchCore) -> String { pcb_ok(store::station_part_source(o.core.db, och_st(), col)).0.unwrap_or("missing") }
+    occ_must(read(current) == read(legacy) && read(current).contains("2147483648"), col + " disk projection: " + read(current) + " vs " + read(legacy))
+  }
+  current.sh.dispose()
+  legacy.sh.dispose()
+}

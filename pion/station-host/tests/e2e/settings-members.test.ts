@@ -90,11 +90,15 @@ test("members' settings and chat marks over the member door: kept where Node kee
     assert.deepEqual((await ask(owner, "PUT", "/network/settings", { congestion: "cubic" })).json, { congestion: "cubic" });
     assert.deepEqual(config().network, { other: 1, congestion: "cubic" });
 
-    assert.deepEqual((await ask(owner, "PUT", "/context/settings", { afreshWhenCold: true, afreshAbove: 2.5 })).json, { afreshWhenCold: true, afreshAbove: 2.5, agyColdAfterHour: false, resumeAfterCrash: false });
+    assert.deepEqual((await ask(owner, "PUT", "/context/settings", { afreshWhenCold: true, afreshAbove: 2.5 })).json, { afreshWhenCold: true, afreshAbove: 2.5, agyColdAfterHour: false, resumeAfterCrash: false, afreshAfterCompactions: 0 });
     assert.equal(config().afreshAbove, 2.5);
     assert.equal((await ask(owner, "PUT", "/context/settings", [])).json.error, "expected an object");
-    assert.deepEqual((await ask(owner, "PUT", "/context/settings", { afreshWhenCold: false, afreshAbove: 1 })).json, { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: false, resumeAfterCrash: false });
-    assert.ok(!("afreshWhenCold" in config()) && !("afreshAbove" in config()), "the defaults are not kept");
+    assert.deepEqual((await ask(owner, "PUT", "/context/settings", { afreshAfterCompactions: 5 })).json, { afreshWhenCold: true, afreshAbove: 2.5, agyColdAfterHour: false, resumeAfterCrash: false, afreshAfterCompactions: 5 });
+    assert.equal(config().afreshAfterCompactions, 5);
+    assert.deepEqual((await ask(owner, "PUT", "/context/settings", { afreshAfterCompactions: 8 })).json, { afreshWhenCold: true, afreshAbove: 2.5, agyColdAfterHour: false, resumeAfterCrash: false, afreshAfterCompactions: 8 });
+    assert.equal(config().afreshAfterCompactions, 8, "8 turns it on: kept");
+    assert.deepEqual((await ask(owner, "PUT", "/context/settings", { afreshWhenCold: false, afreshAbove: 1, afreshAfterCompactions: 0 })).json, { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: false, resumeAfterCrash: false, afreshAfterCompactions: 0 });
+    assert.ok(!("afreshWhenCold" in config()) && !("afreshAbove" in config()) && !("afreshAfterCompactions" in config()), "the defaults are not kept");
 
     assert.deepEqual((await ask(owner, "PUT", "/diagnostics/settings", { logs: false })).json, { logs: false });
     assert.deepEqual(config().telemetry, { logs: false });
@@ -124,7 +128,7 @@ test("members' settings and chat marks over the member door: kept where Node kee
     assert.equal((await ask(owner, "PUT", "/agent-env", { text: "A=1\n9B=2" })).status, 400);
     const overview = (await ask(owner, "GET", "/overview")).json;
     assert.deepEqual(overview.agentEnv, [{ key: "API_TOKEN", value: "sk-ab…mnop", secret: true }, { key: "NO_PROXY", value: "a,b", secret: false }], "the overview says them");
-    assert.deepEqual(overview.network, { congestion: "cubic" });
+    assert.deepEqual(overview.network, { congestion: "cubic", canEdit: true });
     assert.equal(overview.search.personal, true);
 
     // The cloud origin: only a home's managers, only from a legacy still.fail origin (this one is the test's own).

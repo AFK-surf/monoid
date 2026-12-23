@@ -89,11 +89,19 @@ fn read_taken_in(b : sql::Burst, st : String, thread : Int) -> Int {
 
 /// The rows of `thread` a read up to `n` covers shown read now, those it cleared kept to put back (`readRows`), and so
 /// made as the station's rows come meanwhile (`StationEvents::shown_read_mark`). Answers whether any row of the thread
-/// is shown so (cleared now or before): none where it has no row here yet, its rows then made as the station says.
-fn ClientCore::show_read_asked(self : ClientCore, st : String, thread : Int, n : Int) -> sql::SqlResult[Bool] {
+/// is shown so (cleared now or before) along with the chat ids cleared in this call.
+fn ClientCore::show_read_asked_ids(
+  self : ClientCore,
+  st : String,
+  thread : Int,
+  n : Int,
+  known_thread : Option[Option[store::ThreadRecord]] = None,
+) -> sql::SqlResult[(Bool, Array[String])] {
+  self.ensure_search_chat_observer()
+  let observed = self.chat_gen_now()
   let cleared_now = [0]
-  let burst = sql::Burst::new(self.db)
-  let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+  let cleared_cols : Array[Option[store::ChatUnreadCleared]] = [None]
+  let res = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[(Bool, Array[String])] {
     let params = [base_codec::json_int(n), base_codec::json_str(st), base_codec::json_int(thread)]
     let cleared : Array[(String, Option[String])] = match b.all(store::sql_chat_rows_read_asked(), params=params) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -121,11 +129,16 @@ fn ClientCore::show_read_asked(self : ClientCore, st : String, thread : Int, n :
       }
     }
     if cleared.length() == 0 {
-      return sql::SqlResult::Ok(found)
+      return sql::SqlResult::Ok((found, []))
     }
+    let gen_before = b.db.table_generation("chat")
     match b.run(store::sql_chat_set_unread(), params=params) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Ok(n) => cleared_cols[0] = Some(store::ChatUnreadCleared::{ changed: n, legacy: 0, writes: 1L, gen_before, gen_after: b.db.table_generation("chat") })
+    }
+    let cleared_ids : Array[String] = []
+    for c in cleared {
+      cleared_ids.push(c.0)
     }
     if !found {
       all.push(ReadAsked::{ station: st, thread, rows: cleared })
@@ -133,19 +146,32 @@ fn ClientCore::show_read_asked(self : ClientCore, st : String, thread : Int, n :
     cleared_now[0] = cleared.length()
     match read_asked_write(b, all) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok((true, cleared_ids))
     }
   })
   match res {
-    sql::SqlResult::Ok(true) => {
+    sql::SqlResult::Ok((true, cleared_ids)) => {
+      // (its rows' `unread` and `tone` alone: the opened lists' fills held stand)
+      match cleared_cols[0] {
+        Some(c) => self.opened_over_unread(st, c, observed, thread=Some(thread), ids=cleared_ids)
+        None => ()
+      }
       self.note_read_asked(st, thread, n)
       if cleared_now[0] > 0 {
-        self.tell_rows_read(st, thread)
+        self.tell_rows_read(st, thread, known_thread=known_thread)
       }
     }
     _ => ()
   }
   res
+}
+
+/// Thin wrapper preserving the original `Bool` return signature for existing callers and tests.
+fn ClientCore::show_read_asked(self : ClientCore, st : String, thread : Int, n : Int) -> sql::SqlResult[Bool] {
+  match self.show_read_asked_ids(st, thread, n) {
+    sql::SqlResult::Ok((shown, _)) => sql::SqlResult::Ok(shown)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
 }
 
 /// A read asked of `thread` up to `n` shown over the station's rows as they come (`StationEvents::shown_read_mark`).
@@ -161,10 +187,14 @@ fn ClientCore::note_read_asked(self : ClientCore, st : String, thread : Int, n :
 
 /// The host told that `thread`'s rows read otherwise now (`core_runtime`'s drain says its `chats` and `workspaceMarks`
 /// again by it, `tally_chat_event`): what its summary says of it, unchanged by a read shown here.
-fn ClientCore::tell_rows_read(self : ClientCore, st : String, thread : Int) -> Unit {
-  let (read, unread) = match store::get_thread(self.db, st, thread) {
-    sql::SqlResult::Ok(Some(rec)) => (rec.read.unwrap_or(0), rec.unread.unwrap_or(0))
-    _ => (0, 0)
+fn ClientCore::tell_rows_read(self : ClientCore, st : String, thread : Int, known_thread : Option[Option[store::ThreadRecord]] = None) -> Unit {
+  let (read, unread) = match known_thread {
+    Some(Some(rec)) => (rec.read.unwrap_or(0), rec.unread.unwrap_or(0))
+    Some(None) => (0, 0)
+    None => match store::get_thread(self.db, st, thread) {
+      sql::SqlResult::Ok(Some(rec)) => (rec.read.unwrap_or(0), rec.unread.unwrap_or(0))
+      _ => (0, 0)
+    }
   }
   self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, read, unread))
 }
@@ -176,8 +206,7 @@ fn ClientCore::settle_read_asked(self : ClientCore, st : String, thread : Int) -
     return
   }
   self.read_recovery.asked.remove(rr_thread_key(st, thread))
-  let burst = sql::Burst::new(self.db)
-  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     let all = match read_asked_in(b) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(xs) => xs
@@ -238,6 +267,12 @@ pub fn ClientCore::undo_read_asked_of(self : ClientCore, st : String = "", ws : 
 
 fn ClientCore::undo_read_asked_if(self : ClientCore, mine : (String, Int) -> Bool) -> Array[(String, Int)] {
   let undone : Array[(String, Int)] = []
+  // (`chat` as the first row is put back, and how many statements wrote it)
+  self.ensure_search_chat_observer()
+  let observed = self.chat_gen_now()
+  let again = [-1L, 0L]
+  let restored : Map[String, Map[String, Bool]] = Map::new()
+  let undone_rows : Array[(String, String, Int)] = []
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     let all = match read_asked_in(b) {
@@ -253,9 +288,16 @@ fn ClientCore::undo_read_asked_if(self : ClientCore, mine : (String, Int) -> Boo
       let taken = read_taken_in(b, a.station, a.thread)
       for r in a.rows {
         let tone = match r.1 { Some(t) => base_codec::json_str(t); None => base_codec::json_null() }
+        if again[0] < 0L { again[0] = b.db.table_generation("chat") }
         match b.run(store::sql_chat_row_unread_again(), params=[tone, base_codec::json_str(a.station), base_codec::json_str(r.0), base_codec::json_int(taken)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Ok(_) => {
+            again[1] = again[1] + 1L
+            undone_rows.push((a.station, r.0, a.thread))
+            let ids = restored.get(a.station).unwrap_or(Map::new())
+            ids.set(r.0, true)
+            restored.set(a.station, ids)
+          }
         }
       }
       undone.push((a.station, a.thread))
@@ -268,6 +310,9 @@ fn ClientCore::undo_read_asked_if(self : ClientCore, mine : (String, Int) -> Boo
   match res {
     sql::SqlResult::Err(_) => []
     sql::SqlResult::Ok(_) => {
+      if again[1] > 0L {
+        self.opened_over_undo_unread(restored, undone_rows, again[0], opened_chat_gen(self.db), observed, again[1])
+      }
       for u in undone {
         self.read_recovery.asked.remove(rr_thread_key(u.0, u.1))
         self.let_go_read_asked(u.0, u.1)
@@ -285,4 +330,29 @@ fn ClientCore::let_go_read_asked(self : ClientCore, st : String, thread : Int) -
     Some(ev) => ev.woke.reads_asked.remove(thread)
     None => ()
   }
+}
+
+/// One transaction can restore unread on several stations. Only unread and
+/// tone changed, so the set of listed sessions and opened metadata stand.
+fn ClientCore::opened_over_undo_unread(
+  self : ClientCore, restored : Map[String, Map[String, Bool]], rows : Array[(String, String, Int)],
+  first : Int64, last : Int64, observed : Int64, writes : Int64,
+) -> Unit {
+  let stations = restored.keys()
+  for st in stations {
+    if restored.get(st) is Some(ids) { self.workspace_marks.changed(st, ids.keys()) }
+  }
+  if first < 0L || writes <= 0L || last - first != writes || opened_chat_gen(self.db) != last { return }
+  self.rows_memo.advance_overlays_over_chat_writes(self.db, "", first, last, preserve_listed_sessions=true)
+  self.rows_memo.advance_over_unread_stations(self.db, restored, first, last)
+  self.carry_opened_texts("", true, first, last)
+  self.advance_arc_over_undo_unread(stations, first, last)
+  self.inbox_memo.advance_kept_over_undo(self.db, rows, first, last)
+  let agent = chat_agent_gen(self.db)
+  let keys : Map[String, Bool] = Map::new()
+  self.job_chats_memo.advance_over_chat_writes(self.db, "", keys, first, last, agent, agent, drop_station_all=false)
+  self.opened_meta.advance_over_chat_writes(self.db, "", keys, first, last, drop_station_all=false)
+  self.opened_pack.advance_over_chat_writes(self.db, "", keys, first, last, drop_station_all=false)
+  self.workspace_marks.advance_over_chat_writes(self.db, "", keys, first, last, drop_station_all=true, extra_stations=stations)
+  self.advance_opened_lists("", keys, false, (first, last), (observed, self.chat_gen_now()), writes, drop_raw_station=false)
 }

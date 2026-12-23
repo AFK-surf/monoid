@@ -6,7 +6,7 @@ import "ui"
 import "view"
 
 // Production iOS 26/27 Liquid Glass capsule button (`glass_button_node`):
-// - `prominent=false` (`.glass`): Floating neutral liquid glass with `theme().p.text` ink and hairline `MBUI_GLASS=solid` fallback.
+// - `prominent=false` (`.glass`): Floating neutral liquid glass with `theme().p.text` ink and hairline `INVAR_GLASS=solid` fallback.
 // - `prominent=true` (`.glassProminent`): Vivid 85% accent tinted liquid glass with bevel refraction, specular rim,
 //   micro chromatic dispersion (`chroma=0.06`), high-contrast pure white ink (`0xFFFFFFFFL`), and solid accent fallback.
 // - Interactive press drives `InteractiveHighlight` touch-tracked GPU `spot` + elastic spring scale with luminous white
@@ -82,7 +82,7 @@ pub fn glass_button_node(parent : view::View, label : () -> String, press : () -
     .height(.Is(Some(glass_button_height)), loc="src/controls/glass_button_node.pion@ui")
     .padding(.Is((glass_button_padx, 0.0, glass_button_padx, 0.0)), loc="src/controls/glass_button_node.pion@ui")
     .gap(.Is(glass_button_gap), loc="src/controls/glass_button_node.pion@ui")
-    .radius(.Is(if comma_look_set.untracked() { comma_control_corner } else { glass_button_height / 2.0 }), loc="src/controls/glass_button_node.pion@ui")
+    .radius(.Is(control_corner_for(fn() { glass_button_height / 2.0 })), loc="src/controls/glass_button_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/glass_button_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/glass_button_node.pion@ui")
     .alpha(.By(fn() { seen.shown(b) }), loc="src/controls/glass_button_node.pion@ui")

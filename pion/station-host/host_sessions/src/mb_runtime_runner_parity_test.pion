@@ -78,7 +78,8 @@ fn mbr_collect_runner_lines(ready : RunnerReady) -> Array[String] {
   got
 }
 
-test "parity(mb-acp): live stillfail-runner socket roundtrip and crash replay through parse_acp" {
+test "parity(mb-acp): live stillfail-runner socket roundtrip and crash replay through parse_acp" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" || rl_runner_bin().is_none() { return }
   let data = rl_temp_dir("mb-acp-runner")
   let lines : Array[String] = [
@@ -127,7 +128,8 @@ test "parity(mb-acp): live stillfail-runner socket roundtrip and crash replay th
   rl_rm_tree(data)
 }
 
-test "parity(mb-cursor): live stillfail-runner socket roundtrip and crash replay through parse_cursor" {
+test "parity(mb-cursor): live stillfail-runner socket roundtrip and crash replay through parse_cursor" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" || rl_runner_bin().is_none() { return }
   let data = rl_temp_dir("mb-cursor-runner")
   let lines : Array[String] = [
@@ -169,7 +171,8 @@ test "parity(mb-cursor): live stillfail-runner socket roundtrip and crash replay
   rl_rm_tree(data)
 }
 
-test "parity(mb-dsh): live stillfail-runner socket roundtrip and crash replay through parse_dsh" {
+test "parity(mb-dsh): live stillfail-runner socket roundtrip and crash replay through parse_dsh" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" || rl_runner_bin().is_none() { return }
   let data = rl_temp_dir("mb-dsh-runner")
   let lines : Array[String] = [

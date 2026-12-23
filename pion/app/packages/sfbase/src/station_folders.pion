@@ -1,0 +1,168 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "ws_records"
+
+pub fn station_records_params(ws : String) -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([("workspace", codec::Json::String(ws)), ("kinds", codec::Json::String("station_folder,station_item"))])
+}
+
+pub fn station_records_typed_of(v : codec::Json) -> Option[core_bus::TypedStationRecordsView] {
+  match (chats_typed_lookup.v)(v) {
+    Some(core_bus::TypedView::StationRecords(snap)) => Some(snap)
+    _ => Option::None
+  }
+}
+
+pub fn station_records_of(value : Option[codec::Json]) -> (ImmArray[core_bus::TypedStationFolder], ImmArray[core_bus::TypedStationItem]) {
+  guard value is Some(v) else { return ([].take_imm(), [].take_imm()) }
+  if station_records_typed_of(v) is Some(snap) { return (snap.folders, snap.items) }
+  let folders : Array[core_bus::TypedStationFolder] = []
+  let items : Array[core_bus::TypedStationItem] = []
+  let present : Map[String, Bool] = Map::new()
+  for row in settings::items(Some(v), "rows") {
+    guard row is codec::Json::Object(o) else { continue }
+    let realm = rr_text(o, "scope")
+    guard realm == "team" || realm == "personal" else { continue }
+    let body = rr_obj(o, "body")
+    let id = rr_text(o, "id")
+    let rank = rr_text(o, "rank")
+    match rr_text(o, "kind") {
+      "station_folder" => {
+        present.set(folder_fold_key(realm, id), true)
+        folders.push(core_bus::TypedStationFolder::{ realm, id, rank, name: rr_text(body, "name"), note: rr_text(body, "note"), icon: rr_text(body, "icon") })
+      }
+      "station_item" => items.push(core_bus::TypedStationItem::{ realm, id, rank, folder: rr_text(body, "folderId"), station: rr_text(body, "station") })
+      _ => ()
+    }
+  }
+  let kept = collections::arr_filter(items, fn(i) { present.contains(folder_fold_key(i.realm, i.folder)) })
+  collections::arr_sort_by(folders, fn(a, b) { rr_order(a.rank, a.id, b.rank, b.id) })
+  collections::arr_sort_by(kept, fn(a, b) { rr_order(a.rank, a.id, b.rank, b.id) })
+  (folders.take_imm(), kept.take_imm())
+}
+
+pub fn station_records_of_ws(src : Source, ws : String) -> (ImmArray[core_bus::TypedStationFolder], ImmArray[core_bus::TypedStationItem]) {
+  guard ws != "" else { return ([].take_imm(), [].take_imm()) }
+  station_records_of(src.topic("wsRecords", station_records_params(ws)).get().value)
+}
+
+pub fn station_bare_id(row : codec::Json) -> String {
+  if row is codec::Json::String(address) { return remote_bare_station(address) }
+  let id = settings::text(Some(row), "id")
+  if id != "" { return id }
+  let address = settings::text(Some(row), "station")
+  remote_bare_station(if address == "" { settings::text(Some(row), "address") } else { address })
+}
+
+fn station_upsert(kind : String, realm : String, id : String, rank : String, body : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("op", codec::Json::String("upsert")), ("kind", codec::Json::String(kind)), ("scope", codec::Json::String(realm)),
+    ("id", codec::Json::String(id)), ("rank", codec::Json::String(rank)), ("body", codec::Json::Object(collections::ordered_map_from_array(body))),
+  ]))
+}
+
+pub fn station_op_folder(realm : String, id : String, rank : String, name : String, note : String, icon : String) -> codec::Json {
+  let fields = [("name", codec::Json::String(name))]
+  if note != "" { fields.push(("note", codec::Json::String(note))) }
+  if icon != "" { fields.push(("icon", codec::Json::String(icon))) }
+  station_upsert("station_folder", realm, id, rank, fields)
+}
+
+pub fn station_op_item(realm : String, id : String, rank : String, folder : String, station : String) -> codec::Json {
+  station_upsert("station_item", realm, id, rank, [("folderId", codec::Json::String(folder)), ("station", codec::Json::String(station))])
+}
+
+pub fn station_op_delete(kind : String, realm : String, id : String) -> codec::Json { remote_op_delete(kind, realm, id) }
+pub fn station_record_id(prefix : String) -> String { remote_record_id(prefix) }
+pub fn station_rank_after(ranks : Array[String]) -> String { remote_rank_after(ranks) }
+
+pub fn station_records_write(src : Source, ws : String, ops : Array[codec::Json], done? : (Bool) -> Unit) -> Unit {
+  let finish = done.unwrap_or(fn(_ok : Bool) { })
+  if ops.is_empty() { finish(true); return }
+  let params = codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws)), ("ops", codec::Json::Array(ops))]))
+  if ops.length() > ws_records::WS_RECORDS_BATCH_MOST || codec::Json::Object(collections::ordered_map_from_array([("ops", codec::Json::Array(ops))])).stringify().to_bytes().length() > ws_records::WS_RECORDS_BATCH_BYTES {
+    toast_later(tr("web-pages.stations.folders.tooMany"))
+    finish(false)
+    return
+  }
+  (src.call)("wsRecords.batch", params, fn(result) {
+    if result is Err(e) { toast_later(error_words(e)) }
+    finish(result is Ok(_))
+  })
+}
+
+pub fn station_folder_folded(realm : String, id : String) -> Bool {
+  station_fold_index(station_folded.get()).contains(folder_fold_key(realm, id))
+}
+
+// monoid-process-global: derived only from the identity of the shell's immutable list.
+let station_fold_cache : Array[(Array[String], Map[String, Bool])] = []
+
+fn station_fold_index(keys : Array[String]) -> Map[String, Bool] {
+  if !station_fold_cache.is_empty() && physical_equal(keys, station_fold_cache[0].0) { return station_fold_cache[0].1 }
+  let index : Map[String, Bool] = Map::new()
+  for k in keys { index.set(k, true) }
+  station_fold_cache.clear()
+  station_fold_cache.push((keys, index))
+  index
+}
+
+pub fn station_folder_fold(realm : String, id : String, folded : Bool) -> Unit {
+  let k = folder_fold_key(realm, id)
+  let keys = station_folded.untracked()
+  if station_fold_index(keys).contains(k) == folded { return }
+  let next = collections::arr_filter(keys, fn(v) { v != k })
+  if folded { next.push(k) }
+  station_folded.set(next)
+}
+
+#derive(Eq)
+pub struct StationMember {
+  pub row : codec::Json
+  pub rig : Bool
+  pub online : Bool
+}
+
+#derive(Eq)
+pub struct StationGroup {
+  pub folder : core_bus::TypedStationFolder
+  pub members : Array[StationMember]
+  pub online : Int
+}
+
+#derive(Eq)
+pub struct StationGroups {
+  pub team : Array[StationGroup]
+  pub personal : Array[StationGroup]
+  pub stations : Array[codec::Json]
+  pub rigs : Array[codec::Json]
+}
+
+// Stations are passed in display order (local machine first, then join order).
+pub fn station_folder_groups(folders : ImmArray[core_bus::TypedStationFolder], items : ImmArray[core_bus::TypedStationItem], stations : Array[codec::Json], rigs : Array[codec::Json]) -> StationGroups {
+  let by_id : Map[String, StationMember] = Map::new()
+  for row in stations { by_id.set(station_bare_id(row), StationMember::{ row, rig: false, online: settings::flag(Some(row), "online") }) }
+  for row in rigs { by_id.set(station_bare_id(row), StationMember::{ row, rig: true, online: settings::flag(Some(row), "reached") && settings::flag(Some(row), "vouched") }) }
+  let buckets : Map[String, Array[StationMember]] = Map::new()
+  let placed : Map[String, Bool] = Map::new()
+  for f in folders { buckets.set(folder_fold_key(f.realm, f.id), []) }
+  for i in items {
+    guard by_id.get(i.station) is Some(member) else { continue }
+    guard buckets.get(folder_fold_key(i.realm, i.folder)) is Some(rows) else { continue }
+    rows.push(member)
+    placed.set(i.station, true)
+  }
+  let team : Array[StationGroup] = []
+  let personal : Array[StationGroup] = []
+  for f in folders {
+    let members = buckets.get(folder_fold_key(f.realm, f.id)).unwrap_or([])
+    let mut online = 0
+    for m in members { if m.online { online += 1 } }
+    let group = StationGroup::{ folder: f, members, online }
+    if f.realm == "team" { team.push(group) } else { personal.push(group) }
+  }
+  let loose = fn(row : codec::Json) { !placed.contains(station_bare_id(row)) }
+  StationGroups::{ team, personal, stations: collections::arr_filter(stations, loose), rigs: collections::arr_filter(rigs, loose) }
+}

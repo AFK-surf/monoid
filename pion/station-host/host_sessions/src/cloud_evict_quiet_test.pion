@@ -1,0 +1,51 @@
+import "station_sys"
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+
+// events.ts `thread`: a chat let go to the cloud archive (store.ts `cloudEvict`, `quiet`) is not told its devices
+// (`chat-changed`): read again, it was brought straight back. Its other changes are told as before, and the
+// station's own readers of its changes (`on_rows`) still hear it.
+
+fn quiet_db(dir : String) -> sql_db::Db {
+  let st = match station_store::Store::open(dir + "/s.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  st.db
+}
+
+fn told_since(ev : MemberEvents, at : String, event : String) -> Int {
+  let mut n = 0
+  for e in ev.log.after(at) { if e.text.contains("event: " + event + "\n") { n += 1 } }
+  n
+}
+
+test "a chat let go to the cloud archive is not told its devices; another change saying no entries is" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("cloud-evict-quiet")
+  let db = quiet_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let heard : Array[base_codec::Json] = []
+  ev.on_rows = Some(fn(rows : Array[base_codec::Json]) -> Unit { for r in rows { heard.push(r) } })
+  let evicted = match base_codec::json_parse(host_upkeep::cloud_evicted_changes_json([7L], [])) {
+    Ok(base_codec::Json::Arr(rows)) => rows
+    _ => panic("cloud_evicted_changes_json: an array of changes")
+  }
+  debug_assert(evicted.length() == 1, "one change a chat")
+  match base_codec::json_get(evicted[0], "quiet") {
+    Some(base_codec::Json::Bool(true)) => ()
+    _ => panic("an evicted chat's change says quiet")
+  }
+  let before = ev.log.at()
+  ev.changed(evicted)
+  debug_assert(told_since(ev, before, "chat-changed") == 0, "evicted: no chat-changed")
+  debug_assert(heard.length() == 1, "evicted: the station's own readers hear it")
+  let after = ev.log.at()
+  let plain = base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", base_codec::json_int(7)), ("entries", base_codec::json_arr([]))])
+  ev.changed([plain])
+  debug_assert(told_since(ev, after, "chat-changed") == 1, "a change saying no entries, not quiet: chat-changed")
+  let back = ev.log.at()
+  let not_quiet = base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", base_codec::json_int(7)), ("quiet", base_codec::json_bool(false))])
+  ev.changed([not_quiet])
+  debug_assert(told_since(ev, back, "chat-changed") == 1, "quiet false: chat-changed")
+  db.close()
+}

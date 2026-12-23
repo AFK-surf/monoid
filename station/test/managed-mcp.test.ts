@@ -4,7 +4,7 @@
 // TestClock backoff & circuit breaker, budget/station_tool overflow, OUTWARD gating, and subagent silent rules.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -16,10 +16,13 @@ import { checkConfig } from "../src/accounts/check.ts";
 import { SILENT_SUBAGENTS, SUBAGENT_HOOK } from "../src/agents/claude.ts";
 import { routes as mcpServersRoutes } from "../src/api/routes/mcp-servers.ts";
 import { ConfigFile } from "../src/ops/config.ts";
+import { PrivateFile } from "../src/ops/files.ts";
+import { hearLines, type Line as LogLine } from "../src/ops/log.ts";
 import { maskValue } from "../src/ops/agent-env.ts";
 import { ManagedMcp, toolsCatalogHash } from "../src/tools/managed-mcp.ts";
 import { ManagedMcpAsks, mcpServerTools } from "../src/tools/managed-mcp-tool.ts";
 import { given, settle } from "./hub-fakes.ts";
+import { syncCalls } from "./main-thread-sync.ts";
 import { RemoteMcpClient, type McpClient, type McpClientEvents, type UpstreamTool } from "../src/tools/managed-mcp-client.ts";
 import {
   CLAUDE_MAX_FULL_TOOL_NAME_LEN,
@@ -27,9 +30,11 @@ import {
   MAX_IMAGE_RESULT_BYTES,
   MAX_RESULT_BYTES,
   MAX_TOOL_NAME_LEN,
+  MOST_TOOLS_PER_SERVER,
   checkManagedMcp,
   exportedToolNames,
   localToolNames,
+  maskServerView,
   mergeManagedMcpPatch,
   mountDisplayName,
   parseMount,
@@ -571,8 +576,14 @@ test("mcp-servers HTTP routes enforce owner/admin auth, preserve masked secrets,
     };
 
     // Plain member cannot PUT or reload.
-    assert.equal((await call("PUT", "/mcp-servers", memberViewer, { servers: { a: { command: "echo" } } })).status, 403);
-    assert.equal((await call("POST", "/mcp-servers/reload", memberViewer)).status, 403);
+    const refusedBody = async (a: Promise<{ status: number; body: unknown }>, error: string) => {
+      const answer = await a;
+      assert.equal(answer.status, 403);
+      assert.equal(String(answer.body), JSON.stringify({ error, errorCode: { key: "station.refused.mcp.managersOnly" } }));
+    };
+    await refusedBody(call("PUT", "/mcp-servers", memberViewer, { servers: { a: { command: "echo" } } }), "Only workspace owners and admins can manage MCP servers.");
+    await refusedBody(call("POST", "/mcp-servers/reload", memberViewer), "Only workspace owners and admins can reload MCP servers.");
+    await refusedBody(call("POST", "/mcp-servers/a/reload", memberViewer), "Only workspace owners and admins can reload MCP servers.");
 
     // Manager adds server while handshake is blocked: PUT returns immediately with status "connecting" and masked secret.
     const secret = "secret_api_key_987654321";
@@ -803,8 +814,11 @@ test("mcp_servers agent tool: list is immediate, writes require owner/admin card
 
     const at = { thread: posted[0]!.thread, n: 1, ts: posted[0]!.ts };
     // 4. non-admin or wrong workspace cannot approve
-    assert.ok(asks.may({ role: "member", workspace: "ws-1", email: "m@example.com" }, posted[0]!.card, at) !== null);
-    assert.ok(asks.may({ role: "owner", workspace: "ws-other", email: "o@example.com" }, posted[0]!.card, at) !== null);
+    for (const viewer of [{ role: "member", workspace: "ws-1", email: "m@example.com" }, { role: "owner", workspace: "ws-other", email: "o@example.com" }]) {
+      const why = asks.may(viewer, posted[0]!.card, at);
+      assert.equal(why?.message, "Only workspace owners or admins can approve MCP server changes.");
+      assert.deepEqual(why?.errorCode, { key: "station.refused.mcp.approveManagersOnly" });
+    }
     assert.equal(asks.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, posted[0]!.card, at), null);
 
     // 5. approving writes config and notifies session
@@ -1783,6 +1797,1027 @@ test("a transport failure of an outbound mcp.changed starts the peer's grace; a 
     }
   } finally {
     await Effect.runPromise(Scope.close(scope, Exit.void));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("managed MCP tool limit is unified at 512 with pagination and toolsTruncated", async () => {
+  assert.equal(MOST_TOOLS_PER_SERVER, 512);
+  const makeTools = (start: number, count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      name: `tool_${start + i}`,
+      description: `Tool ${start + i}`,
+      inputSchema: { type: "object", properties: {} },
+    }));
+
+  const makeMockFetch = (pages: Array<{ tools: ReturnType<typeof makeTools>; nextCursor?: string }>) => {
+    let idx = 0;
+    return async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      if (body.method === "initialize") {
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18", capabilities: {} } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (body.method === "notifications/initialized") {
+        return new Response(null, { status: 202 });
+      }
+      if (body.method === "tools/list") {
+        const p = pages[idx++] ?? { tools: [] };
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: p }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: {} }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+  };
+
+  // 1. Exactly 512 tools across 32 pages (16/page, exceeds legacy 16-page cap) with no nextCursor -> not truncated.
+  const exactPages = Array.from({ length: 32 }, (_, p) => ({
+    tools: makeTools(p * 16, 16),
+    ...(p < 31 ? { nextCursor: `p${p + 1}` } : {}),
+  }));
+  const dir1 = mkdtempSync(join(tmpdir(), "sf-mcp-512-exact-"));
+  try {
+    const cfg = new ConfigFile(dir1);
+    cfg.update((raw) => {
+      raw.mcpServers = { exact: { type: "http", url: "https://mcp.example.com/exact", shared: true } };
+    });
+    const mgr = new ManagedMcp({ config: cfg, dataDir: dir1, fetchImpl: makeMockFetch(exactPages) as any });
+    await mgr.start();
+    const views = mgr.view();
+    assert.equal(views.length, 1);
+    assert.equal(views[0]!.toolCount, 512);
+    assert.equal(views[0]!.toolsTruncated, false);
+    const listed = (await mgr.handlePeer("peer-1", { method: "mcp.list", workspace: "ws-1" }, "ws-1")) as { servers: Array<{ tools: unknown[]; toolsTruncated: boolean }> };
+    assert.equal(listed.servers[0]!.tools.length, 512);
+    assert.equal(listed.servers[0]!.toolsTruncated, false);
+    await mgr.close();
+  } finally {
+    rmSync(dir1, { recursive: true, force: true });
+  }
+
+  // 2. Exactly 512 tools WITH a nextCursor -> truncated.
+  const exactWithCursorPages = [
+    { tools: makeTools(0, 512), nextCursor: "more" },
+  ];
+  const dir2 = mkdtempSync(join(tmpdir(), "sf-mcp-512-cursor-"));
+  try {
+    const cfg = new ConfigFile(dir2);
+    cfg.update((raw) => {
+      raw.mcpServers = { more: { type: "http", url: "https://mcp.example.com/more", shared: true } };
+    });
+    const mgr = new ManagedMcp({ config: cfg, dataDir: dir2, fetchImpl: makeMockFetch(exactWithCursorPages) as any });
+    await mgr.start();
+    const views = mgr.view();
+    assert.equal(views[0]!.toolCount, 512);
+    assert.equal(views[0]!.toolsTruncated, true);
+    await mgr.close();
+  } finally {
+    rmSync(dir2, { recursive: true, force: true });
+  }
+
+  // 3. 513 tools in one page -> capped at 512, toolsTruncated: true, persisted and restored from disk catalog.
+  const overPages = [{ tools: makeTools(0, 513) }];
+  const dir3 = mkdtempSync(join(tmpdir(), "sf-mcp-513-over-"));
+  try {
+    const cfg = new ConfigFile(dir3);
+    cfg.update((raw) => {
+      raw.mcpServers = { over: { type: "http", url: "https://mcp.example.com/over", shared: true } };
+    });
+    const mgr = new ManagedMcp({ config: cfg, dataDir: dir3, fetchImpl: makeMockFetch(overPages) as any });
+    await mgr.start();
+    assert.equal(mgr.view()[0]!.toolCount, 512);
+    assert.equal(mgr.view()[0]!.toolsTruncated, true);
+    const listed = (await mgr.handlePeer("peer-1", { method: "mcp.list", workspace: "ws-1" }, "ws-1")) as { servers: Array<{ tools: unknown[]; toolsTruncated: boolean }> };
+    assert.equal(listed.servers[0]!.tools.length, 512);
+    assert.equal(listed.servers[0]!.toolsTruncated, true);
+    await mgr.close();
+
+    // Restart with a never-finishing client: seeded view from mcp-catalog.json must retain 512 tools and toolsTruncated: true.
+    const never = Promise.withResolvers<any>();
+    const mgr2 = new ManagedMcp({
+      config: cfg,
+      dataDir: dir3,
+      makeClient: () => ({ connect: () => never.promise, listTools: async () => [], callTool: async () => ({ content: [] }), close: async () => {} }),
+    });
+    void mgr2.start();
+    await settle();
+    assert.equal(mgr2.view()[0]!.toolCount, 512);
+    assert.equal(mgr2.view()[0]!.toolsTruncated, true);
+    never.resolve([]);
+    await mgr2.close();
+  } finally {
+    rmSync(dir3, { recursive: true, force: true });
+  }
+
+  // 4. Disabled server always exposes toolsTruncated: false in maskServerView.
+  const disabledView = maskServerView("off", { command: "echo", enabled: false }, { status: "ready", tools: [], toolsTruncated: true, error: null });
+  assert.equal(disabledView.toolsTruncated, false);
+});
+
+test("RemoteMcpClient auto re-initializes once on HTTP 404 when mcp-session-id expired and stops on repeated 404", async () => {
+  let initCount = 0;
+  let notifCount = 0;
+  let callCount = 0;
+  let persist404 = false;
+  const mockFetch = async (_url: string, init?: RequestInit) => {
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    const sid = headers["mcp-session-id"] ?? "";
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.method === "initialize") {
+      initCount++;
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18", capabilities: {} } }),
+        { status: 200, headers: { "content-type": "application/json", "mcp-session-id": `sid-${initCount}` } },
+      );
+    }
+    if (body.method === "notifications/initialized") {
+      notifCount++;
+      return new Response("", { status: 202 });
+    }
+    if (body.method === "tools/list") {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { tools: [{ name: "ping", description: "Ping", inputSchema: { type: "object" } }] },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (body.method === "tools/call") {
+      callCount++;
+      if (callCount === 1 && sid === "sid-1") {
+        return new Response("session expired", { status: 404 });
+      }
+      if (persist404) {
+        return new Response("still gone", { status: 404 });
+      }
+      assert.equal(sid, "sid-2", "retried tools/call must carry new session id");
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "pong-reinit" }] } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  };
+
+  const client = new RemoteMcpClient("reinit-test", { type: "http", url: "https://comma.example/mcp" }, {}, mockFetch as any);
+  const tools = await client.connect();
+  assert.equal(tools.length, 1);
+  assert.equal(initCount, 1);
+
+  const res = await client.callTool("ping", {});
+  assert.deepEqual(res.content, [{ type: "text", text: "pong-reinit" }]);
+  assert.equal(initCount, 2);
+  assert.equal(notifCount, 2);
+  assert.equal(callCount, 2);
+
+  // Repeated 404 must retry at most once and throw HTTP 404.
+  persist404 = true;
+  await assert.rejects(() => client.callTool("ping", {}), /HTTP 404/);
+  assert.equal(initCount, 3, "persistent 404 re-initializes at most once");
+  await client.close();
+});
+
+test("RemoteMcpClient 404 compare-and-clear does not clobber concurrently refreshed sessionId or re-initialize twice", async () => {
+  let initCount = 0;
+  let firstCallGate = Promise.withResolvers<void>();
+  let firstCallStarted = Promise.withResolvers<void>();
+  let callNum = 0;
+  const mockFetch = async (_url: string, init?: RequestInit) => {
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    const sid = headers["mcp-session-id"] ?? "";
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.method === "initialize") {
+      initCount++;
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18", capabilities: {} } }),
+        { status: 200, headers: { "content-type": "application/json", "mcp-session-id": `sid-${initCount}` } },
+      );
+    }
+    if (body.method === "notifications/initialized") {
+      return new Response("", { status: 202 });
+    }
+    if (body.method === "tools/list") {
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "ping", description: "Ping", inputSchema: { type: "object" } }] } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (body.method === "tools/call") {
+      callNum++;
+      if (callNum === 1 && sid === "sid-1") {
+        // Hold the first request while a second concurrent request hits 404 and refreshes sid-1 -> sid-2.
+        firstCallStarted.resolve();
+        await firstCallGate.promise;
+        // Echo stale sid-1 in 404 response header to ensure non-2xx responses never overwrite sessionId.
+        return new Response("session expired", { status: 404, headers: { "mcp-session-id": "sid-1" } });
+      }
+      if (sid === "sid-1") {
+        return new Response("session expired", { status: 404 });
+      }
+      assert.equal(sid, "sid-2", "retried call must use concurrently refreshed sid-2");
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: `ok:${body.params?.arguments?.tag ?? ""}` }] } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  };
+
+  const client = new RemoteMcpClient("conc-reinit", { type: "http", url: "https://comma.example/mcp" }, {}, mockFetch as any);
+  await client.connect();
+  assert.equal(initCount, 1);
+
+  const p1 = client.callTool("ping", { tag: "first" });
+  await firstCallStarted.promise;
+  // Second call hits 404 on sid-1, re-initializes to sid-2, and succeeds.
+  const r2 = await client.callTool("ping", { tag: "second" });
+  assert.deepEqual(r2.content, [{ type: "text", text: "ok:second" }]);
+  assert.equal(initCount, 2);
+
+  // Release first call's stale 404; it must NOT clear sid-2 or call initialize again, just retry with sid-2.
+  firstCallGate.resolve();
+  const r1 = await p1;
+  assert.deepEqual(r1.content, [{ type: "text", text: "ok:first" }]);
+  assert.equal(initCount, 2, "concurrent stale 404 must not re-initialize a second time");
+  await client.close();
+});
+
+test("RemoteMcpClient opens an expired session once for every request that hears it, never sends one bare, opens again after a failed opening, and keeps no id a late answer of an older session says", async () => {
+  let live = "";
+  let inits = 0;
+  let notifs = 0;
+  let initFails = 0;
+  let gate: PromiseWithResolvers<void> | null = null;
+  const initHeld = Promise.withResolvers<void>();
+  let staleGate: PromiseWithResolvers<void> | null = null;
+  const staleHeld = Promise.withResolvers<void>();
+  const bare: string[] = [];
+  const mockFetch = async (_url: string, init?: RequestInit) => {
+    const sid = ((init?.headers ?? {}) as Record<string, string>)["mcp-session-id"] ?? "";
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    const ok = (result: unknown, headers: Record<string, string> = {}) =>
+      new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), { status: 200, headers: { "content-type": "application/json", ...headers } });
+    if (body.method === "initialize") {
+      if (initFails > 0) {
+        initFails--;
+        return new Response("upstream down", { status: 500 });
+      }
+      const fresh = `sid-${++inits}`;
+      if (gate) {
+        initHeld.resolve();
+        await gate.promise;
+      }
+      live = fresh;
+      return ok({ protocolVersion: "2025-06-18", capabilities: {} }, { "mcp-session-id": fresh });
+    }
+    if (body.method === "notifications/initialized") {
+      notifs++;
+      return new Response("", { status: 202 });
+    }
+    if (body.method === "tools/list") return ok({ tools: [{ name: "ping", inputSchema: { type: "object" } }] });
+    const tag = String(body.params?.arguments?.tag ?? "");
+    if (!sid) bare.push(tag);
+    if (tag === "stale" && staleGate) {
+      // (answered 2xx for the old session after the next was opened: its id must not come back)
+      staleHeld.resolve();
+      await staleGate.promise;
+      return ok({ content: [{ type: "text", text: `ok:${tag}` }] }, { "mcp-session-id": sid });
+    }
+    if (sid !== live) return new Response("session expired", { status: 404 });
+    return ok({ content: [{ type: "text", text: `ok:${tag}:${sid}` }] });
+  };
+  const client = new RemoteMcpClient("single-flight", { type: "http", url: "https://comma.example/mcp" }, {}, mockFetch as any);
+  await client.connect();
+  assert.equal(inits, 1);
+
+  // 1. The session expires; A hears it first and opens the next, held in its initialize. B hears it too and C starts
+  // meanwhile: both wait for A's opening and its notifications/initialized, then go under the new id.
+  live = "gone";
+  gate = Promise.withResolvers<void>();
+  const a = client.callTool("ping", { tag: "a" });
+  await initHeld.promise;
+  const b = client.callTool("ping", { tag: "b" });
+  const c = client.callTool("ping", { tag: "c" });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(notifs, 1, "no notifications/initialized before the opening ends");
+  gate.resolve();
+  gate = null;
+  const [ra, rb, rc] = await Promise.all([a, b, c]);
+  assert.deepEqual([ra.content, rb.content, rc.content], [[{ type: "text", text: "ok:a:sid-2" }], [{ type: "text", text: "ok:b:sid-2" }], [{ type: "text", text: "ok:c:sid-2" }]]);
+  assert.equal(inits, 2, "one opening for every request that heard it");
+  assert.equal(notifs, 2);
+  assert.deepEqual(bare, [], "no request sent without a session");
+
+  // 2. The next opening fails: the request that heard the 404 fails with it, the next opens the session first.
+  live = "gone";
+  initFails = 1;
+  await assert.rejects(() => client.callTool("ping", { tag: "d" }), /HTTP 500/);
+  const re = await client.callTool("ping", { tag: "e" });
+  assert.deepEqual(re.content, [{ type: "text", text: "ok:e:sid-3" }]);
+  assert.deepEqual(bare, [], "opened before it went, never bare");
+
+  // 3. A request sent under sid-3 is answered late, after sid-3 expired and sid-4 was opened: its id is not kept.
+  staleGate = Promise.withResolvers<void>();
+  const stale = client.callTool("ping", { tag: "stale" });
+  await staleHeld.promise;
+  live = "gone";
+  const rf = await client.callTool("ping", { tag: "f" });
+  assert.deepEqual(rf.content, [{ type: "text", text: "ok:f:sid-4" }]);
+  staleGate.resolve();
+  await stale;
+  const rg = await client.callTool("ping", { tag: "g" });
+  assert.deepEqual(rg.content, [{ type: "text", text: "ok:g:sid-4" }], "still the new session, not the late answer's");
+  assert.equal(inits, 4);
+  await client.close();
+});
+
+test("RemoteMcpClient: an opening whose notifications/initialized is not taken is no opening, and a closed client keeps no id a late answer says", async () => {
+  let live = "";
+  let inits = 0;
+  let notifFails = 1;
+  const bare: number[] = [];
+  let held: PromiseWithResolvers<void> | null = null;
+  const mockFetch = async (_url: string, init?: RequestInit) => {
+    const sid = ((init?.headers ?? {}) as Record<string, string>)["mcp-session-id"] ?? "";
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    const ok = (result: unknown, headers: Record<string, string> = {}) =>
+      new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), { status: 200, headers: { "content-type": "application/json", ...headers } });
+    if (body.method === "initialize") {
+      live = `sid-${++inits}`;
+      if (held) await held.promise;
+      return ok({ protocolVersion: "2025-06-18", capabilities: {} }, { "mcp-session-id": live });
+    }
+    if (body.method === "notifications/initialized") {
+      if (notifFails > 0) {
+        notifFails--;
+        return new Response("down", { status: 500 });
+      }
+      return new Response("", { status: 202 });
+    }
+    if (body.method === "tools/list") return ok({ tools: [{ name: "ping", inputSchema: { type: "object" } }] });
+    if (!sid) bare.push(body.id);
+    if (sid !== live) return new Response("expired", { status: 404 });
+    return ok({ content: [{ type: "text", text: `ok:${sid}` }] });
+  };
+  const client = new RemoteMcpClient("notif", { type: "http", url: "https://comma.example/mcp" }, {}, mockFetch as any);
+  notifFails = 0;
+  await client.connect();
+  live = "gone";
+  notifFails = 1;
+  await assert.rejects(() => client.callTool("ping", {}), /notifications\/initialized: HTTP 500/);
+  const r = await client.callTool("ping", {});
+  assert.deepEqual(r.content, [{ type: "text", text: "ok:sid-3" }], "opened again by the next request");
+  assert.deepEqual(bare, [], "never a call without a session");
+  // A closed client: an opening answered after the close writes back no id.
+  live = "gone";
+  held = Promise.withResolvers<void>();
+  const late = client.callTool("ping", {}).catch((e) => e);
+  await new Promise((r) => setImmediate(r));
+  await client.close();
+  held.resolve();
+  await late;
+  assert.equal((client as any).sessionId, null, "no id kept after close");
+});
+
+test("mcp_servers confirmation cards persist across restarts and handovers with 0600 mode, scrubbed secrets, and zero main-thread sync I/O", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "stillfail-mcp-persist-"));
+  try {
+    const config = new ConfigFile(join(dir, "config.json"));
+    const mgr = new ManagedMcp({ config });
+    const asksFile = join(dir, "mcp-asks.json");
+    const posted: { session: string; text: string; card: Record<string, unknown>; thread: number; ts: string }[] = [];
+    const notices: { session: string; text: string }[] = [];
+    const waiters: (() => void)[] = [];
+    const told = (n: number) =>
+      given(new Promise<void>((resolve) => {
+        const check = () => (notices.length >= n ? resolve() : void waiters.push(check));
+        check();
+      }), `notice ${n} told`);
+    let seq = 1;
+    let failPost = false;
+    const makeAsks = () =>
+      new ManagedMcpAsks({
+        managedMcp: mgr,
+        config,
+        data: dir,
+        wsOf: (s) => (s === "sess-1" ? "ws-1" : null),
+        cards: {
+          post: async (session, text, card) => {
+            if (failPost) return null;
+            const entry = { session, text, card: card as Record<string, unknown>, thread: 77, ts: `1700000001.${seq++}` };
+            posted.push(entry);
+            return { thread: entry.thread, ts: entry.ts };
+          },
+        },
+        notify: (session, text) => {
+          notices.push({ session, text });
+          for (const w of waiters.splice(0)) w();
+        },
+      });
+
+    // 1. Construct asks2 BEFORE posting (simulating Node handover boot before `await previous`).
+    const asks1 = makeAsks();
+    const asks2 = makeAsks();
+    const [tool1] = mcpServerTools(asks1);
+    const secret = "Bearer handover-secret-token-999";
+
+    const syncPost = await syncCalls(async () => {
+      const res = JSON.parse(await tool1!.run!("sess-1", {
+        action: "upsert",
+        args: {
+          name: "mobbin",
+          type: "http",
+          url: "https://api.mobbin.com/mcp",
+          headers: { Authorization: secret },
+          shared: true,
+        },
+      }));
+      assert.equal(res.card, "posted");
+    });
+    assert.deepEqual(syncPost.filter((s) => !s.includes("ConfigFile.")), [], "posting and persisting an MCP ask must not block the main thread outside ConfigFile");
+
+    if (process.platform !== "win32") {
+      assert.equal(statSync(asksFile).mode & 0o777, 0o600, "mcp-asks.json must be written 0600");
+    }
+    const rawPending = readFileSync(asksFile, "utf8");
+    assert.ok(rawPending.includes(secret), "pending ask persists patch until decided");
+
+    // 2. Handover race: failed cards.post returning null must reject without clobbering the persisted pending ask.
+    failPost = true;
+    await assert.rejects(() => tool1!.run!("sess-1", { action: "reload" }));
+    failPost = false;
+    assert.ok(readFileSync(asksFile, "utf8").includes("mobbin"));
+
+    // 3. Reload asks2 asynchronously after `previous` exits, and approve with English label + confirm optionId.
+    const at = { thread: posted[0]!.thread, n: 1, ts: posted[0]!.ts };
+    const syncLoadMay = await syncCalls(async () => {
+      await asks2.load();
+      assert.equal(asks2.may({ role: "member", workspace: "ws-1", email: "m@example.com" }, posted[0]!.card, at)?.errorCode?.key, "station.refused.mcp.approveManagersOnly");
+      assert.equal(asks2.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, posted[0]!.card, at), null);
+    });
+    assert.deepEqual(syncLoadMay, [], "load and may must not block the main thread");
+    const syncApprove = await syncCalls(async () => {
+      asks2.chosen({ email: "o@example.com" }, posted[0]!.card, "Approve and apply", at, "confirm");
+      await asks2.written();
+    });
+    assert.deepEqual(syncApprove.filter((s) => !s.includes("ConfigFile.")), [], "chosen persistence and written must not block the main thread outside ConfigFile");
+    await told(1);
+    const savedCfg = config.raw().mcpServers as Record<string, { headers?: Record<string, string>; shared?: boolean }> | undefined;
+    assert.equal(savedCfg?.mobbin?.headers?.Authorization, secret);
+    assert.equal(savedCfg?.mobbin?.shared, true);
+    const rawApproved = readFileSync(asksFile, "utf8");
+    assert.ok(!rawApproved.includes(secret), "approved ask must scrub patch secret from mcp-asks.json");
+    assert.ok(!rawApproved.includes("\"patch\":"), "approved ask must omit patch key");
+
+    // 4. Fresh instance loaded asynchronously sees card as already decided (`askGone`).
+    const asks3 = makeAsks();
+    await asks3.load();
+    assert.equal(asks3.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, posted[0]!.card, at)?.errorCode?.key, "station.refused.mcp.askGone");
+
+    // 5. Decline persists state and scrubs patch secret.
+    const [tool3] = mcpServerTools(asks3);
+    await tool3!.run!("sess-1", {
+      action: "upsert",
+      args: { name: "other", type: "http", url: "https://other.example.com/mcp", headers: { Authorization: "Bearer decline-secret" } },
+    });
+    const at2 = { thread: posted[1]!.thread, n: 2, ts: posted[1]!.ts };
+    const syncDecline = await syncCalls(async () => {
+      asks3.chosen({ email: "o@example.com" }, posted[1]!.card, "Refuse", at2, "decline");
+      await asks3.written();
+    });
+    assert.deepEqual(syncDecline, [], "decline persistence must not block the main thread");
+    const rawDeclined = readFileSync(asksFile, "utf8");
+    assert.ok(rawDeclined.includes("\"declined\""));
+    assert.ok(!rawDeclined.includes("decline-secret"), "declined ask must scrub patch secret");
+
+    // 6. Corrupt mcp-asks.json is set aside to mcp-asks.json.corrupt without logging file contents.
+    mkdirSync(dir, { recursive: true });
+    const corruptSecret = "corrupt-snippet-secret-xyz";
+    writeFileSync(asksFile, `{corrupt json ${corruptSecret}`);
+    const seenLogs: LogLine[] = [];
+    hearLines((line) => { seenLogs.push(line); });
+    try {
+      const asks4 = makeAsks();
+      assert.ok(!existsSync(`${asksFile}.corrupt`), "constructor must not rename corrupt file before load()");
+      await asks4.load();
+      assert.equal(asks4.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, posted[1]!.card, at2)?.errorCode?.key, "station.refused.mcp.askGone");
+      assert.ok(readFileSync(`${asksFile}.corrupt`, "utf8").includes(corruptSecret), "corrupt file preserved as .corrupt");
+      writeFileSync(asksFile, `{corrupt again ${corruptSecret}`);
+      await asks4.load();
+      assert.equal(asks4.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, posted[1]!.card, at2)?.errorCode?.key, "station.refused.mcp.askGone");
+      const dumped = JSON.stringify(seenLogs);
+      assert.ok(!dumped.includes(corruptSecret), "parser/load logs must not leak file snippet");
+    } finally {
+      hearLines(null);
+    }
+
+    await mgr.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("mcp_servers persistence hardens unreadable files, oversized set-aside, stale reconciliation, save rollback, and bounds", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "stillfail-mcp-hardening-"));
+  const canChmod = process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0;
+  const seenLogs: LogLine[] = [];
+  hearLines((line) => { seenLogs.push(line); });
+  try {
+    const config = new ConfigFile(join(dir, "config.json"));
+    const mgr = new ManagedMcp({ config });
+    const asksFile = join(dir, "mcp-asks.json");
+    const corruptFile = `${asksFile}.corrupt`;
+    const posted: { session: string; text: string; card: Record<string, unknown>; thread: number; ts: string }[] = [];
+    const withdrawn: { session: string; thread: number; ts: string }[] = [];
+    const notices: { session: string; text: string }[] = [];
+    const liveCards = new Set<string>();
+    const isPendingCalls: { thread: number; ts: string; askId: string }[] = [];
+    let seq = 1;
+    let throwPending = false;
+    const makeAsks = () =>
+      new ManagedMcpAsks({
+        managedMcp: mgr,
+        config,
+        data: dir,
+        wsOf: (s) => (s.startsWith("sess-") ? "ws-1" : null),
+        cards: {
+          post: async (session, text, card) => {
+            const entry = { session, text, card: card as Record<string, unknown>, thread: 77, ts: `1700000099.${seq++}` };
+            posted.push(entry);
+            const askId = String((card as { mcpServer?: { ask?: string } }).mcpServer?.ask ?? "");
+            liveCards.add(`${entry.thread}:${entry.ts}:${askId}`);
+            return { thread: entry.thread, ts: entry.ts };
+          },
+          isPending: (thread, ts, askId) => {
+            isPendingCalls.push({ thread, ts, askId });
+            if (throwPending) throw new Error("SQLITE_BUSY");
+            return liveCards.has(`${thread}:${ts}:${askId}`);
+          },
+          withdraw: (session, thread, ts) => {
+            withdrawn.push({ session, thread, ts });
+            for (const k of [...liveCards]) {
+              if (k.startsWith(`${thread}:${ts}:`)) liveCards.delete(k);
+            }
+          },
+        },
+        notify: (session, text) => {
+          notices.push({ session, text });
+        },
+      });
+
+    const validEntry = (tag: string, extraEnv?: Record<string, string>) => ({
+      command: "echo",
+      args: [tag],
+      ...(extraEnv ? { env: extraEnv } : {}),
+    });
+
+    // 1. Strict validation: non-array root is set aside to .corrupt on load() (never in constructor); invalid items dropped & deduped.
+    const rootSecret = "non-array-secret-marker";
+    writeFileSync(asksFile, JSON.stringify({ not: "an array", secret: rootSecret }));
+    const asks = makeAsks();
+    assert.ok(!existsSync(corruptFile), "constructor must be side-effect free");
+    await asks.load();
+    assert.ok(readFileSync(corruptFile, "utf8").includes(rootSecret));
+    assert.ok(!JSON.stringify(seenLogs).includes(rootSecret));
+
+    const validPatch = { ok1: { command: "echo", env: { TOKEN: "keep-alive-secret" } } };
+    const stalePatch = { ok2: { command: "echo", env: { TOKEN: "stale-secret-should-scrub" } } };
+    const fixture = [
+      { id: "mcp_bad_t0", session: "sess-a", ws: "ws-1", action: "upsert", name: "ok1", patch: validPatch, confirmLabel: "Approve", state: "asked", thread: 0, ts: "1.1", by: null },
+      { id: "mcp_bad_tneg", session: "sess-a", ws: "ws-1", action: "upsert", name: "ok1", patch: validPatch, confirmLabel: "Approve", state: "asked", thread: -1, ts: "1.2", by: null },
+      { id: "mcp_bad_toobig", session: "sess-a", ws: "ws-1", action: "upsert", name: "ok1", patch: validPatch, confirmLabel: "Approve", state: "asked", thread: 2147483648, ts: "1.3", by: null },
+      { id: "mcp_bad_tfloat", session: "sess-a", ws: "ws-1", action: "upsert", name: "ok1", patch: validPatch, confirmLabel: "Approve", state: "asked", thread: 1.5, ts: "1.4", by: null },
+      { id: "mcp_bad_ts", session: "sess-a", ws: "ws-1", action: "upsert", name: "ok1", patch: validPatch, confirmLabel: "Approve", state: "asked", thread: 10, ts: "", by: null },
+      { id: "mcp_bad_2key", session: "sess-a", ws: "ws-1", action: "upsert", name: "ok1", patch: { ok1: { command: "echo" }, extra: { command: "echo" } }, confirmLabel: "Approve", state: "asked", thread: 10, ts: "1.5", by: null },
+      { id: "mcp_bad_entry", session: "sess-a", ws: "ws-1", action: "upsert", name: "ok1", patch: { ok1: { type: "ftp", url: "ftp://bad" } }, confirmLabel: "Approve", state: "asked", thread: 10, ts: "1.6", by: null },
+      { id: "mcp_dup", session: "sess-a", ws: "ws-1", action: "upsert", name: "ok1", patch: { ok1: { command: "old" } }, confirmLabel: "Approve", state: "asked", thread: 10, ts: "1.7", by: null },
+      { id: "mcp_dup", session: "sess-a", ws: "ws-1", action: "upsert", name: "ok1", patch: validPatch, confirmLabel: "Approve", state: "asked", thread: 10, ts: "1.8", by: null },
+      { id: "mcp_stale", session: "sess-b", ws: "ws-1", action: "upsert", name: "ok2", patch: stalePatch, confirmLabel: "Approve", state: "asked", thread: 20, ts: "2.1", by: null },
+    ];
+    liveCards.clear();
+    liveCards.add("10:1.8:mcp_dup");
+    writeFileSync(asksFile, JSON.stringify(fixture));
+    await asks.load();
+    await asks.written();
+    const afterReconcile = JSON.parse(readFileSync(asksFile, "utf8")) as Array<{ id: string; state: string; ts: string | null; patch?: unknown }>;
+    assert.deepEqual(afterReconcile.map((x) => x.id), ["mcp_dup", "mcp_stale"]);
+    assert.equal(afterReconcile[0]!.ts, "1.8", "duplicate id keeps latest entry");
+    assert.equal(afterReconcile[0]!.state, "asked", "live card stays pending");
+    assert.equal(afterReconcile[1]!.state, "declined", "ended card reconciled to declined on load");
+    assert.equal(afterReconcile[1]!.patch, undefined, "ended card patch scrubbed on load");
+
+    // 2. Live pruneEnded(otherThread) makes zero isPending calls; matching thread scrubs ended card.
+    isPendingCalls.length = 0;
+    asks.pruneEnded(999);
+    assert.equal(isPendingCalls.length, 0, "unrelated thread skips isPending lookup");
+    liveCards.delete("10:1.8:mcp_dup");
+    asks.pruneEnded(10);
+    await asks.written();
+    assert.equal(isPendingCalls.length, 1);
+    const afterLivePrune = JSON.parse(readFileSync(asksFile, "utf8")) as Array<{ id: string; state: string; patch?: unknown }>;
+    assert.equal(afterLivePrune.find((x) => x.id === "mcp_dup")?.state, "declined");
+    assert.equal(afterLivePrune.find((x) => x.id === "mcp_dup")?.patch, undefined);
+
+    // 3. Oversized (> 1 MiB) file is set aside to .corrupt without leaking contents.
+    const bigSecret = "oversized-secret-marker-999";
+    writeFileSync(asksFile, `[{"leak":"${bigSecret}${"a".repeat(1024 * 1024 + 128)}"}]`);
+    await asks.load();
+    assert.ok(readFileSync(corruptFile, "utf8").includes(bigSecret));
+    assert.ok(!JSON.stringify(seenLogs).includes(bigSecret));
+
+    // 4. chmod 000 unreadable file is preserved untouched, tool() refuses before posting, and recovers after chmod 600.
+    const [tool] = mcpServerTools(asks);
+    await tool!.run!("sess-keep", { action: "upsert", args: { name: "kept", ...validEntry("kept") } });
+    const keptBefore = readFileSync(asksFile, "utf8");
+    const postedBefore = posted.length;
+    if (canChmod) {
+      chmodSync(asksFile, 0o000);
+      try {
+        await asks.load();
+        await assert.rejects(() => tool!.run!("sess-new", { action: "reload" }), /storage is unavailable/);
+        assert.equal(posted.length, postedBefore, "must not post card while storage is blocked");
+      } finally {
+        chmodSync(asksFile, 0o600);
+      }
+      assert.equal(readFileSync(asksFile, "utf8"), keptBefore, "unreadable mcp-asks.json must remain untouched");
+      await tool!.run!("sess-new", { action: "reload" });
+      assert.equal(posted.length, postedBefore + 1, "storage recovers cleanly after chmod 600");
+    }
+
+    // 5. chmod 0500 dir save failure rolls back new ask, restores replaced ask, withdraws posted card, and rejects tool().
+    const keepAskId = (posted[postedBefore - 1]!.card.mcpServer as { ask: string }).ask;
+    const keepAt = { thread: posted[postedBefore - 1]!.thread, n: 1, ts: posted[postedBefore - 1]!.ts };
+    if (canChmod) {
+      const withdrawnBefore = withdrawn.length;
+      chmodSync(dir, 0o500);
+      try {
+        await assert.rejects(() => tool!.run!("sess-keep", { action: "upsert", args: { name: "replacement", ...validEntry("rep") } }), /cannot persist/);
+      } finally {
+        chmodSync(dir, 0o700);
+      }
+      assert.equal(withdrawn.length, withdrawnBefore + 1, "failed save withdraws newly posted card");
+      assert.equal(asks.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, posted[postedBefore - 1]!.card, keepAt), null, "replaced pending ask restored on save failure");
+      assert.equal(asks.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, { mcpServer: { ask: keepAskId } }, keepAt), null);
+    }
+
+    // 6. Loader rejects upsert without patch (chosen ignores unknown id without touching config.json); valid upsert persists patch and reload omits it.
+    const asksNoPatch = makeAsks();
+    writeFileSync(asksFile, JSON.stringify([{
+      id: "mcp_missing_p",
+      session: "sess-np",
+      ws: "ws-1",
+      action: "upsert",
+      name: "srv1",
+      confirmLabel: "Approve",
+      state: "asked",
+      thread: 30,
+      ts: "3.1",
+      by: null,
+    }]));
+    await asksNoPatch.load();
+    assert.equal(asksNoPatch.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, { mcpServer: { ask: "mcp_missing_p" } }, { thread: 30, n: 1, ts: "3.1" })?.errorCode?.key, "station.refused.mcp.askGone", "upsert without patch rejected at load");
+    const cfgBefore = JSON.stringify(config.raw());
+    const missingLogsStart = seenLogs.length;
+    asksNoPatch.chosen({ email: "o@example.com" }, { mcpServer: { ask: "mcp_missing_p" } }, "Approve", { thread: 30, n: 1, ts: "3.1" }, "confirm");
+    assert.equal(JSON.stringify(config.raw()), cfgBefore, "rejected upsert without patch never mutates config.json");
+    assert.equal(seenLogs.slice(missingLogsStart).length, 0, "ignoring discarded id emits no missing_patch log");
+    await tool!.run!("sess-direct-np", { action: "upsert", args: { name: "srvnp", ...validEntry("srvnp") } });
+    const postedNp = posted.at(-1)!;
+    const rawArr = JSON.parse(readFileSync(asksFile, "utf8")) as Array<{ id: string; patch?: unknown }>;
+    assert.ok(rawArr.find((x) => x.id === (postedNp.card.mcpServer as { ask: string }).ask)?.patch !== undefined, "valid upsert persists patch");
+    await tool!.run!("sess-reload-np", { action: "reload" });
+    const postedReload = posted.at(-1)!;
+    const rawAfterReload = JSON.parse(readFileSync(asksFile, "utf8")) as Array<{ id: string; patch?: unknown }>;
+    assert.equal(rawAfterReload.find((x) => x.id === (postedReload.card.mcpServer as { ask: string }).ask)?.patch, undefined, "reload omits patch");
+
+    // 7. 1 MiB byte bound & 32-entry cap: drop decided entries first without dropping live asked; refuse before posting when live asked is full.
+    const bigEnv: Record<string, string> = {};
+    for (let i = 0; i < 32; i++) bigEnv[`K${String(i).padStart(2, "0")}`] = "x".repeat(4000);
+    const liveSeven: Array<Record<string, unknown>> = [];
+    liveCards.clear();
+    for (let i = 0; i < 7; i++) {
+      const name = `big${i}`;
+      const id = `mcp_big_${i}`;
+      const thread = 50 + i;
+      const ts = `5.${i + 1}`;
+      liveCards.add(`${thread}:${ts}:${id}`);
+      liveSeven.push({
+        id,
+        session: `sess-big-${i}`,
+        ws: "ws-1",
+        action: "upsert",
+        name,
+        patch: { [name]: { command: "echo", env: bigEnv } },
+        confirmLabel: "Approve",
+        state: "asked",
+        thread,
+        ts,
+        by: null,
+      });
+    }
+    const bigDecided = {
+      id: "mcp_decided_big",
+      session: "sess-decided",
+      ws: "ws-1",
+      action: "reload",
+      name: null,
+      confirmLabel: "y".repeat(30_000),
+      state: "confirmed",
+      thread: 49,
+      ts: "4.9",
+      by: "o@example.com",
+    };
+    const byteFixture = JSON.stringify([...liveSeven, bigDecided]);
+    assert.ok(Buffer.byteLength(byteFixture, "utf8") < 1024 * 1024, "seed byte fixture must stay under 1 MiB cap");
+    writeFileSync(asksFile, byteFixture);
+    await asks.load();
+    await asks.written();
+    const postedBeforeByteAdd = posted.length;
+    await tool!.run!("sess-big-7", { action: "upsert", args: { name: "big7", command: "echo", env: bigEnv } });
+    await asks.written();
+    assert.equal(posted.length, postedBeforeByteAdd + 1);
+    const afterFit = JSON.parse(readFileSync(asksFile, "utf8")) as Array<{ id: string; state: string }>;
+    assert.equal(afterFit.length, 8, "decided entry dropped first to stay under 1 MiB");
+    assert.ok(afterFit.every((x) => x.state === "asked"), "all 8 live asked entries kept");
+    assert.ok(!afterFit.some((x) => x.id === "mcp_decided_big"), "big decided entry evicted before live asks");
+    const postedBeforeFull = posted.length;
+    await assert.rejects(
+      () => tool!.run!("sess-overflow", { action: "upsert", args: { name: "big8", command: "echo", env: bigEnv } }),
+      /store is full/,
+    );
+    assert.equal(posted.length, postedBeforeFull, "byte-full store refuses before posting card");
+
+    // 32-entry count cap: 32 live asked + 1 decided drops decided on load; 33rd live asked refuses before posting.
+    const countFixture: Array<Record<string, unknown>> = [];
+    liveCards.clear();
+    countFixture.push({
+      id: "mcp_cnt_decided",
+      session: "sess-cnt-decided",
+      ws: "ws-1",
+      action: "reload",
+      name: null,
+      confirmLabel: "Approve",
+      state: "confirmed",
+      thread: 200,
+      ts: "200.0",
+      by: "o@example.com",
+    });
+    for (let i = 0; i < 32; i++) {
+      const id = `mcp_cnt_${i}`;
+      const thread = 300 + i;
+      const ts = `300.${i + 1}`;
+      liveCards.add(`${thread}:${ts}:${id}`);
+      countFixture.push({
+        id,
+        session: `sess-cnt-${i}`,
+        ws: "ws-1",
+        action: "reload",
+        name: null,
+        confirmLabel: "Approve",
+        state: "asked",
+        thread,
+        ts,
+        by: null,
+      });
+    }
+    writeFileSync(asksFile, JSON.stringify(countFixture));
+    await asks.load();
+    await asks.written();
+    const afterCountCap = JSON.parse(readFileSync(asksFile, "utf8")) as Array<{ id: string; state: string }>;
+    assert.equal(afterCountCap.length, 32, "32-entry cap drops decided entry on load");
+    assert.ok(afterCountCap.every((x) => x.state === "asked"), "all 32 live asked entries kept");
+    const postedBeforeCountFull = posted.length;
+    await assert.rejects(
+      () => tool!.run!("sess-cnt-overflow", { action: "reload" }),
+      /store is full/,
+    );
+    assert.equal(posted.length, postedBeforeCountFull, "count-full store refuses before posting card");
+
+    // 8. Round 3 P1-1: successor constructed before retiring process posts new ask never clobbers it; concurrent load() serializes.
+    liveCards.clear();
+    const closedSeed = {
+      id: "mcp_r3_closed",
+      session: "sess-r3-old",
+      ws: "ws-1",
+      action: "upsert",
+      name: "r3old",
+      patch: { r3old: { command: "echo", env: { TOKEN: "r3-old-secret" } } },
+      confirmLabel: "Approve",
+      state: "asked",
+      thread: 400,
+      ts: "400.1",
+      by: null,
+    };
+    const seedBefore = JSON.stringify([closedSeed]);
+    writeFileSync(asksFile, seedBefore);
+    const handoverPrev = makeAsks();
+    const handoverNext = makeAsks();
+    assert.equal(readFileSync(asksFile, "utf8"), seedBefore, "successor constructor must not rewrite mcp-asks.json");
+    await handoverPrev.load();
+    await handoverPrev.written();
+    const [toolPrev] = mcpServerTools(handoverPrev);
+    await toolPrev!.run!("sess-r3-new", { action: "upsert", args: { name: "r3new", ...validEntry("r3new", { TOKEN: "r3-new-secret" }) } });
+    const postedR3New = posted.at(-1)!;
+    const atR3New = { thread: postedR3New.thread, n: 1, ts: postedR3New.ts };
+    await Promise.all([handoverNext.load(), handoverNext.load()]);
+    await handoverNext.written();
+    const afterHandover = JSON.parse(readFileSync(asksFile, "utf8")) as Array<{ id: string; state: string; patch?: unknown }>;
+    assert.equal(afterHandover.find((x) => x.id === "mcp_r3_closed")?.state, "declined", "closed seed scrubbed on handover load");
+    assert.equal(afterHandover.find((x) => x.id === "mcp_r3_closed")?.patch, undefined, "closed seed secret scrubbed");
+    assert.ok(readFileSync(asksFile, "utf8").includes("r3-new-secret"), "new ask posted by retiring process preserved");
+    assert.equal(handoverNext.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, postedR3New.card, atR3New), null, "new ask remains approvable after handover");
+
+    // 9. Round 3 P1-2: uncommitted ask stays askGone while initial save is held, for both failure and success.
+    liveCards.clear();
+    writeFileSync(asksFile, "[]");
+    const asksUncomm = makeAsks();
+    await asksUncomm.load();
+    const [toolUncomm] = mcpServerTools(asksUncomm);
+    const origWrite = PrivateFile.prototype.write;
+    try {
+      // 9a. Held write fails -> rejected with cannot persist, withdrawn, click ignored.
+      const enteredFail = Promise.withResolvers<void>();
+      const gateFail = Promise.withResolvers<void>();
+      let holdFail = true;
+      PrivateFile.prototype.write = function (this: PrivateFile, data: string | Uint8Array): Promise<void> {
+        if (this.path === asksFile && holdFail) {
+          holdFail = false;
+          enteredFail.resolve();
+          return gateFail.promise.then(() => { throw Object.assign(new Error("EIO"), { code: "EIO" }); });
+        }
+        return origWrite.call(this, data);
+      };
+      const cfgBeforeFail = JSON.stringify(config.raw());
+      const noticesBeforeFail = notices.length;
+      const withdrawnBeforeFail = withdrawn.length;
+      const failRun = toolUncomm!.run!("sess-uncomm-fail", { action: "upsert", args: { name: "ufail", ...validEntry("ufail", { TOKEN: "ufail-secret" }) } });
+      await enteredFail.promise;
+      const postedFail = posted.at(-1)!;
+      const atFail = { thread: postedFail.thread, n: 1, ts: postedFail.ts };
+      assert.equal(asksUncomm.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, postedFail.card, atFail)?.errorCode?.key, "station.refused.mcp.askGone", "uncommitted ask rejected while write is held (fail)");
+      asksUncomm.chosen({ email: "o@example.com" }, postedFail.card, "Approve", atFail, "confirm");
+      assert.equal(JSON.stringify(config.raw()), cfgBeforeFail, "chosen ignored while write is held (fail)");
+      assert.equal(notices.length, noticesBeforeFail);
+      gateFail.resolve();
+      await assert.rejects(() => failRun, /cannot persist/);
+      assert.equal(withdrawn.length, withdrawnBeforeFail + 1, "failed initial write withdraws card");
+      assert.equal(asksUncomm.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, postedFail.card, atFail)?.errorCode?.key, "station.refused.mcp.askGone");
+      assert.equal(JSON.stringify(config.raw()), cfgBeforeFail);
+      assert.equal(notices.length, noticesBeforeFail);
+      await asksUncomm.written();
+
+      // 9b. Held write succeeds -> ignored while held, approvable and applied after write completes.
+      const enteredOk = Promise.withResolvers<void>();
+      const gateOk = Promise.withResolvers<void>();
+      let holdOk = true;
+      PrivateFile.prototype.write = function (this: PrivateFile, data: string | Uint8Array): Promise<void> {
+        if (this.path === asksFile && holdOk) {
+          holdOk = false;
+          enteredOk.resolve();
+          return gateOk.promise.then(() => origWrite.call(this, data));
+        }
+        return origWrite.call(this, data);
+      };
+      const okRun = toolUncomm!.run!("sess-uncomm-ok", { action: "upsert", args: { name: "uok", ...validEntry("uok", { TOKEN: "uok-secret" }) } });
+      await enteredOk.promise;
+      const postedOk = posted.at(-1)!;
+      const atOk = { thread: postedOk.thread, n: 1, ts: postedOk.ts };
+      assert.equal(asksUncomm.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, postedOk.card, atOk)?.errorCode?.key, "station.refused.mcp.askGone", "uncommitted ask rejected while write is held (ok)");
+      asksUncomm.chosen({ email: "o@example.com" }, postedOk.card, "Approve", atOk, "confirm");
+      assert.equal(JSON.stringify(config.raw()), cfgBeforeFail, "chosen ignored while write is held (ok)");
+      gateOk.resolve();
+      const okRes = JSON.parse(await okRun) as { card: string };
+      assert.equal(okRes.card, "posted");
+      assert.equal(asksUncomm.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, postedOk.card, atOk), null, "committed ask becomes approvable after write resolves");
+      asksUncomm.chosen({ email: "o@example.com" }, postedOk.card, "Approve", atOk, "confirm");
+      await asksUncomm.written();
+      await settle();
+      assert.equal(notices.length, noticesBeforeFail + 1, "uncomm ok notice");
+      assert.ok(JSON.stringify(config.raw()).includes("uok-secret"), "approved ask applies config after commit");
+    } finally {
+      PrivateFile.prototype.write = origWrite;
+    }
+
+    // 10. Round 3 P1-5: SQLite read error preserves live ask and secret, and upgrades unrelated prune to full reconcile.
+    liveCards.clear();
+    writeFileSync(asksFile, "[]");
+    const asksErr = makeAsks();
+    await asksErr.load();
+    const [toolErr] = mcpServerTools(asksErr);
+    await toolErr!.run!("sess-err", { action: "upsert", args: { name: "errsrv", ...validEntry("errsrv", { TOKEN: "err-keep-secret" }) } });
+    const postedErr = posted.at(-1)!;
+    const atErr = { thread: postedErr.thread, n: 1, ts: postedErr.ts };
+    throwPending = true;
+    try {
+      asksErr.pruneEnded(postedErr.thread);
+      await asksErr.load();
+      assert.ok(readFileSync(asksFile, "utf8").includes("err-keep-secret"), "SQLite error must preserve live ask secret");
+      assert.equal(asksErr.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, postedErr.card, atErr), null, "SQLite error must keep ask pending");
+    } finally {
+      throwPending = false;
+    }
+    liveCards.clear();
+    asksErr.pruneEnded(999);
+    await asksErr.written();
+    assert.ok(!readFileSync(asksFile, "utf8").includes("err-keep-secret"), "recovery pruneEnded upgrades to full reconcile and scrubs ended secret");
+
+    // 11. Round 3 P2-2: failed decision scrub and prune scrub retain dirty flag and retry on written()/pruneEnded().
+    if (canChmod) {
+      liveCards.clear();
+      writeFileSync(asksFile, "[]");
+      const asksRetry = makeAsks();
+      await asksRetry.load();
+      const [toolRetry] = mcpServerTools(asksRetry);
+      await toolRetry!.run!("sess-retry-dec", { action: "upsert", args: { name: "rdec", ...validEntry("rdec", { TOKEN: "retry-decline-secret" }) } });
+      const postedDec = posted.at(-1)!;
+      const atDec = { thread: postedDec.thread, n: 1, ts: postedDec.ts };
+      chmodSync(dir, 0o500);
+      try {
+        asksRetry.chosen({ email: "o@example.com" }, postedDec.card, "Refuse", atDec, "decline");
+        await asksRetry.written();
+      } finally {
+        chmodSync(dir, 0o700);
+      }
+      assert.ok(readFileSync(asksFile, "utf8").includes("retry-decline-secret"), "failed scrub left old secret on disk while dir unwritable");
+      await asksRetry.written();
+      assert.ok(!readFileSync(asksFile, "utf8").includes("retry-decline-secret"), "written() retries dirty decision scrub after dir recovers");
+
+      await toolRetry!.run!("sess-retry-prune", { action: "upsert", args: { name: "rprune", ...validEntry("rprune", { TOKEN: "retry-prune-secret" }) } });
+      const postedPrune = posted.at(-1)!;
+      liveCards.clear();
+      chmodSync(dir, 0o500);
+      try {
+        asksRetry.pruneEnded(postedPrune.thread);
+        await asksRetry.written();
+      } finally {
+        chmodSync(dir, 0o700);
+      }
+      assert.ok(readFileSync(asksFile, "utf8").includes("retry-prune-secret"), "failed prune scrub left secret on disk while dir unwritable");
+      asksRetry.pruneEnded(999);
+      await asksRetry.written();
+      assert.ok(!readFileSync(asksFile, "utf8").includes("retry-prune-secret"), "pruneEnded() retries dirty scrub after dir recovers");
+    }
+
+    // 12. Round 4 P2-A: same session posting on two different threads keeps both pending asks before and after reload.
+    liveCards.clear();
+    writeFileSync(asksFile, "[]");
+    const ctPosted: { thread: number; ts: string; card: Record<string, unknown> }[] = [];
+    let ctThread = 10;
+    let ctSeq = 1;
+    let ctWithdrawn = 0;
+    const makeCrossThreadAsks = () =>
+      new ManagedMcpAsks({
+        managedMcp: mgr,
+        config,
+        data: dir,
+        wsOf: (s) => (s === "sess-ct" ? "ws-1" : null),
+        cards: {
+          post: async (_session, _text, card) => {
+            const thread = ctThread;
+            const ts = `1700000200.${ctSeq++}`;
+            const askId = String((card as { mcpServer?: { ask?: string } }).mcpServer?.ask ?? "");
+            liveCards.add(`${thread}:${ts}:${askId}`);
+            ctPosted.push({ thread, ts, card: card as Record<string, unknown> });
+            return { thread, ts };
+          },
+          isPending: (thread, ts, askId) => liveCards.has(`${thread}:${ts}:${askId}`),
+          withdraw: () => { ctWithdrawn += 1; },
+        },
+        notify: () => {},
+      });
+    const asksCt = makeCrossThreadAsks();
+    await asksCt.load();
+    const [toolCt] = mcpServerTools(asksCt);
+    ctThread = 10;
+    const ctRes1 = JSON.parse(await toolCt!.run!("sess-ct", { action: "upsert", args: { name: "ct1", ...validEntry("ct1", { TOKEN: "ct-secret-10" }) } })) as { card: string };
+    ctThread = 11;
+    const ctRes2 = JSON.parse(await toolCt!.run!("sess-ct", { action: "upsert", args: { name: "ct2", ...validEntry("ct2", { TOKEN: "ct-secret-11" }) } })) as { card: string };
+    assert.equal(ctRes1.card, "posted");
+    assert.equal(ctRes2.card, "posted");
+    assert.equal(ctWithdrawn, 0, "cross-thread posting must not withdraw prior card");
+    const ctSaved = JSON.parse(readFileSync(asksFile, "utf8")) as Array<{ thread: number; state: string }>;
+    assert.equal(ctSaved.filter((x) => x.state === "asked").length, 2, "both cross-thread asks persisted");
+    const atCt1 = { thread: ctPosted[0]!.thread, n: 1, ts: ctPosted[0]!.ts };
+    const atCt2 = { thread: ctPosted[1]!.thread, n: 1, ts: ctPosted[1]!.ts };
+    assert.equal(asksCt.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, ctPosted[0]!.card, atCt1), null, "thread 10 ask stays pending before reload");
+    assert.equal(asksCt.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, ctPosted[1]!.card, atCt2), null, "thread 11 ask stays pending before reload");
+    const asksCtReload = makeCrossThreadAsks();
+    await asksCtReload.load();
+    assert.equal(asksCtReload.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, ctPosted[0]!.card, atCt1), null, "thread 10 ask stays pending after reload");
+    assert.equal(asksCtReload.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, ctPosted[1]!.card, atCt2), null, "thread 11 ask stays pending after reload");
+
+    await mgr.close();
+  } finally {
+    hearLines(null);
     rmSync(dir, { recursive: true, force: true });
   }
 });

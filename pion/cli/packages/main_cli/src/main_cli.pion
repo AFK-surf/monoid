@@ -23,6 +23,8 @@ pub struct Machine {
   pub is_file : (String) -> Bool
   /// Whether a program is there to run.
   pub may_run : (String) -> Bool
+  /// A small UTF-8 file's text, "" when missing or unreadable.
+  pub read_file : (String) -> String
   /// Where the command was called (as the shell names it, links not followed).
   pub cwd : String
 }
@@ -137,8 +139,92 @@ pub fn clean(path : String, windows : Bool) -> String {
 /// Unix: called as another product's command (`monoid`: the installer links it so), that product's, whether its data is
 /// there now or not. Called as stillfail (ember its name before) from a release in such a directory
 /// (~/.monoid/app/bin/stillfail, as the app calls it), that directory's: by the path it was called by before any link is
+/// Lowercase stem of a Windows `.exe` path ("" when not a `.exe`).
+fn exe_stem(exe : String) -> String {
+  let name = ascii_lower(leaf(exe, true))
+  if name.ends_with(".exe") {
+    name.slice(0, name.length() - 4)
+  } else {
+    ""
+  }
+}
+
+/// Product name when invoked as a standalone Windows CLI binary (`stillfail.exe`, `monoid.exe`, `ember.exe`), else "".
+fn exe_product(exe : String) -> String {
+  let stem = exe_stem(exe)
+  if stem == "ember" {
+    "stillfail"
+  } else if stem == "stillfail" || stem == "monoid" {
+    stem
+  } else {
+    ""
+  }
+}
+
+/// Whether `path` equals `root` or lies inside `root` on Windows (case-insensitive).
+fn path_under(path : String, root : String) -> Bool {
+  let p = ascii_lower(clean(path, true))
+  let r = ascii_lower(clean(root, true))
+  r.length() > 0 && (p == r || p.starts_with(r + "\\"))
+}
+
+/// First non-empty line trimmed of optional UTF-8/UTF-16 BOM and surrounding ASCII whitespace.
+fn trim_line(s : String) -> String {
+  let mut start = 0
+  if s.length() >= 3 && s.code_unit_at(0) == 239 && s.code_unit_at(1) == 187 && s.code_unit_at(2) == 191 {
+    start = 3
+  } else if s.length() >= 1 && s.code_unit_at(0) == 65279 {
+    start = 1
+  }
+  let mut end = start
+  while end < s.length() && s.code_unit_at(end) != 10 && s.code_unit_at(end) != 13 {
+    end = end + 1
+  }
+  while start < end && s.code_unit_at(start) <= 32 {
+    start = start + 1
+  }
+  while end > start && s.code_unit_at(end - 1) <= 32 {
+    end = end - 1
+  }
+  s.slice(start, end)
+}
+
+/// Release root (`<app>`) for this invocation: explicit `STILLFAIL_CLI_APP` / `STILLFAIL_REPLACE_APP` first; on Unix,
+/// `<app>/station/stillfail-cli`; on Windows, `<app>\station\stillfail-cli.exe` when under `station\`, else a
+/// standalone `<bin>\<product>.exe` resolves `<bin>\<product>.app` (custom `-Data` sidecar) or `%USERPROFILE%\.<product>\app`.
+pub fn resolve_app(m : Machine, exe : String) -> String {
+  let told = (m.env)("STILLFAIL_CLI_APP")
+  if told.length() > 0 {
+    return if m.windows { clean(told, true) } else { told }
+  }
+  let replaced = (m.env)("STILLFAIL_REPLACE_APP")
+  if replaced.length() > 0 {
+    return if m.windows { clean(replaced, true) } else { replaced }
+  }
+  if !m.windows {
+    return parent(parent(exe, false), false)
+  }
+  let dir = parent(exe, true)
+  if ascii_lower(leaf(dir, true)) == "station" {
+    return clean(parent(dir, true), true)
+  }
+  let stem = exe_stem(exe)
+  if stem.length() > 0 {
+    let target = trim_line((m.read_file)(dir + "\\" + stem + ".app"))
+    if target.length() > 0 {
+      return clean(target, true)
+    }
+  }
+  let product = exe_product(exe)
+  let user = clean((m.env)("USERPROFILE"), true)
+  if product.length() > 0 && user.length() > 0 {
+    return user + "\\." + product + "\\app"
+  }
+  clean(parent(dir, true), true)
+}
+
 /// followed (data moved to another disk is called by its home's name still), else by where the release is.
-/// Windows, where the installed command names no product: by where the release is.
+/// Windows: by where the release is (including a custom `-Data` release named by a standalone `<product>.exe` sidecar).
 pub fn own_data(m : Machine, app : String, argv0 : String) -> String {
   if m.windows {
     let user = clean((m.env)("USERPROFILE"), true)
@@ -147,7 +233,11 @@ pub fn own_data(m : Machine, app : String, argv0 : String) -> String {
     if ascii_lower(leaf(app, true)) == "app" && ascii_lower(parent(dir, true)) == ascii_lower(user) && name.length() > 1 && name.starts_with(".") && !name.starts_with("..") {
       return dir
     }
-    return user + "\\.stillfail"
+    let prod = exe_product(argv0)
+    if prod.length() > 0 && !path_under(argv0, app) && ascii_lower(leaf(app, true)) == "app" && dir.length() > 0 {
+      return dir
+    }
+    return user + "\\." + (if prod.length() > 0 { prod } else { "stillfail" })
   }
   let home = (m.env)("HOME")
   let name = leaf(argv0, false)
@@ -513,7 +603,13 @@ pub fn plan(m : Machine, app : String, argv0 : String, args : Array[String]) -> 
     return Plan::Say(USAGE_WORKTREE, 2)
   }
   if first == "admin" {
-    return admin(m, app, data, if m.windows { dots_off(leaf(own, true)) } else { leaf(argv0, false) }, tail(args, 1))
+    let cmd_name = if m.windows {
+      let p = exe_product(argv0)
+      if p.length() > 0 { p } else { dots_off(leaf(own, true)) }
+    } else {
+      leaf(argv0, false)
+    }
+    return admin(m, app, data, cmd_name, tail(args, 1))
   }
   if m.windows && first == "screen-service" {
     if second != "install" && second != "uninstall" && second != "status" {
@@ -526,6 +622,22 @@ pub fn plan(m : Machine, app : String, argv0 : String, args : Array[String]) -> 
   }
   if first == "replace" {
     return replace_plan(m, app, data, args)
+  }
+  // Standalone Windows CLI (~/.local/bin/stillfail.exe) lives outside <app>, so it can run uninstall directly via
+  // Windows PowerShell without touching cmd.exe or locking the release folder.
+  if m.windows && first == "uninstall" && exe_product(argv0).length() > 0 && !path_under(argv0, app) {
+    if args.length() > 2 || args.length() == 2 && second != "--purge" {
+      return Plan::Say("usage: stillfail uninstall [--purge]", 2)
+    }
+    let ps1 = app + "\\bin\\stillfail.ps1"
+    if !(m.is_file)(ps1) {
+      return Plan::Say("stillfail uninstall: " + ps1 + " not found", 1)
+    }
+    let argv = plus(windows_powershell(m), ["-File", ps1, "uninstall"])
+    if args.length() == 2 {
+      argv.push("--purge")
+    }
+    return Plan::Run(argv, [("STILLFAIL_DATA", data)])
   }
   // Those the scripts keep: they move or remove the release this program is in.
   if first == "uninstall" || first == "move" && !m.windows {
@@ -555,22 +667,18 @@ fn env_of(w : World, key : String) -> String {
 /// exit code, where it did not become another program. (`STILLFAIL_REPLACE_APP` is this call's alone too.)
 pub fn run(w : World, argv0 : String, exe : String, args : Array[String]) -> Int {
   let windows = os::is_windows()
-  let told = env_of(w, "STILLFAIL_CLI_APP")
-  let replaced = env_of(w, "STILLFAIL_REPLACE_APP")
-  // (<app>/station/stillfail-cli)
-  let app = if told.length() > 0 {
-    told
-  } else if replaced.length() > 0 {
-    replaced
-  } else {
-    parent(parent(exe, windows), windows)
-  }
   let pwd = env_of(w, "PWD")
   let machine = Machine::{
     windows: windows,
     env: fn(key : String) -> String { env_of(w, key) },
     is_file: fn(p : String) -> Bool { fs_exists(w, p) && !fs_is_dir(w, p) },
     may_run: fn(p : String) -> Bool { may_run(w, p) },
+    read_file: fn(p : String) -> String {
+      match fs_read(w, p) {
+        Ok(text) => text
+        Err(_) => ""
+      }
+    },
     cwd: if pwd.starts_with("/") {
       pwd
     } else {
@@ -581,8 +689,9 @@ pub fn run(w : World, argv0 : String, exe : String, args : Array[String]) -> Int
     },
   }
   let called = env_of(w, "STILLFAIL_CLI_ARGV0")
-  let root = if windows { clean(app, true) } else { app }
-  let planned = plan(machine, root, if called.length() > 0 { called } else { argv0 }, args)
+  let root = resolve_app(machine, exe)
+  let as_path = if called.length() > 0 { called } else if windows && exe.length() > 0 { exe } else { argv0 }
+  let planned = plan(machine, root, as_path, args)
   // (this call's own: a command one of its children runs is called by a path of its own)
   let _ = os::env_unset(w, "STILLFAIL_CLI_APP")
   let _ = os::env_unset(w, "STILLFAIL_CLI_ARGV0")

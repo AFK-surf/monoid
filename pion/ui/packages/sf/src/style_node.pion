@@ -259,8 +259,8 @@ fn style_of(q : ui::Patch, in_row : Bool, at : Option[view::ContainerCorner], co
     // (a most across: View::max_width's `within`, never wider than what holds it where that is known)
     max_w_within: q.max_w is Some(ui::Len::Within(_)),
     min_h: min_h,
-    padding: style_sides(false, q.p, q.px, q.py, q.pl, q.pt, q.pr, q.pb),
-    gap: style_room(q.gap).unwrap_or(0.0),
+    padding: style_sides(false, q.p, q.px, q.py, q.pl, q.pt, q.pr, q.pb, loc),
+    gap: style_room(q.gap, name="gap", loc=loc).unwrap_or(0.0),
     lines_up: q.align,
     lies_along: match q.justify {
       Some(.JStart) | Option::None => view::Lies::Start
@@ -268,15 +268,15 @@ fn style_of(q : ui::Patch, in_row : Bool, at : Option[view::ContainerCorner], co
       Some(.JEnd) => view::Lies::End
       Some(.JBetween) => .Between
     },
-    margin: style_sides(true, q.m, q.mx, q.my, q.ml, q.mt, q.mr, q.mb),
+    margin: style_sides(true, q.m, q.mx, q.my, q.ml, q.mt, q.mr, q.mb, loc),
     corner: match q.radius {
       Some(.Inner) => concentric_fit(at, fn() { 0.0 }, 0.0, comma=comma)
-      Some(.InnerOr(own)) => concentric_fit(at, fn() { ui::tree_theme().corner(own) }, 0.0, comma=comma)
+      Some(.InnerOr(own)) => concentric_fit(at, fn() { style_corner(own, loc) }, 0.0, comma=comma)
       Some(ui::Radius::Around) => {
         view::fault("style_node at \{loc}: radius=Around is laid on no node")
         0.0
       }
-      Some(r) => ui::tree_theme().corner(r)
+      Some(r) => style_corner(r, loc)
       Option::None => 0.0
     },
     ground: match q.bg {
@@ -308,7 +308,7 @@ fn style_size(l : Option[ui::Len], name : String, loc : String) -> Option[Double
       style_wrong(loc, name, l)
       Option::None
     }
-    _ => style_points(l)
+    _ => style_points(l, name, loc)
   }
 }
 
@@ -323,8 +323,8 @@ fn style_bound(l : Option[ui::Len], name : String, loc : String) -> Option[Doubl
       style_wrong(loc, name, l)
       Option::None
     }
-    Some(ui::Len::Within(v)) => Some(v)
-    _ => style_points(l)
+    Some(ui::Len::Within(v)) => Some(style_nonneg(v, name, "Within", loc))
+    _ => style_points(l, name, loc)
   }
 }
 
@@ -429,9 +429,37 @@ fn style_first(new : Bool, before : Bool, now : Bool) -> Bool {
 }
 
 ///|
-/// Room `s` in points.
-fn style_room(s : Option[ui::Space]) -> Option[Double] {
+/// Guard a non-negative off-scale style number at `loc`: fails loudly in tests (`view::fault`) and clamps to 0.0
+/// in production so a 1px token/layout drift never panics the host/Wasm runtime.
+fn style_nonneg(v : Double, name : String, what : String, loc : String) -> Double {
+  if !(v >= 0.0) {
+    let reason = if v != v { "is NaN" } else { "is negative" }
+    view::fault("style_node at \{loc}: \{name}=\{what} \{reason}")
+    0.0
+  } else {
+    v
+  }
+}
+
+///|
+/// Guard a corner token `r` against negative or NaN exact radii before calling `tree_theme().corner(r)`.
+fn style_corner(r : ui::Radius, loc : String) -> Double {
+  match r {
+    .Exact(v) => style_nonneg(v, "radius", "Exact", loc)
+    .Corners(a, b, c, d) =>
+    dmax(
+      dmax(style_nonneg(a, "radius", "Corners", loc), style_nonneg(b, "radius", "Corners", loc)),
+      dmax(style_nonneg(c, "radius", "Corners", loc), style_nonneg(d, "radius", "Corners", loc)),
+    )
+    _ => ui::tree_theme().corner(r)
+  }
+}
+
+///|
+/// Room `s` in points (non-negative, guarded by `view::fault`).
+fn style_room(s : Option[ui::Space], name~ : String = "room", loc~ : String = "") -> Option[Double] {
   match s {
+    Some(ui::Space::Exact(v)) => Some(style_nonneg(v, name, "Exact", loc))
     Some(s) => Some(s.px())
     Option::None => Option::None
   }
@@ -440,26 +468,45 @@ fn style_room(s : Option[ui::Space]) -> Option[Double] {
 ///|
 /// The four sides (left, top, right, bottom) of a padding, or of a margin (`margin`: one below 0 too, taking back a
 /// padding), from all of them, across, up and down and each.
-fn style_sides(margin : Bool, all : Option[ui::Space], x : Option[ui::Space], y : Option[ui::Space], l : Option[ui::Space], t : Option[ui::Space], r : Option[ui::Space], b : Option[ui::Space]) -> (Double, Double, Double, Double) {
-  let a = style_side(margin, all).unwrap_or(0.0)
-  let x = style_side(margin, x).unwrap_or(a)
-  let y = style_side(margin, y).unwrap_or(a)
-  (style_side(margin, l).unwrap_or(x), style_side(margin, t).unwrap_or(y), style_side(margin, r).unwrap_or(x), style_side(margin, b).unwrap_or(y))
+fn style_sides(margin : Bool, all : Option[ui::Space], x : Option[ui::Space], y : Option[ui::Space], l : Option[ui::Space], t : Option[ui::Space], r : Option[ui::Space], b : Option[ui::Space], loc : String) -> (Double, Double, Double, Double) {
+  let pre = if margin { "m" } else { "p" }
+  let a = style_side(margin, all, pre, loc).unwrap_or(0.0)
+  let x = style_side(margin, x, pre + "x", loc).unwrap_or(a)
+  let y = style_side(margin, y, pre + "y", loc).unwrap_or(a)
+  (
+    style_side(margin, l, pre + "l", loc).unwrap_or(x),
+    style_side(margin, t, pre + "t", loc).unwrap_or(y),
+    style_side(margin, r, pre + "r", loc).unwrap_or(x),
+    style_side(margin, b, pre + "b", loc).unwrap_or(y),
+  )
 }
 
 ///|
-/// Length `l` in points.
-fn style_points(l : Option[ui::Len]) -> Option[Double] {
+/// Length `l` in points (non-negative, guarded by `view::fault`).
+fn style_points(l : Option[ui::Len], name : String, loc : String) -> Option[Double] {
   match l {
+    Some(ui::Len::Fixed(v)) => Some(style_nonneg(v, name, "Fixed", loc))
+    Some(ui::Len::Within(v)) => Some(style_nonneg(v, name, "Within", loc))
     Some(l) => l.points()
     Option::None => Option::None
   }
 }
 
 ///|
-/// Room `s` in points, of a padding, or of a margin (`margin`: one below 0 too).
-fn style_side(margin : Bool, s : Option[ui::Space]) -> Option[Double] {
+/// Room `s` in points, of a padding, or of a margin (`margin`: one below 0 too, NaN guarded by `view::fault`).
+fn style_side(margin : Bool, s : Option[ui::Space], name : String, loc : String) -> Option[Double] {
   match s {
+    Some(ui::Space::Exact(v)) =>
+    if margin {
+      if v != v {
+        view::fault("style_node at \{loc}: \{name}=Exact(NaN)")
+        Some(0.0)
+      } else {
+        Some(v)
+      }
+    } else {
+      Some(style_nonneg(v, name, "Exact", loc))
+    }
     Some(s) => Some(if margin { s.margin_px() } else { s.px() })
     Option::None => Option::None
   }

@@ -4,7 +4,7 @@
 # Fails where <dir> (the app's directory or bundle, whole) holds Hermes or the TypeScript core's parts by name
 # (`*hermes*`, `core.hbc`, `*stillfail_engine*`, `libmbui_core*`, `fbjni`, `jsi`), or where a program (each program and
 # library given: every one the app ships) links or names them: a library it loads (otool -L, readelf's NEEDED, a PE's
-# imported DLLs) or a symbol it defines or asks for (`sf_engine_*`, the engine's; `hermes`, `facebook`, `jsi::`; nm,
+# imported DLLs) or a symbol it defines or asks for (`sf_engine_*`, the engine's; Hermes, Facebook C++ namespace or JNI names, fbjni or `jsi::`; nm,
 # and `nm -D` too on Linux; a PE's imports alone, as it has no symbol table). Fail-closed: a program missing or empty, a tool
 # missing, or one that cannot read a program fails it as an offence would. Every offence is said before it fails.
 # NM / OTOOL / OBJDUMP / READELF name the tools (default: the system's, else LLVM's on PATH).
@@ -28,6 +28,11 @@ esac
 files=$(find "$DIR" \( -iname '*hermes*' -o -name 'core.hbc' -o -iname '*stillfail_engine*' -o -name 'libmbui_core*' \
   -o -iname '*fbjni*' -o -iname 'libjsi*' \) -print)
 [ -z "$files" ] || say "ships $(printf '%s' "$files" | tr '\n' ' ')"
+if [ "$PLATFORM" != windows ]; then
+  tables=$(mktemp -d)
+  trap 'rm -rf "$tables"' 0
+  : > "$tables/dynamic"
+fi
 for p in "$@"; do
   if [ ! -f "$p" ] || [ ! -s "$p" ]; then
     say "no program, or an empty one, at $p"
@@ -52,13 +57,15 @@ for p in "$@"; do
   [ "$PLATFORM" != windows ] || continue
   # (its own symbol table, what a program linked statically names; on Linux its dynamic one too, all a stripped
   # program keeps: nm says "no symbols" of a stripped one's own and ends 0, GNU's and LLVM's alike)
-  syms=$("$NM_TOOL" "$p" 2>&1) || { say "nm cannot read $p: $syms"; continue; }
+  "$NM_TOOL" "$p" > "$tables/own" 2>&1 || { say "nm cannot read $p: $(cat "$tables/own")"; continue; }
   if [ "$PLATFORM" = linux ]; then
-    dyn=$("$NM_TOOL" -D "$p" 2>&1) || { say "nm -D cannot read $p: $dyn"; continue; }
-    syms="$syms
-$dyn"
+    "$NM_TOOL" -D "$p" > "$tables/dynamic" 2>&1 || { say "nm -D cannot read $p: $(cat "$tables/dynamic")"; continue; }
   fi
-  hits=$(printf '%s\n' "$syms" | awk '{print $NF}' | grep -E '(^|_)sf_engine_|[Hh]ermes|facebook|jsi::' | head -20 || true)
+  # Read the last column directly. Keep the first 20 matches across both tables in nm order.
+  hits=$(LC_ALL=C awk '$NF ~ /(^|_)sf_engine_|[Hh]ermes|8facebook|facebook::|com_facebook_|fbjni|jsi::/ {
+    print $NF
+    if (++n == 20) exit
+  }' "$tables/own" "$tables/dynamic") || { say "cannot scan symbols in $p"; continue; }
   [ -z "$hits" ] || say "$(basename "$p") names $(printf '%s' "$hits" | tr '\n' ' ')"
 done
 [ "$bad" = 0 ] || { echo "check-zero-hermes.sh: $DIR is no app on the Pion core alone (STILLFAIL_CORE=pion)" >&2; exit 1; }

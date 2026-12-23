@@ -3,6 +3,17 @@ import "sql_db"
 import "station_common"
 import "station_drivers"
 
+// Only the create route can turn a selected edition into a built-in profile.
+// Check again against the current account while the config writer holds it.
+fn edits_builtin_acp(p : base_codec::Json, patch : base_codec::Json) -> Bool {
+  if base_codec::json_get(prop(patch,"acp"),"builtin").is_some() { return true }
+  if field(p,"runtime") != "acp" || station_drivers::custom_acp(p) { return false }
+  for key in ["acp","env","home","runtime","access"] {
+    if base_codec::json_get(patch,key).is_some() { return true }
+  }
+  false
+}
+
 fn config_profile_named(cfg : base_codec::Json, asked : String) -> Result[String,sql_db::SqlError] {
   let (exact, names) = profile_names(values(prop(cfg,"profiles")),asked)
   if exact != "" { return Ok(exact) }

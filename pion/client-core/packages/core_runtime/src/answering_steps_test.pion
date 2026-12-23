@@ -1,0 +1,151 @@
+// What a step of the core's thread is said as where a station's answer is worked on in a task that is not the
+// reader's own (`drain.pion` `tick_noted`): a stream's chunk handed on in a race's task (the stream fallen back to its
+// link, `hub_wire_station.pion` `fallback_events_k`) is its answer, `answer:GET /events…`, with what reading, parsing
+// and writing it took inside it as `sse:feed`, `sse:parse`, `sse:apply`, never counted twice; and an answer told in a
+// short step names no step after it.
+
+import "base_codec"
+import "effect"
+import "sync"
+
+fn ast_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("answering steps: " + msg)
+  }
+}
+
+/// A session with station `IT_ST1` attached on `st`'s transport and stream, its stream opened.
+fn ast_session(h : Harness, st : SrpStation) -> RuntimeSession {
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  set_current_session(Some(sess))
+  pion_rt_test_set_queued(0L, 0L)
+  let _ = pion_core_runtime_on_wake()
+  let addr = IT_WS1 + "/" + IT_ST1
+  sess.core.attach_station_transport(addr, st.transport(h), workspace=IT_WS1, event_stream=Some(st.events()))
+  sess.core.station_events(addr).unwrap_or(sess.core.events).start(h.rt)
+  let _ = pion_core_runtime_on_wake()
+  ast_must(st.chunks.length() >= 1, "a stream opened")
+  sess
+}
+
+/// The turn's steps as `core.held` says them: each name's own ms.
+fn ast_turn(sess : RuntimeSession) -> Map[String, Int64] {
+  let out : Map[String, Int64] = Map::new()
+  match sess.telemetry.steps.turn_top(0L, 64) {
+    base_codec::Json::Arr(items) => {
+      for it in items {
+        match (base_codec::json_get(it, "step"), base_codec::json_get(it, "ms")) {
+          (Some(base_codec::Json::Str(name)), Some(base_codec::Json::Num(ms, _))) => out.set(name, ms.to_int64())
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+test "answering steps: a stream's chunk handed on in a race's task is its answer, its parts inside it counted once" {
+  let h = Harness::new()
+  let st = SrpStation::{ chunks: [] }
+  let sess = ast_session(h, st)
+  // (each part of the chunk 2 ms on the host's clock: the clock moved as each part reads it)
+  let steps = sess.telemetry.steps
+  sess.core.set_stream_parts(Some(sync::StreamParts::new(fn() -> Int64 {
+    let t = pion_core_mono_us() + 2000L
+    pion_rt_test_set_mono_us(t)
+    t
+  }, fn(name : String, from : Int64, to : Int64) -> Unit { steps.note_part("sse", name, from, to) })))
+  let chunk = st.chunks[0]
+  let _ = h.rt.fork_named("race a", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    chunk("id: abcdef.2\nevent: overview\ndata: {}\n\n".to_bytes())
+    k(effect::Exit::Succeeded(()))
+  })
+  let _ = pion_core_runtime_on_wake()
+  pion_rt_test_set_mono_us(0L)
+  let turn = ast_turn(sess)
+  let names = turn.keys()
+  let mut answer = ""
+  for n in names {
+    ast_must(!n.starts_with("task:race"), "no step said as the race's task: " + names.join(", "))
+    if n.starts_with("answer:GET /events") { answer = n }
+  }
+  ast_must(answer.length() > 0, "the chunk said as its stream's answer: " + names.join(", "))
+  for part in ["sse:feed", "sse:parse", "sse:apply"] {
+    ast_must(turn.get(part) == Some(2L), part + " 2 ms: " + names.join(", "))
+  }
+  // (the answer's own time is what no part took: 12 ms in all, 6 of them its parts')
+  ast_must(turn.get(answer) == Some(6L), "the parts not counted again in the answer: " + turn.get(answer).unwrap_or(-1L).to_string())
+  stop_runtime_session(sess)
+}
+
+test "answering steps: an answer told in a short step names no longer step of another task after it" {
+  let h = Harness::new()
+  let st = SrpStation::{ chunks: [] }
+  let sess = ast_session(h, st)
+  // (a chunk of the station's stream handed on at once, under a millisecond, then a task of its own 5 ms in the same
+  // wake)
+  sess.core.set_stream_parts(None)
+  let chunk = st.chunks[0]
+  let _ = h.rt.fork_named("race a", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    chunk("id: abcdef.3\nevent: overview\ndata: {}\n\n".to_bytes())
+    k(effect::Exit::Succeeded(()))
+  })
+  let _ = h.rt.fork_named("unrelated", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    pion_rt_test_set_mono_us(pion_core_mono_us() + 5000L)
+    k(effect::Exit::Succeeded(()))
+  })
+  let _ = pion_core_runtime_on_wake()
+  pion_rt_test_set_mono_us(0L)
+  let steps = sess.telemetry.steps
+  let mut own = false
+  for i in 0..<steps.count {
+    let name = step_label(steps.kinds[i], steps.names[i])
+    let ms = (steps.ends[i] - steps.starts[i]) / 1000L
+    if name == "task:unrelated" && ms >= 5L { own = true }
+    ast_must(!(name.starts_with("answer:") && ms >= 5L), "no answer took the other task's 5 ms: " + name)
+  }
+  ast_must(own, "the task said as itself")
+  stop_runtime_session(sess)
+}
+
+test "answering steps: each event a chunk writes is said by its kind inside sse:apply, never counted twice" {
+  let h = Harness::new()
+  let st = SrpStation::{ chunks: [] }
+  let sess = ast_session(h, st)
+  // (each clock read 2 ms on: an event's own span 2 ms, `sse:apply` around three of them 14 ms, 8 its own; a chunk
+  // small enough to be written at once, as one needing slices goes to `sse-burst`, where its kinds are said the same)
+  let steps = sess.telemetry.steps
+  let now = fn() -> Int64 {
+    let t = pion_core_mono_us() + 2000L
+    pion_rt_test_set_mono_us(t)
+    t
+  }
+  sess.core.set_stream_parts(Some(sync::StreamParts::new(now, fn(name : String, from : Int64, to : Int64) -> Unit { steps.note_part("sse", name, from, to) }, note_apply_kind=Some(fn(kind : String, from : Int64, to : Int64) -> Unit { steps.note_part("sse_apply", kind, from, to) }))))
+  let chunk = st.chunks[0]
+  let _ = h.rt.fork_named("race a", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    chunk(("id: abcdef.4\nevent: thread-removed\ndata: {\"id\":9}\n\n" + "id: abcdef.5\nevent: chat-shared\ndata: {\"id\":\"c1\",\"thread\":1,\"lastActiveAt\":1}\n\n" + "id: abcdef.6\nevent: job-removed\ndata: {\"id\":\"j1\"}\n\n").to_bytes())
+    k(effect::Exit::Succeeded(()))
+  })
+  let _ = pion_core_runtime_on_wake()
+  pion_rt_test_set_mono_us(0L)
+  let turn = ast_turn(sess)
+  let names = turn.keys()
+  for part in ["sse_apply:thread", "sse_apply:chat", "sse_apply:job"] {
+    ast_must(turn.get(part) == Some(2L), part + " 2 ms: " + names.join(", ") + " " + turn.get(part).unwrap_or(-1L).to_string())
+  }
+  ast_must(turn.get("sse:apply") == Some(8L), "sse:apply its own time alone: " + turn.get("sse:apply").unwrap_or(-1L).to_string())
+  for n in names {
+    ast_must(!n.starts_with("sse_apply:") || n == "sse_apply:thread" || n == "sse_apply:chat" || n == "sse_apply:job", "no other kind: " + n)
+  }
+  stop_runtime_session(sess)
+}
+
+test "answering steps: the kinds of sse:apply are a few fixed names" {
+  for pair in [("overview", "overview"), ("overview-patch", "overview_patch"), ("chat-changed", "chat"), ("chat-shared", "chat"), ("chat-shared-removed", "chat"), ("pin", "mark"), ("read", "mark"), ("thread", "thread"), ("session-removed", "session"), ("job", "job"), ("ws/a/secret-name", "other"), ("lock", "other")] {
+    ast_must(sync::sse_apply_kind_label(pair.0) == pair.1, pair.0 + " -> " + sync::sse_apply_kind_label(pair.0))
+  }
+}

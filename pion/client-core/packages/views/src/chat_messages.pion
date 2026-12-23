@@ -5,6 +5,7 @@ import "i18n"
 struct ShownMessage {
   source : base_codec::Json
   text : String
+  local_agent : Bool
   legacy_sender : Option[String]
   lang : String
   offset : Int
@@ -17,6 +18,12 @@ struct ShownMessage {
   // own is read anew; one read as words are read now stands while its words do (it never changes)
   md_provisional : Bool
   value : base_codec::Json
+}
+
+/// The same message with its tree drawn (`project_chat`'s `md_later`).
+fn ShownMessage::drawn(self : ShownMessage, md_provisional : Bool, value : base_codec::Json) -> ShownMessage {
+  ShownMessage::{ source: self.source, text: self.text, local_agent: self.local_agent, legacy_sender: self.legacy_sender, lang: self.lang, offset: self.offset, ago: self.ago,
+    mine: self.mine, waiting: self.waiting, outgoing: self.outgoing, agent: self.agent, md_provisional, value }
 }
 
 struct EditedMessage {
@@ -79,6 +86,8 @@ pub struct ChatMessages {
 
 /// A message's words of time as made: of what (`source`), for what clock (`at`, its offset and language).
 struct MessageMade {
+  // Only versions asked for on this page, for the lifetime of the same merged entry.
+  mut versions : Option[Map[Int, String]]
   source : base_codec::Json
   at : Int64
   offset : Int
@@ -93,14 +102,18 @@ pub fn ChatMessages::new() -> ChatMessages {
 /// is the same, made again of the clock as its minute moves on): the moment they were made in this minute where it is
 /// the same, else `now`; kept in `next` (what is kept once the page is made).
 fn message_made_at(memo : Option[ChatMessages], next : Map[Int, MessageMade], seq : Int, source : base_codec::Json, now : Int64, offset : Int, lang : String) -> Int64 {
+  let mut versions : Option[Map[Int, String]] = None
   let at = match memo {
     Some(m) => match m.times.get(seq) {
-      Some(t) if t.at / 60000L == now / 60000L && t.offset == offset && t.lang == lang && (physical_equal(t.source, source) || base_codec::json_eq(t.source, source)) => t.at
+      Some(t) if physical_equal(t.source, source) || base_codec::json_eq(t.source, source) => {
+        versions = t.versions
+        if t.at / 60000L == now / 60000L && t.offset == offset && t.lang == lang { t.at } else { now }
+      }
       _ => now
     }
     None => now
   }
-  next.set(seq, MessageMade::{ source, at, offset, lang })
+  next.set(seq, MessageMade::{ source, at, offset, lang, versions })
   at
 }
 
@@ -123,7 +136,10 @@ fn sanitize_attachment(att : base_codec::Json) -> base_codec::Json {
 }
 
 fn sanitize_attachments(raw : base_codec::Json) -> Array[base_codec::Json] {
-  let xs = j_arr(raw, "attachments")
+  sanitize_message_files(j_arr(raw, "attachments"))
+}
+
+fn sanitize_message_files(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   for i in 0..<xs.length() {
     out.push(sanitize_attachment(xs[i]))
@@ -162,7 +178,7 @@ pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_
     ),
   ]
   if words != "" {
-    ob_fields.push(("words", drawn_words(words_units(words), false)))
+    ob_fields.push(("words", drawn_words(words_units(words), false, origin~)))
   }
   // (a failure kept as its station's code, `errorCode`, is said in the language now in place of the words it was kept with,
   // and the code is not part of what is shown: `notice-code.ts` `errorSaid`)
@@ -305,4 +321,121 @@ pub fn compact_chat_json(value : base_codec::Json) -> base_codec::Json {
     }
     _ => value
   }
+}
+
+/// Only the chat page asks, for a name placed beside quotes. Read the merged entry already kept for this
+/// message (including on a memo hit), so no source passes through a shared attachment or a message's JSON.
+pub fn ChatMessages::preview_file(self : ChatMessages, seq : Int, name : String) -> Option[(Int, base_codec::Json, Map[Int, String])] {
+  guard self.times.get(seq) is Some(m) else { return None }
+  let files = j_arr(m.source, "attachments")
+  for i in 0..<files.length() {
+    if j_str(files[i], "name") != name { continue }
+    let versions = match m.versions {
+      Some(v) => v
+      None => {
+        let v : Map[Int, String] = Map::new()
+        m.versions = Some(v)
+        v
+      }
+    }
+    return Some((i, files[i], versions))
+  }
+  None
+}
+
+/// Walk backwards so the first value wins even if it has the wrong type.
+struct EntryFields {
+  kind : String
+  letter : Bool
+  author_kind : String
+  author : String
+  text : String
+  waiting : Bool
+  client_key : Option[String]
+  at : Int64
+  ts : Option[String]
+  ending : Option[String]
+  attachments : base_codec::Json
+  quotes : base_codec::Json
+  proposal : base_codec::Json
+  card : Option[base_codec::Json]
+  author_name : Option[String]
+  author_picture : Option[String]
+  author_runtime : Option[String]
+  author_model : Option[String]
+  agent_identity : base_codec::Json
+}
+
+fn entry_string(j : base_codec::Json) -> Option[String] {
+  match j { base_codec::Json::Str(s) if s.length() > 0 => Some(s); _ => None }
+}
+
+fn entry_time(j : base_codec::Json) -> Option[Int64] {
+  match j {
+    base_codec::Json::Num(n, repr) => {
+      if repr.length() > 0 {
+        match base_codec::parse_int64_str(repr) { Some(v) => return Some(v); None => () }
+      }
+      Some(n.to_int64())
+    }
+    _ => None
+  }
+}
+
+fn entry_fields(raw : base_codec::Json) -> EntryFields {
+  let mut kind : String = ""
+  let mut letter : Bool = false
+  let mut author_kind : String = ""
+  let mut author : String = ""
+  let mut text : String = ""
+  let mut waiting : Bool = false
+  let mut client_key : Option[String] = None
+  let mut at : Option[Int64] = None
+  let mut created_at : Option[Int64] = None
+  let mut ts : Option[String] = None
+  let mut ending : Option[String] = None
+  let mut attachments : base_codec::Json = base_codec::Json::Null
+  let mut quotes : base_codec::Json = base_codec::Json::Null
+  let mut proposal : base_codec::Json = base_codec::Json::Null
+  let mut card : Option[base_codec::Json] = None
+  let mut options : Option[base_codec::Json] = None
+  let mut author_name : Option[String] = None
+  let mut author_picture : Option[String] = None
+  let mut author_runtime : Option[String] = None
+  let mut author_model : Option[String] = None
+  let mut agent_identity : base_codec::Json = base_codec::Json::Null
+  if raw is base_codec::Json::Obj(fields) {
+    let mut i = fields.length()
+    while i > 0 {
+      i -= 1
+      let (key, j) = fields[i]
+      match key {
+        "kind" => kind = entry_string(j).unwrap_or("")
+        "letter" => letter = j is base_codec::Json::Obj(_)
+        "authorKind" => author_kind = entry_string(j).unwrap_or("")
+        "author" => author = entry_string(j).unwrap_or("")
+        "text" => text = entry_string(j).unwrap_or("")
+        "waiting" => waiting = j is base_codec::Json::Bool(true)
+        "clientKey" => client_key = entry_string(j)
+        "at" => at = entry_time(j)
+        "createdAt" => created_at = entry_time(j)
+        "ts" => ts = entry_string(j)
+        "ending" => ending = entry_string(j)
+        "attachments" => attachments = j
+        "quotes" => quotes = j
+        "proposal" => proposal = j
+        "card" => card = Some(j)
+        "options" => options = Some(j)
+        "authorName" => author_name = entry_string(j)
+        "authorPicture" => author_picture = entry_string(j)
+        "authorRuntime" => author_runtime = entry_string(j)
+        "authorModel" => author_model = entry_string(j)
+        "agentIdentity" => agent_identity = j
+        _ => ()
+      }
+    }
+  }
+  EntryFields::{ kind, letter, author_kind, author, text, waiting, client_key, at: at.unwrap_or(created_at.unwrap_or(0L)), ts,
+    ending, attachments, quotes, proposal, card: entry_card(card, options), author_name,
+    author_picture, author_runtime, author_model, agent_identity }
 }

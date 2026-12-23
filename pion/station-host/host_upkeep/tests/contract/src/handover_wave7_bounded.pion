@@ -64,12 +64,12 @@ fn w7b_seed_n_kept(w : World, a : String, n : Int) -> Result[Unit, String] {
   match sql_db::Db::attach(a + "/stillfail.db", wait_ms=5000) {
     Ok(db) => {
       let r = match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        for i in 0..<n {
-          let jid = "up-job-" + i.to_string()
-          let sk = "up-" + i.to_string()
+        if n > 0 {
           let _ = t.run(
-            "INSERT OR IGNORE INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,restarts,log,watch) VALUES(?1,?2,'dev','npm run dev','/',NULL,'tok','running',100,0,'/dev/null',0)",
-            [base_codec::json_str(jid), base_codec::json_str(sk)],
+            "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < ?1) "
+            + "INSERT OR IGNORE INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,restarts,log,watch) "
+            + "SELECT 'up-job-' || i, 'up-' || i, 'dev', 'npm run dev', '/', NULL, 'tok', 'running', 100, 0, '/dev/null', 0 FROM seq",
+            [base_codec::json_int(n - 1)],
           )?
         }
         Ok(())
@@ -154,6 +154,13 @@ fn w7b_looked_with(w : World, root : String, n : Int) -> Result[W7bBoundedStats,
   let b = root + "/" + tag + "-b"
   station_dir(w, a, false)?
   station_dir(w, b, false)?
+  let held = hold_stores([a, b])?
+  let r = w7b_looked_held(w, a, b, tag, n)
+  let_go(held)
+  r
+}
+
+fn w7b_looked_held(w : World, a : String, b : String, tag : String, n : Int) -> Result[W7bBoundedStats, String] {
   w7b_seed_n_kept(w, a, n)?
 
   // Seed fresh chat, idle chat, and lone-job chat on A.
@@ -228,6 +235,24 @@ fn w7b_looked_with(w : World, root : String, n : Int) -> Result[W7bBoundedStats,
     lone_job_bytes: lone_job_bytes,
     plan_job_count: lone_found,
   })
+}
+
+fn w7b_sample(w : World, root : String, n : Int) -> Result[String, String] {
+  let stats = w7b_looked_with(w, root, n)?
+  Ok(base_codec::json_stringify(base_codec::json_obj([
+    ("outs", base_codec::json_int(stats.outs)),
+    ("ins", base_codec::json_int(stats.ins)),
+    ("start_in_reads", base_codec::json_int(stats.start_in_reads)),
+    ("start_dir_scans", base_codec::json_int(stats.start_dir_scans)),
+    ("there_rpcs", base_codec::json_int(stats.there_rpcs)),
+    ("back_rpcs", base_codec::json_int(stats.back_rpcs)),
+    ("trip_in_reads", base_codec::json_int(stats.trip_in_reads)),
+    ("trip_dir_scans", base_codec::json_int(stats.trip_dir_scans)),
+    ("job_trip_bytes", base_codec::json_int(stats.job_trip_bytes)),
+    ("idle_trip_bytes", base_codec::json_int(stats.idle_trip_bytes)),
+    ("lone_job_bytes", base_codec::json_int(stats.lone_job_bytes)),
+    ("plan_job_count", base_codec::json_int(stats.plan_job_count)),
+  ])))
 }
 
 fn w7_handover_bounded_case(w : World, root : String) -> Result[Unit, String] {

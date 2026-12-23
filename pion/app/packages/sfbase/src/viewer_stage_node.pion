@@ -146,8 +146,8 @@ pub fn viewer_stage_node(n : view::View, src : Source, vw : Viewer, width : () -
           if notes {
             md_pick_bar_node(n, vw, side)
             // (its foot clear of the reader's phone bars: away while they show, a note's card taking them away)
-            doc_notes_foot_node(p, vw.md_doc_notes(), side, hidden=fn() { (vw.md_marks.bars_on)() })
-            doc_notes_side_node(p, vw.md_doc_notes(), side, fn() { md_side_top }, fn() { md_side_foot })
+            doc_notes_foot_node(p, vw.md_doc_notes(), side, hidden=fn() { (vw.md_marks.bars_on)() }, foot=fn() { vw.stage_foot_node(width()) })
+            doc_notes_side_node(p, vw.md_doc_notes(), side, fn() { md_side_top }, fn() { if vw.beside { md_side_foot } else { vw.stage_foot_node(width()) + md_side_foot } })
           }
           tips_at.v = Some(p.box(fn(l) { l.over(.Is(true), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_stage_node.pion@stillfail"))
         }
@@ -179,9 +179,11 @@ fn Viewer::stage_top_node(self : Viewer, w : Double, under : Double, own : Doubl
 }
 
 ///|
-/// How far the system's navigation bar reaches over a stage `w` wide's foot (viewer_foot's): none on 小屏.
-fn stage_foot_room(w : Double) -> Double {
-  if sf::viewer_bar_floats(w) {
+/// How far the system's navigation bar reaches over viewer `vw`'s stage `w` wide's foot, as stage_top_node's top is in
+/// every layout: over the whole window what a document ends in stands this far above the window's foot, beside a chat
+/// (a tab's, whose panel the bar does not reach) none.
+fn Viewer::stage_foot_node(self : Viewer, w : Double) -> Double {
+  if self.beside {
     0.0
   } else {
     sf::viewer_room_at(w).1
@@ -392,10 +394,8 @@ fn pdf_stage_ready(parent : view::View, src : Source, vw : Viewer, pdf : ui::Pdf
     .height(.By(fn() {
       Some(if vw.beside {
         gap()
-      } else if small() {
-        pdf_small_in
       } else {
-        stage_foot_room(width()) + desk_pdf_foot
+        vw.stage_foot_node(width()) + (if small() { pdf_small_in } else { desk_pdf_foot })
       },)
     }), loc="src/sfbase/viewer_stage_node.pion@stillfail")
     |> ignore
@@ -608,8 +608,8 @@ fn pdf_stage_ready(parent : view::View, src : Source, vw : Viewer, pdf : ui::Pdf
     })
     took.v
   }
-  doc_notes_foot_node(parent, vw.pdf_doc_notes(), side)
-  doc_notes_side_node(parent, vw.pdf_doc_notes(), side, fn() { if small() { page_small_top } else { desk_page_top } }, fn() { if vw.beside { gap() } else { stage_foot_room(width()) + desk_pdf_foot } })
+  doc_notes_foot_node(parent, vw.pdf_doc_notes(), side, foot=fn() { vw.stage_foot_node(width()) })
+  doc_notes_side_node(parent, vw.pdf_doc_notes(), side, fn() { if small() { page_small_top } else { desk_page_top } }, fn() { if vw.beside { gap() } else { vw.stage_foot_node(width()) + desk_pdf_foot } })
   // (⌘C copies what is picked; Esc lets it go, then closes the note being written)
   parent
   .on_key(fn(k) { vw.pdf_key(k.code, k.mods) || zoom_key(k) })
@@ -656,7 +656,7 @@ fn html_stage_node(parent : view::View, vw : Viewer, width : () -> Double) -> Un
     b
     .over(.Is(true), loc="src/sfbase/viewer_stage_node.pion@stillfail")
     .padding(.By(fn() {
-      (0.0, vw.stage_top_node(width(), if width() <= sf::viewer_small_w { page_small_top } else { desk_page_top }, 0.0), 0.0, 0.0)
+      (0.0, vw.stage_top_node(width(), if width() <= sf::viewer_small_w { page_small_top } else { desk_page_top }, 0.0), 0.0, vw.stage_foot_node(width()))
     }), loc="src/sfbase/viewer_stage_node.pion@stillfail")
     |> ignore
     if page.here() {
@@ -886,11 +886,11 @@ fn lines_stage_node(parent : view::View, stage : view::View, src : Source, vw : 
     }, loc="src/sfbase/viewer_stage_node.pion@stillfail")
     |> ignore
     h.show(fn() { cut() is Some(_) }, fn(c) { cut_line_node(c, fn() { cut().unwrap_or("") }, again?=cut_again) }, loc="src/sfbase/viewer_stage_node.pion@stillfail")
-  }, foot=fn(f) { f.height(.By(fn() { Some(if small() { plain_small_foot } else { desk_text_foot }) }), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore })
+  }, foot=fn(f) { f.height(.By(fn() { Some((if small() { plain_small_foot } else { desk_text_foot }) + vw.stage_foot_node(width())) }), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore })
   |> ignore
   lines_pick_bar_node(stage, vw, side)
-  doc_notes_foot_node(parent, vw.lines_doc_notes(), side)
-  doc_notes_side_node(parent, vw.lines_doc_notes(), side, fn() { if small() { page_small_top } else { desk_page_top } }, fn() { if vw.beside { md_side_foot } else { stage_foot_room(width()) + md_side_foot } })
+  doc_notes_foot_node(parent, vw.lines_doc_notes(), side, foot=fn() { vw.stage_foot_node(width()) })
+  doc_notes_side_node(parent, vw.lines_doc_notes(), side, fn() { if small() { page_small_top } else { desk_page_top } }, fn() { if vw.beside { md_side_foot } else { vw.stage_foot_node(width()) + md_side_foot } })
   parent.on_key(fn(k) { vw.lines_key(k.code, k.mods) }) |> ignore
 }
 
@@ -991,7 +991,7 @@ fn flow_stage_node(parent : view::View, stage : view::View, src : Source, vw : V
     l.over(.Is(true), loc="src/sfbase/viewer_stage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore
     l.box(fn(g) { g.grow(.Is(1.0), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore
     l.box(fn(r) {
-      r.padding(.Is((12.0, 0.0, 12.0, 16.0)), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore
+      r.padding(.By(fn() { (12.0, 0.0, 12.0, 16.0 + vw.stage_foot_node(width())) }), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore
       // (on the page's own ground: the lines under it never seen through its tint)
       r.box(fn(o) {
         o.ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore
@@ -1085,7 +1085,6 @@ fn flow_ink_node(v : view::View, f : Flow, lang : String) -> signals::Signal[Int
 /// wider than the page (each row a scroll beside the head's: Scroll::beside); more, or a file shown only in part, said
 /// under them.
 fn csv_stage_node(parent : view::View, vw : Viewer, tab : Bool, width : () -> Double) -> Unit {
-  ignore(width)
   let words = stage_words(vw)
   let cut = match vw.bytes.untracked() {
     Some(b) => b.length() > show_limit
@@ -1177,7 +1176,7 @@ fn csv_stage_node(parent : view::View, vw : Viewer, tab : Bool, width : () -> Do
     if more || cut {
       cut_line_node(f, fn() { pv_fill("android-chat.file.cut.rows", [("n", "\{table_rows}")]) })
     }
-    f.box(fn(g) { g.height(.Is(Some(csv_foot)), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore
+    f.box(fn(g) { g.height(.By(fn() { Some(csv_foot + vw.stage_foot_node(width())) }), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore
   })
   |> ignore
 }

@@ -33,7 +33,8 @@ fn cc_install_audit(dir : String) -> Unit {
   }
 }
 
-test "plugin hooks: a chat made by chat_create is put as chat.created once its rows are committed, and a hook naming it runs on it" {
+test "plugin hooks: a chat made by chat_create is put as chat.created once its rows are committed, and a hook naming it runs on it" (w : World) {
+  station_sys::set_world(w)
   let dir = hk_dir("created")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -110,7 +111,8 @@ fn cc_source(name : String) -> String {
   }
 }
 
-test "sched faults: a task sent and a connect's chat begun keep what each schedule plugin came to; a question or a dry run keeps nothing" {
+test "sched faults: a task sent and a connect's chat begun keep what each schedule plugin came to; a question or a dry run keeps nothing" (w : World) {
+  station_sys::set_world(w)
   for name in ["connect_peer_sched.pion"] {
     let text = cc_source(name)
     hk_ck(text.contains("sched_plugins_live(") && !text.contains("sched_plugins_load("), name + " keeps its plugins' faults")
@@ -132,7 +134,8 @@ test "sched faults: a task sent and a connect's chat begun keep what each schedu
   hk_ck(body("fn sched_plugins_done(").contains("p.done()"), "kept as they are let go")
 }
 
-test "plugin hooks: another station's connect event that begins a chat here hands it to chat.created, once" {
+test "plugin hooks: another station's connect event that begins a chat here hands it to chat.created, once" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("cc-remote")
   let db = rc_test_db()
   let req = base_codec::json_obj([
@@ -158,20 +161,21 @@ test "plugin hooks: another station's connect event that begins a chat here hand
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "plugin hooks: every place this station makes a chat tells chat.created once it is committed" {
+test "plugin hooks: every place this station makes a chat tells chat.created once it is committed" (w : World) {
+  station_sys::set_world(w)
   // (file, what makes the chat, the call telling it after)
   for site in [
     ("admin.pion", "new_chat(", "chat_made(owner,key,"),
-    ("mcp.pion", "create_chat(w,db,owner.data,session,coerced,made~)", "chat_made(owner,k,"),
+    ("mcp.pion", "create_chat(w,db,owner.data,session,coerced,made~,told~,owner=Some(owner))", "chat_made(owner,k,"),
     ("peer_chat_writes.pion", "made.push(child)", "r.hooks.made(k,now)"),
     ("member_handoff.pion", "new_chat(", "chat_made(owner, p.0,"),
     ("machine_sessions.pion", "BroughtHere(_, profile, _, model, last, staged) => match continued(", "chat_made(owner, key,"),
     ("connects_live.pion", "handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made", "for key in made { chat_made(owner, key, now) }"),
     ("connects_door.pion", "station_store::insert_session_in(", "chat_made(owner,key,now_ms)"),
     ("comma_live.pion", "began = true", "chat_made(owner, key, now)"),
-    ("group_live.pion", "account=Some(connect_account_of(w, db, owner)), made~)", "chat_made(owner, k,"),
-    ("remote_connects.pion", "imported=imported, account=Some(account), made~)", "for k in made { chat_made(owner, k, now) }"),
-    ("connect_peer_forward.pion", "gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~)", "chat_made(owner, k,"),
+    ("group_live.pion", "handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~, on_rows=events_rows_sink(remoting.events), console_only=Some(effective_console_only(owner.borrow.share, data)))", "chat_made(owner, k,"),
+    ("remote_connects.pion", "handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~, told_bots=Some(self.told_bots), cfg_json=cfg_json, console_only=Some(console_only))", "for k in made { chat_made(owner, k, now) }"),
+    ("connect_peer_forward.pion", "handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~, on_rows=events_rows_sink(remoting.events), console_only=Some(effective_console_only(owner.borrow.share, data)))", "chat_made(owner, k,"),
     ("cmft_dispatch.pion", "made_tid = Some(cmft_session_made(", "chat_made(owner, key, now)"),
   ] {
     let (name, makes, tells) = site

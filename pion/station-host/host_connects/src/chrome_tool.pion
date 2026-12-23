@@ -29,6 +29,61 @@ fn agents_browser_ws(data : String, session : String) -> Result[String,String] {
   Err("the agents' browser door is not running")
 }
 
+fn shell_quote_cmd(s : String, win : Bool) -> String {
+  if win {
+    let mut cleaned = ""
+    let mut i = 0
+    while i < s.length() {
+      let ch = s.slice(i, i + 1)
+      if ch != "\"" { cleaned = cleaned + ch }
+      i = i + 1
+    }
+    return "\"" + cleaned + "\""
+  }
+  let mut out = "'"
+  let mut i = 0
+  while i < s.length() {
+    let ch = s.slice(i, i + 1)
+    if ch == "'" { out = out + "'\\''" } else { out = out + ch }
+    i = i + 1
+  }
+  out + "'"
+}
+
+fn browser_run_cmd_for(app : String, win : Bool) -> String {
+  let sep = if win { "\\" } else { "/" }
+  let is_rel = app == "" || app == "."
+  let base_app = if is_rel {
+    match station_sys::env_get("STILLFAIL_ASSETS_DIR") {
+      Some(dir) if dir != "" => {
+        let script = dir + sep + "browser-run.mjs"
+        return "node " + shell_quote_cmd(script, win)
+      }
+      _ => station_sys::realpath(".").unwrap_or(station_sys::getcwd().unwrap_or("/"))
+    }
+  } else {
+    app
+  }
+  let release_script = base_app + sep + "station" + sep + "browser-run.mjs"
+  let dev_script = base_app + sep + "station" + sep + "assets" + sep + "agents" + sep + "browser-run.mjs"
+  let script = if is_rel && station_sys::stat_raw(release_script).is_none() && station_sys::stat_raw(dev_script).is_some() {
+    dev_script
+  } else {
+    release_script
+  }
+  let bundled_node = if win { base_app + "\\node\\node.exe" } else { base_app + "/node/bin/node" }
+  let node_cmd = if station_sys::stat_raw(bundled_node).is_some() {
+    shell_quote_cmd(bundled_node, win)
+  } else {
+    "node"
+  }
+  node_cmd + " " + shell_quote_cmd(script, win)
+}
+
+fn browser_run_cmd(app : String) -> String {
+  browser_run_cmd_for(app, station_sys::os_name() == "win32")
+}
+
 fn ChromeHost::tool(self : ChromeHost, w : World, s : Scope, session : String, action : String, views : ScreenViews) -> Result[browser_proto::BrowserToolResponse,String] {
   let mut tabs : Array[browser_proto::FarviewTabInfo] = []
   let message = match action {
@@ -39,6 +94,7 @@ fn ChromeHost::tool(self : ChromeHost, w : World, s : Scope, session : String, a
       "This chat's browser runs ("+p.binary+(if p.headless { ", headless" } else { "" })+").\n"+
       "DevTools for this chat: "+at+"\n\n"+
       "Connect with your own client at this address:\n"+
+      "- Fast Code-Act CLI (recommended, zero deps, batch steps in one shell call): `"+browser_run_cmd(self.app)+" --ws "+at+" <<'JS' ... JS`\n"+
       "- chrome-devtools-mcp: `npx -y chrome-devtools-mcp@latest --wsEndpoint "+at+"`\n"+
       "- Playwright: `const browser = await chromium.connectOverCDP(\""+at+"\"); const page = await browser.contexts()[0].newPage();`\n\n"+
       "This chat's tabs and sign-ins are isolated. Close tabs you are done with. If the connection drops, reconnect to the same address."
@@ -63,7 +119,7 @@ fn ChromeHost::tool(self : ChromeHost, w : World, s : Scope, session : String, a
         _ => "Not running: `browser` (action endpoint) starts it."
       }
     }
-    "stop" => { self.close_tabs(w,session)?; "This chat's browser is closed (its profile and sign-ins stay)." }
+    "stop" => { self.drop_site_context(w,session); "This chat's browser is closed (its profile and sign-ins stay)." }
     "open" | "close" => return Err(action+" is Farview's: in Chrome, open and close tabs over its DevTools (action endpoint)")
     _ => return Err("unknown action "+action+": endpoint, tabs, status or stop")
   }

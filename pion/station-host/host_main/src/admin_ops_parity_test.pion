@@ -2,16 +2,35 @@ import "base_codec"
 import "host_upkeep"
 import "station_sys"
 
+fn host_sample_cached(
+  now : Int64,
+  spawn_bg : (() -> Unit) -> Unit,
+  info_read : () -> base_codec::Json,
+  plane_load : base_codec::Json,
+  cache : host_upkeep::HostSampleCache,
+  egress : Option[host_upkeep::EgressLook],
+  run_look : (host_upkeep::EgressLook) -> Unit,
+  info_wait_ms : Int64 = host_upkeep::INFO_WAIT_MS,
+) -> base_codec::Json {
+  sample_with_refresh(now, plane_load, cache, egress,
+    fn(job : HostRefresh) -> Unit {
+      spawn_bg(fn() -> Unit {
+        match job {
+          RefreshInfo => cache.finish_info(now, base_codec::json_stringify(info_read()))
+          RefreshEgress(e) => run_look(e)
+        }
+      })
+    },
+    info_wait_ms=info_wait_ms)
+}
+
 test "parity(egress): admin_ops host_sample_cached refreshes egress and slow host sample off-thread without blocking" {
   let replies : Array[Result[String, String]] = [
     Ok("loc=JP\ncolo=NRT\n"),
     Err("offline"),
   ]
   let calls = AtomicInt::new(0)
-  let egress = host_upkeep::EgressLook::new(fn(_ : Int) -> Result[String, String] {
-    let idx = calls.fetch_add(1)
-    if idx < replies.length() { replies[idx] } else { Err("done") }
-  })
+  let egress = host_upkeep::EgressLook::from_replies(replies.to_imm(), calls=calls)
   let cache = host_upkeep::HostSampleCache::new(host_upkeep::GpuSampleCache::new())
   let sample_info = fn() -> base_codec::Json {
     base_codec::json_obj([("hostname", base_codec::json_str("box"))])
@@ -88,7 +107,8 @@ test "parity(egress): admin_ops host_sample_cached refreshes egress and slow hos
 fn adm_look(e : host_upkeep::EgressLook) -> Unit { e.run_started(-1) }
 
 // Mirrors `station/test/profiles-service.test.ts:29-47`.
-test "parity(profiles-service): validate_config_put validates service registry, service id, and forbids runtime" {
+test "parity(profiles-service): validate_config_put validates service registry, service id, and forbids runtime" (w : World) {
+  station_sys::set_world(w)
   let parse = fn(s : String) -> base_codec::Json {
     match base_codec::json_parse(s) {
       Ok(v) => v
@@ -194,16 +214,16 @@ test "parity(accounts-config): /parts/ask/config.put validates via validate_conf
   debug_assert(bad_svc.status == 400 && bad_svc.body.contains("unknown service"), "unknown service rejected 400: " + bad_svc.body)
   debug_assert(writes[0] == 1, "unknown service does not write")
 
-  // 4. Unknown field in automaticDecisions.completion -> 400, writer NOT called.
-  let bad_dec = handle_config_put_request("{\"automaticDecisions\":{\"completion\":{\"enabled\":true,\"extra\":1}}}", writer, noop)
-  debug_assert(bad_dec.status == 400 && bad_dec.body.contains("unknown field"), "bad automaticDecisions rejected 400: " + bad_dec.body)
-  debug_assert(writes[0] == 1, "bad automaticDecisions does not write")
+  // Old config fields are opaque even when the station no longer understands their contents.
+  let old = handle_config_put_request("{\"automaticDecisions\":{\"completion\":{\"enabled\":true,\"extra\":1}},\"autoArchiveReviewed\":true}", writer, noop)
+  debug_assert(old.status == 200, "accept old archive settings: " + old.body)
+  debug_assert(writes[0] == 2, "old archive settings pass through to the writer")
 }
 
-test "parity(load): /admin-api/host reads plane.host_load().cpuBusy.share" {
+test "parity(load): /admin-api/host reads plane.host_load().cpuBusy.share" (w : World) {
   let plane = host_mesh::PlaneInbox::new()
   // Before any host_load description is published, plane_cpu_busy_share is None -> cpuBusy: null.
-  let before = host_sample_body(1000L, "/tmp", "test-host", "Test CPU", 0.5, [0.5, 0.25, 0.1], base_codec::json_null(), egress=None, cpu_busy=plane_cpu_busy_share(plane.host_load()))
+  let before = host_sample_body(w, 1000L, "/tmp", "test-host", "Test CPU", 0.5, [0.5, 0.25, 0.1], base_codec::json_null(), egress=None, cpu_busy=plane_cpu_busy_share(plane.host_load()))
   debug_assert(base_codec::json_get(before, "cpuBusy") is Some(Null), "cpuBusy is null before plane publishes host_load")
 
   // Publish host_load with 60s rolling cpuBusy.share = 0.425 -> /admin-api/host reads rounded 0.43.
@@ -217,11 +237,11 @@ test "parity(load): /admin-api/host reads plane.host_load().cpuBusy.share" {
   debug_assert(got_share == Some(0.43), "plane_cpu_busy_share reads rounded cpuBusy.share")
 
   let cache = host_upkeep::HostSampleCache::new(host_upkeep::GpuSampleCache::new())
-  let egress = host_upkeep::EgressLook::new(fn(_ : Int) -> Result[String, String] { Err("offline") })
+  let egress = host_upkeep::EgressLook::from_replies([Err("offline")])
   let info_calls = AtomicInt::new(0)
   let read_info = fn() -> base_codec::Json {
     let _ = info_calls.fetch_add(1)
-    host_sample_body(1000L, "/tmp", "test-host", "Test CPU", 0.5, [0.5, 0.25, 0.1], base_codec::json_null(), egress=None)
+    host_sample_body(w, 1000L, "/tmp", "test-host", "Test CPU", 0.5, [0.5, 0.25, 0.1], base_codec::json_null(), egress=None)
   }
 
   // Request at startup before run_host_load finishes its first GPU/CPU probe must not poison
@@ -274,7 +294,7 @@ test "parity(load-slow): host_sample_cached non-blocking slow host info, live pl
   // 1) Deadlines strictly below LOAD_WAIT_MS; slow GPU/host never stalls /admin-api/host;
   //    live plane_load gpus attach immediately without 10s null cache poisoning (load-slow.test.ts:60-121).
   debug_assert(host_upkeep::GPU_SAMPLE_MS < host_upkeep::LOAD_WAIT_MS && host_upkeep::INFO_WAIT_MS < host_upkeep::LOAD_WAIT_MS, "deadlines < LOAD_WAIT_MS")
-  let egress1 = host_upkeep::EgressLook::new(fn(_ : Int) -> Result[String, String] { Err("off") })
+  let egress1 = host_upkeep::EgressLook::from_replies([Err("off")])
   let gpus1 = host_upkeep::GpuSampleCache::new()
   let host1 = host_upkeep::HostSampleCache::new(gpus1)
   let mut info_look = 0

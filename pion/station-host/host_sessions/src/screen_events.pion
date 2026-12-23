@@ -23,13 +23,20 @@ struct ScreenSnapshot {
   data : String
   viewers : ImmArray[ScreenAudience]
   result : Mutex[Option[ImmArray[ScreenProjection]]]
+  simulators : Bool
 }
 
-fn ScreenSnapshot::run(self : ScreenSnapshot, w : World) -> Unit {
+// Runs on a wait pool's thread, so the first look at adb's devices is waited for (a few seconds at most, ended by the
+// station's `stop`) before `screens` is told: an event never beats `GET /screens` with a list that lacks a device adb has.
+// Where they are not followed it begins that, as who is told the list asks for none after it; it keeps no following going.
+// With no `viewers` that is all it does: a stream was resumed, which reads no list, and nothing is new to tell.
+fn ScreenSnapshot::run(self : ScreenSnapshot, w : World, stop : host_runtime::CancelToken) -> Unit {
   let rows : Array[ScreenProjection] = []
-  if let Ok(db) = sql_db::Db::attach(self.data+"/stillfail.db") {
+  self.connects.android_going_look(w,stop)
+  let store = if self.viewers.length() == 0 { None } else { Some(sql_db::Db::attach(self.data+"/stillfail.db")) }
+  if let Some(Ok(db)) = store {
     if let Ok(live) = self.connects.agent_browser_screens() {
-      let simulators = self.connects.simulator_listing(w,host_runtime::CancelToken::new())
+      let simulators = if self.simulators { self.connects.simulator_listing(w,stop) } else { [] }
       let drop_folder = host_connects::screen_drop_folder(host_connects::screen_home_dir(w))
       let snapshots : Map[String,String] = Map::new()
       for audience in self.viewers {
@@ -55,14 +62,15 @@ struct ScreenUpdates {
   connects : Option[host_connects::ConnectsHandle]
   result : Mutex[Option[ImmArray[ScreenProjection]]]
   sent : Map[String,String]
+  simulators : Bool
   mut version : Int
   mut audiences : Array[String]
   mut underway : Bool
 }
 
-fn ScreenUpdates::new(connects : Option[host_connects::ConnectsHandle]) -> ScreenUpdates {
+fn ScreenUpdates::new(connects : Option[host_connects::ConnectsHandle], simulators~ : Bool = true) -> ScreenUpdates {
   if let Some(handle) = connects { handle.screen_views.wake_told_with(1) }
-  ScreenUpdates::{connects,result:Mutex::new(None),sent:Map::new(),version:-1,audiences:[],underway:false}
+  ScreenUpdates::{connects,result:Mutex::new(None),sent:Map::new(),simulators,version:-1,audiences:[],underway:false}
 }
 
 fn ScreenUpdates::publish(self : ScreenUpdates, data : String, events : MemberEvents, wait : WaitPool) -> Unit {
@@ -106,14 +114,50 @@ fn ScreenUpdates::publish(self : ScreenUpdates, data : String, events : MemberEv
     return
   }
   let version = connects.screen_views.version()
-  if version == self.version && workspaces == self.audiences { return }
+  let told = version == self.version && workspaces == self.audiences
+  if told && !events.samples.followers.resumed { return }
   let audience : Array[ScreenAudience] = []
-  for ws in workspaces { audience.push(viewers[ws]) }
-  let job = ScreenSnapshot::{connects,data,viewers:audience.to_imm(),result:self.result}
+  if !told { for ws in workspaces { audience.push(viewers[ws]) } }
+  let job = ScreenSnapshot::{connects,data,viewers:audience.to_imm(),result:self.result,simulators:self.simulators}
   if wait.submit(ScreenSnapshot(job)) {
     self.underway = true
+    events.samples.followers.resumed = false
     self.version = version
     self.audiences = workspaces
     for ws in self.sent.keys() { if !viewers.contains(ws) { let _ = self.sent.remove(ws) } }
+  }
+}
+
+// The log handed over without a `screens` event kept by no workspace (`screens\0<lang>`, or told with no `workspace`
+// or `sees`): one a process from before screens were each workspace's kept is never told again, so none reaches
+// another workspace's replay (events.ts `takeUp`).
+fn screens_scoped_log(kept : base_codec::Json) -> base_codec::Json {
+  let events = match base_codec::json_get(kept, "events") { Some(Arr(a)) => a; _ => return kept }
+  let fields = match kept { Obj(f) => f; _ => return kept }
+  let scoped : Array[base_codec::Json] = []
+  for e in events {
+    if !screens_unscoped(e) { scoped.push(e) }
+  }
+  if scoped.length() == events.length() { return kept }
+  let out : Array[(String, base_codec::Json)] = []
+  for kv in fields {
+    let (k, v) = kv
+    out.push((k, if k == "events" { base_codec::json_arr(scoped) } else { v }))
+  }
+  base_codec::json_obj(out)
+}
+
+fn screens_unscoped(e : base_codec::Json) -> Bool {
+  let head = "screens\u{0}"
+  match base_codec::json_get(e, "of") {
+    Some(Str(o)) if o.starts_with(head) && o.length() > head.length() && o.slice(head.length(), o.length()).index_of("\u{0}") < 0 => return true
+    _ => ()
+  }
+  match base_codec::json_get(e, "text") {
+    Some(Str(t)) if t.contains("\nevent: screens\n") => {
+      let to = base_codec::json_get(e, "to").unwrap_or(base_codec::json_null())
+      base_codec::json_get(to, "workspace") is None && base_codec::json_get(to, "sees") is None
+    }
+    _ => false
   }
 }

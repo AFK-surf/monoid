@@ -126,15 +126,19 @@ enum DeviceCommand {
   PrepareRigTunnel(String, String, String, String, String, Channel[Result[(String, Int, Int64), RigTunnelError]])
   AttachRigTunnel(String, String, String, String, String, String, Int, Int64, Int, Int, Int, Option[host_runtime::CancelToken], Channel[Result[Int64, RigTunnelError]])
   ReleaseRigTunnel(Int64)
+  ActiveRigTunnelCount(Channel[Int])
   PostMode(rig_proto::ModeSwitchRequest, Channel[Result[String, String]])
   HandleRigPeerRpc(String, String, String, Bool, Channel[Result[String, String]])
   CheckRigSessionAccess(String, String, String, String, Bool, Channel[Result[Unit, String]])
+  CheckRigStation(String, String, Channel[Result[Unit, String]])
   RecordRigCommand(String, String, String, String, String, String, Bool)
   SetRigHostBridge(Channel[RigHostOp])
+  NotifyRigChanged(String)
   RigHeard(String, String, String)
   RigOutboxEnqueue(String, String, String, String, Channel[Result[Bool, String]])
   RigOutboxEnqueueRecovery(String, String, String, Option[Channel[Result[Bool, String]]])
   RigOutboxAsyncDone(String, String, ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool)
+  RigDescribeDone(String, String, Result[String, String])
   RigWorkspaceSnapshot(String, String, Channel[Result[String, String]])
 }
 
@@ -199,12 +203,12 @@ pub fn DevicesService::list_phones_for_workspace_json(self : DevicesService, wor
 }
 
 pub fn DevicesService::list_phone_grants_json(self : DevicesService, owner_email : String, workspace : String) -> String {
-  if workspace == "" { return "{\"grants\":[],\"revokes\":[],\"lasts\":\"chat\",\"signs\":true}" }
+  if workspace == "" { return "{\"grants\":[],\"revokes\":[],\"signs\":true}" }
   let reply : Channel[String] = Channel::new(1)
   if !self.mailbox.send(DeviceCommand::ListPhoneGrantsJson(owner_email, workspace, reply)) {
-    return "{\"grants\":[],\"revokes\":[],\"lasts\":\"chat\",\"signs\":true}"
+    return "{\"grants\":[],\"revokes\":[],\"signs\":true}"
   }
-  reply.recv().unwrap_or("{\"grants\":[],\"revokes\":[],\"lasts\":\"chat\",\"signs\":true}")
+  reply.recv().unwrap_or("{\"grants\":[],\"revokes\":[],\"signs\":true}")
 }
 
 pub fn DevicesService::ask_phone_grant(self : DevicesService, req : grant_proto::PhoneRequestRecord) -> Result[grant_proto::PhoneRequestRecord, String] {
@@ -573,7 +577,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::ReclaimRetiredPhone(_, _) => ()
     DeviceCommand::AdmitPhoneListenerConn(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ListPhonesJson(_, reply) => { let _ = reply.send("[]") }
-    DeviceCommand::ListPhoneGrantsJson(_, _, reply) => { let _ = reply.send("{\"grants\":[],\"revokes\":[],\"lasts\":\"chat\",\"signs\":true}") }
+    DeviceCommand::ListPhoneGrantsJson(_, _, reply) => { let _ = reply.send("{\"grants\":[],\"revokes\":[],\"signs\":true}") }
     DeviceCommand::AskPhoneGrant(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AskPhoneGrantForMcp(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::DecidePhoneGrant(_, reply) => { let _ = reply.send(Err(reason)) }
@@ -605,15 +609,19 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::PrepareRigTunnel(_, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::AttachRigTunnel(_, _, _, _, _, _, _, _, client_fd, _, _, _, reply) => { tcp_close(w, client_fd); let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::ReleaseRigTunnel(_) => ()
+    DeviceCommand::ActiveRigTunnelCount(reply) => { let _ = reply.send(0) }
     DeviceCommand::PostMode(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::HandleRigPeerRpc(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::CheckRigSessionAccess(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::CheckRigStation(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RecordRigCommand(_, _, _, _, _, _, _) => ()
     DeviceCommand::SetRigHostBridge(_) => ()
+    DeviceCommand::NotifyRigChanged(_) => ()
     DeviceCommand::RigHeard(_, _, _) => ()
     DeviceCommand::RigOutboxEnqueue(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RigOutboxEnqueueRecovery(_, _, _, reply) => { match reply { Some(ch) => { let _ = ch.send(Err(reason)) }; None => () } }
     DeviceCommand::RigOutboxAsyncDone(_, _, _, _, _) => ()
+    DeviceCommand::RigDescribeDone(_, _, _) => ()
     DeviceCommand::RigWorkspaceSnapshot(_, _, reply) => { let _ = reply.send(Err(reason)) }
   }
 }
@@ -625,6 +633,7 @@ fn run_devices_actor(
   token : host_runtime::CancelToken,
   ready : Channel[Result[Unit, String]],
   clock : Option[DevicesClock] = None,
+  external_card_outbox : Bool = false,
 ) -> Unit {
   let store = match DevicesStore::open(cfg.db_path, cfg.home_workspace) {
     Ok(st) => st
@@ -633,6 +642,8 @@ fn run_devices_actor(
       return
     }
   }
+  store.external_card_outbox = external_card_outbox
+  store.words = Some(fn() -> host_upkeep::Words { host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)) })
   let opened_r : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
   let reactor = match opened_r {
     Ok(r) => r
@@ -666,15 +677,18 @@ fn run_devices_actor(
   let rig_tunnels : Map[Int64, ActiveRigTunnel] = Map::new()
   let now_ms_fn = fn() -> Int64 { match clock { Some(c) => c.now(); None => clock_now_ms(w) } }
   let rig_mod = make_station_rig_module(w, cfg, rigs, event_subs, now_ms_fn=Some(now_ms_fn))
-  let rig_reqs = build_host_rig_requests(store, now_ms_fn, [1L], words=Some(fn() -> host_upkeep::Words { host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)) }))
+  let rig_reqs = build_host_rig_requests(store, now_ms_fn, [1L], words=Some(fn() -> host_upkeep::Words { host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)) }), tell=event_subs)
   let mut next_id : Int64 = 1L
 
-  if store.card_outcome_heads_count().unwrap_or(0) > 0 { let _ = store.replay_card_outcomes(now_ms_fn()) }
+  if store.card_outcome_heads_count().unwrap_or(0) > 0 { store.flush_card_outbox(event_subs, now_ms_fn()) }
   let _ = ready.send(Ok(()))
   scope(w, fn(s : Scope) -> Unit {
+    install_async_rig_release(s, mailbox, store, rig_reqs)
     let phone_displays = make_actor_phone_displays(w, s, cfg, store, event_subs, mailbox, token)
     let mut has_active_tunnels = false
+    let live = DevicesLive::new()
     while !host_runtime::cancelled(token) {
+      live.tell(phones.length(), retired_phones.length(), doors.length(), sends.length(), rig_tunnels.length(), event_subs.length())
       let wall = now_ms_fn()
       let rig_wait = next_rig_expiry_wait_ms(rigs, rig_tunnels, wall)
       let link_wait = next_phone_link_wait_ms(phones, wall)
@@ -711,12 +725,18 @@ fn run_devices_actor(
       match rig_mod.grants.deadline() { Some(at) if at <= t_ms => rig_mod.grants.tick(); _ => () }
       if rig_tunnels.length() > 0 { let _ = sweep_expired_rig_tunnels(rigs, rig_tunnels, t_ms / 1000L) }
       handle_rig_carry_tick_with(store, rig_reqs, t_ms, spawn_rig_outbox_dispatch(s, mailbox))
-      if store.card_outcome_heads_count().unwrap_or(0) > 0 { let _ = store.replay_card_outcomes(t_ms) }
+      if store.card_outcome_heads_count().unwrap_or(0) > 0 { store.flush_card_outbox(event_subs, t_ms) }
       tick_phone_links(w, s, store, mailbox, phones, retired_phones, event_subs, tcp_asked, product, t_ms)
       has_active_tunnels = sweep_expired_phone_tunnels(store, doors, phones, event_subs, t_ms, t_ms / 1000L, phone_displays=Some(phone_displays), grant_servers=Some(grant_servers))
       phone_displays.idle(t_ms)
     }
+    live.forget()
     mailbox.stop()
+    rig_reqs.outbox.async_flush = None
+    rig_reqs.outbox.async_delegate_release = None
+    for k in rig_reqs.outbox.flush_waiters.keys() {
+      finish_rig_flush(rig_reqs.outbox, k, Err("devices actor shutting down"))
+    }
     while true {
       match mailbox.try_recv() { Ok(Some(cmd)) => reject_command(w, cmd, "devices actor shutting down"); _ => break }
     }

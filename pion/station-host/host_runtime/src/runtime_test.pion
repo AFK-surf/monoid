@@ -92,10 +92,15 @@ test "parity(platform): git_shell_with_saved registry PATH fallback and PosixShe
   saved = Some(["C:\\Windows\\System32", "D:\\Git\\cmd"])
   debug_assert(git_shell_with_saved(base_env, read_saved, there) == Some("D:\\Git\\bin\\sh.exe"), "found via registry saved PATH")
 
-  // PosixShellCache: never caches None; once found, caches for that env (0 further lookups).
+  // PosixShellCache: never caches None; once found, caches while `sh` still exists (only checking `there(sh)`),
+  // and evicts & re-resolves if the cached binary disappears.
   let cache = PosixShellCache::new()
   let later : Map[String, Bool] = Map::new()
-  let later_there = fn(p : String) -> Bool { later.get(p) is Some(true) }
+  let mut probes = 0
+  let later_there = fn(p : String) -> Bool {
+    probes = probes + 1
+    later.get(p) is Some(true)
+  }
   let with_root = env([("PATH", "C:\\Windows\\System32"), ("ProgramFiles", "C:\\Program Files")])
   match cache.resolve(with_root, fn() -> Option[Array[String]] { None }, later_there) {
     Err(e) => debug_assert(e.contains("install Git for Windows (git-scm.com), or set CLAUDE_CODE_GIT_BASH_PATH"), "NO_SHELL wording: " + e)
@@ -103,6 +108,9 @@ test "parity(platform): git_shell_with_saved registry PATH fallback and PosixShe
   }
   later.set("C:\\Program Files\\Git\\bin\\sh.exe", true)
   debug_assert(cache.resolve(with_root, fn() -> Option[Array[String]] { None }, later_there) == Ok("C:\\Program Files\\Git\\bin\\sh.exe"), "found once installed")
+  probes = 0
+  debug_assert(cache.resolve(with_root, fn() -> Option[Array[String]] { None }, later_there) == Ok("C:\\Program Files\\Git\\bin\\sh.exe"), "cached hit while present")
+  debug_assert(probes == 1, "cache hit only verifies the cached sh path, got probes=" + probes.to_string())
   later.clear()
-  debug_assert(cache.resolve(with_root, fn() -> Option[Array[String]] { None }, later_there) == Ok("C:\\Program Files\\Git\\bin\\sh.exe"), "cached hit even after files cleared")
+  debug_assert(cache.resolve(with_root, fn() -> Option[Array[String]] { None }, later_there).is_err(), "evicts and returns Err once cached sh disappears")
 }

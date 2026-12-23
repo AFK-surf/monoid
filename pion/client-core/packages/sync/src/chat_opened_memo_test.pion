@@ -212,7 +212,8 @@ test "chat_opened_memoized_across_parent_streaming_and_row_updates" {
   let init_named = com_count_sql(sim, store::sql_chat_named_many())
   let init_moved = com_count_sql(sim, "WITH RECURSIVE opened_path(")
   com_must(init_named >= 1, "initial open runs chat_named_many")
-  com_must(init_moved >= 1, "initial open runs moved_stations_for")
+  com_must(init_moved == 1, "initial open walks moved once: " + init_moved.to_string())
+  com_must(com_count_sql(sim, store::sql_moved_all_bounded()) == 0, "moved never read whole")
 
   // 1) Parent chat streams 10 new messages AND updates parent row (`last`/`lastActiveAt`)
   //    with structurally identical `opened`: `#opened` must do 0 SQLite work (`chat_named_many`,
@@ -275,6 +276,7 @@ test "chat_opened_memoized_across_parent_streaming_and_row_updates" {
     _ => panic("missing opened after move")
   }
   com_must(com_count_sql(sim, store::sql_chat_named_many()) == init_named + 2, "sub-chat move must recompute #opened once")
+  com_must(com_count_sql(sim, "WITH RECURSIVE opened_path(") == init_moved + 1, "a move walks moved once again")
   match com_opened_find(move_opened, "sub-1") {
     Some(item) => com_must(j_str(item, "station") == st2, "sub-1 moved to ws/b: " + j_str(item, "station"))
     None => panic("sub-1 missing after move")
@@ -353,8 +355,8 @@ test "chat_opened_memo_strict_invalidation_brand_workspace_archived_auth_drop_sw
   }
   core.membership.clear_pending_auth_confirm("ws")
 
-  // LRU cap stays bounded at OPENED_KEPT_MAX (16).
-  for n in 0..<20 {
+  // LRU cap stays bounded at OPENED_KEPT_MAX.
+  for n in 0..<(OPENED_KEPT_MAX + 4) {
     let row_n = base_codec::json_obj([
       ("opened", base_codec::json_arr([
         base_codec::json_obj([
@@ -365,7 +367,7 @@ test "chat_opened_memo_strict_invalidation_brand_workspace_archived_auth_drop_sw
     ])
     let _ = core.chat_opened(st, row_n, "zh")
   }
-  com_must(core.opened_kept.entries.length() <= OPENED_KEPT_MAX, "LRU cap holds at 16, got " + core.opened_kept.entries.length().to_string())
+  com_must(core.opened_kept.entries.length() == OPENED_KEPT_MAX, "LRU reaches its cap, got " + core.opened_kept.entries.length().to_string())
   com_must(core.opened_kept.order.length() == core.opened_kept.entries.length(), "LRU order matches entries")
 
   // Workspace drop purges all entries for `ws`.
@@ -496,7 +498,7 @@ test "chat_opened_memo_sql_failure_resets_draw_opened_cache_id" {
   let second_a = core.chat_opened(st, row_a, "zh", draw=Some(draw))
   com_must(physical_equal(second_a, first_a), "row_a cache hit preserved after row_b failure")
   com_must(draw.opened_cache_id == id_a, "row_a cache hit restores draw.opened_cache_id")
-  com_must(draw.opened.contains("ws/a\u{1}sub-0") && !draw.opened.contains("ws/a\u{1}sub-1"), "draw.opened synced cleanly to row_a targets")
+  com_must(draw.opened.holds("ws/a\u{1}sub-0") && !draw.opened.holds("ws/a\u{1}sub-1"), "draw.opened synced cleanly to row_a targets")
 }
 
 test "chat_opened_memo_incremental_patch_queries_only_dirty_subchat_with_zero_moved_or_workspace_sql" {
@@ -604,8 +606,8 @@ test "chat_opened_memo_subchat_snapshot_refreshes_open_parent_page_subscription"
     Some(p) => p
     None => panic("no parent page")
   }
-  com_must(page.draw.opened.contains("ws/a\u{1}sub-2"), "parent page draws sub-2")
-  core.pending_chats_changed_scopes.clear()
+  com_must(page.draw.opened.holds("ws/a\u{1}sub-2"), "parent page draws sub-2")
+  let _ = core.outbox.take()
   // Production row shape: opener carries {session, title, led} without parent thread id.
   let row = base_codec::json_obj([
     ("id", base_codec::json_str("sub-2")),
@@ -621,8 +623,7 @@ test "chat_opened_memo_subchat_snapshot_refreshes_open_parent_page_subscription"
     ("agents", base_codec::json_arr([com_agent("sub-2", true)])),
   ])
   let _ = core.events.apply_snapshot(base_codec::json_arr([row]))
-  com_must(core.pending_chats_changed_scopes.length() > 0, "a changed scope was staged")
-  let sc = core.pending_chats_changed_scopes[core.pending_chats_changed_scopes.length() - 1].1
+  let sc = one_row_commit(core)
   let topic = protocol::Topic::{
     name: "chat",
     params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7))],
@@ -679,8 +680,8 @@ test "chat_opened_memo_cross_station_subchat_snapshot_refreshes_open_parent_page
     Some(p) => p
     None => panic("no parent page")
   }
-  com_must(page.draw.opened.contains("ws/b\u{1}sub-remote"), "parent page on ws/a draws sub-remote on ws/b")
-  core.pending_chats_changed_scopes.clear()
+  com_must(page.draw.opened.holds("ws/b\u{1}sub-remote"), "parent page on ws/a draws sub-remote on ws/b")
+  let _ = core.outbox.take()
   let _ = ev_b.apply_snapshot(base_codec::json_arr([
     base_codec::json_obj([
       ("id", base_codec::json_str("sub-remote")),
@@ -691,8 +692,7 @@ test "chat_opened_memo_cross_station_subchat_snapshot_refreshes_open_parent_page
       ("agents", base_codec::json_arr([com_agent("sub-remote", true)])),
     ]),
   ]))
-  com_must(core.pending_chats_changed_scopes.length() > 0, "cross-station changed scope was staged")
-  let sc = core.pending_chats_changed_scopes[core.pending_chats_changed_scopes.length() - 1].1
+  let sc = one_row_commit(core)
   let topic = protocol::Topic::{
     name: "chat",
     params: [("station", base_codec::json_str(st_a)), ("thread", base_codec::json_int(7))],
@@ -769,4 +769,18 @@ test "chat_opened_memo_append_growth_queries_only_new_tail_and_matches_cold_rebu
   core.opened_kept.clear()
   let cold = core.chat_opened(st, parent2, "zh")
   com_must(protocol::json_equal(base_codec::json_arr(after), base_codec::json_arr(cold)), "append fast-path matches cold rebuild byte-for-byte")
+}
+
+test "opened keeps anonymous lists by signature apart from parent ids" {
+  let (_, _, c, _, _) = com_setup()
+  let a = w140_list(2)
+  let first = base_codec::json_obj([("opened", base_codec::json_arr(a))])
+  let second = base_codec::json_obj([("opened", base_codec::json_arr(w140_list(3)))])
+  let one = c.chat_opened(CO_ST, first, "en")
+  let two = c.chat_opened(CO_ST, second, "en")
+  let id = opened_sig_of_sigs(opened_raw_prefix_of(a, None))
+  let _ = c.chat_opened(CO_ST, co_parent(id, 7, w140_list(1)), "en")
+  com_must(one.length() == 2 && two.length() == 3, "distinct lists")
+  com_must(physical_equal(one, c.chat_opened(CO_ST, first, "en")), "first list held")
+  com_must(physical_equal(two, c.chat_opened(CO_ST, second, "en")), "second list held")
 }

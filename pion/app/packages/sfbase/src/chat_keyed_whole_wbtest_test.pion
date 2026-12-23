@@ -1,0 +1,390 @@
+import "codec"
+import "collections"
+import "settings"
+import "signals"
+
+// White-box tests of a chat read by key (chat_head, chat_head_json, chat_messages) as its value comes whole anew (the
+// core's `chat/v`, every field written again, none of it the same JSON): while its page is open, and as a page of it is
+// opened again (chat_seeds_put, chat_head_seeds, chat_messages_seeds): nothing read again, nothing told, where it says
+// what it said; what changed read and told.
+
+///|
+fn kw_json(s : String) -> codec::Json {
+  match codec::parse_json(s) {
+    Ok(v) => v
+    Err(_) => panic("not JSON: " + s)
+  }
+}
+
+///|
+/// The same JSON written anew, as a whole value parsed again is.
+fn kw_anew(v : codec::Json) -> codec::Json {
+  kw_json(v.stringify())
+}
+
+///|
+/// A chat's value of `n` messages, its head of every field chat_head_same says by identity.
+fn kw_chat(n : Int, title : String) -> codec::Json {
+  let msgs : Array[String] = []
+  for i in 0..<n {
+    msgs.push("{\"seq\":\{i},\"authorKind\":\"\{if i % 2 == 0 { "person" } else { "agent" }}\",\"text\":\"第 \{i} 句\",\"at\":\{1797254965031L + i.to_int64()}}")
+  }
+  kw_json(
+    "{\"title\":\"\{title}\",\"key\":\"ws1/st1/s1\",\"thread\":{\"id\":7,\"unread\":0}," +
+    "\"people\":[{\"email\":\"ada@example.com\",\"shown\":{\"picture\":\"https://example.com/ada.png\"}}]," +
+    "\"agents\":[{\"session\":\"a1\",\"name\":\"Claude\",\"kind\":\"claude\"}]," +
+    "\"asks\":[{\"seq\":3,\"mine\":true}],\"stationUpdate\":{\"version\":\"0.1.2\"}," +
+    "\"tabs\":{\"open\":[\"jobs\"],\"shown\":\"jobs\"},\"cc\":[{\"thread\":1,\"place\":\"#a\",\"via\":\"slack\",\"on\":true}]," +
+    "\"screens\":[{\"id\":\"sc1\",\"kind\":\"web\",\"title\":\"t\",\"line\":\"l\",\"agent\":false}]," +
+    "\"opened\":[],\"outbox\":[],\"tags\":[\"x\"],\"me\":{\"email\":\"ada@example.com\"}," +
+    "\"messages\":[" + msgs.join(",") + "]}",
+  )
+}
+
+///|
+/// A message's key as the core keys it (`seq` and `outgoing`).
+fn kw_key(m : codec::Json) -> String {
+  let f = fn(name : String) {
+    match m {
+      codec::Json::Object(o) => collections::ordered_map_get_mapkey(o, name).unwrap_or(codec::Json::Null)
+      _ => codec::Json::Null
+    }
+  }
+  codec::Json::Array([f("seq"), f("outgoing")]).stringify()
+}
+
+///|
+/// Chat value `v`'s messages put whole into `list`, as the core's keyed list takes a whole value (core's
+/// KeyedField::take_whole: each item that says the same kept as it was).
+fn kw_take_whole(list : signals::KeyedList[String, codec::Json], v : codec::Json) -> Unit {
+  let keys : Array[String] = []
+  let vals : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for m in settings::items(Some(v), "messages") {
+    let k = kw_key(m)
+    keys.push(k)
+    vals.set(k, m)
+  }
+  list.reset(keys, vals)
+}
+
+///|
+fn kw_list() -> signals::KeyedList[String, codec::Json] {
+  signals::keyed_list(same=fn(a, b) { physical_equal(a, b) || a.stringify() == b.stringify() })
+}
+
+///|
+/// A source whose `chat` topic is `chat`'s value (its version one more each value, as a subscription's is), its messages
+/// by key `list`'s.
+fn kw_source(chat : signals::Signal[codec::Json], list : signals::KeyedList[String, codec::Json]) -> Source {
+  let version = signals::ref_new(0)
+  let last : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+  Source::{
+    ..made_source(),
+    topic_read: fn(name, _) {
+      if name == "chat" {
+        let v = chat.get()
+        if !(last.v is Some(w) && physical_equal(w, v)) {
+          last.v = Some(v)
+          version.v += 1
+        }
+        Topic::{ value: Some(v), error: Option::None, version: version.v }
+      } else {
+        Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+    },
+    topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list) } else { Option::None } },
+  }
+}
+
+///|
+let kw_ref : ChatRef = ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "" }
+
+///|
+/// What a page reading chat `kw_ref` by key reads of it from `src`: its head, its head's JSON, and each of its messages
+/// (ChatMessages::get), each counted as it is told (computed again).
+struct KwPage {
+  head : signals::Computed[Option[ChatView]]
+  json : signals::Computed[Option[codec::Json]]
+  msgs : signals::Computed[Int]
+  told : signals::Ref[(Int, Int)]
+  watch : signals::Watch
+}
+
+///|
+fn kw_page(src : Source) -> KwPage {
+  let told = signals::ref_new((0, 0))
+  let head = signals::computed(fn(_) {
+    told.v = (told.v.0 + 1, told.v.1)
+    chat_head(src, kw_ref).0
+  }, loc="src/sfbase/chat_keyed_whole_wbtest.pion@stillfail")
+  let json = signals::computed(fn(_) {
+    told.v = (told.v.0, told.v.1 + 1)
+    chat_head_json(src, kw_ref)
+  }, loc="src/sfbase/chat_keyed_whole_wbtest.pion@stillfail")
+  let msgs = signals::computed(fn(_) {
+    match chat_messages(src, kw_ref) {
+      Some(ms) => {
+        let mut n = 0
+        for k in ms.keys() {
+          if ms.get(k) is Some(_) {
+            n += 1
+          }
+        }
+        n
+      }
+      Option::None => -1
+    }
+  }, loc="src/sfbase/chat_keyed_whole_wbtest.pion@stillfail")
+  let p = KwPage::{ head, json, msgs, told, watch: signals::watch(fn() { }) }
+  kw_read(p) |> ignore
+  p
+}
+
+///|
+fn kw_read(p : KwPage) -> (Option[ChatView], Option[codec::Json], Int) {
+  p.watch.read(fn() { (p.head.get(), p.json.get(), p.msgs.get()) })
+}
+
+///|
+test "a keyed chat's value come whole anew, the same: no message read again, its head and its head's JSON not told" {
+  reset()
+  chat_seeds_reset()
+  let v0 = kw_chat(40, "长对话")
+  let chat = signals::signal_ref(v0)
+  let list = kw_list()
+  kw_take_whole(list, v0)
+  let p = kw_page(kw_source(chat, list))
+  let (h0, j0, n0) = kw_read(p)
+  if n0 != 40 || h0 is None || j0 is None { panic("first read: \{n0} messages") }
+  let told0 = p.told.v
+  let read0 = chat_messages_read.v
+  // (the same value, every field of it written anew, three times over)
+  for _ in 0..<3 {
+    let v = kw_anew(chat.untracked())
+    signals::start_batch()
+    kw_take_whole(list, v)
+    chat.set(v)
+    signals::end_batch()
+    let (h, j, n) = kw_read(p)
+    if n != 40 { panic("messages \{n}") }
+    match (h, h0) {
+      (Some(a), Some(b)) => if !physical_equal(a, b) { panic("its head made again") }
+      _ => panic("no head")
+    }
+    match (j, j0) {
+      (Some(a), Some(b)) => if !physical_equal(a, b) { panic("its head's JSON made again") }
+      _ => panic("no head's JSON")
+    }
+  }
+  if chat_messages_read.v != read0 { panic("messages read again: \{chat_messages_read.v - read0}") }
+  if p.told.v != told0 { panic("told: head \{p.told.v.0 - told0.0}, JSON \{p.told.v.1 - told0.1}") }
+  // (its title another: the head and its JSON told, once each; no message read)
+  let v = kw_anew(kw_chat(40, "改了标题"))
+  signals::start_batch()
+  kw_take_whole(list, v)
+  chat.set(v)
+  signals::end_batch()
+  let (h, j, _) = kw_read(p)
+  if !(h is Some(x) && x.title == "改了标题") { panic("the title not read") }
+  if j is Some(x) && j0 is Some(y) && physical_equal(x, y) { panic("its head's JSON kept though its title changed") }
+  if p.told.v != (told0.0 + 1, told0.1 + 1) { panic("told on a new title: \{p.told.v.0 - told0.0} \{p.told.v.1 - told0.1}") }
+  if chat_messages_read.v != read0 { panic("a message read on a new title") }
+  // (its station's update another: the head told)
+  let told1 = p.told.v
+  let v2 = kw_json(v.stringify().replace("0.1.2", "0.1.3"))
+  signals::start_batch()
+  kw_take_whole(list, v2)
+  chat.set(v2)
+  signals::end_batch()
+  let (h2, _, _) = kw_read(p)
+  if !(h2 is Some(x) && (match x.station_update { Some(u) => u.stringify(), None => "" }) == "{\"version\":\"0.1.3\"}") { panic("the station's update not read") }
+  if p.told.v.0 != told1.0 + 1 { panic("the head not told of its station's update") }
+  // (message 7's words another: that one read again alone)
+  let v3 = kw_json(v2.stringify().replace("第 7 句", "第七句"))
+  signals::start_batch()
+  kw_take_whole(list, v3)
+  chat.set(v3)
+  signals::end_batch()
+  kw_read(p) |> ignore
+  if chat_messages_read.v != read0 + 1 { panic("read \{chat_messages_read.v - read0} for one message changed") }
+  p.watch.stop()
+  chat_seeds_reset()
+}
+
+///|
+test "a keyed chat's page opened again, its value come whole anew: no message read again, its head the one kept" {
+  reset()
+  chat_seeds_reset()
+  let v0 = kw_chat(30, "又打开")
+  let chat = signals::signal_ref(v0)
+  let list = kw_list()
+  kw_take_whole(list, v0)
+  let p = kw_page(kw_source(chat, list))
+  let (h0, _, _) = kw_read(p)
+  p.watch.stop()
+  // (left: what was read of it kept for its page opened again)
+  chat_inputs_left(kw_ref)
+  // (opened again: a subscription of its own, its value whole anew, none of its JSON the same)
+  let read0 = chat_messages_read.v
+  let v1 = kw_anew(v0)
+  let chat1 = signals::signal_ref(v1)
+  let list1 = kw_list()
+  kw_take_whole(list1, v1)
+  let p1 = kw_page(kw_source(chat1, list1))
+  let (h1, _, n1) = kw_read(p1)
+  if n1 != 30 { panic("messages \{n1}") }
+  if chat_messages_read.v != read0 { panic("messages read again as it opened again: \{chat_messages_read.v - read0}") }
+  match (h1, h0) {
+    (Some(a), Some(b)) => if !physical_equal(a, b) { panic("its head read again as it opened again") }
+    _ => panic("no head")
+  }
+  // (a second whole value while open again: the messages found by identity now, nothing told)
+  let told = p1.told.v
+  let v2 = kw_anew(v1)
+  signals::start_batch()
+  kw_take_whole(list1, v2)
+  chat1.set(v2)
+  signals::end_batch()
+  kw_read(p1) |> ignore
+  if chat_messages_read.v != read0 || p1.told.v != told { panic("told or read on the same value again") }
+  p1.watch.stop()
+  chat_inputs_left(kw_ref)
+  // (another station's chat of the same session never takes what was kept of this one, though its value is the very
+  // JSON this one's head was read from, its people and agents the same objects)
+  if chat_head_seeds.length() == 0 { panic("no head kept as it was left") }
+  let other = ChatRef::{ ..kw_ref, station: "ws1/st2" }
+  if chat_head_seed(chat_inputs_key(other), v2) is Some(_) || chat_head_seed(chat_inputs_key(other), v0) is Some(_) {
+    panic("another station's chat took this one's head")
+  }
+  if !(chat_head_seed(chat_inputs_key(kw_ref), kw_anew(v0)) is Some(_)) { panic("its own head not kept by its key") }
+  chat_seeds_reset()
+}
+
+///|
+test "a chat read whole opened again, its value come whole anew: its messages and its list as they were read" {
+  reset()
+  chat_seeds_reset()
+  let v0 = kw_chat(30, "整读")
+  let chat = signals::signal_ref(v0)
+  let src = Source::{ ..kw_source(chat, kw_list()), topic_keyed: fn(_, _, _, _) { Option::None } }
+  let read = signals::computed(fn(_) { view_of_chat(src, kw_ref) }, loc="src/sfbase/chat_keyed_whole_wbtest.pion@stillfail")
+  let watch = signals::watch(fn() { })
+  let (a, list0, _) = watch.read(fn() { read.get() })
+  guard a is Some(a) else { panic("no view") }
+  watch.stop()
+  chat_inputs_left(kw_ref)
+  let made0 = chat_read_made.v
+  let chat1 = signals::signal_ref(kw_anew(v0))
+  let src1 = Source::{ ..kw_source(chat1, kw_list()), topic_keyed: fn(_, _, _, _) { Option::None } }
+  let read1 = signals::computed(fn(_) { view_of_chat(src1, kw_ref) }, loc="src/sfbase/chat_keyed_whole_wbtest.pion@stillfail")
+  let watch1 = signals::watch(fn() { })
+  let (b, list1, _) = watch1.read(fn() { read1.get() })
+  guard b is Some(b) else { panic("no view opened again") }
+  if chat_read_made.v != made0 + 1 { panic("worked out \{chat_read_made.v - made0} times") }
+  if !physical_equal(b.messages, a.messages) { panic("its messages read again as it opened again") }
+  if !physical_equal(list1, list0) { panic("its list made again as it opened again") }
+  watch1.stop()
+  chat_inputs_left(kw_ref)
+  // (another station's chat of the same session never takes what was kept of this one, though it shares its JSON)
+  if chat_read_seeds.length() == 0 { panic("no read kept as it was left") }
+  let shared = chat1.untracked()
+  let other = ChatRef::{ ..kw_ref, station: "ws1/st2" }
+  if chat_read_seed(chat_inputs_key(other), shared, settings::items(Some(shared), "messages")) is Some(_) {
+    panic("another station's chat took this one's read")
+  }
+  if !(chat_read_seed(chat_inputs_key(kw_ref), shared, settings::items(Some(shared), "messages")) is Some(_)) {
+    panic("its own read not kept by its key")
+  }
+  chat_seeds_reset()
+}
+
+///|
+/// Chat value `v` with fields `set` (each JSON text) put in and `drop` taken out, written anew.
+fn kw_with(v : codec::Json, set : Array[(String, String)], drop? : Array[String]) -> codec::Json {
+  let drop = match drop { Some(d) => d, None => [] }
+  guard kw_anew(v) is codec::Json::Object(o) else { panic("not an object") }
+  for f in set {
+    o.set(f.0, kw_json(f.1))
+  }
+  for k in drop {
+    o.remove(k)
+  }
+  codec::Json::Object(o)
+}
+
+///|
+/// Chat `kw_ref` read whole (view_of_chat) from `v0`, left, and opened again from `v1`: its view and its list.
+fn kw_whole_again(v0 : codec::Json, v1 : codec::Json) -> (ChatView, Array[Entry]) {
+  reset()
+  chat_seeds_reset()
+  let src = Source::{ ..kw_source(signals::signal_ref(v0), kw_list()), topic_keyed: fn(_, _, _, _) { Option::None } }
+  let read = signals::computed(fn(_) { view_of_chat(src, kw_ref) }, loc="src/sfbase/chat_keyed_whole_wbtest.pion@stillfail")
+  let watch = signals::watch(fn() { })
+  watch.read(fn() { read.get() }) |> ignore
+  watch.stop()
+  chat_inputs_left(kw_ref)
+  let src1 = Source::{ ..kw_source(signals::signal_ref(v1), kw_list()), topic_keyed: fn(_, _, _, _) { Option::None } }
+  let read1 = signals::computed(fn(_) { view_of_chat(src1, kw_ref) }, loc="src/sfbase/chat_keyed_whole_wbtest.pion@stillfail")
+  let watch1 = signals::watch(fn() { })
+  let (b, list, _) = watch1.read(fn() { read1.get() })
+  watch1.stop()
+  chat_inputs_left(kw_ref)
+  chat_seeds_reset()
+  guard b is Some(b) else { panic("no view opened again") }
+  (b, list)
+}
+
+///|
+test "a chat read whole opened again, gone offline or back, its older page asked or failed: its list as one made cold" {
+  let base = kw_chat(12, "离线")
+  let off = kw_with(base, [("offline", "true"), ("offlineNote", "\"断开\"")])
+  let more = kw_with(base, [("more", "true"), ("older", "\"\"")])
+  let failed = kw_with(base, [("more", "true"), ("older", "\"failed\""), ("olderFailed", "\"超时\"")])
+  let failed2 = kw_with(base, [("more", "true"), ("older", "\"failed\""), ("olderFailed", "\"拒绝\"")])
+  let cases = [("online→offline", base, off), ("offline→online", off, base), ("older asked→failed", more, failed), ("failed→older asked", failed, more), ("failed→failed otherwise", failed, failed2)]
+  for c in cases {
+    let (view, list) = kw_whole_again(c.1, c.2)
+    let cold = chat_view_made(kw_anew(c.2))
+    if list != chat_entries(cold).0 { panic(c.0 + ": its list not the one made cold") }
+    if view.offline != cold.offline || view.older != cold.older || view.older_failed != cold.older_failed { panic(c.0 + ": its view") }
+  }
+}
+
+///|
+test "a chat's openers no longer said, its value come whole anew, keyed and read whole: as made cold, never the chain before" {
+  let base = kw_chat(6, "链")
+  let root = "{\"station\":\"ws1/st1\",\"session\":\"root\",\"title\":\"根\",\"led\":true}"
+  let parent = "{\"station\":\"ws1/st1\",\"session\":\"p\",\"title\":\"父\",\"led\":true}"
+  // (the same opener, its explicit chain gone; no opener, its explicit chain gone)
+  let cases = [
+    ("same opener", kw_with(base, [("opener", parent), ("openers", "[" + root + "," + parent + "]")]), kw_with(base, [("opener", parent)])),
+    ("no opener", kw_with(base, [("openers", "[" + root + "]")]), base),
+  ]
+  for c in cases {
+    let want = chat_view_made(kw_anew(c.2)).openers
+    // (read whole, opened again)
+    let (view, _) = kw_whole_again(c.1, c.2)
+    if view.openers != want { panic(c.0 + ": read whole, \{view.openers.length()} openers, \{want.length()} made cold") }
+    // (keyed, open: the value come whole anew)
+    reset()
+    chat_seeds_reset()
+    let v0 = kw_anew(c.1)
+    let chat = signals::signal_ref(v0)
+    let list = kw_list()
+    kw_take_whole(list, v0)
+    let p = kw_page(kw_source(chat, list))
+    let v1 = kw_anew(c.2)
+    signals::start_batch()
+    kw_take_whole(list, v1)
+    chat.set(v1)
+    signals::end_batch()
+    let (h, _, _) = kw_read(p)
+    p.watch.stop()
+    match h {
+      Some(x) => if x.openers != want { panic(c.0 + ": keyed, \{x.openers.length()} openers, \{want.length()} made cold") }
+      None => panic(c.0 + ": no head")
+    }
+    chat_inputs_left(kw_ref)
+    chat_seeds_reset()
+  }
+}

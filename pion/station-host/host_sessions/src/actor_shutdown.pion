@@ -2,33 +2,42 @@ import "base_codec"
 import "host_passwords"
 import "host_plugins"
 import "host_connects"
+import "host_runtime"
 import "sql_db"
 
 // Small lifecycle helpers factored out of `actor.pion` to keep the actor file within the 800-line budget.
 
-fn release_archived_passwords(passwords : Option[host_passwords::PasswordsService], key : String, now : Int64) -> Unit {
-  match passwords { Some(service) => service.archive(key,now_ms=now); None => () }
+fn release_archived_passwords(passwords : Option[host_passwords::PasswordsService], key : String, now : Int64, db : Option[sql_db::Db] = None) -> Unit {
+  match passwords { Some(service) => service.archive(key,now_ms=now,db=db); None => () }
 }
 
 fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting, passwords : Option[host_passwords::PasswordsService], connects : Option[host_connects::ConnectsHandle], devices : Option[host_devices::DevicesService] = None) -> Unit {
   for key in owner.archived {
-    cancel_waiting(owner,key)
+    cancel_model_switch(owner,key)
+    abandon_waiting(owner,key)
+    let _ = owner.failover.overloaded_retries.remove(key)
     owner.cmft.drop(key)
-    let _ = owner.projects_told.remove(key)
+    let _ = owner.tags_told.remove(key)
     end_archived_site_signins(w,db,owner,key)
     if let Some(browser) = connects { browser.archive_browser(key) }
-    remoting.archived(key)
-    release_archived_passwords(passwords,key,clock_now_ms(w))
+    let _ = owner.device_tunnels.close(key, None)
+    remoting.archived(key,db=Some(db))
+    release_archived_passwords(passwords,key,clock_now_ms(w),db=Some(db))
     // (its plugin asks withdrawn with their cards: host_plugins asks.pion)
     match host_plugins::withdraw_asks(db,owner.data,key,clock_now_ms(w)) { Ok(settled) => plugin_asks_settled(remoting.box,settled); Err(e) => io_eprintln(w,"plugins: " + e) }
+    enroll_withdraw_session(db, remoting.box, key, clock_now_ms(w))
+    folder_proposals_withdraw_session(db, remoting.box, key, clock_now_ms(w))
     match devices { Some(d) => d.notify_session_archived(key); None => () }
   }
   owner.archived.clear()
 }
 
 // What waits on the sessions actor as it stops, answered so: refused.
-fn refuse_stopping(req : Request) -> Unit {
+fn refuse_stopping(req : Request, data : String = "") -> Unit {
   match req {
+    SelfStarted(_,_,reply) => { let _ = reply.send(None) }
+    RemoteUpkeep(task) => task.finish(false)
+    LeaseArchive(_, _, _, _, ch) => { let _ = ch.send(None) }
     Lease(_,_,_,ch) => { let _ = ch.send(false) }
     Hold(_,ch) => { let _ = ch.send(false) }
     HoldAllOrWait(ks,ch) => { let _ = ch.send(HoldOutcome::Busy(ks)) }
@@ -43,13 +52,45 @@ fn refuse_stopping(req : Request) -> Unit {
     LocalEventsOpen(_,_,_,ch) => { let _ = ch.send(0L) }
     DeleteConnectFinish(done) => { let _ = done.send(reply(503,"station stopping")) }
     MachineProfileFinish(_,_,done) => { let _ = done.send(reply(503,"station stopping")) }
+    AccountLeaseDone(job) => {
+      if outcome_claimed_slot(job.outcome) {
+        match job.share {
+          Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::SlotRelease(job.slot_key)) }
+          None => ()
+        }
+      }
+      let _ = job.done.send_raw(503, [("Content-Type", "application/json")], "{\"error\":\"station_stopping\"}")
+    }
     RelayClaim(req) => { let _ = req.reply.send(Err("station stopping")) }
+    RelayCommitTarget(req) => { let _ = req.reply.send(Err("station stopping")) }
+    RelayOriginPosted(req) => { let _ = req.reply.send(Err("station stopping")) }
     HandoffOpen(_,back) => { let _ = back.send(base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str("station is stopping")),("status",base_codec::json_int(503))]))) }
+    HandoffLocalRouteCas(_,_,_,_,_,ch) => { let _ = ch.send(Err("station stopping")) }
+    CrossStationHandoffDone(outcome) => match outcome.pending_reply { Some(done) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }; None => () }
+    NativeChatHandoffPrepared(outcome) => match outcome.pending_reply { Some(done) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }; None => () }
+    HandoffChatActivateDone(_,_,_,_,_,_,_,_,Some(done),_) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }
     TarLockAcquired(_, Ok(fh)) => { let _ = fh.unlock() }
-    StateWriteDone(_,_,_,_,_,_,_,_,Some((done, rep))) => { let _ = done.send(rep) }
+    StateWriteDone(_,_,_,_,_,_,_,_,_,_,Some((done, rep))) => { let _ = done.send(rep) }
     GoingOn(_, BroughtHere(_, _, _, _, _, Some(staged))) => { let _ = agy_import_discard(staged) }
     ChatCreateFiled(f) => { if f.owned { discard_chat_create_stage(f.data, f.child_id) }; answer(f.rid, Err("station stopping"), f.done) }
-    PostFiled(pf) => { let_copies_go(pf.staged_json); answer(pf.rid, Err("station stopping"), pf.done) }
+    CcDone(done) => finish_cc(done.completion)
+    MessagePrepared(id, _) => finish_message_prep(id, Err("station stopping"))
+    PostFiled(pf) => { let_copies_go(pf.staged_json, data=data); answer(pf.rid, Err("station stopping"), pf.done) }
+    LetterFiled(lf) => { let_copies_go(lf.made, data=data); answer(lf.rid, Err("station stopping"), lf.done) }
+    CascadeCommitShared(req) => if req.claimed.fetch_add(1) == 0 { let _ = req.answer.send(Err("station stopping")) }
+    ConnectInbound(ev) => close_inbound_ack(ev.ack)
+    FeishuQuotedDone(key, ev, _, _, _) => reject_feishu_quoted(key, ev.ack)
+    CommaRpc(rpc) => { let _ = rpc.reply.send(Err("station stopping")) }
+    GroupRpc(rpc) => { let _ = rpc.reply.send(Err("station stopping")) }
+    PoolBrowserAccess(_, _, _, ch) => { let _ = ch.send(Err(reply(503, "station stopping"))) }
+    RigDowngrade(_, _, _, _, ch) => { let _ = ch.send(Err("station stopping")) }
+    ConnectsPause(_, ch) => { let _ = ch.send(false) }
+    CommitShared(req) => if req.claimed.fetch_add(1) == 0 { let _ = req.answer.send(Err(reply(503, "station stopping"))) }
+    Titled(done) => { done.expire(); let _ = done.reply.send(reply(503, "station stopping")) }
+    TaskPlaced(tp) => answer(tp.rid, Err("station stopping"), tp.done)
+    SiteSigninFound(sr) => answer(sr.rid, Err("station stopping"), sr.done)
+    SiteSigninRechecked(sr) => answer(sr.rid, Err("station stopping"), sr.done)
+    ProfileCreated(id, ask, _, _) => if id != "" { ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}") }
     _ => ()
   }
 }
@@ -58,6 +99,110 @@ fn drain_stopping_request(owner : TurnOwner, req : Request) -> Unit {
   match req {
     Release(k) => owner.rooms.end(k)
     ReleaseStopped(k) => owner.rooms.end_stopped(k)
-    _ => refuse_stopping(req)
+    CascadeDeleteDone(op_id, rep) => finish_cascade_delete_done(owner, op_id, rep)
+    CascadeCommitShared(req) => if req.claimed.fetch_add(1) == 0 { let _ = req.answer.send(Err("station stopping")) }
+    _ => refuse_stopping(req, data=owner.data)
   }
+}
+
+// A closed channel leaves delivery unsettled. A false reply would count a Telegram pairing code as wrong.
+fn close_inbound_ack(ack : Option[Channel[Bool]]) -> Unit {
+  if let Some(ch) = ack { ch.close() }
+}
+
+fn forward_connect_inbound(
+  box : host_runtime::Mailbox[Request],
+  ev : host_connects::ConnectInboundEvent,
+  on_wake : () -> Unit,
+) -> Bool {
+  let ack = ev.ack
+  if box.send(Request::ConnectInbound(move ev)) {
+    on_wake()
+    true
+  } else {
+    close_inbound_ack(ack)
+    false
+  }
+}
+
+fn forward_connect_inbound_loop(
+  inbound : Channel[host_connects::ConnectInboundEvent],
+  box : host_runtime::Mailbox[Request],
+  on_wake : () -> Unit,
+) -> Unit {
+  while true {
+    match inbound.recv() {
+      None => break
+      Some(ev) => { let _ = forward_connect_inbound(box, move ev, on_wake) }
+    }
+  }
+}
+
+// Forward one inbound Comma RPC into the sessions actor mailbox; if the mailbox
+// is already stopped, immediately unblock the waiting worker with an error so
+// `scope` join during shutdown never stalls waiting on `reply.recv()`.
+fn forward_comma_rpc(
+  box : host_runtime::Mailbox[Request],
+  rpc : host_connects::CommaInboundRpc,
+  on_wake : () -> Unit,
+) -> Bool {
+  let reply = rpc.reply
+  if box.send(Request::CommaRpc(move rpc)) {
+    on_wake()
+    true
+  } else {
+    let _ = reply.send(Err("station stopping"))
+    false
+  }
+}
+
+fn forward_comma_rpc_loop(
+  rpc_in : Channel[host_connects::CommaInboundRpc],
+  box : host_runtime::Mailbox[Request],
+  on_wake : () -> Unit,
+) -> Unit {
+  while true {
+    match rpc_in.recv() {
+      None => break
+      Some(rpc) => { let _ = forward_comma_rpc(box, move rpc, on_wake) }
+    }
+  }
+}
+
+// Forward one inbound Group RPC into the sessions actor mailbox; if the mailbox
+// is already stopped, immediately unblock the waiting worker with an error.
+fn forward_group_rpc(
+  box : host_runtime::Mailbox[Request],
+  rpc : host_connects::GroupInboundRpc,
+  on_wake : () -> Unit,
+) -> Bool {
+  let reply = rpc.reply
+  if box.send(Request::GroupRpc(move rpc)) {
+    on_wake()
+    true
+  } else {
+    let _ = reply.send(Err("station stopping"))
+    false
+  }
+}
+
+fn forward_group_rpc_loop(
+  rpc_in : Channel[host_connects::GroupInboundRpc],
+  box : host_runtime::Mailbox[Request],
+  on_wake : () -> Unit,
+) -> Unit {
+  while true {
+    match rpc_in.recv() {
+      None => break
+      Some(rpc) => { let _ = forward_group_rpc(box, move rpc, on_wake) }
+    }
+  }
+}
+
+// Wake every parked `ConnectsPause` waiter with `false` as the sessions actor stops.
+fn drain_pausing_stopping(pausing : Map[String, Channel[Bool]]) -> Unit {
+  for token in pausing.keys() {
+    let _ = pausing[token].send(false)
+  }
+  pausing.clear()
 }

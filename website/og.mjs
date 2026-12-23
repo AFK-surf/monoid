@@ -1,5 +1,5 @@
 // The share cards:
-//   - monoid.build / monoid.zone: assets/og/<code>.png (or og/monoid.zone/<code>.png), 1200 x 630 hero on brand orange
+//   - monoid.build / monoid.zone: assets/og/<code>.png (or og/monoid.zone/<code>.png), 1200 x 630, the first heading and the app's window under it
 //   - still.fail / youdid.wtf: assets/og/<site>/og.png, 1200 x 630 classic dark hero
 // Needs playwright-core (the repository's) and a Chrome: CHROME=<its executable>, else Playwright's own.
 //   node website/og.mjs [site…]   (default: every site)
@@ -15,21 +15,14 @@ import { SITES, TEMPLATE_SITE, loadConfig } from "./build.mjs";
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 
 const CARD = `
-html, body, .hero, .nav, .nav .w { background: #EF6334 !important; }
-body > *:not(.nav):not(main), main > *:not(.hero), footer { display: none !important; }
-.nav { position: absolute !important; top: 40px !important; left: 0; right: 0; border: 0 !important; box-shadow: none !important; backdrop-filter: none !important; }
-.nav::before, .nav::after, .w::before, .w::after, .hero::before, .hero::after, main::before, main::after, body::before, body::after { display: none !important; }
-.nav .w { padding-left: 54px !important; max-width: none !important; border: 0 !important; }
-.nav-list, .nav-tools, .nav-scrim, .actions, .fpause { display: none !important; }
-.brand .wordmark { font-size: 28px !important; color: #1C1B1A !important; }
-.brand img { width: 36px !important; height: 36px !important; }
-.hero { display: block !important; height: 630px; overflow: hidden; border: 0 !important; --f-eye: 255 255 255 !important; --f-cheek: 248 190 168 !important; --f-you: 28 27 26 !important; }
-.hero > .w { padding: 168px 50px 48px !important; max-width: none !important; border: 0 !important; }
-.hero-top { grid-template-columns: 1fr !important; gap: 34px !important; }
-.hero h1 { font-family: "Suisse Intl", system-ui, sans-serif !important; font-size: 92px !important; font-weight: 500 !important; letter-spacing: -0.02em !important; line-height: 1 !important; color: #1C1B1A !important; max-width: none !important; }
-.hero-body { padding-top: 0 !important; }
-.hero .lead { font-size: 19px !important; line-height: 1.5 !important; color: #3A2A24 !important; max-width: 28em !important; }
-.hero .lead b { color: #1C1B1A !important; }`;
+body > *:not(.nav):not(main), main > *:not(.hero), .nav-list, .nav-tools, .hero-row { display: none !important; }
+.nav { position: absolute !important; top: 34px !important; left: 0; right: 0; border: 0 !important; background: none !important; backdrop-filter: none !important; }
+.nav .w, .hero > .w { max-width: none !important; padding: 0 64px !important; }
+.brand img { width: 34px !important; height: 34px !important; }
+.brand .wordmark { font-size: 25px !important; }
+.hero { height: 630px; padding: 128px 0 0 !important; border: 0 !important; overflow: hidden; }
+.hero h1 { margin: 0 !important; font-size: 80px !important; line-height: 1.08 !important; }
+.hero-win { height: 812px !important; margin-top: 40px !important; }`;
 
 const CLASSIC_CARD = `
 html, body, .page { background: #09090B !important; height: 630px !important; overflow: hidden !important; }
@@ -74,9 +67,6 @@ try {
         const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, reducedMotion: "reduce" });
         await page.goto(`http://127.0.0.1:${server.address().port}${loc.prefix}`, { waitUntil: "networkidle" });
         await page.evaluate(() => document.fonts.ready);
-        // (the words' and the field's fade in, 300 ms under reduced motion)
-        await page.waitForFunction(() => document.querySelector(".field[data-drawn]"));
-        await page.waitForTimeout(600);
         await page.screenshot({ path: here(`${dir}/${loc.code}.png`) });
         await page.close();
         console.log(`${dir}/${loc.code}.png`);

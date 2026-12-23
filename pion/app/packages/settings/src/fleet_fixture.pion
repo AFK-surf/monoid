@@ -1,0 +1,388 @@
+import "codec"
+import "collections"
+import "utf16"
+
+// A workspace of real size for the stations' overview (place-stations-overview-fleet on a wide frame,
+// settings-stations-overview-fleet its page on a phone): thirteen whole stations and six that only run tasks, all
+// made up. Each says its machine as the core's `stations` list does (its mark, system, CPU, memory, disk, chats at
+// work), several belong to more than one workspace under another name there, Rowan is offline and test-farm-7 not
+// heard of yet. forge-01 (4.6% of its disk left, 21.1 GB, 28 chats at work) and lab-gpu (6.5%, 39.3 GB, 2 chats) run
+// short of disk, as the core's meters say it. Eight of the twelve up take new chats the workspace hands out, Ash and
+// Pine are a release behind (the core's `stationUpdates`), build-box and render-node lend themselves without asking,
+// three lendings are in force and one chat waits for arm-runner (the viewer's). Four of the rigs say their machine,
+// gpu-01's disk short (7%, 32.4 GB). What the overview does in place answers here: arm-runner's request answered, a
+// station paused for new chats, Ash and Pine asked to update.
+
+///|
+/// Whether the fixture's `mode` is the fleet's (its `-dark` the same).
+fn fleet_mode(mode : String) -> Bool {
+  mode.starts_with("place-stations-overview-fleet") || mode.starts_with("settings-stations-overview-fleet")
+}
+
+///|
+/// One made-up machine of the fleet: what its row says of it.
+struct FleetStation {
+  id : String
+  name : String
+  emoji : String
+  icon : String
+  os : String
+  identity : String
+  made_of : String
+  cpu_idle : Int
+  load : String
+  mem_left : Int
+  mem_left_gb : String
+  mem_total : String
+  disk_left : Int
+  disk_left_gb : String
+  disk_total : String
+  disk_free_bytes : Double
+  disk_total_bytes : Double
+  running : Int
+  sessions : Int
+  online : Bool
+  home : String
+}
+
+///|
+/// The thirteen, in the order they joined.
+fn fleet_stations() -> Array[FleetStation] {
+  // (GiB, as the core counts them: present.ts)
+  let gb = fn(x : Double) { x * 1073741824.0 }
+  [
+    { id: "st1", name: "Willow", emoji: "", icon: "glyph:desktop", os: "macOS 26.2", identity: "Apple M1 Pro · 32 GB · macOS 26", made_of: "Apple M1 Pro · 10 核 · arm64 · macOS 26.2 · willow", cpu_idle: 64, load: "负载 3.6", mem_left: 41, mem_left_gb: "13.2", mem_total: "32 GB", disk_left: 42, disk_left_gb: "420", disk_total: "1 TB", disk_free_bytes: gb(420.0), disk_total_bytes: gb(1000.0), running: 3, sessions: 14, online: true, home: "" },
+    { id: "st2", name: "Maple", emoji: "", icon: "glyph:laptop:teal", os: "macOS 26.1", identity: "Apple M3 · 24 GB · macOS 26", made_of: "Apple M3 · 8 核 · arm64 · macOS 26.1 · maple", cpu_idle: 88, load: "负载 1.0", mem_left: 67, mem_left_gb: "16.0", mem_total: "24 GB", disk_left: 64, disk_left_gb: "640", disk_total: "1 TB", disk_free_bytes: gb(640.0), disk_total_bytes: gb(1000.0), running: 1, sessions: 6, online: true, home: "" },
+    { id: "st3", name: "Cedar", emoji: "🌲", icon: "", os: "Windows 11 Pro", identity: "Intel i7-13700 · 32 GB · Windows 11", made_of: "Intel Core i7-13700 · 16 核 · x86_64 · Windows 11 Pro 24H2 · cedar", cpu_idle: 91, load: "负载 1.4", mem_left: 67, mem_left_gb: "21.4", mem_total: "32 GB", disk_left: 70, disk_left_gb: "702", disk_total: "1 TB", disk_free_bytes: gb(702.0), disk_total_bytes: gb(1000.0), running: 0, sessions: 3, online: true, home: "" },
+    { id: "st4", name: "forge-01", emoji: "🏗️", icon: "", os: "Ubuntu 24.04", identity: "AMD EPYC 9654 · 384 GB · Ubuntu 24.04", made_of: "AMD EPYC 9654 · 96 核 · x86_64 · Linux 6.8.0-51-generic · forge-01", cpu_idle: 38, load: "负载 59.5", mem_left: 37, mem_left_gb: "142", mem_total: "384 GB", disk_left: 5, disk_left_gb: "21.1", disk_total: "460 GB", disk_free_bytes: gb(21.1), disk_total_bytes: gb(460.0), running: 28, sessions: 41, online: true, home: "" },
+    { id: "st5", name: "lab-gpu", emoji: "🧪", icon: "", os: "Ubuntu 22.04", identity: "AMD Threadripper 7980X · 256 GB · Ubuntu 22.04", made_of: "AMD Ryzen Threadripper 7980X · 64 核 · x86_64 · Linux 6.5.0-45-generic · lab-gpu", cpu_idle: 76, load: "负载 15.4", mem_left: 73, mem_left_gb: "188", mem_total: "256 GB", disk_left: 6, disk_left_gb: "39.3", disk_total: "605 GB", disk_free_bytes: gb(39.3), disk_total_bytes: gb(605.0), running: 2, sessions: 9, online: true, home: "" },
+    { id: "st6", name: "Birch", emoji: "🌳", icon: "", os: "macOS 26.2", identity: "Apple M4 Max · 128 GB · macOS 26", made_of: "Apple M4 Max · 16 核 · arm64 · macOS 26.2 · birch", cpu_idle: 70, load: "负载 4.8", mem_left: 48, mem_left_gb: "61.5", mem_total: "128 GB", disk_left: 60, disk_left_gb: "1210", disk_total: "2 TB", disk_free_bytes: gb(1210.0), disk_total_bytes: gb(2000.0), running: 6, sessions: 18, online: true, home: "开源实验室" },
+    { id: "st7", name: "Ash", emoji: "🎛️", icon: "", os: "Windows Server 2025", identity: "Intel Xeon w5-3435X · 64 GB · Windows Server 2025", made_of: "Intel Xeon w5-3435X · 16 核 · x86_64 · Windows Server 2025 · ash", cpu_idle: 83, load: "负载 2.7", mem_left: 61, mem_left_gb: "38.9", mem_total: "64 GB", disk_left: 51, disk_left_gb: "512", disk_total: "1 TB", disk_free_bytes: gb(512.0), disk_total_bytes: gb(1000.0), running: 1, sessions: 4, online: true, home: "" },
+    { id: "st8", name: "Juniper", emoji: "", icon: "glyph:leaf", os: "macOS 26.2", identity: "Apple M2 Ultra · 192 GB · macOS 26", made_of: "Apple M2 Ultra · 24 核 · arm64 · macOS 26.2 · juniper", cpu_idle: 58, load: "负载 10.1", mem_left: 51, mem_left_gb: "97.0", mem_total: "192 GB", disk_left: 37, disk_left_gb: "1480", disk_total: "4 TB", disk_free_bytes: gb(1480.0), disk_total_bytes: gb(4000.0), running: 9, sessions: 22, online: true, home: "" },
+    { id: "st9", name: "Pine", emoji: "", icon: "glyph:rocket:orange", os: "Fedora 43", identity: "AMD Ryzen 9 9950X · 96 GB · Fedora 43", made_of: "AMD Ryzen 9 9950X · 16 核 · x86_64 · Linux 6.17.4-300.fc43 · pine", cpu_idle: 81, load: "负载 6.1", mem_left: 60, mem_left_gb: "57.6", mem_total: "96 GB", disk_left: 41, disk_left_gb: "820", disk_total: "2 TB", disk_free_bytes: gb(820.0), disk_total_bytes: gb(2000.0), running: 4, sessions: 11, online: true, home: "" },
+    { id: "st10", name: "Rowan", emoji: "🍂", icon: "", os: "macOS 15.6", identity: "", made_of: "", cpu_idle: 0, load: "", mem_left: 0, mem_left_gb: "", mem_total: "", disk_left: 0, disk_left_gb: "", disk_total: "", disk_free_bytes: 0.0, disk_total_bytes: 0.0, running: 0, sessions: 5, online: false, home: "" },
+    { id: "st11", name: "Alder", emoji: "🪵", icon: "", os: "Debian 13", identity: "Intel Core Ultra 9 285K · 64 GB · Debian 13", made_of: "Intel Core Ultra 9 285K · 24 核 · x86_64 · Linux 6.12.48-amd64 · alder", cpu_idle: 95, load: "负载 1.2", mem_left: 78, mem_left_gb: "50.1", mem_total: "64 GB", disk_left: 82, disk_left_gb: "1630", disk_total: "2 TB", disk_free_bytes: gb(1630.0), disk_total_bytes: gb(2000.0), running: 0, sessions: 2, online: true, home: "" },
+    { id: "st12", name: "Hazel", emoji: "🌰", icon: "", os: "macOS 15.6", identity: "Apple M3 Pro · 36 GB · macOS 15", made_of: "Apple M3 Pro · 12 核 · arm64 · macOS 15.6 · hazel", cpu_idle: 72, load: "负载 3.4", mem_left: 44, mem_left_gb: "15.8", mem_total: "36 GB", disk_left: 46, disk_left_gb: "233", disk_total: "512 GB", disk_free_bytes: gb(233.0), disk_total_bytes: gb(512.0), running: 2, sessions: 7, online: true, home: "客户交付组" },
+    { id: "st13", name: "Spruce", emoji: "", icon: "glyph:mini:green", os: "macOS 26.2", identity: "Apple M4 · 16 GB · macOS 26", made_of: "Apple M4 · 10 核 · arm64 · macOS 26.2 · spruce", cpu_idle: 79, load: "负载 2.1", mem_left: 43, mem_left_gb: "6.9", mem_total: "16 GB", disk_left: 73, disk_left_gb: "188", disk_total: "256 GB", disk_free_bytes: gb(188.0), disk_total_bytes: gb(256.0), running: 5, sessions: 12, online: true, home: "" },
+  ]
+}
+
+///|
+/// How bad a meter with `left` percent left is, as the core says it (present.ts: 90% used red, 75% amber).
+fn fleet_level(left : Int) -> String {
+  if 100 - left >= 90 {
+    "red"
+  } else if 100 - left >= 75 {
+    "amber"
+  } else {
+    "ok"
+  }
+}
+
+///|
+/// Whether station `id` of the fleet takes no new chats the workspace hands out (its 接收自动分配的新对话 off).
+fn fleet_no_auto(id : String) -> Bool {
+  id == "st3" || id == "st5" || id == "st7" || id == "st11"
+}
+
+///|
+/// Whether station `id` of the fleet is a release behind and does not update itself (Ash and Pine): the core's
+/// `stationUpdates` lists them.
+fn fleet_behind(id : String) -> Bool {
+  id == "st7" || id == "st9"
+}
+
+///|
+/// Station `id`'s own software as its overview's `updates` says it: a release behind and not updating itself where
+/// fleet_behind says so (updating once asked here), else up to date and updating itself.
+fn fleet_own_update(id : String) -> codec::Json {
+  let behind = fleet_behind(id)
+  let asked = collections::arr_any(fx_rigs.fleet_updating, fn(s) { s == "ws1/" + id })
+  let version = if behind { "0.1.14380" } else { "0.1.14411" }
+  obj([
+    ("id", str("station")),
+    ("name", str("Station")),
+    ("installed", codec::Json::True),
+    ("version", str(version)),
+    ("shownText", str(version)),
+    ("latest", str("0.1.14411")),
+    ("newer", if behind { codec::Json::True } else { codec::Json::False }),
+    ("updatable", codec::Json::True),
+    ("auto", if behind { codec::Json::False } else { codec::Json::True }),
+    ("state", str(if behind && asked { "updating" } else { "idle" })),
+    ("tipText", str("")),
+  ])
+}
+
+///|
+fn fleet_num(n : Int) -> codec::Json {
+  codec::Json::Number(n.to_double(), Option::None)
+}
+
+///|
+/// Station `s` whole, as the made-up core describes it (fixture_stations.pion cuts its row and its page of it).
+fn fleet_station(s : FleetStation) -> codec::Json {
+  let address = "ws1/" + s.id
+  let state = if !s.online {
+    "2 天前在线"
+  } else if s.running > 0 {
+    "\{s.running} 个对话运行中"
+  } else {
+    "空闲"
+  }
+  let cpu_name = match utf16::find(s.identity, " · ") {
+    Some(i) => utf16::substr(s.identity, start=0, end=i)
+    Option::None => s.identity
+  }
+  let out : Array[(String, codec::Json)] = [
+    ("station", str(address)),
+    ("id", str(s.id)),
+    ("name", str(s.name)),
+    ("emoji", str(s.emoji)),
+    ("icon", str(s.icon)),
+    ("osIcon", codec::Json::False),
+    ("summary", str(if s.online { cpu_name + " · " + state } else { "离线 · 2 天前" })),
+    ("online", if s.online { codec::Json::True } else { codec::Json::False }),
+    ("stateText", str(state)),
+    ("stateBusy", if s.online && s.running > 0 { codec::Json::True } else { codec::Json::False }),
+    ("problems", if s.online {
+      codec::Json::Array([])
+    } else {
+      codec::Json::Array([obj([("key", str("away")), ("level", str("red")), ("text", str("离线：在该机器上打开 still.fail 即可重新连接"))])])
+    }),
+    ("version", str(if fleet_behind(s.id) { "0.1.14380" } else { "0.1.14411" })),
+    // (eight of the twelve up take new chats the workspace hands out: Cedar, lab-gpu, Ash and Alder do not; one paused
+    // here takes none from then)
+    ("acceptAutoChats", if s.online && !fleet_no_auto(s.id) && !collections::arr_any(fx_rigs.fleet_paused, fn(p) { p == address }) { codec::Json::True } else { codec::Json::False }),
+    ("mine", codec::Json::True),
+    ("runtimes", codec::Json::Array([])),
+    ("models", codec::Json::Array([])),
+  ]
+  if s.home != "" {
+    out.push(("joined", codec::Json::True))
+    out.push(("home", str(s.home)))
+  }
+  if s.online {
+    out.push(("host", obj([
+      ("identity", str(s.identity)),
+      ("os", str(s.os)),
+      ("meters", codec::Json::Array([
+        meter("CPU", s.cpu_idle, fleet_level(s.cpu_idle), "空闲 \{s.cpu_idle}%", s.cpu_idle.to_string(), "%", "CPU 空闲率", s.load, title_short="CPU 空闲"),
+        meter("内存", s.mem_left, fleet_level(s.mem_left), "剩 " + s.mem_left_gb + " G", s.mem_left_gb, "GB", "可用内存", "总内存 " + s.mem_total, total_short="总 " + s.mem_total),
+        meter("磁盘", s.disk_left, fleet_level(s.disk_left), "剩 " + s.disk_left_gb + " G", s.disk_left_gb, "GB", "可用磁盘", "总磁盘 " + s.disk_total, total_short="总 " + s.disk_total),
+      ])),
+      ("uptimeText", str("已运行 12 天 3 小时")),
+      ("madeOf", str(s.made_of)),
+      ("egressText", str("出口 美国")),
+    ])))
+    out.push(("net", obj([("path", str("直连")), ("via", str("direct")), ("rtt", obj([("text", str("24 ms")), ("level", str("ok"))])), ("rttHistory", codec::Json::Array([])), ("down", str("0 B/s")), ("up", str("0 B/s")), ("total", str("")), ("downTotal", str("")), ("upTotal", str(""))])))
+    out.push(("overview", obj([
+      ("counts", obj([("sessions", fleet_num(s.sessions)), ("running", fleet_num(s.running)), ("warm", fleet_num(s.running))])),
+      ("disk", obj([("freeBytes", codec::Json::Number(s.disk_free_bytes, Option::None)), ("totalBytes", codec::Json::Number(s.disk_total_bytes, Option::None))])),
+      ("connects", codec::Json::Array([])),
+      ("profiles", codec::Json::Array([])),
+      ("logins", codec::Json::Array([])),
+      ("machineLogins", codec::Json::Array([])),
+      ("processesText", str(if s.running > 0 { "\{s.running} 个 agent 进程" } else { "没有 agent 进程" })),
+      ("updates", codec::Json::Array([fleet_own_update(s.id)])),
+      ("features", codec::Json::Array([str("scheduling")])),
+    ])))
+  } else {
+    out.push(("overview", codec::Json::Null))
+  }
+  obj(out)
+}
+
+///|
+/// The `stations` topic's wholes of the fleet.
+fn fleet_stations_topic() -> codec::Json {
+  codec::Json::Array(collections::arr_map(fleet_stations(), fleet_station))
+}
+
+///|
+/// The workspace view's stations of the fleet (`workspace`'s `stations`).
+fn fleet_workspace_stations() -> codec::Json {
+  codec::Json::Array(collections::arr_map(fleet_stations(), fn(s) { obj([("id", str(s.id)), ("name", str(s.name))]) }))
+}
+
+///|
+/// The six that only run tasks: whose, and whether a station reaches them (test-farm-7 not heard of yet).
+// (id, name, owner, owner's email, owner's name, mine, reached: "yes" | "no" | "" unknown)
+fn fleet_rigs() -> Array[(String, String, String, String, String, Bool, String)] {
+  [
+    ("aa11", "build-box", "u1", "lin@example.com", "林", true, "yes"),
+    ("bb22", "gpu-01", "u4", "chen@example.com", "陈", false, "yes"),
+    ("cc33", "arm-runner", "u1", "lin@example.com", "林", true, "yes"),
+    ("dd44", "win-ci", "u5", "zhou@example.com", "周岚", false, "yes"),
+    ("ee55", "render-node", "u6", "ana@example.com", "Ana", false, "yes"),
+    ("ff66", "test-farm-7", "u7", "kai@example.com", "Kai", false, ""),
+  ]
+}
+
+///|
+/// The workspace view's rigs of the fleet (`workspace`'s `rigs`).
+fn fleet_rigs_listed() -> codec::Json {
+  codec::Json::Array(collections::arr_map(fleet_rigs(), fn(r) { obj([("id", str(r.0)), ("name", str(r.1)), ("owner", str(r.2))]) }))
+}
+
+///|
+/// Whether rig `id` of the fleet lends itself to any chat of the workspace without asking (build-box, render-node).
+fn fleet_rig_open(id : String) -> Bool {
+  id == "aa11" || id == "ee55"
+}
+
+///|
+/// One lending of a rig of the fleet in force, as the core's `rigs` says it (rigs_fixture.pion's).
+fn fleet_grant(request : String, station : String, station_name : String, title : String, by : String) -> codec::Json {
+  obj([
+    ("request", str(request)), ("station", str(station)), ("stationName", str(station_name)), ("session", str("s-" + request)),
+    ("chat", str("CHAT/" + request)), ("title", str(title)), ("by", str(by)), ("timeoutKind", str("idle")),
+    ("timeoutSeconds", codec::Json::Number(3600.0, Option::None)), ("exp", codec::Json::Number(2.0e9, Option::None)),
+    ("until", codec::Json::Number(1.9e9, Option::None)),
+  ])
+}
+
+///|
+/// The lendings of rig `id` of the fleet in force: three in all, two of build-box and one of win-ci.
+fn fleet_rig_grants(id : String) -> Array[codec::Json] {
+  match id {
+    "aa11" => [fleet_grant("g-1", "st4", "forge-01", "修 CI", "zhou@example.com"), fleet_grant("g-2", "st8", "Juniper", "跑一遍发布前的测试", "ana@example.com")]
+    "dd44" => [fleet_grant("g-3", "st1", "Willow", "打 Windows 安装包", "lin@example.com")]
+    _ => []
+  }
+}
+
+///|
+/// What rig `id` of the fleet is asked for and not answered: one chat waits for arm-runner (the viewer's), till it is
+/// answered here.
+fn fleet_rig_requests(id : String) -> Array[codec::Json] {
+  if id != "cc33" || fx_rigs.answered {
+    return []
+  }
+  [
+    obj([
+      ("id", str("r-9")), ("station", str("ws1/st6")), ("session", str("s-c9")), ("chat", str("CHAT/9")),
+      ("title", str("在 arm64 上跑完整测试")), ("by", str("ana@example.com")), ("reason", str("在 arm64 Linux 上跑完整的 station 测试")),
+      ("timeoutKind", str("fixed")), ("timeoutSeconds", codec::Json::Number(28800.0, Option::None)),
+      ("at", codec::Json::Number(1.0e9, Option::None)), ("status", str("pending")),
+    ]),
+  ]
+}
+
+///|
+/// What rig `id` of the fleet says of its machine (RigRow's `host`, as a full station's): build-box, gpu-01 (its disk
+/// short: 7% left, 32.4 GB), arm-runner and render-node; win-ci and test-farm-7 say nothing of theirs.
+fn fleet_rig_host(id : String) -> Option[codec::Json] {
+  // (identity, system, CPU idle, load, memory left %, GB, total, disk left %, GB, total)
+  let (identity, os, cpu, load, mem, mem_gb, mem_total, disk, disk_gb, disk_total) = match id {
+    "aa11" => ("AMD Ryzen 9 7950X · 64 GB · Ubuntu 24.04", "Ubuntu 24.04", 52, "负载 15.3", 58, "37.1", "64 GB", 44, "410", "1 TB")
+    "bb22" => ("Intel Xeon w7-2495X · 128 GB · Ubuntu 22.04", "Ubuntu 22.04", 31, "负载 33.1", 29, "37.1", "128 GB", 7, "32.4", "460 GB")
+    "cc33" => ("Ampere Altra Q80-30 · 128 GB · Debian 12", "Debian 12", 93, "负载 5.6", 81, "104", "128 GB", 67, "640", "1 TB")
+    "ee55" => ("AMD EPYC 7543 · 256 GB · Rocky Linux 9", "Rocky Linux 9", 88, "负载 3.8", 72, "184", "256 GB", 55, "1100", "2 TB")
+    _ => return Option::None
+  }
+  Some(obj([
+    ("identity", str(identity)),
+    ("os", str(os)),
+    ("meters", codec::Json::Array([
+      meter("CPU", cpu, fleet_level(cpu), "空闲 \{cpu}%", cpu.to_string(), "%", "CPU 空闲率", load, title_short="CPU 空闲"),
+      meter("内存", mem, fleet_level(mem), "剩 " + mem_gb + " G", mem_gb, "GB", "可用内存", "总内存 " + mem_total, total_short="总 " + mem_total),
+      meter("磁盘", disk, fleet_level(disk), "剩 " + disk_gb + " G", disk_gb, "GB", "可用磁盘", "总磁盘 " + disk_total, total_short="总 " + disk_total),
+    ])),
+  ]))
+}
+
+///|
+/// The `rigs` topic of the fleet.
+fn fleet_rigs_topic() -> codec::Json {
+  let rigs = collections::arr_map(fleet_rigs(), fn(r) {
+    let fields : Array[(String, codec::Json)] = [
+      ("id", str(r.0)), ("name", str(r.1)), ("owner", str(r.2)), ("ownerEmail", str(r.3)), ("ownerName", str(r.4)),
+      ("mine", if r.5 { codec::Json::True } else { codec::Json::False }),
+      ("code", str("K7Q-2MX")), ("vouched", codec::Json::True), ("known", codec::Json::True),
+      ("open", if fleet_rig_open(r.0) { codec::Json::True } else { codec::Json::False }),
+      ("grants", codec::Json::Array(fleet_rig_grants(r.0))), ("requests", codec::Json::Array(fleet_rig_requests(r.0))),
+    ]
+    match fleet_rig_host(r.0) {
+      Some(h) => fields.push(("host", h))
+      Option::None => ()
+    }
+    match r.6 {
+      "yes" => fields.push(("reached", codec::Json::True))
+      "no" => fields.push(("reached", codec::Json::False))
+      _ => ()
+    }
+    obj(fields)
+  })
+  obj([("locked", codec::Json::False), ("app", codec::Json::True), ("personal", str("member")), ("rigs", codec::Json::Array(rigs))])
+}
+
+///|
+/// A workspace a station belongs to, as `memberships` says it.
+fn fleet_membership(workspace : String, name : String, home : Bool, station_name : String, tasks : Bool, owners : Array[(String, String)]) -> codec::Json {
+  let line = (if home { "主 workspace" } else { "加入的 workspace" }) + (if tasks { " · 只执行任务" } else { "" })
+  obj([
+    ("workspace", str(workspace)),
+    ("home", if home { codec::Json::True } else { codec::Json::False }),
+    ("here", if workspace == "ws1" { codec::Json::True } else { codec::Json::False }),
+    ("name", str(name)),
+    ("stationName", str(station_name)),
+    ("mode", str(if tasks { "tasks" } else { "full" })),
+    ("line", str(line)),
+    ("owners", codec::Json::Array(collections::arr_map(owners, fn(o) { obj([("name", str(o.0)), ("email", str(o.1))]) }))),
+    ("ownersText", str(join(collections::arr_map(owners, fn(o) { o.0 + " (" + o.1 + ")" }), ", "))),
+  ])
+}
+
+///|
+/// `memberships` of station `address` of the fleet: its workspaces, several under another name there.
+fn fleet_memberships(address : String) -> codec::Json {
+  let lin = [("林深", "lin@spark.test")]
+  let zhou = [("周岚", "zhou@lab.test")]
+  let ana = [("Ana Torres", "ana@delivery.test"), ("林深", "lin@spark.test")]
+  let mine = [("林深", "lin@spark.test")]
+  let id = match utf16::find(address, "/") {
+    Some(i) => utf16::substr(address, start=i + 1, end=utf16::len(address))
+    Option::None => address
+  }
+  let tasks = collections::arr_any(fleet_rigs(), fn(r) { r.0 == id })
+  let here = fn(home : Bool) { fleet_membership("ws1", "星火工作室", home, "", tasks, lin) }
+  let ws : Array[codec::Json] = match id {
+    "st1" => [here(true), fleet_membership("ws2", "个人", false, "willow-lab", false, mine)]
+    "st4" => [here(true), fleet_membership("ws4", "客户交付组", false, "delivery-build", false, ana)]
+    "st6" => [fleet_membership("ws3", "开源实验室", true, "zhou-m4max", false, zhou), here(false)]
+    "st8" => [here(true), fleet_membership("ws3", "开源实验室", false, "juniper-ci", false, zhou), fleet_membership("ws4", "客户交付组", false, "render-farm", false, ana)]
+    "st12" => [fleet_membership("ws4", "客户交付组", true, "ana-mbp", false, ana), here(false)]
+    "bb22" => [here(true), fleet_membership("ws3", "开源实验室", false, "shared-gpu", true, zhou)]
+    "ee55" => [fleet_membership("ws4", "客户交付组", true, "render-node", true, ana), here(false)]
+    _ => [here(true)]
+  }
+  obj([("manages", codec::Json::True), ("loading", codec::Json::False), ("canJoin", if tasks { codec::Json::False } else { codec::Json::True }), ("workspaces", codec::Json::Array(ws))])
+}
+
+///|
+/// The workspace view's `station_memberships` of the fleet, as the cloud gives a manager them (cloud types.ts
+/// StationMembershipsEntry): those in more than one workspace alone, home first, from what `memberships` says.
+fn fleet_station_memberships() -> codec::Json {
+  let ids = collections::arr_concat(collections::arr_map(fleet_stations(), fn(s) { s.id }), collections::arr_map(fleet_rigs(), fn(r) { r.0 }))
+  let out : Array[codec::Json] = []
+  for id in ids {
+    let ws = items(Some(fleet_memberships("ws1/" + id)), "workspaces")
+    if ws.length() < 2 {
+      continue
+    }
+    let entries = collections::arr_map(ws, fn(w) {
+      let fields : Array[(String, codec::Json)] = [
+        ("workspace_name", str(text(Some(w), "name"))),
+        ("home", if flag(Some(w), "home") { codec::Json::True } else { codec::Json::False }),
+      ]
+      if flag(Some(w), "here") {
+        fields.push(("here", codec::Json::True))
+      }
+      fields.push(("owners", codec::Json::Array(items(Some(w), "owners"))))
+      obj(fields)
+    })
+    out.push(obj([("id", str(id)), ("workspaces", codec::Json::Array(entries))]))
+  }
+  codec::Json::Array(out)
+}

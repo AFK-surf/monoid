@@ -51,6 +51,12 @@ fn xs_wire(raw : String) -> Result[base_codec::Json, String] {
 fn XShares::serve(self : XShares, req : host_mesh::PeerRequest) -> Unit {
   let request = match xs_wire(req.request) { Ok(j) => j; Err(e) => { xs_refuse(req, e); return } }
   let method = field(request, "method")
+  let source = if method == "xshare.changed" || method == "xshare.trusts" { field(request, "from") } else { field(request, "as") }
+  let cleanup = method == "xshare.changed" && (prop(request, "gone") is Bool(true))
+  if !cleanup && !(method == "xshare.trusts" && source == "") && !self.world.allows(source) {
+    xs_refuse(req, ORG_SHARE_REFUSED)
+    return
+  }
   if req.outside { self.outside(req, request, method); return }
   // (a station of one of this station's workspaces: whether a station of another one is one that workspace takes
   // chats from; the rest as a station of another workspace would ask it)
@@ -58,8 +64,8 @@ fn XShares::serve(self : XShares, req : host_mesh::PeerRequest) -> Unit {
     let from = field(request, "from")
     let found = self.state.host_of(field(request, "station"), req.workspace, if from == "" { None } else { Some(from) }, self.home())
     xs_reply(req, Ok(match found {
-      Some((_, h)) => base_codec::json_obj([("trusted", base_codec::json_bool(true)), ("workspace", base_codec::json_str(h.workspace)), ("name", base_codec::json_str(h.name)), ("stationName", base_codec::json_str(h.station_name))])
-      None => base_codec::json_obj([("trusted", base_codec::json_bool(false))])
+      Some((_, h)) if self.world.allows(h.workspace) => base_codec::json_obj([("trusted", base_codec::json_bool(true)), ("workspace", base_codec::json_str(h.workspace)), ("name", base_codec::json_str(h.name)), ("stationName", base_codec::json_str(h.station_name))])
+      _ => base_codec::json_obj([("trusted", base_codec::json_bool(false))])
     }))
     return
   }
@@ -86,7 +92,7 @@ fn XShares::moved_error(self : XShares, handed : station_store::HandedChat, chat
 fn XShares::outside(self : XShares, req : host_mesh::PeerRequest, request : base_codec::Json, method : String) -> Unit {
   let here = if req.workspace == "" { self.home() } else { req.workspace }
   if method == "xshare.changed" { self.changed(req, request, here); return }
-  if !host_mesh::OUTSIDE_METHODS.contains(method) {
+  if !base_codec::string_in(host_mesh::OUTSIDE_METHODS, method) {
     xs_refuse(req, method + " is not open to other workspaces: only reading and writing in the chats shared with them")
     return
   }
@@ -216,7 +222,12 @@ fn XShares::check(self : XShares, peer : String, workspaces : Array[String], req
       let (chat, _) = c
       let allowed_ws : Array[String] = []
       for ws in workspaces { if self.state.chat_guest_has(chat, ws, peer) { allowed_ws.push(ws) } }
-      if allowed_ws.length() > 0 && station_store::chat_share_lapsed(self.db, chat, Some(allowed_ws), now).unwrap_or(false) { return Err(station_store::LAPSED) }
+      if allowed_ws.length() > 0 {
+        match station_store::chat_share_lapsed_idle_ms(self.db, chat, Some(allowed_ws), now).unwrap_or(None) {
+          Some(idle) => return Err(station_store::lapsed_message(idle))
+          None => ()
+        }
+      }
     }
     return Err("that chat is not shared with your workspace")
   }
@@ -377,6 +388,7 @@ fn XShares::changed(self : XShares, req : host_mesh::PeerRequest, request : base
 
 // A host's notice taken once the host is one a member of `as_ws` said to take chats from (`host`; None: none did).
 fn XShares::notice_trusted(self : XShares, req : host_mesh::PeerRequest, as_ws : String, from : String, host : Option[Host]) -> Unit {
+  if !self.world.allows(as_ws) || !self.world.allows(from) { xs_refuse(req, ORG_SHARE_REFUSED); return }
   let request = match xs_wire(req.request) { Ok(j) => j; Err(e) => { xs_refuse(req, e); return } }
   let peer = req.peer
   let resolved = match host {
@@ -450,7 +462,7 @@ fn run_xwork(w : World, data : String, plane : host_mesh::PlaneInbox, jobs : Cha
     if method == "session.message" {
       db.close()
       let (only_th, share_as) = if job.via_grant { (None, "") } else { (Some(job.thread), job.as_ws) }
-      match letter_from_peer(w, data, home_workspace(w, data).unwrap_or(""), req, only_thread=only_th, share_as=share_as) {
+      match letter_from_peer(w, data, home_workspace(w, data).unwrap_or(""), req, only_thread=only_th, share_as=share_as, box=Some(box)) {
         Ok(v) => {
           req.answer(Ok(host_mesh::PeerAnswer::of(v, None)))
           if box.send(Request::Moved("")) { wake() }

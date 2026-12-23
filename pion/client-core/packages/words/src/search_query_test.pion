@@ -1,0 +1,26 @@
+test "operators respect token boundaries and quoted values" {
+  let p = parse_search_query("A a foo-bar --flag -skip -\"two words\" FROM：Me in:\"Foo Bar\" \"Hello\tWORLD")
+  if p.terms != ["a","foo-bar","--flag","hello","world"] || p.from != ["me"] || p.in_chat != ["foo bar"] || p.excludes != ["skip","two words"] { panic("tokens") }
+  if !query_phrases_match("hello  World",p.phrases) || query_phrases_match("hello big world",p.phrases) || !query_excludes_hit("two words",p.excludes) { panic("phrase") }
+  let q = parse_search_query("http://x 14:05 file:123 E_TYPE:1 from: after: : after:xyz")
+  if q.terms != ["http://x","14:05","file:123","e_type:1","after:xyz"] { panic("literal") }
+}
+
+test "date bounds use UTC and intersect" {
+  let p = parse_search_query("after:1970/01/01 after:1970-01-02 before:today before:昨天", now_ms=345600001L)
+  if p.after_ms != Some(86400000L) || p.before_ms != Some(259200000L) { panic("intersection") }
+  if query_date("2000-02-29",0L) != Some(951782400000L) || query_date("1900-02-29",0L).is_some() || query_date("2024-04-31",0L).is_some() || query_date("1w",604800001L) != Some(1L) { panic("dates") }
+}
+
+test "completion needs a trailing operator and measures UTF-16" {
+  for s in ["from","in","14:05","http://a","from:me "] { if parse_operator_completion(s).is_some() { panic(s) } }
+  if parse_operator_completion("😀 IN：x") != Some((3,"in","x")) || parse_operator_completion(":") != Some((0,"","")) { panic("completion") }
+}
+
+test "viewer midnight applies to calendar bounds but not rolling durations" {
+  let q = parse_search_query("after:today before:2026-12-17", now_ms=1797444000000L, utc_offset_min=480)
+  if q.after_ms != Some(1797436800000L) || q.before_ms != q.after_ms { panic("local midnight in UTC+8") }
+  let early = parse_search_query("after:昨天 before:今天",now_ms=0L,utc_offset_min=-60)
+  if early.after_ms != Some(-169200000L) || early.before_ms != Some(-82800000L) { panic("pre-epoch floor") }
+  if query_date("2026/12/17",0L,utc_offset_min=480) != q.after_ms || query_date("1w",604800001L,utc_offset_min=480) != Some(1L) { panic("civil vs rolling") }
+}

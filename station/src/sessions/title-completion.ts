@@ -29,7 +29,14 @@ export function titleCompletion(profile: RunOn, model: string | null, session: s
 export async function completeTitle(config: TitleCompletion, instructions: string, input: string, signal: AbortSignal, maxTokens = 128): Promise<string> {
   const headers: Record<string, string> = { ...config.headers, "content-type": "application/json" };
   if (config.key !== "") headers.authorization = `Bearer ${config.key}`;
-  const body = JSON.stringify({ model: config.model, stream: false, max_tokens: maxTokens, messages: [{ role: "system", content: instructions }, { role: "user", content: input }] });
+  const payload: Record<string, unknown> = {
+    model: config.model,
+    stream: false,
+    max_tokens: maxTokens,
+    messages: [{ role: "system", content: instructions }, { role: "user", content: input }],
+  };
+  if (config.model.toLowerCase().includes("deepseek")) payload.thinking = { type: "disabled" };
+  const body = JSON.stringify(payload);
   const response = await profileFetch(config.endpoint, { method: "POST", headers, body, redirect: "manual", signal });
   if (!response.ok) throw new Error("title completion failed");
   const chunks: Buffer[] = [];

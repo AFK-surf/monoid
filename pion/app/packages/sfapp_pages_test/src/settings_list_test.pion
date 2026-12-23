@@ -122,9 +122,11 @@ test "the settings' list: Station, 连接, Profile and 用量 among its rows whi
   }
   t.key(ui::key_of_char(','), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
-  // (the row, below its group's heading 运行与连接)
-  let (cx, cy) = collections::opt_unwrap(t.find_last("连接"))
-  t.tap(cx, cy)
+  // (the row, below its group's heading 运行与连接; exact match avoids Skydive's 未连接/已连接 value)
+  let rows = collections::arr_filter(t.words(), fn(w) { w.0 == "连接" })
+  if !(rows.length() > 0) { panic("assertion failed at settings_list_test.mbt:109: expected exact 连接 row") }
+  let row = rows[rows.length() - 1]
+  t.tap(row.1 + row.3 / 2.0, row.2 + row.4 / 2.0)
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Connects(""))) { panic("assertion failed at settings_list_test.mbt:111: expected true") }
   if !(sfdesk::lit_place() == "settings") { panic("assertion failed at settings_list_test.mbt:112: still in the settings") }

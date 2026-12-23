@@ -118,7 +118,7 @@ fn short_score(r : SchedRequest) -> Array[ScoreDelta] {
 }
 
 test "sdk: schedule hooks answer one verdict per candidate" {
-  let p = Plugin::new().with_sched(SchedPlugin::{ filter: Some(keep_all), score: Some(short_score) })
+  let p = Plugin::new().with_sched(SchedPlugin::{ decide: None, filter: Some(keep_all), score: Some(short_score) })
   let req = "{\"request\":{},\"targets\":[{\"labels\":{\"ok\":\"1\"}},{\"labels\":{}}],\"accounts\":[{\"id\":\"a\"}],\"candidates\":[[0,0],[1,-1]]}"
   match answer(p, proto::OP_SCHED_FILTER, req) {
     proto::InvokeResult::Done(d) => ck(proto::json_text(d) == "{\"keep\":[true,false]}", proto::json_text(d))
@@ -140,7 +140,7 @@ fn account_ids(r : SchedRequest) -> Array[Bool] {
 }
 
 test "sdk: candidates share their target and account" {
-  let p = Plugin::new().with_sched(SchedPlugin::{ filter: Some(account_ids), score: None })
+  let p = Plugin::new().with_sched(SchedPlugin::{ decide: None, filter: Some(account_ids), score: None })
   let req = "{\"request\":{},\"targets\":[{\"id\":\"t\",\"account\":\"stale\"}],\"accounts\":[{\"id\":\"a\"}],\"candidates\":[[0,0],[0,-1]]}"
   match answer(p, proto::OP_SCHED_FILTER, req) {
     proto::InvokeResult::Done(d) => ck(proto::json_text(d) == "{\"keep\":[true,false]}", proto::json_text(d))
@@ -173,7 +173,7 @@ fn quoted_score(r : SchedRequest) -> Array[ScoreDelta] {
 }
 
 test "sdk: schedule answers are written straight, the bytes their Json gives" {
-  let p = Plugin::new().with_sched(SchedPlugin::{ filter: Some(keep_all), score: Some(quoted_score) })
+  let p = Plugin::new().with_sched(SchedPlugin::{ decide: None, filter: Some(keep_all), score: Some(quoted_score) })
   let big = "{\"id\":\"t-big\",\"labels\":{\"ok\":\"1\"},\"cacheRepos\":[\"github.com/example-org/a\",\"github.com/example-org/b\",\"github.com/example-org/c\"]}"
   let req = "{\"count\":3,\"request\":{},\"targets\":[" + big + ",{\"labels\":{}}],\"accounts\":[{\"id\":\"a\"}],\"candidates\":[[0,0],[1,-1],[0,-1]]}"
   for op in [proto::OP_SCHED_FILTER, proto::OP_SCHED_SCORE] {
@@ -203,7 +203,7 @@ fn marking_filter(req : SchedRequest) -> Array[Bool] {
 }
 
 test "sdk: a plugin that changes the target it read changes nothing the next call reads" {
-  let p = Plugin::new().with_sched(SchedPlugin::{ filter: Some(marking_filter), score: None })
+  let p = Plugin::new().with_sched(SchedPlugin::{ decide: None, filter: Some(marking_filter), score: None })
   let big = "{\"id\":\"t-big\",\"labels\":{\"region\":\"vn\"},\"cacheRepos\":[\"github.com/example-org/a\",\"github.com/example-org/b\",\"github.com/example-org/c\"]}"
   let req = "{\"count\":2,\"request\":{},\"targets\":[" + big + "],\"accounts\":[],\"candidates\":[[0,-1],[0,-1]]}"
   let want = "{\"status\":\"done\",\"data\":{\"keep\":[true,true]}}"
@@ -252,7 +252,7 @@ fn tamper_score(req : SchedRequest) -> Array[ScoreDelta] {
 }
 
 test "sdk: a filter that changes the request it read changes nothing a later score reads" {
-  let p = Plugin::new().with_sched(SchedPlugin::{ filter: Some(tampering_filter), score: Some(tamper_score) })
+  let p = Plugin::new().with_sched(SchedPlugin::{ decide: None, filter: Some(tampering_filter), score: Some(tamper_score) })
   let small = "{\"labels\":{\"data_residency\":\"vn\"}}"
   let large = "{\"kind\":\"chat\",\"labels\":{\"data_residency\":\"vn\",\"team\":{\"name\":\"edge-east\",\"tags\":[\"a\",\"b\"]},\"pad\":\"0123456789012345678901234567890123456789012345678901234567890123456789\"}}"
   ck(small.length() < 96 && large.length() >= 96, "both sides of the memo's threshold")
@@ -266,4 +266,32 @@ test "sdk: a filter that changes the request it read changes nothing a later sco
     let after = p.handle(proto::OP_SCHED_SCORE, req)
     ck(after == zero, "a later score read what the filter wrote: " + after)
   }
+}
+
+test "scheduler disabled models override the allowlist and all context variants" {
+  let row = match proto::parse_json("{\"models\":[\"m\",\"m[200k]\",\"m[1m]\",\"m[1m][fast]\",\"n\",\"n[1m]\"],\"disabledModels\":[\"m\",\"n[1m]\"]}") {
+    Ok(v) => SchedRow::{ raw: v }
+    Err(e) => panic(e)
+  }
+  for name in ["m", "m[200k]", "m[1m]", "m[1m][fast]", "n[1m]", "n[200k]"] {
+    ck(!row.serves(name), name)
+  }
+  ck(row.serves("n") && row.serves(""), "exact allowlist match or no model requested")
+}
+
+test "scheduler runs_on respects host and share scope for borrowed copies" {
+  for borrowed in [false, true] {
+    for sample in [
+      ("null", false, false), ("false", false, false), ("\"all\"", true, true), ("\"here\"", false, false),
+      ("{\"all\":true}", true, true), ("{\"all\":false,\"stations\":[\"here\",\"host\"]}", true, false),
+    ] {
+      let (sharing,here,other) = sample
+      let s = match proto::parse_json(sharing) { Ok(v) => v; Err(e) => panic(e) }
+      let row = SchedRow::{ raw: proto::obj([("hostStationId",proto::js("host")),("borrowedCopy",proto::Json::Bool(borrowed)),("shareScope",s)]) }
+      ck(!row.runs_on("") && row.runs_on("host") == !borrowed,sharing)
+      ck(row.runs_on("here") == here && row.runs_on("other") == other,sharing)
+    }
+  }
+  let empty = SchedRow::{ raw: proto::obj([]) }
+  ck(!empty.runs_on("") && !empty.runs_on("here"),"missing host and scope")
 }

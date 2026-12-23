@@ -157,7 +157,7 @@ fn ClientCore::moved_plan_works(self : ClientCore, ws : String, meant : Array[Mo
   }
   let root_out = self.root_out_served(ws, force.state.stations.keys())
   let now = (self.rt.now() / 1000L).to_double()
-  statement_plan(ws, root, chains, bodies, StatementOwn::{ genesis: own, sub: sub, key: key }, says, now, Some(moved), root_out, self.verified_person_crypto()).is_ok()
+  statement_plan(ws, root, chains, bodies, StatementOwn::{ genesis: own, sub: sub, key: key }, says, now, Some(moved), root_out, self.verified_person_crypto(), lc=self.verified_lock_crypto()).is_ok()
 }
 
 /// What this device noted as `account` added `sub` (or the email they were added by, `pending:`) to `ws` (`notedRole`).
@@ -205,11 +205,6 @@ fn ClientCore::pair_view_member(self : ClientCore, ws : String, sub : String) ->
 /// no code shown for it.
 fn ClientCore::pair_admit_of(self : ClientCore, ws : String, account : String, c : PairWho, hello : base_codec::Json, peer : String, later : Bool) -> Option[PairAdmit] {
   if c.sub == account || (!later && c.email.length() == 0) {
-    return None
-  }
-  // (worked out on this person's log as what is signed after it: the chain pinned, nothing an app from before left
-  // waiting after it, which holds every statement back as `personal_say_k` does: no code shown that could not be said)
-  if self.personal_waiting_err().is_some() {
     return None
   }
   let f = match self.moved_state_with_own(ws, self.personal_pinned()) {
@@ -603,7 +598,14 @@ fn ClientCore::pair_admit_step(self : ClientCore, s : PairAdmits, i : Int) -> Un
     return
   }
   let a = s.a
-  let refuse = fn(f : lock::LockState) -> Option[protocol::CoreError] { self.pair_first_admit_refusal(p.ws, f, p.sub, ad.email, ad.again) }
+  let refuse = fn(f : lock::LockState) -> Option[protocol::CoreError] {
+    // A more recent cloud view may veto, but never raise, the approved role.
+    let (viewed, _) = self.pair_view_member(p.ws, p.sub)
+    if pair_lower_role(ad.role, viewed.unwrap_or("")) != ad.role {
+      return Some(protocol::CoreError::{ code: "lock_changed", message: i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", ad.email)]) })
+    }
+    self.pair_first_admit_refusal(p.ws, f, p.sub, ad.email, ad.again)
+  }
   let name = if ad.again { ad.email } else if a.email.length() > 0 { a.email } else { a.name }
   let reason = self.moved_act_text("addMember", name, "")
   self.say_moved_k(p.ws, pair_admit_said(p.sub, ad, ad.lock), "addMember", name, "", reason, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {

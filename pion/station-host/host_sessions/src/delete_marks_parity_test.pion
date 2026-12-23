@@ -291,11 +291,16 @@ test "parity(delete-marks-bounded): 10000-viewer reads deletion keeps all 10000 
   debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'a','ember',1)", []).is_ok(), "membership")
   debug_assert(
     db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for i in 0..<10000 {
-        let vj = base_codec::json_str("viewer-" + i.to_string())
-        let _ = t.run("INSERT INTO reads(viewer,thread,n,at) VALUES(?1,1,1,1)", [vj])?
-        let _ = t.run("INSERT INTO reads(viewer,thread,n,at) VALUES(?1,2,1,1)", [vj])?
-      }
+      let _ = t.run(
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 10000) " +
+        "INSERT INTO reads(viewer,thread,n,at) SELECT 'viewer-' || i, 1, 1, 1 FROM seq",
+        [],
+      )?
+      let _ = t.run(
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 10000) " +
+        "INSERT INTO reads(viewer,thread,n,at) SELECT 'viewer-' || i, 2, 1, 1 FROM seq",
+        [],
+      )?
       Ok(())
     }).is_ok(),
     "seed 10000 viewers",
@@ -316,25 +321,16 @@ test "parity(delete-marks-bounded): 10000-viewer reads deletion keeps all 10000 
   debug_assert(db2.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'a','ember',1),(2,'a','ember',1),(2,'b','ember',1)", []).is_ok(), "memberships2")
   debug_assert(
     db2.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for i in 0..<300 {
-        let vj = base_codec::json_str(if i == 0 { "" } else { "person-" + i.to_string() })
-        for j in 0..<150 {
-          let tid = sql_db::int64_to_json((j + 3).to_int64())
-          let sk = base_codec::json_str("other-" + j.to_string())
-          let _ = t.run("INSERT INTO reads(viewer,thread,n,at) VALUES(?1,?2,1,1)", [vj, tid])?
-          let _ = t.run("INSERT INTO dismissed(viewer,thread,n,at) VALUES(?1,?2,1,1)", [vj, tid])?
-          let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES(?1,?2)", [vj, tid])?
-          let _ = t.run("INSERT INTO pins(viewer,session,at) VALUES(?1,?2,1)", [vj, sk])?
-        }
-        let _ = t.run("INSERT INTO reads(viewer,thread,n,at) VALUES(?1,1,1,1)", [vj])?
-        let _ = t.run("INSERT INTO reads(viewer,thread,n,at) VALUES(?1,2,1,1)", [vj])?
-        let _ = t.run("INSERT INTO dismissed(viewer,thread,n,at) VALUES(?1,1,1,1)", [vj])?
-        let _ = t.run("INSERT INTO dismissed(viewer,thread,n,at) VALUES(?1,2,1,1)", [vj])?
-        let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES(?1,1)", [vj])?
-        let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES(?1,2)", [vj])?
-        let _ = t.run("INSERT INTO pins(viewer,session,at) VALUES(?1,'a',1)", [vj])?
-        let _ = t.run("INSERT INTO pins(viewer,session,at) VALUES(?1,'b',1)", [vj])?
-      }
+      let viewers_cte = "WITH RECURSIVE v(i, viewer) AS (SELECT 0, '' UNION ALL SELECT i + 1, 'person-' || (i + 1) FROM v WHERE i + 1 < 300), j(k) AS (SELECT 0 UNION ALL SELECT k + 1 FROM j WHERE k + 1 < 150) "
+      let _ = t.run(viewers_cte + "INSERT INTO reads(viewer,thread,n,at) SELECT v.viewer, j.k + 3, 1, 1 FROM v CROSS JOIN j", [])?
+      let _ = t.run(viewers_cte + "INSERT INTO dismissed(viewer,thread,n,at) SELECT v.viewer, j.k + 3, 1, 1 FROM v CROSS JOIN j", [])?
+      let _ = t.run(viewers_cte + "INSERT INTO kept_chats(viewer,thread) SELECT v.viewer, j.k + 3 FROM v CROSS JOIN j", [])?
+      let _ = t.run(viewers_cte + "INSERT INTO pins(viewer,session,at) SELECT v.viewer, 'other-' || j.k, 1 FROM v CROSS JOIN j", [])?
+      let v_only = "WITH RECURSIVE v(i, viewer) AS (SELECT 0, '' UNION ALL SELECT i + 1, 'person-' || (i + 1) FROM v WHERE i + 1 < 300) "
+      let _ = t.run(v_only + "INSERT INTO reads(viewer,thread,n,at) SELECT viewer, 1, 1, 1 FROM v UNION ALL SELECT viewer, 2, 1, 1 FROM v", [])?
+      let _ = t.run(v_only + "INSERT INTO dismissed(viewer,thread,n,at) SELECT viewer, 1, 1, 1 FROM v UNION ALL SELECT viewer, 2, 1, 1 FROM v", [])?
+      let _ = t.run(v_only + "INSERT INTO kept_chats(viewer,thread) SELECT viewer, 1 FROM v UNION ALL SELECT viewer, 2 FROM v", [])?
+      let _ = t.run(v_only + "INSERT INTO pins(viewer,session,at) SELECT viewer, 'a', 1 FROM v UNION ALL SELECT viewer, 'b', 1 FROM v", [])?
       Ok(())
     }).is_ok(),
     "seed 300x150 all 4 mark tables",

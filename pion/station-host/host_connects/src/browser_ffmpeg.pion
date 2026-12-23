@@ -1,7 +1,6 @@
 import "base_codec"
 import "host_runtime"
 import "proc"
-import "station_common"
 
 struct BrowserFfmpeg {
   options : DesktopVideoOptions
@@ -11,22 +10,53 @@ struct BrowserFfmpeg {
   mut width : Int
   mut height : Int
   mut config : String
+  mut active_desc : Bytes
   mut origin : Int64
   mut last : Int64
+  mut last_out_ts : Int64
+  mut last_idr_config : String
+  mut last_idr_payload : Bytes
+  mut last_idr_jpeg : Bytes
+  parser : LinuxFlvParser
+}
+
+fn BrowserFfmpeg::clear_idr_cache(self : BrowserFfmpeg) -> Unit {
+  self.last_idr_config = ""
+  self.last_idr_payload = Bytes::new(0)
+  self.last_idr_jpeg = Bytes::new(0)
 }
 
 fn BrowserFfmpeg::close(self : BrowserFfmpeg, w : World) -> Unit {
   if let Some(child) = self.child {
-    let _ = proc::child_kill_tree(w,child)
-    let _ = proc::child_wait(w,child)
-    proc::child_close(w,child)
+    let _ = proc::child_kill_tree(w, child)
+    let _ = proc::child_wait(w, child)
+    proc::child_close(w, child)
   }
   self.child = None
   self.config = ""
+  self.active_desc = Bytes::new(0)
+  self.clear_idr_cache()
+  self.parser.reset()
 }
 
 fn BrowserFfmpeg::new(options : DesktopVideoOptions, start_rate : Int) -> BrowserFfmpeg {
-  BrowserFfmpeg::{options,child:None,target_rate:start_rate,active_rate:0,width:0,height:0,config:"",origin:0L,last:0L}
+  BrowserFfmpeg::{
+    options,
+    child: None,
+    target_rate: start_rate,
+    active_rate: 0,
+    width: 0,
+    height: 0,
+    config: "",
+    active_desc: Bytes::new(0),
+    origin: 0L,
+    last: 0L,
+    last_out_ts: 0L,
+    last_idr_config: "",
+    last_idr_payload: Bytes::new(0),
+    last_idr_jpeg: Bytes::new(0),
+    parser: LinuxFlvParser::new(),
+  }
 }
 
 fn browser_target_rate(rate : Int) -> Int {
@@ -34,16 +64,16 @@ fn browser_target_rate(rate : Int) -> Int {
 }
 
 fn browser_max_rate(rate : Int) -> Int64 {
-  (rate.to_int64()*115L+50L)/100L
+  (rate.to_int64() * 115L + 50L) / 100L
 }
 
 fn browser_buffer_size(rate : Int) -> Int {
-  let quarter = (rate+2)/4
+  let quarter = (rate + 2) / 4
   if quarter < 65536 { 65536 } else { quarter }
 }
 
 fn browser_rate_changed(target : Int, active : Int, elapsed_us : Int64) -> Bool {
-  elapsed_us >= 3000000L && (target-active).abs().to_int64()*100L >= active.to_int64()*35L
+  elapsed_us >= 3000000L && (target - active).abs().to_int64() * 100L >= active.to_int64() * 35L
 }
 
 fn browser_encoder_fps(options : DesktopVideoOptions) -> Int {
@@ -51,75 +81,186 @@ fn browser_encoder_fps(options : DesktopVideoOptions) -> Int {
   if fps == 0 { 30 } else if fps > 60 { 60 } else { fps }
 }
 
-fn BrowserFfmpeg::start(self : BrowserFfmpeg, w : World, width : Int, height : Int, at : Int64) -> Result[proc::Child,String] {
+fn browser_ffmpeg_args(rate : Int) -> Array[String] {
+  [
+    "ffmpeg",
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-flags",
+    "low_delay",
+    "-probesize",
+    "32",
+    "-analyzeduration",
+    "0",
+    "-threads",
+    "1",
+    "-f",
+    "matroska",
+    "-i",
+    "pipe:0",
+    "-fps_mode",
+    "passthrough",
+    "-vf",
+    "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+    "-c:v",
+    "libx264",
+    "-threads",
+    "1",
+    "-preset",
+    "ultrafast",
+    "-tune",
+    "zerolatency",
+    "-pix_fmt",
+    "yuv420p",
+    "-profile:v",
+    "high",
+    "-bf",
+    "0",
+    "-g",
+    "999999",
+    "-b:v",
+    rate.to_string(),
+    "-maxrate",
+    browser_max_rate(rate).to_string(),
+    "-bufsize",
+    browser_buffer_size(rate).to_string(),
+    "-flvflags",
+    "no_duration_filesize",
+    "-flush_packets",
+    "1",
+    "-f",
+    "flv",
+    "pipe:1",
+  ]
+}
+
+fn browser_validate_avcc_nalus(avcc_payload : Bytes, key : Bool) -> Result[Unit, String] {
+  if avcc_payload.length() < 5 { return Err("FFmpeg sent invalid H.264 AVCC payload") }
+  let mut off = 0
+  let mut nalus = 0
+  let mut has_idr = false
+  while off < avcc_payload.length() {
+    if off + 4 > avcc_payload.length() { return Err("FFmpeg sent truncated H.264 NALU length") }
+    let nalu_len = screen_u32(avcc_payload, off)
+    let rem = (avcc_payload.length() - off - 4).to_int64()
+    if nalu_len <= 0L || nalu_len > rem {
+      return Err("FFmpeg sent invalid H.264 NALU length")
+    }
+    let len_i = nalu_len.to_int()
+    let kind = avcc_payload[off + 4].to_int() & 31
+    if kind == 5 { has_idr = true }
+    nalus += 1
+    off += 4 + len_i
+  }
+  if nalus == 0 || off != avcc_payload.length() {
+    return Err("FFmpeg sent no H.264 browser picture")
+  }
+  if key && !has_idr {
+    return Err("FFmpeg sent keyframe without IDR NALU")
+  }
+  Ok(())
+}
+
+fn browser_avcc_screen_sample(avcc_payload : Bytes, pts : Int64, key : Bool) -> Bytes {
+  let out = Bytes::new(9 + avcc_payload.length())
+  out[0] = (if key { 1 } else { 0 }).to_byte()
+  screen_put_be(out, 1, 8, pts)
+  for i in 0..<avcc_payload.length() { out[9 + i] = avcc_payload[i] }
+  out
+}
+
+fn BrowserFfmpeg::start(self : BrowserFfmpeg, w : World, width : Int, height : Int, at : Int64) -> Result[proc::Child, String] {
   self.close(w)
   let rate = self.target_rate
-  let args = ["ffmpeg","-hide_banner","-loglevel","error","-flags","low_delay","-probesize","32","-analyzeduration","0",
-    "-threads","1","-f","matroska","-i","pipe:0","-fps_mode","passthrough","-vf","scale=trunc(iw/2)*2:trunc(ih/2)*2",
-    "-c:v","libx264","-threads","1","-preset","ultrafast","-tune","zerolatency","-pix_fmt","yuv420p","-profile:v","high",
-    "-bf","0","-g","999999","-b:v",rate.to_string(),"-maxrate",browser_max_rate(rate).to_string(),"-bufsize",browser_buffer_size(rate).to_string(),
-    "-flush_packets","1","-f","h264","pipe:1"]
-  let child = proc::child_spawn(w,args,proc::spawn_options())?
+  let child = proc::child_spawn(w, browser_ffmpeg_args(rate), proc::spawn_options())?
   self.child = Some(child)
   self.active_rate = rate
   self.origin = at
   self.last = -1L
   self.width = width
   self.height = height
-  browser_write_encoder(w,child,mjpeg_header(width,height,browser_encoder_fps(self.options)))?
+  browser_write_encoder(w, child, mjpeg_header(width, height, browser_encoder_fps(self.options)))?
   Ok(child)
 }
 
-fn browser_write_encoder(w : World, child : proc::Child, bytes : String) -> Result[Unit,String] {
-  if proc::child_write_stdin_str(w,child,bytes)? != bytes.to_bytes().length() { return Err("FFmpeg closed before taking a browser picture") }
+fn browser_write_encoder(w : World, child : proc::Child, bytes : String) -> Result[Unit, String] {
+  if proc::child_write_stdin_str(w, child, bytes)? != bytes.to_bytes().length() { return Err("FFmpeg closed before taking a browser picture") }
   Ok(())
 }
 
-fn browser_read_annex_b(w : World, stop : host_runtime::CancelToken, child : proc::Child) -> Result[Bytes,String] {
-  let out : Array[Bytes] = []
+fn browser_read_flv(w : World, stop : host_runtime::CancelToken, child : proc::Child, parser : LinuxFlvParser) -> Result[(Bool, Bytes, Option[Bytes]), String] {
+  if let Some(frame) = parser.take_frame()? { return Ok(frame) }
   let mut size = 0
-  let end = clock_monotonic_us()+3000000L
+  let end = clock_monotonic_us() + 3000000L
   while !host_runtime::cancelled(stop) && clock_monotonic_us() < end {
-    // timer: with one JPEG in flight, a short quiet period flushes the trailing Annex-B access unit.
-    match proc::child_read_stdout_timeout(w,child,65536,if size > 0 { 8 } else { 100 })? {
+    match proc::child_read_stdout_timeout(w, child, 65536, 100)? {
       Data(chunk) => {
         size += chunk.length()
         if size > 16777216 { return Err("FFmpeg sent an oversized browser picture") }
-        out.push(chunk)
+        parser.push(chunk)?
+        if let Some(frame) = parser.take_frame()? { return Ok(frame) }
       }
-      Eof => return Err("FFmpeg could not encode the browser picture")
-      Timeout if size > 0 => return Ok(station_common::bytes_concat_all(out))
+      Eof => {
+        if let Some(frame) = parser.take_frame()? { return Ok(frame) }
+        return Err("FFmpeg could not encode the browser picture")
+      }
       Timeout => ()
     }
   }
+  if host_runtime::cancelled(stop) { return Err("station stopping") }
   Err("FFmpeg did not encode a browser picture in time")
 }
 
-fn BrowserFfmpeg::encode(self : BrowserFfmpeg, w : World, stop : host_runtime::CancelToken, jpeg : ScreenVideo, force : Bool) -> Result[ScreenVideo,String] {
+fn BrowserFfmpeg::encode(self : BrowserFfmpeg, w : World, stop : host_runtime::CancelToken, jpeg : ScreenVideo, force : Bool) -> Result[ScreenVideo, String] {
+  if host_runtime::cancelled(stop) { return Err("station stopping") }
   let packet = jpeg.payload.to_bytes()
-  let raw = packet.slice(9,packet.length())
+  let raw = packet.slice(9, packet.length())
   let dims = match base_codec::media_facts_bytes(raw) { Some(value) if value.width >= 2 && value.height >= 2 => value; _ => return Err("the browser picture cannot be encoded") }
   let at = clock_monotonic_us()
+  let out_ts = if at > self.last_out_ts { at } else { self.last_out_ts + 1L }
+  let size_same = self.width == dims.width && self.height == dims.height
+  let child_alive = match self.child {
+    Some(child) => proc::child_try_wait(w, child)?.is_none()
+    None => false
+  }
+  if self.child.is_some() && !child_alive {
+    self.close(w)
+    return Err("FFmpeg exited unexpectedly")
+  }
+  let rate_changed = child_alive && browser_rate_changed(self.target_rate, self.active_rate, at - self.origin)
+  if force && child_alive && size_same && self.target_rate == self.active_rate && self.last_idr_config != "" && self.last_idr_payload.length() > 0 && self.last_idr_jpeg == raw {
+    self.last_out_ts = out_ts
+    return Ok(ScreenVideo::{ config: self.last_idr_config, payload: browser_avcc_screen_sample(self.last_idr_payload, out_ts, true).to_string() })
+  }
   let child = match self.child {
-    Some(child) if !force && self.width == dims.width && self.height == dims.height &&
-    !browser_rate_changed(self.target_rate,self.active_rate,at-self.origin) => child
-    _ => self.start(w,dims.width,dims.height,at)?
+    Some(child) if child_alive && !force && size_same && !rate_changed => child
+    _ => self.start(w, dims.width, dims.height, at)?
   }
   if host_runtime::cancelled(stop) { return Err("station stopping") }
-  let elapsed = (at-self.origin)/1000L
-  let when = if elapsed > self.last { elapsed } else { self.last+1L }
-  browser_write_encoder(w,child,mjpeg_frame(when,raw.to_string()))?
+  self.clear_idr_cache()
+  let elapsed = (at - self.origin) / 1000L
+  let when = if elapsed > self.last { elapsed } else { self.last + 1L }
+  browser_write_encoder(w, child, mjpeg_frame(when, raw.to_string()))?
   self.last = when
-  let units = avc_annex_b(browser_read_annex_b(w,stop,child)?)?
-  let mut key = false
-  let mut video = false
-  for unit in units {
-    let kind = avc_unit_kind(unit)
-    if kind == 5 { key = true }
-    if kind == 1 || kind == 5 { video = true }
+  let (key, avcc_payload, desc_opt) = browser_read_flv(w, stop, child, self.parser)?
+  browser_validate_avcc_nalus(avcc_payload, key)?
+  let desc = match desc_opt {
+    Some(d) if d.length() >= 7 => d
+    _ => return Err("FFmpeg sent browser video without H.264 parameters")
   }
-  if !video { return Err("FFmpeg sent no H.264 browser picture") }
-  if key { self.config = screen_video_config("h264",self.width & -2,self.height & -2,avc_sample_description(units)?) }
-  if self.config == "" { return Err("FFmpeg sent browser video without H.264 parameters") }
-  Ok(ScreenVideo::{config:self.config,payload:avc_screen_sample(units,at,key).to_string()})
+  if key {
+    self.active_desc = desc
+    self.config = screen_video_config("h264", self.width & -2, self.height & -2, desc)
+    self.last_idr_config = self.config
+    self.last_idr_payload = avcc_payload
+    self.last_idr_jpeg = raw
+  } else {
+    self.clear_idr_cache()
+    if self.config == "" || self.active_desc != desc {
+      return Err("FFmpeg changed H.264 parameters before a key frame")
+    }
+  }
+  self.last_out_ts = out_ts
+  Ok(ScreenVideo::{ config: self.config, payload: browser_avcc_screen_sample(avcc_payload, out_ts, key).to_string() })
 }

@@ -38,12 +38,13 @@ fn LinuxFlvParser::push(self : LinuxFlvParser, chunk : Bytes) -> Result[Unit, St
 fn LinuxFlvParser::take_frame(self : LinuxFlvParser) -> Result[Option[(Bool, Bytes, Option[Bytes])], String] {
   if !self.header_done {
     if self.buf.length() < 9 { return Ok(None) }
-    if self.buf[0].to_int() != 70 || self.buf[1].to_int() != 76 || self.buf[2].to_int() != 86 {
+    if self.buf[0].to_int() != 70 || self.buf[1].to_int() != 76 || self.buf[2].to_int() != 86 || self.buf[3].to_int() != 1 {
       return Err("invalid H.264 stream header")
     }
     let offset = screen_u32(self.buf, 5).to_int()
     if offset < 9 || offset > 1024 { return Err("invalid H.264 stream header") }
     if self.buf.length() < offset + 4 { return Ok(None) }
+    if screen_u32(self.buf, offset) != 0L { return Err("invalid H.264 stream header") }
     self.buf = self.buf.slice(offset + 4, self.buf.length())
     self.header_done = true
   }
@@ -53,15 +54,22 @@ fn LinuxFlvParser::take_frame(self : LinuxFlvParser) -> Result[Option[(Bool, Byt
     if len > X11_H264_MAX_FLV_PACKET { return Err("H.264 packet is too large") }
     let total = 11 + len + 4
     if self.buf.length() < total { return Ok(None) }
+    if screen_u32(self.buf, 11 + len).to_int() != 11 + len {
+      return Err("invalid FLV previous tag size")
+    }
     let payload = self.buf.slice(11, 11 + len)
     self.buf = self.buf.slice(total, self.buf.length())
     if tag_type != 9 || payload.length() < 5 || (payload[0].to_int() & 15) != 7 { continue }
     let avc_type = payload[1].to_int() & 255
     if avc_type == 0 {
-      self.description = Some(payload.slice(5, payload.length()))
+      let desc = payload.slice(5, payload.length())
+      if desc.length() < 7 { return Err("invalid H.264 configuration record") }
+      self.description = Some(desc)
       continue
     }
     if avc_type != 1 { continue }
+    if self.description.is_none() { return Err("H.264 stream missing configuration before video frame") }
+    if payload.length() <= 5 { return Err("empty H.264 video payload") }
     let is_key = ((payload[0].to_int() & 255) >> 4) == 1
     return Ok(Some((is_key, payload.slice(5, payload.length()), self.description)))
   }
@@ -191,10 +199,10 @@ fn linux_x11_capture_loop(
   let capture = match proc::child_spawn(w, cap_args, linux_desktop_options(env_map)) {
     Ok(c) => c
     Err(e) => {
-      let st = slot.lock()
-      st.ended = true
-      st.err = e
-      slot.unlock()
+      slot.with_lock(fn(st) {
+        st.ended = true
+        st.err = e.to_string()
+      })
       return
     }
   }
@@ -217,9 +225,9 @@ fn linux_x11_capture_loop(
           if built == raw_size {
             let done_frame = building.to_string()
             let ts = clock_monotonic_us()
-            let st = slot.lock()
-            st.latest = Some((done_frame, ts))
-            slot.unlock()
+            slot.with_lock(fn(st) {
+              st.latest = Some((done_frame, ts))
+            })
             building = Bytes::new(raw_size)
             built = 0
           }
@@ -227,13 +235,13 @@ fn linux_x11_capture_loop(
       }
       Ok(Timeout) => ()
       Ok(Eof) => { end_err = "X11 capture ended"; break }
-      Err(e) => { end_err = e; break }
+      Err(e) => { end_err = e.to_string(); break }
     }
   }
-  let st = slot.lock()
-  st.ended = true
-  st.err = end_err
-  slot.unlock()
+  slot.with_lock(fn(st) {
+    st.ended = true
+    st.err = end_err
+  })
   linux_x11_kill_child(w, capture)
 }
 
@@ -244,12 +252,11 @@ fn linux_x11_take_raw(
   until_us : Int64,
 ) -> Result[Option[(Bytes, Int64)], String] {
   while !host_runtime::cancelled(stop) {
-    let st = slot.lock()
-    let got = st.latest
-    if got.is_some() { st.latest = None }
-    let ended = st.ended
-    let err = st.err
-    slot.unlock()
+    let (got, ended, err) = slot.with_lock(fn(st) {
+      let got = st.latest
+      if got.is_some() { st.latest = None }
+      (got, st.ended, st.err)
+    })
     if let Some((raw_str, ts)) = got { return Ok(Some((raw_str.to_bytes(), ts))) }
     if ended { return Err(if err != "" { err } else { "X11 capture ended" }) }
     let left = (until_us - clock_monotonic_us() + 999L) / 1000L
@@ -349,7 +356,7 @@ fn[T] with_linux_x11_h264_frames(
 ) -> Result[Option[T], String] {
   let opts = linux_desktop_options(pair.env)
   let raw_size = out_w * out_h * 3 / 2
-  let cap_args = linux_x11_capture_args(pair, screen_w, screen_h, out_w, out_h, fps, display)
+  let cap_args = linux_x11_capture_args(pair, screen_w, screen_h, out_w, out_h, fps, display).to_imm()
   let cap_env : Array[(String, String)] = []
   for k in pair.env.keys() { cap_env.push((k, pair.env[k])) }
   let raw_bps = if options.bitrate > 0 { options.bitrate } else { 1500000 }
@@ -361,7 +368,7 @@ fn[T] with_linux_x11_h264_frames(
 
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      linux_x11_capture_loop(w, cap_stop, move cap_args, move cap_env, raw_size, slot)
+      linux_x11_capture_loop(w, cap_stop, cap_args.to_array(), move cap_env, raw_size, slot)
     })
     let flv = LinuxFlvParser::new()
     let mut sent_config = false

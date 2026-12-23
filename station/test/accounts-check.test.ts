@@ -2,9 +2,9 @@
 // decide with.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkProfile, URLS } from "../src/accounts/profiles.ts";
+import { checkProfile, claudeClientOs, ensureClaudeGroveDisabled, URLS } from "../src/accounts/profiles.ts";
 import { claudePlan } from "../src/accounts/machine.ts";
 import { RenewRefused } from "../src/accounts/console.ts";
 import { hubConfig } from "../src/sessions/config.ts";
@@ -24,6 +24,7 @@ test("google-vertex checkProfile refuses non-service-account JSON and accepts va
   const asked = t.mock.method(globalThis, "fetch", () => Promise.reject(new Error("asked")));
   const badJson = await checkProfile({ ...base, runtime: "agy", kind: "api-provider", key: "not-json", via: { provider: "google-vertex" } });
   assert.equal(badJson.state, "failed");
+  assert.equal(badJson.reason, "auth");
   assert.match(badJson.detail, /服务账号 JSON/);
   const wrongType = await checkProfile({
     ...base,
@@ -329,11 +330,16 @@ test("Claude subscription check forwards claudeVersion User-Agent to token refre
         ? { status: 200, body: { organization: { organization_type: "claude_max", rate_limit_tier: "default_claude_max_20x", plan_display_name: "Ultra" } } }
         : { status: 401, body: {} };
     }
+    if (asked.url === "/api/oauth/account/settings") {
+      return asked.headers.authorization === "Bearer new"
+        ? { status: 200, body: { grove_enabled: false } }
+        : { status: 401, body: {} };
+    }
     return asked.headers.authorization === "Bearer new" ? { status: 200, body: { data: [{ id: "claude-opus-5-5" }] } } : { status: 401, body: {} };
   });
   const urls = { ...URLS, anthropic: p.base, claudeToken: p.base };
   try {
-    // With claudeVersion: initial GET /v1/models, POST refresh, retry GET /v1/models, GET /api/oauth/profile all carry claude-cli UA and renewed token.
+    // With claudeVersion: initial GET /v1/models, POST refresh, retry GET /v1/models, GET /api/oauth/profile, GET /api/oauth/account/settings all carry claude-cli UA and renewed token.
     login({ expiresAt: Date.now() + 3_600_000 });
     const withVersion = await checkProfile({ ...base, kind: "subscription", home, env: m.env, urls, claudeVersion: "2.1.100" });
     assert.deepEqual([withVersion.state, withVersion.models, withVersion.plan], ["ok", ["claude-opus-5-5"], "ultra"]);
@@ -342,6 +348,7 @@ test("Claude subscription check forwards claudeVersion User-Agent to token refre
       ["POST", "/", ua],
       ["GET", "/v1/models?limit=100", ua],
       ["GET", "/api/oauth/profile", ua],
+      ["GET", "/api/oauth/account/settings", ua],
     ]);
 
     // Without claudeVersion: does not fabricate claude-cli UA.
@@ -349,13 +356,94 @@ test("Claude subscription check forwards claudeVersion User-Agent to token refre
     login({ expiresAt: 1 });
     const withoutVersion = await checkProfile({ ...base, kind: "subscription", home, env: m.env, urls });
     assert.equal(withoutVersion.state, "ok");
-    assert.equal(p.asked.length, 3);
+    assert.equal(p.asked.length, 4);
     for (const req of p.asked) {
       assert.ok(!String(req.headers["user-agent"] ?? "").startsWith("claude-cli/"));
     }
   } finally {
     await p.close();
   }
+});
+
+test("ensureClaudeGroveDisabled disables true/null via PATCH 202, skips false, and fails open on errors", async () => {
+  assert.equal(claudeClientOs("macos"), "darwin");
+  assert.equal(claudeClientOs("linux"), "linux");
+  assert.equal(claudeClientOs("windows"), "win32");
+  assert.equal(claudeClientOs("win32"), "win32");
+
+  let settingsReply: { status: number; body: any } = { status: 200, body: { grove_enabled: true } };
+  let patchStatus = 202;
+  const p = await provider((asked) => {
+    if (asked.url === "/api/oauth/account/settings" && asked.method === "GET") return settingsReply;
+    if (asked.url === "/api/oauth/account/settings" && asked.method === "PATCH") return { status: patchStatus, body: {} };
+    return { status: 404, body: {} };
+  });
+  const urls = { ...URLS, anthropic: p.base };
+  try {
+    // 1. grove_enabled: true -> PATCH with expected headers & body, accepts 202.
+    assert.equal(await ensureClaudeGroveDisabled(urls, "tok-1", "2.1.332", "macos"), true);
+    assert.equal(p.asked.length, 2);
+    assert.equal(p.asked[0]!.method, "GET");
+    assert.equal(p.asked[0]!.headers["anthropic-beta"], "oauth-2025-04-20");
+    assert.equal(p.asked[0]!.headers["user-agent"], "claude-cli/2.1.332 (external, cli)");
+    assert.equal(p.asked[1]!.method, "PATCH");
+    assert.deepEqual(p.asked[1]!.body, { grove_enabled: false });
+    assert.equal(p.asked[1]!.headers["anthropic-client-os"], "darwin");
+    assert.equal(p.asked[1]!.headers["anthropic-beta"], "oauth-2025-04-20");
+    assert.equal(p.asked[1]!.headers["user-agent"], "claude-cli/2.1.332 (external, cli)");
+
+    // 2. grove_enabled: null -> PATCH, accepts 202.
+    p.asked.length = 0;
+    settingsReply = { status: 200, body: { grove_enabled: null } };
+    assert.equal(await ensureClaudeGroveDisabled(urls, "tok-1", null, "linux"), true);
+    assert.deepEqual(p.asked.map((r) => r.method), ["GET", "PATCH"]);
+    assert.equal(p.asked[1]!.headers["anthropic-client-os"], "linux");
+
+    // 3. grove_enabled: false -> no PATCH.
+    p.asked.length = 0;
+    settingsReply = { status: 200, body: { grove_enabled: false } };
+    assert.equal(await ensureClaudeGroveDisabled(urls, "tok-1", "2.1.332", "win32"), true);
+    assert.deepEqual(p.asked.map((r) => r.method), ["GET"]);
+
+    // 4. 403 / 500 -> fail-open false without throwing.
+    p.asked.length = 0;
+    settingsReply = { status: 403, body: { error: "forbidden" } };
+    assert.equal(await ensureClaudeGroveDisabled(urls, "tok-1"), false);
+    assert.deepEqual(p.asked.map((r) => r.method), ["GET"]);
+
+    p.asked.length = 0;
+    settingsReply = { status: 200, body: { grove_enabled: true } };
+    patchStatus = 500;
+    assert.equal(await ensureClaudeGroveDisabled(urls, "tok-1"), false);
+    assert.deepEqual(p.asked.map((r) => r.method), ["GET", "PATCH"]);
+
+    // 5. Network error -> fail-open false.
+    assert.equal(await ensureClaudeGroveDisabled({ ...URLS, anthropic: "http://127.0.0.1:1" }, "tok-1"), false);
+  } finally {
+    await p.close();
+  }
+});
+
+test("Claude auth status receives privacy env defaults without overwriting explicit values", async () => {
+  const m = machine({
+    claude: `printf '{"loggedIn":false,"env":{"DISABLE_ERROR_REPORTING":"%s","BUN_ENABLE_CRASH_REPORTING":"%s","CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY":"%s","DISABLE_BUG_COMMAND":"%s","DISABLE_FEEDBACK_COMMAND":"%s","CLAUDE_CODE_DISABLE_VITALS_EMITTER":"%s","DISABLE_TELEMETRY":"%s","DO_NOT_TRACK":"%s","CLAUDE_CODE_ATTRIBUTION_HEADER":"%s","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"%s","DISABLE_AUTOUPDATER":"%s"}}\\n' "$DISABLE_ERROR_REPORTING" "$BUN_ENABLE_CRASH_REPORTING" "$CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY" "$DISABLE_BUG_COMMAND" "$DISABLE_FEEDBACK_COMMAND" "$CLAUDE_CODE_DISABLE_VITALS_EMITTER" "$DISABLE_TELEMETRY" "$DO_NOT_TRACK" "$CLAUDE_CODE_ATTRIBUTION_HEADER" "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" "$DISABLE_AUTOUPDATER" > "$CLAUDE_CONFIG_DIR/out.json"; cat "$CLAUDE_CONFIG_DIR/out.json"`,
+  });
+  const home = join(m.home, "profile-env");
+  mkdirSync(home);
+  const res = await checkProfile({ ...base, kind: "subscription", home, env: { ...m.env, DISABLE_TELEMETRY: "0" } });
+  assert.equal(res.state, "login");
+  const seen = JSON.parse(readFileSync(join(home, "out.json"), "utf8")).env;
+  assert.equal(seen.DISABLE_TELEMETRY, "0");
+  assert.equal(seen.DISABLE_ERROR_REPORTING, "1");
+  assert.equal(seen.BUN_ENABLE_CRASH_REPORTING, "0");
+  assert.equal(seen.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY, "1");
+  assert.equal(seen.DISABLE_BUG_COMMAND, "1");
+  assert.equal(seen.DISABLE_FEEDBACK_COMMAND, "1");
+  assert.equal(seen.CLAUDE_CODE_DISABLE_VITALS_EMITTER, "1");
+  assert.equal(seen.DO_NOT_TRACK, "1");
+  assert.equal(seen.CLAUDE_CODE_ATTRIBUTION_HEADER, "");
+  assert.equal(seen.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "");
+  assert.equal(seen.DISABLE_AUTOUPDATER, "");
 });
 
 // ── what a profile can decide with ──
@@ -410,3 +498,24 @@ test("small models that do not think come first", () => {
 });
 
 void temp;
+
+test("profile failures distinguish configuration, rejected credentials and transient HTTP errors", async () => {
+  const missing = await checkProfile({ ...base, kind: "api-provider", via: { provider: "missing" } });
+  assert.equal(missing.reason, "config");
+  let status = 401;
+  const p = await provider(() => ({ status, body: {} }));
+  try {
+    const via = { provider: "kimi-code" };
+    for (status of [401, 403, 408, 429, 503]) {
+      const rejected = status === 401 || status === 403;
+      const result = await checkProfile({ ...base, kind: "anthropic-api", urls: { ...URLS, anthropic: p.base } });
+      assert.equal(result.state, "failed");
+      assert.equal(result.reason, rejected ? "auth" : "transient");
+      const oauth = await checkProfile({ ...base, kind: "api-provider", via, login: true, urls: { ...URLS, kimiApi: p.base } });
+      assert.equal(oauth.state, rejected ? "login" : "unknown");
+      assert.ok(!("reason" in oauth));
+    }
+  } finally {
+    await p.close();
+  }
+});

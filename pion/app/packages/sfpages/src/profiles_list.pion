@@ -15,6 +15,45 @@ import "view"
 // only. And an account on several stations (ProfileAccountScreen): how it is, its allowance, each station's part.
 
 ///|
+/// Read-only notice row inside a settings card explaining that accounts on this station are managed by Monoid Console.
+/// Wraps both title and note cleanly at narrow widths (e.g. 320pt / 1.3x font scale) with the icon centered on the
+/// first line of the title.
+fn console_managed_row_node(g : view::View, icon_size : Double) -> Unit {
+  g.box(fn(r) {
+    r
+    .row(.Is(true), loc="src/sfpages/profiles_list.pion@stillfail")
+    .gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/profiles_list.pion@stillfail")
+    .padding(.Is((ui::Space::px(.S4), ui::Space::px(.S3), ui::Space::px(.S4), ui::Space::px(.S3))), loc="src/sfpages/profiles_list.pion@stillfail")
+    .lines_up(.Is(Some(.Start)), loc="src/sfpages/profiles_list.pion@stillfail")
+    |> ignore
+    r.box(fn(l) {
+      l
+      .row(.Is(true), loc="src/sfpages/profiles_list.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/profiles_list.pion@stillfail")
+      .min_height(.By(fn() {
+        l.words_redone() |> ignore
+        Some(sf::node_sp(l, ui::tree_theme().text_size(.Body).1))
+      }), loc="src/sfpages/profiles_list.pion@stillfail")
+      |> ignore
+      sf::icon_node(l, "info", icon_size, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    }, loc="src/sfpages/profiles_list.pion@stillfail")
+    |> ignore
+    r.box(fn(words) {
+      words
+      .grow(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail")
+      .gap(.Is(ui::Space::px(.S1)), loc="src/sfpages/profiles_list.pion@stillfail")
+      |> ignore
+      sf::words_node(words, fn() { sf::t("web-pages.profiles.consoleManaged.title") }, fn() { ui::text_style(size=.Body, color=.Fg, wrap=true, w=ui::Len::Full) }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+      sf::words_node(words, fn() { sf::t("web-pages.profiles.consoleManaged.note") }, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=true, w=ui::Len::Full) }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    }, loc="src/sfpages/profiles_list.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/profiles_list.pion@stillfail")
+  |> ignore
+}
+
+///|
 /// The profiles' list (ProfilesScreen) in node `v`, laid out by the `width` its frame gives it (narrow where none is
 /// given), in the frame it is given: the workspace's (`only` "") as the core's `profiles` says them now, or station
 /// `only`'s as that part of its overview says them; each section's heading and each account's row a block of its own (a
@@ -46,6 +85,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
     }
   }, same=json_opt_same, loc="src/sfpages/profiles_list.pion@stillfail")
   let one = fn() { one_now.get() }
+  let console_only = fn() { only != "" && settings::station_console_only(one()) }
   let only_ws = settings::workspace_of(only)
   let stations_online_by_id = signals::computed(fn(_) {
     let out : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
@@ -85,30 +125,6 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
   let station_state = fn(id : String) -> Option[codec::Json] {
     collections::opt_map(station_states_by.get(id), fn(e) { e.1 })
   }
-  let stations_map = signals::computed(fn(_) {
-    let out : collections::OrderedMap[String, PlStationInfo] = collections::ordered_map_new()
-    if only == "" {
-      match stations_topic().value {
-        Some(codec::Json::Array(a)) =>
-        { for st in a {
-          let addr = settings::text(Some(st), "station")
-          let name = settings::text(Some(st), "name")
-          if addr != "" && name != "" {
-            out.set(addr, PlStationInfo::{
-              address: addr,
-              name: name,
-              emoji: settings::text(Some(st), "emoji"),
-              icon: settings::text(Some(st), "icon"),
-              online: settings::flag(Some(st), "online"),
-            })
-          }
-        } }
-        _ => ()
-      }
-    }
-    out
-  }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_list.pion@stillfail")
-  let station_of = fn(addr : String) -> Option[PlStationInfo] { collections::ordered_map_get_mapkey(stations_map.get(), addr) }
   let sorting_keys : signals::Signal[Bool] = signals::signal(false)
   let key_order : signals::Signal[Option[Array[String]]] = signals::signal(Option::None)
   // (its rows by section, each worked out once for each change of what it reads: the workspace's entries, or the
@@ -124,9 +140,33 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
     }
     pl_apply_key_order(raw, only, key_order.get())
   }, same=jsons_same, loc="src/sfpages/profiles_list.pion@stillfail")
+  // (those turned off by hand apart, in a section of their own at the list's foot, folded till opened; the rest as
+  // they were, those their host or provider turned off kept in their groups)
+  let split_now = signals::computed(fn(_) {
+    let active : Array[codec::Json] = []
+    let off : Array[codec::Json] = []
+    for e in rows_now.get() {
+      let manual = if only == "" {
+        profile_row_manual(e)
+      } else {
+        pl_station_manual(e, if has_station_states() { Some(station_state(settings::text(Some(e), "id"))) } else { Option::None }, station_usable(Some(e)))
+      }
+      if manual { off.push(e) } else { active.push(e) }
+    }
+    (active, off)
+  }, same=fn(a, b) { jsons_same(a.0, b.0) && jsons_same(a.1, b.1) }, loc="src/sfpages/profiles_list.pion@stillfail")
+  let active_rows = fn() { split_now.get().0 }
+  let manual_rows = fn() { split_now.get().1 }
+  let manual_open : signals::Signal[Bool] = signals::signal(false)
+  // (folded again as the workspace changes, or as none is left)
+  v.reacts(fn() { (here().workspace, manual_rows().length() == 0) }, fn(now) {
+    if now.1 || signals::untracked(fn() { manual_open.get() }) {
+      manual_open.set(false)
+    }
+  })
   let key_keys = fn() -> Array[String] {
     let out : Array[String] = []
-    for e in rows_now.get() {
+    for e in active_rows() {
       if settings::text(Some(e), "group") == "key" {
         out.push(pl_key(only, e))
       }
@@ -145,7 +185,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
   let parts : signals::KeyedList[String, (String, PlPart)] = v.keyed_by(fn() {
     let out : Array[(String, PlPart)] = []
     let can_manage = manages()
-    for g in pl_groups(rows_now.get()) {
+    for g in pl_groups(active_rows()) {
       let grp = sfbase::quota_compact_group(v, collections::arr_map(g.2, fn(r) {
         if only == "" {
           if settings::flag(Some(r), "usable") {
@@ -161,13 +201,38 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
           }
         }
       }))
-      let key_sortable = g.0 == "key" && g.2.length() >= 2 && can_manage
+      let key_sortable = g.0 == "key" && g.2.length() >= 2 && can_manage && !console_only()
       out.push((if key_sortable { "g/key/sort" } else { "g/" + g.0 }, .PlGroup(g.1)))
-      let pfx = if key_sortable { "pk/" } else { "p/" }
+      let mut prev : Option[String] = None
       for i, e in g.2 {
-        let k = pfx + g.0 + "/" + pl_key(only, e)
-        let prev = if i > 0 { Some(pfx + g.0 + "/" + pl_key(only, g.2[i - 1])) } else { None }
+        let id = pl_key(only, e)
+        let pooled = if only == "" {
+          profile_key_is_pooled(id)
+        } else {
+          profile_share_is_pooled(settings::field(Some(e), "share"))
+        }
+        // The prefix identifies the row's structure, including when its view is reused.
+        let prefix = if pooled { "pp/" } else if key_sortable { "pk/" } else { "p/" }
+        let k = prefix + g.0 + "/" + id
         out.push((k, .PlRow(e, sf::card_piece_of(i, g.2.length()), prev, grp)))
+        prev = Some(k)
+      }
+    }
+    // (those turned off by hand: one card under their heading, each row of its kind as it is in its group)
+    let off = manual_rows()
+    if off.length() > 0 {
+      out.push((PL_MANUAL_HEAD, .PlGroup("")))
+      let mut prev : Option[String] = None
+      for i, e in off {
+        let id = pl_key(only, e)
+        let pooled = if only == "" {
+          profile_key_is_pooled(id)
+        } else {
+          profile_share_is_pooled(settings::field(Some(e), "share"))
+        }
+        let k = (if pooled { "pmp/" } else { "pm/" }) + settings::text(Some(e), "group") + "/" + id
+        out.push((k, .PlRow(e, sf::card_piece_of(i, off.length()), prev, sfbase::QuotaCompactGroup::empty())))
+        prev = Some(k)
       }
     }
     out
@@ -179,7 +244,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
   let offers_now = fn() -> Array[String] {
     if only == "" {
       offers.keys()
-    } else if settings::flag(one(), "online") {
+    } else if settings::flag(one(), "online") && !console_only() {
       [only]
     } else {
       []
@@ -195,6 +260,12 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
     let item = collections::arr_remove(next, from)
 
     collections::arr_insert(next, to, item)
+    // (the keys turned off by hand keep their order after those sorted)
+    for e in signals::untracked(manual_rows) {
+      if settings::text(Some(e), "group") == "key" {
+        next.push(pl_key(only, e))
+      }
+    }
     key_order.set(Some(next))
     let params = if only == "" {
       settings::obj([("scope", settings::str(signals::untracked(here).workspace)), ("keys", codec::Json::Array(collections::arr_map(next, codec::Json::string)))])
@@ -215,7 +286,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
     if only == "" {
       settings::place_action(core, here(), "profiles") is Some(_)
     } else {
-      settings::flag(one(), "online")
+      settings::flag(one(), "online") && !console_only()
     }
   }
   let adding = fn(at : view::View) {
@@ -224,7 +295,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
         Some(run) => run(.Node(at))
         Option::None => ()
       }
-    } else if signals::untracked(fn() { settings::flag(one(), "online") }) {
+    } else if signals::untracked(fn() { settings::flag(one(), "online") && !console_only() }) {
       (core.push)(.NewProfile(only))
     }
   }
@@ -266,7 +337,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
         out.push("add")
       }
       if list.length() == 0 {
-        out.push("none")
+        out.push(if stations_topic().value is Some(codec::Json::Array(xs)) && xs.is_empty() { "station" } else { "none" })
       }
     } else {
       match one() {
@@ -275,7 +346,10 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
           if settings::field(one(), "safeModeBlock") is Some(codec::Json::Object(_)) {
             out.push("safe-mode")
           }
-          if manages() && rows_now.get().length() > 0 {
+          if console_only() {
+            out.push("console-managed")
+          }
+          if manages() && !console_only() && rows_now.get().length() > 0 {
             out.push("station-sharing")
           }
           if add() {
@@ -287,13 +361,31 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
         }
       }
     }
-    out.extend(parts.keys())
+    let off : Array[String] = []
+    for k in parts.keys() {
+      if pl_is_manual_key(k) {
+        off.push(k)
+      } else {
+        out.push(k)
+      }
+    }
 
     if only == "" && settings::flag(wait(), "reading") {
       out.push("reading")
     }
     for s in offers_now() {
       out.push("o/" + s)
+    }
+    // (at the foot, the heading of those turned off by hand, their rows made only while it is open)
+    if off.length() > 0 {
+      out.push(PL_MANUAL_HEAD)
+      if manual_open.get() {
+        for k in off {
+          if k != PL_MANUAL_HEAD {
+            out.push(k)
+          }
+        }
+      }
     }
     out
   }, fn(b, key) {
@@ -308,7 +400,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
           let piece = fn() { sf::card_piece_of(idx, n) }
           sf::card_piece_node(row, piece, wide_group=true, wide_group_ends_pad=true, fn(card) {
             sf::card_sep_node(card, piece, loc="src/sfpages/profiles_list.pion@stillfail")
-            pl_account_row_node(card, core.quiet(), fn() { Some(e) }, tips, sample=true)
+            pl_account_row_node(card, core.quiet(), fn() { Some(e) }, tips, pooled=false, sample=true)
           }, loc="src/sfpages/profiles_list.pion@stillfail")
         }, loc="src/sfpages/profiles_list.pion@stillfail")
       }, error=fn() {
@@ -335,6 +427,10 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
       }
       "safe-mode" =>
       safe_mode_banner_card_node(b, core, here, fn() { settings::text(one(), "id") }, fn() { settings::text(one(), "name") }, fn() { settings::field(one(), "safeModeBlock") })
+      "console-managed" =>
+      sf::group_node(b, fn(g) {
+        console_managed_row_node(g, pl_logo)
+      }, loc="src/sfpages/profiles_list.pion@stillfail")
       "station-sharing" =>
       sf::group_node(b, fn(g) {
         sf::link_row_node(g, fn() { sf::t("web-pages.profiles.sharing.title") }, fn() { (core.push)(.ProfilesManage(only)) }, lead=.LeadLine(fn(l) { sf::icon_node(l, "select-all", pl_logo, .By(fn() { sf::theme().p.text }), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore }), loc="src/sfpages/profiles_list.pion@stillfail")
@@ -348,6 +444,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
           |> ignore
         }, loc="src/sfpages/profiles_list.pion@stillfail")
       }
+      "station" => profile_first_scene_node(b, fn(a) { station_needed_node(a, core, here) })
       "none" => {
         sf::group_node(b, fn(g) {
           sf::link_row_node(g, fn() { sf::t("web-pages.settings.profiles.none") }, fn() { }, goes=false, loc="src/sfpages/profiles_list.pion@stillfail")
@@ -384,6 +481,8 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
         }, loc="src/sfpages/profiles_list.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/profiles_list.pion@stillfail")
+      k if k == PL_MANUAL_HEAD =>
+      pl_manual_head_node(b, fn() { manual_rows().length() }, fn() { manual_open.get() }, fn() { manual_open.set(!signals::untracked(fn() { manual_open.get() })) })
       k if k.starts_with("g/") => {
         let title = fn() {
           match parts.get(k) {
@@ -426,8 +525,8 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
           sf::section_heading_node(b, title, loc="src/sfpages/profiles_list.pion@stillfail")
         }
       }
-      k if k.starts_with("p/") || k.starts_with("pk/") =>
-      pl_row_block(b, core, only, parts, tips, fn() { k }, row_lit, station_of=station_of, station_state=station_state, has_station_states=has_station_states, station_usable=station_usable, sortable_key=k.starts_with("pk/"), sorting_keys=fn() { sorting_keys.get() }, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
+      k if k.starts_with("p/") || k.starts_with("pk/") || k.starts_with("pp/") || k.starts_with("pm/") || k.starts_with("pmp/") =>
+      pl_row_block(b, core, only, parts, tips, fn() { k }, row_lit, pooled=k.starts_with("pp/") || k.starts_with("pmp/"), station_state=station_state, has_station_states=has_station_states, station_usable=station_usable, sortable_key=k.starts_with("pk/"), sorting_keys=fn() { sorting_keys.get() }, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
       k if k.starts_with("o/") => {
         let station = utf16::exact_view(k, start=2)
         let sv = signals::computed(fn(_) {
@@ -448,22 +547,36 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
       }
       _ => ()
     }
-  }, on_back=on_back, frame=frame, actions=actions, said?=said, width?=width, tips=tips, back_as=fn() { if only == "" { "" } else { settings::text(one(), "name") } }, reused=fn(k) { if k.starts_with("p/") { Some(0) } else { Option::None } }, make_reused=fn(b, _, key) {
-    pl_row_block(b, core, only, parts, tips, key, row_lit, station_of=station_of, station_state=station_state, has_station_states=has_station_states, station_usable=station_usable, sorting_keys=fn() { sorting_keys.get() }, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
+  }, on_back=on_back, frame=frame, actions=actions, said?=said, width?=width, tips=tips, back_as=fn() { if only == "" { "" } else { settings::text(one(), "name") } }, reused=fn(k) {
+    // (a kind a shape: rows, pooled rows, sortable keys' rows, and plain group headings, each taken again only as its
+    // own; the sorting keys' heading and the manual group's head stay made once, as their controls are their own)
+    if k.starts_with("p/") || k.starts_with("pm/") {
+      Some(0)
+    } else if k.starts_with("pp/") || k.starts_with("pmp/") {
+      Some(1)
+    } else if k.starts_with("pk/") {
+      Some(2)
+    } else if k.starts_with("g/") && k != "g/key/sort" && k != PL_MANUAL_HEAD {
+      Some(3)
+    } else {
+      Option::None
+    }
+  }, make_reused=fn(b, kind, key) {
+    if kind == 3 {
+      let title = fn() {
+        match parts.get(key()) {
+          Option::Some((_, PlGroup(t))) => t
+          _ => ""
+        }
+      }
+      sf::section_heading_node(b, title, loc="src/sfpages/profiles_list.pion@stillfail")
+    } else {
+      pl_row_block(b, core, only, parts, tips, key, row_lit, pooled=kind == 1, station_state=station_state, has_station_states=has_station_states, station_usable=station_usable, sortable_key=kind == 2, sorting_keys=fn() { sorting_keys.get() }, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
+    }
   })
 }
 
 ///|
-/// Station identity shown on a workspace profile row (`only == ""`) in `profiles_list_node`.
-
-#derive(Eq)
-struct PlStationInfo {
-  address : String
-  name : String
-  emoji : String
-  icon : String
-  online : Bool
-}
 
 ///|
 /// What a block of the profiles' list is: a section's heading (its title), or an account's row (its JSON, which
@@ -478,6 +591,67 @@ enum PlPart {
 
 ///|
 /// The same block of the profiles' list: its key, and what it is the same (an account's JSON as json_same says).
+/// The heading of the accounts turned off by hand, at the list's foot.
+let PL_MANUAL_HEAD : String = "g/manual"
+
+/// Whether a block of the list is of those turned off by hand: their heading, a row of theirs.
+fn pl_is_manual_key(k : String) -> Bool {
+  k == PL_MANUAL_HEAD || k.starts_with("pm/") || k.starts_with("pmp/")
+}
+
+///|
+/// Whether a state the core says is a stop by hand (`kind` `manual`: turned off by its own people, withheld from this
+/// workspace, paused here). A state saying no `kind` (a core from before) is none: it stays in its group, never folded
+/// away on a guess.
+pub fn profile_state_manual(state : Option[codec::Json]) -> Bool {
+  settings::text(state, "kind") == "manual"
+}
+
+///|
+/// Whether a row of the workspace's accounts was turned off by hand.
+pub fn profile_row_manual(e : codec::Json) -> Bool {
+  profile_state_manual(settings::field(Some(e), "state"))
+}
+
+///|
+/// The workspace's accounts' rows apart: those in use or turned off elsewhere, those turned off by hand.
+pub fn profiles_manual_split(list : Array[codec::Json]) -> (Array[codec::Json], Array[codec::Json]) {
+  let active : Array[codec::Json] = []
+  let off : Array[codec::Json] = []
+  for e in list {
+    if profile_row_manual(e) { off.push(e) } else { active.push(e) }
+  }
+  (active, off)
+}
+
+///|
+/// Whether a station's own profile was turned off by hand, by its state as the station's page has it (`state`, where it
+/// says its `kind`); else (before that page came, or from a core saying none) by the profile itself: turned off or
+/// withheld here, and not a copy turned off where it is lent from.
+fn pl_station_manual(p : codec::Json, state : Option[Option[codec::Json]], usable : Bool) -> Bool {
+  match state {
+    Some(st) if settings::text(st, "kind") != "" => settings::text(st, "kind") == "manual"
+    _ => !usable && !profile_host_off(Some(p)) && ((settings::has(Some(p), "enabled") && !settings::flag(Some(p), "enabled")) || settings::field(Some(p), "serves") is Some(codec::Json::False))
+  }
+}
+
+///|
+/// The heading of those turned off by hand, a press across it whole folding them away or showing them: its words, and
+/// at its end how many and which way it is.
+fn pl_manual_head_node(b : view::View, count : () -> Int, open : () -> Bool, toggle : () -> Unit) -> Unit {
+  let label = fn() { sf::t("web-pages.profiles.manualDisabledCount", args=[("n", count().to_string())]) }
+  sf::action_box_node(b, label, expanded=open, fn(_) { toggle() }, fn(x) {
+    sf::style_node(x, fn() { ui::style(radius=.Lg) }, loc="src/sfpages/profiles_list.pion@stillfail")
+    x.min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/profiles_list.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    sf::hover_ground_node(x)
+    sf::section_heading_with_ends_node(x, fn() { sf::t("web-pages.profiles.manualDisabledSection") }, fn(e) {
+      sf::words_node(e, fn() { count().to_string() }, fn() { ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false) }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+      sf::icon_node(e, "", 14.0, .By(fn() { sf::theme().p.muted }), name_now=fn() { if open() { "chevron-down" } else { "chevron-right" } }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    }, loc="src/sfpages/profiles_list.pion@stillfail")
+  }, loc="src/sfpages/profiles_list.pion@stillfail")
+  |> ignore
+}
+
 fn pl_entry_same(a : (String, PlPart), b : (String, PlPart)) -> Bool {
   a.0 == b.0 &&
   (match (a.1, b.1) {
@@ -566,10 +740,9 @@ fn pl_apply_key_order(rows : Array[codec::Json], only : String, order : Option[A
 }
 
 ///|
-/// Block `key()` of the profiles' list ("p/<group>/<key>"), the key it shows now: an account's row, a piece of its
+/// Block `key()` of the profiles' list: an account's row (with a stable structure), a piece of its
 /// section's card, as it is now (as it was last, while it goes).
-fn pl_row_block(b : view::View, core : settings::Core, only : String, parts : signals::KeyedList[String, (String, PlPart)], tips : sf::TipLayer, key : () -> String, row_lit : sf::CardRowLit, station_of? : (String) -> Option[PlStationInfo], station_state? : (String) -> Option[codec::Json], has_station_states? : () -> Bool, station_usable? : (Option[codec::Json]) -> Bool, sortable_key? : Bool, sorting_keys~ : () -> Bool, can_sort_keys~ : () -> Bool, key_keys~ : () -> Array[String], move_key~ : (Int, Int) -> Unit) -> Unit {
-  let station_of = match station_of { Some(v2) => v2, None => fn(_) { Option::None } }
+fn pl_row_block(b : view::View, core : settings::Core, only : String, parts : signals::KeyedList[String, (String, PlPart)], tips : sf::TipLayer, key : () -> String, row_lit : sf::CardRowLit, pooled~ : Bool, station_state? : (String) -> Option[codec::Json], has_station_states? : () -> Bool, station_usable? : (Option[codec::Json]) -> Bool, sortable_key? : Bool, sorting_keys~ : () -> Bool, can_sort_keys~ : () -> Bool, key_keys~ : () -> Array[String], move_key~ : (Int, Int) -> Unit) -> Unit {
   let station_state = match station_state { Some(v2) => v2, None => fn(_) { Option::None } }
   let has_station_states = match has_station_states { Some(v2) => v2, None => fn() { false } }
   let station_usable = match station_usable { Some(v2) => v2, None => fn(_) { true } }
@@ -602,11 +775,29 @@ fn pl_row_block(b : view::View, core : settings::Core, only : String, parts : si
   sf::card_piece_node(b, piece, wide_group=true, wide_group_ends_pad=true, fn(card) {
     sf::card_sep_node(card, piece, lit=row_lit, key_now=key, prev_key=prev_key, loc="src/sfpages/profiles_list.pion@stillfail")
     if only == "" {
-      pl_account_row_node(card, core, fn() { row_now.get() }, tips, group=group, station_of=station_of, lit=row_lit, key_now=key, sortable_key=sortable_key, sorting_keys=sorting_keys, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
+      pl_account_row_node(card, core, fn() { row_now.get() }, tips, pooled=pooled, group=group, lit=row_lit, key_now=key, sortable_key=sortable_key, sorting_keys=sorting_keys, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
     } else {
-      pl_station_row_node(card, core, only, fn() { row_now.get() }, tips, group=group, station_state=station_state, has_station_states=has_station_states, station_usable=station_usable, lit=row_lit, key_now=key, sortable_key=sortable_key, sorting_keys=sorting_keys, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
+      pl_station_row_node(card, core, only, fn() { row_now.get() }, tips, pooled=pooled, group=group, station_state=station_state, has_station_states=has_station_states, station_usable=station_usable, lit=row_lit, key_now=key, sortable_key=sortable_key, sorting_keys=sorting_keys, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
     }
   }, loc="src/sfpages/profiles_list.pion@stillfail")
+}
+
+///|
+/// Whether a workspace profile row key (`ProfileRow.key`) identifies a pool-provided account (`pool:<share>`).
+fn profile_key_is_pooled(key : String) -> Bool {
+  key.starts_with("pool:")
+}
+
+///|
+/// Whether a `ProfileShare` JSON object is a pool-provided copy (`role == "user"` and `origin == "pool"`).
+fn profile_share_is_pooled(share : Option[codec::Json]) -> Bool {
+  settings::text(share, "role") == "user" && settings::text(share, "origin") == "pool"
+}
+
+///|
+/// Localized origin label for a pool-provided account.
+fn profile_pool_label() -> String {
+  sf::t("web-pages.profiles.share.poolProvided")
 }
 
 ///|
@@ -616,19 +807,6 @@ fn pl_plan_tag(p : Option[codec::Json]) -> String {
     "" => if settings::text(settings::field(p, "access"), "kind") == "service" { settings::text(p, "kindText") } else { "" }
     s => s
   }
-}
-
-///|
-/// Compact inline station mark + name slot inside a workspace profile row (`only == ""`).
-fn pl_station_slot_node(parent : view::View, st_info : () -> Option[PlStationInfo]) -> Unit {
-  let name = fn() { collections::opt_map(st_info(), fn(s) { s.name }).unwrap_or("") }
-  parent.show(at_once=true, fn() { name() != "" }, fn(st) {
-    sf::style_node(st, fn() { pl_station_slot() }, loc="src/sfpages/profiles_list.pion@stillfail")
-    // No fixed width cap: share remaining row space proportionally with inline siblings.
-    st.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-    sfbase::station_mark_at_node(st, fn() { collections::opt_map(st_info(), fn(s) { s.address }).unwrap_or("") }, fn() { collections::opt_map(st_info(), fn(s) { s.emoji }).unwrap_or("") }, fn() { collections::opt_map(st_info(), fn(s) { s.icon }).unwrap_or("") }, sfbase::StationMarkAt::Inline, faint=fn() { collections::opt_map(st_info(), fn(s) { !s.online }).unwrap_or(false) }, loc="src/sfpages/profiles_list.pion@stillfail")
-    sf::words_node(st, name, fn() { pl_meta_muted_cut }, loc="src/sfpages/profiles_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-  }, loc="src/sfpages/profiles_list.pion@stillfail")
 }
 
 ///|
@@ -642,7 +820,7 @@ fn pl_state_tag_node(parent : view::View, words : () -> String, tone : () -> Int
     // last line (a state and no quota under it): the corner rule has nothing with a corner of its own lie nearer both
     // edges of the row's corner at its foot; the row's own end room (pl_row_multi's px) is the rest of that; a half point
     // more, as what is laid out at a larger size of words can sum a hair short of it)
-    st.margin(.Is((0.0, 0.0, sf::look_corner(sf::row_corner) - ui::Space::S3.px() + 0.5, 0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    st.margin(.Is((0.0, 0.0, sf::corner_clear(sf::look_corner(sf::row_corner), ui::Space::S3.px(), extra=0.5), 0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
     // (the shown node the tag itself, in its tone as the state has it now: its colours set again as that changes)
     sf::state_tag_node(st, words, fn() {
       match tone() {
@@ -658,21 +836,17 @@ fn pl_state_tag_node(parent : view::View, words : () -> String, tone : () -> Int
 /// Compact workspace account row (`only == ""`):
 /// - Line 1: 20x20 mark box (18pt provider mark), single-line account name + droppable plan tag,
 ///   and a silent compact state dot at the right end only when abnormal or unusable.
-/// - Line 2 (flush left under the mark, full width): station mark + name, then its abnormal state as a tag
-///   (plain words in its tone's colour where no station comes before it).
+/// - Line 2 (flush left under the mark, full width), only where there is one: a pool's origin, and its abnormal state
+///   in its tone's colour (as a tag after the pool's words). No station is named, as the sidebar names none.
 /// - Line 3 (flush left under the mark, full width): compact quota slots, credits + detail, or non-window explanation.
-fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[codec::Json], tips : sf::TipLayer, sample? : Bool, group? : () -> sfbase::QuotaCompactGroup, station_of? : (String) -> Option[PlStationInfo], lit? : sf::CardRowLit, key_now? : () -> String, sortable_key? : Bool, sorting_keys? : () -> Bool, can_sort_keys? : () -> Bool, key_keys? : () -> Array[String], move_key? : (Int, Int) -> Unit) -> Unit {
+fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[codec::Json], tips : sf::TipLayer, pooled~ : Bool, sample? : Bool, group? : () -> sfbase::QuotaCompactGroup, lit? : sf::CardRowLit, key_now? : () -> String, sortable_key? : Bool, sorting_keys? : () -> Bool, can_sort_keys? : () -> Bool, key_keys? : () -> Array[String], move_key? : (Int, Int) -> Unit) -> Unit {
   let sample = match sample { Some(v) => v, None => false }
-  let station_of = match station_of { Some(v) => v, None => fn(_) { Option::None } }
   let sortable_key = match sortable_key { Some(v) => v, None => false }
   let sorting_keys = match sorting_keys { Some(v) => v, None => fn() { false } }
   let can_sort_keys = match can_sort_keys { Some(v) => v, None => fn() { false } }
   let key_keys = match key_keys { Some(v) => v, None => fn() { [] } }
   let move_key = match move_key { Some(v) => v, None => fn(_, _) { } }
 
-  let st_info_c = signals::computed(fn(_) { if sample { None } else { station_of(settings::text(ev(), "station")) } }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_list.pion@stillfail")
-  let st_info = fn() { st_info_c.get() }
-  let has_station = fn() { st_info() is Option::Some(_) }
   let p = fn() { settings::field(ev(), "profile") }
   let usable = fn() { settings::flag(ev(), "usable") }
   let is_key = fn() { settings::text(ev(), "group") == "key" }
@@ -727,12 +901,14 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
         "" => settings::text(p(), "kindText")
         u => u
       }
+    } else if settings::text(p(), "reauthText") != "" {
+      settings::text(p(), "reauthText")
     } else if (match quota() { Option::None | Some(codec::Json::Null) => true, _ => false }) {
       sf::t("web-main.quota.unchecked")
     } else if settings::text(quota(), "detail") != "" {
       settings::text(quota(), "detail")
     } else if settings::text(quota(), "state") == "unsupported" {
-      sf::t("android-settings.quota.none")
+      ""
     } else if settings::text(quota(), "state") != "ok" {
       sf::t("web-main.quota.unknown")
     } else {
@@ -752,28 +928,26 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
   }
   r.box(fn(row) {
     row.transitions_only() |> ignore
-    sf::style_node(row, fn() { pl_row_multi() }, loc="src/sfpages/profiles_list.pion@stillfail")
-    row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-    row.alpha(.By(fn() { if usable() { 1.0 } else { pl_away } }), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    sf::style_node(row, fn() { sf::list_row_style_own(row, pl_row_multi()) }, loc="src/sfpages/profiles_list.pion@stillfail")
+    row.radius(.Is(sf::list_row_corner_own(row, sf::row_corner)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    // (an account no one can use says so in its name's muted ink, as a station's row does, never faded whole: faded,
+    // its words fell under the contrast a person can read)
     if !sample {
       match (lit, key_now) {
         (Some(g), Some(k)) => g.bind_top_now(k, row)
         _ => ()
       }
       sf::hover_ground_node(row)
-      sf::rippled_node(row, press, sf::row_corner, name, loc="src/sfpages/profiles_list.pion@stillfail")
+      sf::rippled_node(row, press, sf::list_row_corner_own(row, sf::row_corner), name, loc="src/sfpages/profiles_list.pion@stillfail")
       row.on_menu(fn(m) {
         let e = signals::untracked(ev)
         let named = match settings::text(settings::field(e, "profile"), "name") {
           "" => settings::text(e, "title")
           n => n
         }
-        let rk = if signals::untracked(is_key) && signals::untracked(can_sort_keys) {
-          Some(signals::untracked(rank))
-        } else {
-          None
-        }
-        pl_menu(fn() { (core.push)(.Profile(settings::text(e, "station"), settings::text(settings::field(e, "profile"), "id"))) }, named, m, rank=rk, move_key=move_key)
+        let target = if settings::text(e, "group") == "key" { settings::text(e, "key") } else { "" }
+        let open = pl_menu_open_of(core.push, settings::text(e, "station"), settings::text(settings::field(e, "profile"), "id"))
+        pl_menu(open, named, m, sort=PlMenuSort::{ target, key_keys, can_sort_keys, move_key })
       })
       |> ignore
     }
@@ -798,7 +972,7 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
       head.box(fn(n) {
         sf::style_node(n, fn() { pl_name_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
         n.grow(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail").fits(.Is(true), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-        sf::words_node(n, name, fn() { if usable() { pl_name } else { pl_name_off } }, loc="src/sfpages/profiles_list.pion@stillfail")
+        sf::words_node(n, name, fn() { if !usable() { pl_name_off } else if sf::comma_look_now() { pl_name_comma } else { pl_name } }, loc="src/sfpages/profiles_list.pion@stillfail")
         .shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail")
         .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail")
         |> ignore
@@ -845,16 +1019,24 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
       }
     }, loc="src/sfpages/profiles_list.pion@stillfail")
     |> ignore
-    // Line 2: station mark + name, then its state/trouble as a tag
-    row.show(at_once=true, fn() { has_station() || state_text() != "" }, fn(meta) {
+    // Line 2: its pool's origin where it is a pool's, and its state: plain words in its tone's colour, a tag only
+    // after the pool's words (as the station's rows and the sidebar have it: no station named).
+    row.show(at_once=true, fn() { pooled || state_text() != "" }, fn(meta) {
       sf::style_node(meta, fn() { pl_sub_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
-      pl_station_slot_node(meta, st_info)
-      // (after the station's name, a tag; with no station before it, words in its tone's colour as they were)
-      pl_state_tag_node(meta, fn() { if has_station() { state_text() } else { "" } }, state_tone)
-      meta.show(at_once=true, fn() { !has_station() && state_text() != "" }, fn(st) {
-        st.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-        sf::words_node(st, state_text, state_style, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-      }, loc="src/sfpages/profiles_list.pion@stillfail")
+      if pooled {
+        meta.box(fn(src) {
+          src.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+          sf::words_node(src, profile_pool_label, fn() { pl_meta_muted_cut }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+        }, loc="src/sfpages/profiles_list.pion@stillfail")
+        |> ignore
+        pl_state_tag_node(meta, state_text, state_tone)
+      } else {
+        meta.box(fn(st) {
+          st.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+          sf::words_node(st, state_text, state_style, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+        }, loc="src/sfpages/profiles_list.pion@stillfail")
+        |> ignore
+      }
     }, loc="src/sfpages/profiles_list.pion@stillfail")
     // Line 3: quota/detail line (compact quota windows, or credits + detail / non-window explanation)
     let sub_foot_kind = fn() -> Int {
@@ -919,10 +1101,16 @@ fn pl_station_profile_usable(p : Option[codec::Json], st : Option[codec::Json], 
   }
   let share = settings::field(p, "share")
   if settings::text(share, "role") == "user" && settings::text(settings::field(p, "access"), "kind") == "subscription" {
-    let host_online = collections::ordered_map_get_mapkey(by_id, settings::text(share, "host")).unwrap_or(false)
     let reachable = !(settings::field(share, "reachable") is Some(codec::Json::False))
-    if !host_online || !reachable {
-      return false
+    if profile_share_is_pooled(share) {
+      if !reachable {
+        return false
+      }
+    } else {
+      let host_online = collections::ordered_map_get_mapkey(by_id, settings::text(share, "host")).unwrap_or(false)
+      if !host_online || !reachable {
+        return false
+      }
     }
   }
   true
@@ -934,7 +1122,7 @@ fn pl_station_profile_usable(p : Option[codec::Json], st : Option[codec::Json], 
 ///   and right-aligned sort controls, doing/error mark, or silent compact state dot when abnormal/unusable.
 /// - Line 2 (only when abnormal/status text exists): single colored state line from core's `profileStates`.
 /// - Line 3 (or Line 2 when healthy): compact quota slots, credits + detail, or non-window explanation.
-fn pl_station_row_node(r : view::View, core : settings::Core, station : String, pv : () -> Option[codec::Json], tips : sf::TipLayer, group? : () -> sfbase::QuotaCompactGroup, station_state? : (String) -> Option[codec::Json], has_station_states? : () -> Bool, station_usable? : (Option[codec::Json]) -> Bool, lit? : sf::CardRowLit, key_now? : () -> String, sortable_key? : Bool, sorting_keys? : () -> Bool, can_sort_keys? : () -> Bool, key_keys? : () -> Array[String], move_key? : (Int, Int) -> Unit) -> Unit {
+fn pl_station_row_node(r : view::View, core : settings::Core, station : String, pv : () -> Option[codec::Json], tips : sf::TipLayer, pooled~ : Bool, group? : () -> sfbase::QuotaCompactGroup, station_state? : (String) -> Option[codec::Json], has_station_states? : () -> Bool, station_usable? : (Option[codec::Json]) -> Bool, lit? : sf::CardRowLit, key_now? : () -> String, sortable_key? : Bool, sorting_keys? : () -> Bool, can_sort_keys? : () -> Bool, key_keys? : () -> Array[String], move_key? : (Int, Int) -> Unit) -> Unit {
   let station_state = match station_state { Some(v) => v, None => fn(_) { Option::None } }
   let has_station_states = match has_station_states { Some(v) => v, None => fn() { false } }
   let station_usable = match station_usable { Some(v) => v, None => fn(_) { true } }
@@ -1022,12 +1210,14 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
           u => u
         }
       }
+    } else if settings::text(pv(), "reauthText") != "" {
+      settings::text(pv(), "reauthText")
     } else if (match quota() { Option::None | Some(codec::Json::Null) => true, _ => false }) {
       sf::t("web-main.quota.unchecked")
     } else if settings::text(quota(), "detail") != "" {
       settings::text(quota(), "detail")
     } else if settings::text(quota(), "state") == "unsupported" {
-      sf::t("android-settings.quota.none")
+      ""
     } else if settings::text(quota(), "state") != "ok" {
       sf::t("web-main.quota.unknown")
     } else {
@@ -1042,21 +1232,19 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
   }
   r.box(fn(row) {
     row.transitions_only() |> ignore
-    sf::style_node(row, fn() { pl_row_multi() }, loc="src/sfpages/profiles_list.pion@stillfail")
-    row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    sf::style_node(row, fn() { sf::list_row_style_own(row, pl_row_multi()) }, loc="src/sfpages/profiles_list.pion@stillfail")
+    row.radius(.Is(sf::list_row_corner_own(row, sf::row_corner)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
     match (lit, key_now) {
       (Some(g), Some(k)) => g.bind_top_now(k, row)
       _ => ()
     }
     sf::hover_ground_node(row)
-    sf::rippled_node(row, press, sf::row_corner, name, loc="src/sfpages/profiles_list.pion@stillfail")
+    sf::rippled_node(row, press, sf::list_row_corner_own(row, sf::row_corner), name, loc="src/sfpages/profiles_list.pion@stillfail")
+    // (what the menu acts on taken as it opens: a row's node is taken again by another account's as the list moves,
+    // and the menu, in a layer of its own, outlives what its row showed)
     row.on_menu(fn(m) {
-      let rk = if signals::untracked(is_key) && signals::untracked(can_sort_keys) {
-        Some(signals::untracked(rank))
-      } else {
-        None
-      }
-      pl_menu(press, settings::text(signals::untracked(pv), "name"), m, rank=rk, move_key=move_key)
+      let (named, open, target) = pl_station_menu_of(core.push, station, signals::untracked(pv))
+      pl_menu(open, named, m, sort=PlMenuSort::{ target, key_keys, can_sort_keys, move_key })
     })
     |> ignore
     // Line 1: mark, name + droppable plan tag, right-aligned sort controls, doing mark, or state dot
@@ -1083,7 +1271,7 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
       head.box(fn(n) {
         sf::style_node(n, fn() { pl_name_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
         n.grow(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail").fits(.Is(true), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
-        sf::words_node(n, name, fn() { if usable() { pl_name } else { pl_name_off } }, loc="src/sfpages/profiles_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+        sf::words_node(n, name, fn() { if !usable() { pl_name_off } else if sf::comma_look_now() { pl_name_comma } else { pl_name } }, loc="src/sfpages/profiles_list.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
         n.show(at_once=true, fn() { (!is_key_row || !sorting_this()) && plan_tag() != "" }, fn(a) {
           a.drops(.Is(pl_drop_plan), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
           sf::row_tag_node(a, plan_tag, loc="src/sfpages/profiles_list.pion@stillfail")
@@ -1129,13 +1317,21 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
       }, loc="src/sfpages/profiles_list.pion@stillfail")
     }, loc="src/sfpages/profiles_list.pion@stillfail")
     |> ignore
-    // Line 2: single inline abnormal/status text when present
-    row.show(at_once=true, fn() { state_text() != "" }, fn(meta) {
+    // Line 2: pool origin when present, and the state.
+    row.show(at_once=true, fn() { pooled || state_text() != "" }, fn(meta) {
       sf::style_node(meta, fn() { pl_sub_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
-      sf::words_node(meta, state_text, state_style, loc="src/sfpages/profiles_list.pion@stillfail")
-      .shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail")
-      .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail")
-      |> ignore
+      if pooled {
+        meta.box(fn(src) {
+          src.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+          sf::words_node(src, profile_pool_label, fn() { pl_meta_muted_cut }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+        }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+        pl_state_tag_node(meta, state_text, state_tone)
+      } else {
+        sf::words_node(meta, state_text, state_style, loc="src/sfpages/profiles_list.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail")
+        |> ignore
+      }
     }, loc="src/sfpages/profiles_list.pion@stillfail")
     // Line 3: quota/detail line (compact quota windows, or credits + detail / non-window explanation)
     let sub_foot_kind = fn() -> Int {
@@ -1182,25 +1378,64 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
 
 ///|
 /// An account's row menu at the pointer's other button's press `m`: its page opened (`open`), its `name` copied.
-fn pl_menu(open : () -> Unit, name : String, m : view::Menu, rank? : Option[(Int, Int)], move_key? : (Int, Int) -> Unit) -> Unit {
-  let rank = match rank { Some(v) => v, None => Option::None }
-  let move_key = match move_key { Some(v) => v, None => fn(_, _) { } }
-
+fn pl_menu(open : () -> Unit, name : String, m : view::Menu, sort? : PlMenuSort) -> Unit {
   let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.rowMenu.open"), open, icon="arrow-up-right")), copy_item("web-pages.rowMenu.copyName", name)]
-  match rank {
-    Some((idx, total)) if idx >= 0 && total >= 2 => {
-      items.push(Option::None)
-      if idx > 0 {
-        items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveTop"), fn() { move_key(idx, 0) }, icon="arrow-up")))
-        items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveUp"), fn() { move_key(idx, idx - 1) }, icon="arrow-up")))
-      }
-      if idx + 1 < total {
-        items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveDown"), fn() { move_key(idx, idx + 1) }, icon="arrow-down")))
+  match sort {
+    Some(st) if signals::untracked(st.can_sort_keys) => {
+      let ks = signals::untracked(st.key_keys)
+      let idx = collections::arr_search(ks, st.target).unwrap_or(-1)
+      let total = ks.length()
+      if idx >= 0 && total >= 2 {
+        items.push(Option::None)
+        if idx > 0 {
+          items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveTop"), fn() { pl_menu_move(st, fn(_) { 0 }) }, icon="arrow-up")))
+          items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveUp"), fn() { pl_menu_move(st, fn(cur) { cur - 1 }) }, icon="arrow-up")))
+        }
+        if idx + 1 < total {
+          items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveDown"), fn() { pl_menu_move(st, fn(cur) { cur + 1 }) }, icon="arrow-down")))
+        }
       }
     }
     _ => ()
   }
   sf::menu(items, from=sf::at_point(m.wx, m.wy))
+}
+
+///|
+/// A row's menu's sorting of keys: the key it was opened on (`target`, "" none), and the list's keys in their order,
+/// whether they may be sorted and how one is moved, all read again as one of its moves is pressed.
+struct PlMenuSort {
+  target : String
+  key_keys : () -> Array[String]
+  can_sort_keys : () -> Bool
+  move_key : (Int, Int) -> Unit
+}
+
+///|
+/// One of a row's menu's moves pressed: its key moved from where it is now in the keys' order to where `to` says
+/// from there, nothing where it may no longer be sorted, it is gone, or it is where it would go (at the top already,
+/// or at the foot moving down).
+fn pl_menu_move(st : PlMenuSort, to : (Int) -> Int) -> Unit {
+  guard st.target != "" && signals::untracked(st.can_sort_keys) else { return }
+  let ks = signals::untracked(st.key_keys)
+  guard collections::arr_search(ks, st.target) is Some(cur) else { return }
+  let next = to(cur)
+  guard next >= 0 && next < ks.length() && next != cur else { return }
+  (st.move_key)(cur, next)
+}
+
+///|
+/// What a row's menu opens to, the account it was opened on (`station`'s profile `id`), whatever its row shows after.
+fn pl_menu_open_of(push : (settings::Route) -> Unit, station : String, id : String) -> () -> Unit {
+  fn() { push(.Profile(station, id)) }
+}
+
+///|
+/// A station's row's menu as it opens on profile `p` (its row's then): its name, what it opens (that profile), and
+/// the key it sorts ("" where it is not a key).
+fn pl_station_menu_of(push : (settings::Route) -> Unit, station : String, p : Option[codec::Json]) -> (String, () -> Unit, String) {
+  let pid = settings::text(p, "id")
+  (settings::text(p, "name"), pl_menu_open_of(push, station, pid), if settings::text(p, "group") == "key" { pid } else { "" })
 }
 
 ///|
@@ -1566,7 +1801,6 @@ fn pa_member_row_node(r : view::View, core : settings::Core, mv : () -> Option[c
 
 ///|
 // kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: pl_station_slot
 
 ///|
 // kept across runs: a value (no field of it changes)

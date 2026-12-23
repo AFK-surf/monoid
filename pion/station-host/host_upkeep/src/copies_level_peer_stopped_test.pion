@@ -1,0 +1,74 @@
+import "host_mesh"
+
+// A place asked again after its process stopped or handed over as it was asked (copies_level.pion
+// `ask_place_with_retry`, station/test/replica-peer-stopped.test.ts): only on `stopping`, after 300, 700, 1500 ms, never
+// while this station stops.
+
+fn ps_answer() -> host_mesh::PeerAnswer { host_mesh::PeerAnswer::{result:"{\"ok\":true}",raw:None} }
+
+// `fails` failures (each `stopping`, `unreached`) before an answer; the sleeps asked and the asks made.
+fn ps_run(stop : AtomicInt, fails : Int, stopping : Bool, unreached : Bool, stop_at_sleep : Int) -> (Result[host_mesh::PeerAnswer, Failed], Array[Int], Int) {
+  let sleeps : Array[Int] = []
+  let asks = [0]
+  let got = ask_place_with_retry(
+    stop,
+    fn() -> Result[host_mesh::PeerAnswer, (Failed, Bool)] {
+      asks[0] = asks[0] + 1
+      if asks[0] <= fails { return Err((Failed::{refused: false, why:"the other station's process stopped",unreached:unreached}, stopping)) }
+      Ok(ps_answer())
+    },
+    fn(ms : Int) -> Unit {
+      sleeps.push(ms)
+      if sleeps.length() == stop_at_sleep { stop.store(1) }
+    },
+  )
+  (got, sleeps, asks[0])
+}
+
+fn ps_same(a : Array[Int], b : Array[Int]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() { if a[i] != b[i] { return false } }
+  true
+}
+
+test "replica ask after a peer stopping once or twice is asked again after 300 then 700 ms" {
+  let (one, s1, n1) = ps_run(AtomicInt::new(0), 1, true, true, -1)
+  debug_assert(one.is_ok() && n1 == 2 && ps_same(s1, [300]), "one stopping: one sleep of 300 ms, answered")
+  let (two, s2, n2) = ps_run(AtomicInt::new(0), 2, true, true, -1)
+  debug_assert(two.is_ok() && n2 == 3 && ps_same(s2, [300, 700]), "two stoppings: 300 then 700 ms, answered")
+  let (three, s3, n3) = ps_run(AtomicInt::new(0), 3, true, false, -1)
+  debug_assert(three.is_ok() && n3 == 4 && ps_same(s3, [300, 700, 1500]), "three stoppings: the whole ladder, answered")
+}
+
+test "replica ask stopping four times in a row fails after the whole 300, 700, 1500 ms ladder" {
+  let (got, sleeps, asks) = ps_run(AtomicInt::new(0), 4, true, true, -1)
+  debug_assert(asks == 4 && ps_same(sleeps, [300, 700, 1500]), "asked four times, three sleeps")
+  match got {
+    Err(f) => debug_assert(f.why == "the other station's process stopped" && f.unreached, "the last failure is said as it came")
+    Ok(_) => debug_assert(false, "four stoppings must fail")
+  }
+}
+
+test "replica ask failing without stopping (unreached, refused, timed out) is never asked again" {
+  for unreached in [true, false] {
+    let (got, sleeps, asks) = ps_run(AtomicInt::new(0), 1, false, unreached, -1)
+    debug_assert(got.is_err() && asks == 1 && sleeps.length() == 0, "no retry without stopping")
+  }
+}
+
+test "replica ask is not asked again while this station stops" {
+  let (before, s0, n0) = ps_run(AtomicInt::new(1), 1, true, true, -1)
+  debug_assert(before.is_err() && n0 == 1 && s0.length() == 0, "stopping already: no sleep, no second ask")
+  let (during, s1, n1) = ps_run(AtomicInt::new(0), 2, true, true, 1)
+  debug_assert(n1 == 1 && ps_same(s1, [300]), "stopped during the wait: no second ask")
+  match during {
+    Err(f) => debug_assert(f.why == "station stopping" && f.unreached, "said as the station stopping")
+    Ok(_) => debug_assert(false, "stopped during the wait must fail")
+  }
+}
+
+test "sleep_unless_stopped returns at once once the station stops" {
+  let t0 = clock_monotonic_us()
+  sleep_unless_stopped(AtomicInt::new(1), 1500)
+  debug_assert(clock_monotonic_us() - t0 < 500000L, "a stopped station waits no step")
+}

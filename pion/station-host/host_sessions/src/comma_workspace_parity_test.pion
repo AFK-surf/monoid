@@ -3,7 +3,8 @@ import "host_connects"
 import "sql_db"
 import "station_sys"
 
-test "comma-workspace-restart: new home resets old copy with empty rows before first build completes and never leaks old titles" {
+test "comma-workspace-restart: new home resets old copy with empty rows before first build completes and never leaks old titles" (w : World) {
+  station_sys::set_world(w)
   let dir = age_test_tmp("comma-ws-restart-unit")
   comma_indexes_dir(dir)
   let mk_chat = fn(title : String) -> StationRows {
@@ -52,7 +53,8 @@ test "comma-workspace-restart: new home resets old copy with empty rows before f
   age_test_rm(dir)
 }
 
-test "comma-workspace-inflight: scope change invalidates workspace and locked index guard defers safely" {
+test "comma-workspace-inflight: scope change invalidates workspace and locked index guard defers safely" (w : World) {
+  station_sys::set_world(w)
   let dir = age_test_tmp("comma-ws-inflight-unit")
   scope_test_write_cloud(dir, "ws-old", "st-self", [])
   let (in1, eff1) = host_connects::comma_workspace_in_scope(dir, "")
@@ -80,7 +82,8 @@ test "comma-workspace-inflight: scope change invalidates workspace and locked in
   age_test_rm(dir)
 }
 
-test "comma-adaptive-surface: multi-page adaptive sync with 32 chats bounds <= PAGE_BYTES, retries rate_limited unchanged, and converges all 32 rows" {
+test "comma-adaptive-surface: multi-page adaptive sync with 32 chats bounds <= PAGE_BYTES, retries rate_limited unchanged, and converges all 32 rows" (w : World) {
+  station_sys::set_world(w)
   let db = age_mem_db()
   let stats = match RevIndex::open(db, "stats_index") { Ok(v) => v; Err(e) => panic(e) }
   let big_buf = Bytes::new(16384)
@@ -149,7 +152,8 @@ test "comma-adaptive-surface: multi-page adaptive sync with 32 chats bounds <= P
   db.close()
 }
 
-test "comma-surface-scope: out-of-scope or removed station omits stillfail_workspace in capabilities" {
+test "comma-surface-scope: out-of-scope or removed station omits stillfail_workspace in capabilities" (w : World) {
+  station_sys::set_world(w)
   let dir = age_test_tmp("comma-surface-scope-unit")
   // Removed station -> stillfail_workspace omitted (None)
   let _ = station_sys::mkdir_p(dir + "/mesh")

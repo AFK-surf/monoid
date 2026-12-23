@@ -1,0 +1,48 @@
+// Tests for `card.folderOrganize` -> `card.folderOrganizeAsk` projection and system decision card handling.
+
+import "base_codec"
+
+fn fo_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("json parse: " + e)
+  }
+}
+
+test "folder_organize_ask_of projects pending and decided cards with bounded previews" {
+  let raw = fo_parse(
+    "{\"folderOrganize\":{\"request\":\"fo_abc123\",\"ws\":\"ws1\",\"reason\":\"Group by product\",\"person\":\"alice@example.com\",\"createCount\":2,\"updateCount\":1,\"deleteCount\":1,\"moveCount\":4,\"creates\":[\"Comma\",\"Zan\"],\"updates\":[\"live2d-forge -> Live2D Forge\"],\"deletes\":[\"Old Messy\"],\"moves\":[\"Chat A -> Comma\"]}}",
+  )
+  let out : Array[(String, base_codec::Json)] = []
+  push_card_asks(out, raw, "en")
+  let shown = base_codec::json_obj(out)
+  if !is_shown_system_card(shown) { panic("expected shown system card") }
+  if !is_system_card(raw) { panic("expected system card") }
+  if !is_system_decision_card(raw) { panic("expected system decision card") }
+  if quick_options(raw).is_some() { panic("folder organize card must not expose quick_options") }
+  let ask = base_codec::json_get(shown, "folderOrganizeAsk").unwrap_or(base_codec::Json::Null)
+  if j_str(ask, "request") != "fo_abc123" { panic("wrong request") }
+  if j_str(ask, "ws") != "ws1" { panic("wrong ws") }
+  if j_str(ask, "reason") != "Group by product" { panic("wrong reason") }
+  if j_str(ask, "person") != "alice@example.com" { panic("wrong person") }
+  if base_codec::json_get(ask, "status").is_some() { panic("pending card should not have status") }
+
+  let decided = fo_parse(
+    "{\"folderOrganize\":{\"request\":\"fo_abc123\",\"ws\":\"ws1\",\"reason\":\"Group by product\",\"person\":\"alice@example.com\",\"createCount\":2,\"updateCount\":1,\"deleteCount\":1,\"moveCount\":4,\"outcome\":{\"status\":\"approved\",\"by\":\"alice@example.com\",\"created\":2,\"updated\":1,\"deleted\":1,\"applied\":4,\"skipped\":0,\"failed\":0}}}",
+  )
+  let out2 : Array[(String, base_codec::Json)] = []
+  push_card_asks(out2, decided, "en")
+  let shown2 = base_codec::json_obj(out2)
+  let ask2 = base_codec::json_get(shown2, "folderOrganizeAsk").unwrap_or(base_codec::Json::Null)
+  if j_str(ask2, "status") != "approved" { panic("wrong status") }
+  if j_str(ask2, "by") != "alice@example.com" { panic("wrong by") }
+  match base_codec::json_get(ask2, "applied") {
+    Some(base_codec::Json::Num(n, _)) if n == 4.0 => ()
+    _ => panic("missing applied outcome stat")
+  }
+}
+
+test "folder_organize_ask_of rejects missing request id" {
+  let bad = fo_parse("{\"request\":\"\",\"ws\":\"ws1\",\"reason\":\"x\"}")
+  if folder_organize_ask_of(bad).is_some() { panic("empty request must be rejected") }
+}

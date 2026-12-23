@@ -17,18 +17,31 @@ let TITLE_INSTRUCTIONS : String = "Write a short, specific title for the convers
 fn InferJob::run(self : InferJob, w : World) -> Unit {
   let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) {
     Ok(d) => d
-    Err(e) => { self.ask.answer(500,"application/json",said_body(e.message)); return }
+    Err(e) => {
+      match self.kind { Title(_,id) => release_title_ask(self.thread,id); _ => () }
+      self.ask.answer(500,"application/json",said_body(e.message))
+      return
+    }
   }
   match self.kind {
     Title(revision,id) => {
       match self.title(w,db) {
         Ok(title) => {
           let reply : Channel[host_http::Reply] = Channel::new(1)
-          let done = TitleDone::{thread:self.thread,title:title,revision:revision,id:id,lang:self.lang,viewer:self.ask.viewer,reply:reply}
-          if !self.box.send(Request::Titled(done)) { self.ask.answer(503,"application/json",said_body("station is stopping")); db.close(); return }
+          let expired = AtomicInt::new(0)
+          let done = TitleDone::{expired:expired,thread:self.thread,title:title,revision:revision,id:id,lang:self.lang,viewer:self.ask.viewer,reply:reply}
+          if !self.box.send(Request::Titled(done)) { release_title_ask(self.thread, id); self.ask.answer(503,"application/json",said_body("station is stopping")); db.close(); return }
           wake()
           // (the actor answers at once; a station stopping meanwhile drops what it was told)
-          match reply.recv_timeout(60000L) { Ok(Some(r)) => self.ask.answer(r.status,"application/json",r.body); _ => self.ask.answer(503,"application/json",said_body("station is stopping")) }
+          match reply.recv_timeout(60000L) {
+            Ok(Some(r)) => self.ask.answer(r.status,"application/json",r.body)
+            _ => {
+              // Invalidate a queued title before releasing the write. An actor
+              // already applying it finishes before it can grant a hold.
+              done.expire()
+              self.ask.answer(503,"application/json",said_body("station is stopping"))
+            }
+          }
         }
         Err(problem) => {
           release_title_ask(self.thread, id)
@@ -82,7 +95,7 @@ fn InferJob::title(self : InferJob, w : World, db : sql_db::Db) -> Result[String
   let same = c.runtime == text_column(c.row,"runtime")
   let heard = Heard::{said:"",text_id:"",used_tool:false,most:4096,stop_at_tool:true}
   let effort = if same { text_column(c.row,"effort") } else { "" }
-  let answer = match helper_answer(w,self,c,"title",TITLE_INSTRUCTIONS,input,effort,128,heard,deadline) {
+  let answer = match helper_answer(w,self.helper(),c,"title",TITLE_INSTRUCTIONS,input,effort,128,heard,deadline) {
     Ok(a) => a
     Err(a) => return Err(if a.timeout { "timeout" } else { "failed" })
   }
@@ -178,7 +191,7 @@ fn InferJob::intent(self : InferJob, w : World, db : sql_db::Db, raw : String, t
     deadline,
     fn(c : Candidate, until : Int64) -> Result[String, Attempt] {
       let heard = Heard::{ said: "", text_id: "", used_tool: false, most: 8192, stop_at_tool: false }
-      helper_answer(w, self, c, "intent", instructions, input, "low", 1024, heard, until)
+      helper_answer(w, self.helper(), c, "intent", instructions, input, "low", 1024, heard, until)
     },
     fn(c : Candidate, outcome : Attempt) -> Unit {
       io_eprintln(w, "selection intent attempt failed: thread " + self.thread.to_string() + " " + c.runtime + " " + c.ip.p.id + " " + outcome.reason + ": " + head_chars(outcome.message, 300))
@@ -186,9 +199,20 @@ fn InferJob::intent(self : InferJob, w : World, db : sql_db::Db, raw : String, t
   )
 }
 
+// What a helper's exchange runs with: the station's data and assets, its stop, where a borrowed login is lent from
+// (an intent's or a title's job, or a folder plan's: projects_organize_job.pion).
+struct HelperCtx {
+  data : String
+  assets : String
+  stop : host_runtime::CancelToken
+  share : Option[host_upkeep::ShareHandle]
+}
+
+fn InferJob::helper(self : InferJob) -> HelperCtx { HelperCtx::{ data: self.data, assets: self.assets, stop: self.stop, share: self.share } }
+
 // One exchange on a candidate: a completion, a Codex app-server, or a process of Claude Code's or Antigravity CLI's,
 // started text-only for the helper's own key (`<key>-<what>-<id>`: a runner of its own, never the chat's).
-fn helper_answer(w : World, job : InferJob, c : Candidate, what : String, instructions : String, input : String, effort : String, max_tokens : Int, heard : Heard, deadline : Int64) -> Result[String,Attempt] {
+fn helper_answer(w : World, job : HelperCtx, c : Candidate, what : String, instructions : String, input : String, effort : String, max_tokens : Int, heard : Heard, deadline : Int64) -> Result[String,Attempt] {
   let data = job.data
   let assets = job.assets
   match c.completion { Some(comp) => return complete_text(w,data,comp,instructions,input,max_tokens,deadline,job.stop); None => () }
@@ -199,13 +223,14 @@ fn helper_answer(w : World, job : InferJob, c : Candidate, what : String, instru
   let cwd = match optional(text_column(c.row,"cwd")) { Some(d) => d; None => text_column(c.row,"workspace") }
   // (a borrowed login's lent for this process by its host first, as a turn's is: borrow.pion, launch.pion `plan`)
   let lent = lent_login(job,c,deadline)?
-  let (external, renews) = if lent.is_some() { (lent, true) } else if c.runtime == "claude" {
+  let (external, renews) = if lent.is_some() { (lent, true) } else if takes_local_login(c.runtime) {
     // (its login renewed first where it lasts less than the hour, as a turn's is: claude_handed.pion)
-    let got = match local_claude_login(w,data,profile.id) { Some((dir,machine)) => match claude_handed_token(w,job.stop,data,dir,machine) { Ok((t,renews,_)) => Ok((t,renews)); Err(e) => Err(e) }; None => match claude_token(w,profile) { Ok(t) => Ok((t, true)); Err(e) => Err(e) } }
+    let got = match local_claude_login(w,data,profile.id) { Some((dir,machine)) => match claude_handed_token(w,job.stop,data,dir,machine,profile_id=profile.id) { Ok(h) => Ok((h.token, h.renews)); Err(e) => Err(e) }; None => match if c.runtime == "claude" { claude_token(w,profile) } else { Ok(None) } { Ok(t) => Ok((t, true)); Err(e) => Err(e) } }
     match got { Ok(t) => t; Err(e) => return Err(attempt_elsewhere("open",e)) }
   } else { (None, true) }
-  let base = station_drivers::OpenOptions::new(key,profile,cwd,"","",env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
-  let node_exec = match env_get(w,"STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
+  let (profile, external) = match keyed_profile(profile_entry_json(w,data,profile.id),profile,external) { Ok(t) => t; Err(e) => return Err(attempt_elsewhere("open",e)) }
+  let base = station_drivers::OpenOptions::new(key,profile,cwd,"","",station_sys::env_homedir(),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
+  let node_exec = match session_env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
   // (runtime.ts `cleanEnv`: the variables the station's owners set for what it starts, a helper's as a turn's)
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
   // (no-keychain.ts `fileCredentialsSoon`: a helper's Claude Code too)
@@ -213,9 +238,19 @@ fn helper_answer(w : World, job : InferJob, c : Candidate, what : String, instru
   // (a Codex helper's requests kept together by its profile, as its chat's app-server's: codex.ts `Host.start` `expandRoute(…,
   // profile.id)`, the helper sharing that host in Node, regenerate-title.ts)
   let opts = station_drivers::OpenOptions::{..base,instructions:instructions,text_only:true,route:if c.runtime == "codex" { profile.id } else { row_key },os_name:station_sys::os_name(),assets_dir:assets,data_dir:data,station_env:station_environment(),agent_env:agent_env,has_keychain:keychain.0,stub_dir:keychain.1.unwrap_or(""),sep:path_sep(station_sys::os_name()),node_exec:node_exec,model:c.model,effort:optional(effort),external_token:external}
-  let spec = match station_drivers::build_driver_launch(kind,opts) { Ok(s) => if renews { s } else { without_renewal_env(s) }; Err(e) => return Err(attempt_elsewhere("open",e)) }
-  match apply_own_node_path_to_launch(spec, c.runtime, env_get(w, "PATH").unwrap_or(""), data, station_sys::os_name(), station_sys::arch_name()) {
-    Ok(_) => ()
+  let built = match station_drivers::build_driver_launch(kind,opts) { Ok(s) => if renews { s } else { without_renewal_env(s) }; Err(e) => return Err(attempt_elsewhere("open",e)) }
+  let spec0 = match apply_own_node_path_to_launch(built, c.runtime, session_env_get(w, "PATH").unwrap_or(""), data, station_sys::os_name(), station_sys::arch_name(), host_upkeep::config_lang(w, data), desktop=Some(fn(cli : String) -> Option[String] { host_upkeep::resolve_desktop_cli(w, cli) })) {
+    Ok(s) => s
+    Err(e) => return Err(attempt_elsewhere("open", e))
+  }
+  let raw_profile = profile_entry_json(w, data, profile.id)
+  let share_id = field(prop(raw_profile, "share"), "id")
+  let pool_borrowed = match raw_profile {
+    Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile))
+    _ => None
+  }
+  let spec = match apply_pool_egress_to_launch(w, data, profile.id, share_id, spec0, pool_borrowed=pool_borrowed) {
+    Ok(s) => s
     Err(e) => return Err(attempt_elsewhere("open", e))
   }
   let inst = station_drivers::claude_instructions_file_path(profile.home,key,"/")
@@ -227,7 +262,7 @@ fn helper_answer(w : World, job : InferJob, c : Candidate, what : String, instru
   // ran a chat here has none yet, and a child cannot start in a directory that is not there)
   if c.runtime == "codex" && !codex_home_ready(w, profile) { return Err(attempt_elsewhere("open","cannot make the profile's home")) }
   let answer = if c.runtime == "codex" { exchange_codex(w,spec,input,heard,deadline,job.stop) } else {
-    exchange_child(w,spec,profile.home,data,key,c.model.unwrap_or(""),effort,instructions,input,heard,deadline,job.stop,agy=c.runtime == "agy")
+    exchange_child(w,spec,profile.home,data,key,c.model.unwrap_or(""),effort,instructions,input,heard,deadline,job.stop,agy=c.runtime == "agy",ws=text_column(c.row,"ws"),share=job.share)
   }
   if c.runtime == "claude" { let _ = station_sys::unlink(inst) }
   answer
@@ -235,7 +270,7 @@ fn helper_answer(w : World, job : InferJob, c : Candidate, what : String, instru
 
 // The login a borrowed profile's host lends for one process (share.lend, borrow.pion `waits`): asked for the
 // session's workspace, waited for 10 s at most, never past the request's time or the station's stop.
-fn lent_login(job : InferJob, c : Candidate, deadline : Int64) -> Result[Option[String],Attempt] {
+fn lent_login(job : HelperCtx, c : Candidate, deadline : Int64) -> Result[Option[String],Attempt] {
   if !c.ip.p.borrowed { return Ok(None) }
   let share = match job.share { Some(s) => s; None => return Err(attempt_elsewhere("open","this station borrows no logins")) }
   let q = host_mesh::ReplyQueue::new(1)
@@ -259,7 +294,9 @@ fn lent_login(job : InferJob, c : Candidate, deadline : Int64) -> Result[Option[
 
 // The answer's quotes taken off its ends (regenerate-title.ts), as a person would not have written them.
 fn unquoted(line : String) -> String {
+  // non-ui: quote marks a title may open with, matched when cleaning it
   let opening = ["\"","'","“","‘","「","『"]
+  // non-ui: quote marks a title may close with, matched when cleaning it
   let closing = ["\"","'","”","’","」","』"]
   let mut s = line
   let mut moved = true
@@ -277,6 +314,7 @@ fn unquoted(line : String) -> String {
 
 // titles.ts `cleanTitle`: one line, spaces collapsed, no closing full stop, at most 30 characters.
 fn clean_title(title : String) -> String {
+  // non-ui: white space a title is cleaned of, matched on input
   let spaced = title.replace("\u{3000}"," ").replace("\u{00A0}"," ").replace("\u{2028}"," ").replace("\u{2029}"," ").replace("\u{FEFF}"," ")
   let parts : Array[String] = []
   let mut word = StringBuilder()
@@ -296,6 +334,7 @@ fn clean_title(title : String) -> String {
   while cut {
     cut = false
     if line.ends_with(".") { line = line.slice(0,line.length()-1); cut = true }
+    // non-ui: the full stop a title is cleaned of, matched on input
     if line.ends_with("。") { line = line.slice(0,line.length()-"。".length()); cut = true }
   }
   trim_right(head_chars(trim_right(line),30))

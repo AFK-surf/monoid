@@ -59,6 +59,10 @@ pub fn fs_err_is_transient_rename(e : FsErr) -> Bool {
 pub struct OpsFs {
   pub read_bytes : (String) -> Result[Bytes, FsErr]
   pub write_bytes : (String, Bytes, Int) -> Result[Unit, FsErr]
+  /// `len` bytes of a file from `at` (fewer only at its end): what is read a piece at a time, never whole.
+  pub read_range : (String, Int64, Int64) -> Result[Bytes, FsErr]
+  /// Bytes added at a file's end, made with `mode` where it is not there: what is written a piece at a time.
+  pub append_bytes : (String, Bytes, Int) -> Result[Unit, FsErr]
   pub stat : (String) -> Result[FileMeta, FsErr]
   pub lstat : (String) -> Result[FileMeta, FsErr]
   pub readlink : (String) -> Result[String, FsErr]
@@ -111,7 +115,13 @@ fn ops_is_dir_real(p : String) -> Bool {
 /// Never unlinks `path` on unlock (avoiding the flock+unlink race).
 /// When `path`'s parent directory does not exist on the real OS filesystem (e.g. virtual in-memory fs in unit tests),
 /// falls back directly to `f()`.
-pub fn with_file_lock[T](path : String, f : () -> Result[T, String], sep : String = "/") -> Result[T, String] {
+/// Tries `attempts` times (at least once), backing off 10 ms after each busy try.
+pub fn with_file_lock[T](
+  path : String,
+  f : () -> Result[T, String],
+  sep : String = "/",
+  attempts : Int = 200,
+) -> Result[T, String] {
   let parent = nodepath::dirname(sep, path)
   if parent == "" {
     return f()
@@ -128,7 +138,8 @@ pub fn with_file_lock[T](path : String, f : () -> Result[T, String], sep : Strin
   }
   let mut handle : Option[station_sys::FlockHandle] = None
   let waiter : Channel[Bool] = Channel::new(1)
-  for _ in 0..<200 {
+  let max_attempts = if attempts < 1 { 1 } else { attempts }
+  for _ in 0..<max_attempts {
     match station_sys::flock_try(path) {
       station_sys::FlockResult::Acquired(h) => { handle = Some(h); break }
       station_sys::FlockResult::Busy => { let _ = waiter.recv_timeout(10L) }
@@ -218,7 +229,7 @@ fn decode_hex_str(hex : String) -> Result[Bytes, FsErr] {
 
 fn json_num_exact_field(v : base_codec::Json, key : String) -> String {
   match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Num(d, repr)) => if repr != "" { repr } else { d.to_string() }
+    Some(base_codec::Json::Num(d, repr)) => base_codec::json_num_repr(d, repr)
     _ => "0"
   }
 }
@@ -241,6 +252,42 @@ fn shell_meta_of(v : base_codec::Json) -> Result[FileMeta, FsErr] {
     }
     _ => Err(FsErr::NotFound)
   }
+}
+
+/// `OpsFs::read_range` from the file itself: one descriptor, one `pread`.
+pub fn ops_read_range_native(path : String, at : Int64, len : Int64) -> Result[Bytes, FsErr] {
+  let f = match station_sys::file_open_ro(path) {
+    Ok(f) => f
+    Err(-2) => return Err(FsErr::NotFound)
+    Err(-3) => return Err(FsErr::PermissionDenied("EACCES: " + path))
+    Err(_) => return Err(FsErr::Other("cannot open " + path))
+  }
+  let got = f.pread(at, len)
+  let _ = f.close()
+  match got {
+    Ok(b) => Ok(b)
+    Err(_) => Err(FsErr::Other("cannot read " + path))
+  }
+}
+
+/// `OpsFs::append_bytes` to the file itself.
+pub fn ops_append_native(path : String, data : Bytes, mode : Int) -> Result[Unit, FsErr] {
+  if station_sys::write_file_mode(path, data, mode=mode, append=true) { Ok(()) } else { Err(FsErr::Other("cannot write " + path)) }
+}
+
+/// `OpsFs::read_range` of a store that reads files only whole (a test's): the range of the whole file.
+pub fn ops_read_range_whole(read : (String) -> Result[Bytes, FsErr], path : String, at : Int64, len : Int64) -> Result[Bytes, FsErr] {
+  let whole = read(path)?
+  let n = whole.length().to_int64()
+  let from = if at < 0L { 0L } else if at > n { n } else { at }
+  let to = if from + len > n { n } else { from + len }
+  Ok(station_common::bytes_slice(whole, from.to_int(), to.to_int()))
+}
+
+/// `OpsFs::append_bytes` of a store that writes files only whole (a test's, the shell's): read, added to, written.
+pub fn ops_append_whole(read : (String) -> Result[Bytes, FsErr], write : (String, Bytes, Int) -> Result[Unit, FsErr], path : String, data : Bytes, mode : Int) -> Result[Unit, FsErr] {
+  let before = match read(path) { Ok(b) => b; Err(FsErr::NotFound) => Bytes::new(0); Err(e) => return Err(e) }
+  write(path, station_common::bytes_concat_all([before, data]), mode)
 }
 
 /// Production `OpsFs` using `host_shim::shell_sync` (`fs.*`) for startup / CLI / atomic ops.
@@ -273,6 +320,21 @@ pub fn shell_ops_fs() -> OpsFs {
         Err(e) => Err(e)
       }
     },
+    read_range: fn(path : String, at : Int64, len : Int64) -> Result[Bytes, FsErr] {
+      let req = base_codec::json_stringify(base_codec::json_obj([
+        ("path", base_codec::json_str(path)),
+        ("from", base_codec::json_int64(at)),
+        ("length", base_codec::json_int64(len)),
+      ]))
+      // sync: OpsFs synchronous ranged read for CLI paths
+      let raw = host_shim::shell_sync("fs.bytes", req)
+      match parse_shell_reply(raw) {
+        Ok(base_codec::Json::Str(hex)) => decode_hex_str(hex)
+        Ok(_) => Err(FsErr::NotFound)
+        Err(e) => Err(e)
+      }
+    },
+    append_bytes: fn(path : String, data : Bytes, mode : Int) -> Result[Unit, FsErr] { ops_append_native(path, data, mode) },
     stat: fn(path : String) -> Result[FileMeta, FsErr] {
       let req = base_codec::json_stringify(base_codec::json_obj([
         ("path", base_codec::json_str(path)),
@@ -356,7 +418,7 @@ pub fn shell_ops_fs() -> OpsFs {
       }
     },
     truncate: fn(_path : String, _size : Int64) -> Result[Unit, FsErr] {
-      Err(FsErr::Other("fs.truncate is not supported by client/shell; use rotate_in_place (fs.rotate)"))
+      Err(FsErr::Other("fs.truncate is not supported by client/shell"))
     },
     readdir: fn(path : String) -> Result[Array[String], FsErr] {
       let req = base_codec::json_stringify(base_codec::json_obj([
@@ -395,10 +457,6 @@ pub fn shell_ops_fs() -> OpsFs {
         Err(e) => Err(e)
       }
     },
-    // Production `shell_ops_fs()` intentionally leaves `rotate_in_place_native: None`:
-    // `client/shell`'s `fs.rotate` is async and MUST be driven by the main event loop via
-    // `shell_rotate_request` + `parse_rotate_reply` (never via `shell_rotate_cli_blocking`,
-    // which would drain and drop unrelated `host_shim::wait` events).
     rotate_in_place_native: None,
   }
 }

@@ -1,12 +1,13 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "hostapi"
 import "signals"
 import "utf16"
 
 // The app's one core: the engine (src/host/core_api.h; Hermes on the Rust shell, on macOS, iOS, Android and Windows)
-// linked into the app, its messages posted by core_native.c to mbui's queue on the channel "core" (mb_post, any thread), which hands each to `receive`
+// linked into the app, its messages posted by core_native.c to Invar's queue on the channel "core" (mb_post, any thread), which hands each to `receive`
 // on the UI thread as the next frame begins (the app's `@ui.on_message("core", @core.receive)`). In a browser it is the
 // page's (js.mbt: still.fail's web core worker, its messages posted to the same queue).
 
@@ -19,6 +20,7 @@ struct Engine {
   restarts : Array[Double]
   auths : collections::OrderedMap[Int, (Result[String, String]) -> Unit]
   mut next_auth : Int
+  mut in_receive_said : Bool
 }
 
 ///|
@@ -58,13 +60,25 @@ fn engine_send(s : String, b : Option[Bytes]) -> Unit {
 /// A made-up core in the engine's place (a test's: sffixture's round_trip_again), as a kept conversation takes it
 /// (Replay::attach): what the app's client sends goes to `send`, the client started anew; what it answers it gives
 /// `receive` as the engine's messages come. Its number, to tell whether it still serves (served). Till serve_end.
-pub fn serve(send : (String) -> Unit) -> Int {
+/// `bus`: it hands its frames on the core's bus as the engine does (`core_bus::send`'s markers, typed where the app
+/// asked for typed views: typed_views), not as JSON.
+/// A supplied monotonic clock lets a simulated core time deferred messages on the display timeline.
+pub fn serve(send : (String) -> Unit, bus? : Bool, clock? : () -> Double) -> Int {
+  decode_clock_override.v = clock
   served_count.v += 1
   serving.v = served_count.v
   transport.v = fn(s, _) { send(s) }
   wall_override.v = Option::None
   receive_hook.v = Option::None
   parsed_left.v = Option::None
+  typed_prune_sensitive()
+  // (a made-up core says JSON unless it says it hands frames on the bus: nothing of the engine's bus read else)
+  bus_off()
+  served_on_bus.v = bus == Some(true)
+  if served_on_bus.v {
+    bus_on()
+  }
+  drag_reset()
   client.reset()
   serving.v
 }
@@ -81,8 +95,15 @@ pub fn served() -> Int {
 pub fn serve_end() -> Unit {
   if serving.v != 0 {
     serving.v = 0
+    decode_clock_override.v = None
+    if served_on_bus.v {
+      served_on_bus.v = false
+      bus_off()
+    }
     transport.v = engine_send
     parsed_left.v = Option::None
+    typed_prune_sensitive()
+    drag_reset()
   }
 }
 
@@ -91,8 +112,8 @@ pub fn serve_end() -> Unit {
 // moved to 00_init_order.pion: client
 
 ///|
-/// Starts the core: its files in `data_dir` (empty: the platform's place for the app's data, or $MBUI_CORE_DATA),
-/// still.fail cloud at `cloud`. What it says is taken as a frame begins (mbui's queue, the app's handler for "core":
+/// Starts the core: its files in `data_dir` (empty: the platform's place for the app's data, or $STILLFAIL_CORE_DATA),
+/// still.fail cloud at `cloud`. What it says is taken as a frame begins (Invar's queue, the app's handler for "core":
 /// `receive`). False when this build has no engine linked in.
 pub fn start(data_dir? : String, cloud? : String, beta? : Bool) -> Bool {
   let data_dir = match data_dir { Some(v) => v, None => "" }
@@ -105,8 +126,45 @@ pub fn start(data_dir? : String, cloud? : String, beta? : Bool) -> Bool {
   engine.data_dir = data_dir
   engine.cloud = cloud
   engine.beta = beta
+  bus_on()
   engine.started = ffi_start(data_dir, cloud, if beta { 1 } else { 0 }) != 0
+  if !engine.started {
+    bus_off()
+  }
   engine.started
+}
+
+///|
+/// The core's bus on for the core about to start (`core_bus::enable`), where it runs in this process: its frames come
+/// as values from then on. Not while the host keeps the run's tape (INVAR_DRAW_LOG=1), whose MSG lines are the
+/// messages' text: a marker kept there would read as nothing as it is given again.
+fn bus_on() -> Unit {
+  if bus_supported() && hostapi::env("INVAR_DRAW_LOG") != "1" {
+    // (views typed where the app reads them so, and nothing keeps the messages' text: a run's trace)
+    core_bus_gen.v = core_bus::enable(typed=typed_views_on.v && tracer.v is Option::None)
+  } else {
+    bus_off()
+  }
+}
+
+///|
+/// The core's bus off: every frame as JSON again, and a marker of the one before read as nothing.
+fn bus_off() -> Unit {
+  if core_bus_gen.v != 0 {
+    core_bus::disable()
+    core_bus_gen.v = 0
+  }
+  typed_forget()
+}
+
+///|
+/// Whether the views the core may hand this app typed (the `chats` list, a `chat`) come so from the next start on:
+/// their value then holds what the list says beside its rows, or the chat beside its messages, alone, and the rows are
+/// read of `typed_of` (sfbase's), the messages of `typed_messages_beside`. Not for
+/// an app that prints or keeps the values' text (INVAR_CORE_DUMP, a run's trace, INVAR_DRAW_LOG: those take JSON), nor
+/// one that reads the list's JSON itself (the TUI).
+pub fn typed_views(on : Bool) -> Unit {
+  typed_views_on.v = on
 }
 
 ///|
@@ -120,6 +178,9 @@ pub fn cloud() -> String {
 /// core worker thread has been joined by `ffi_stop()` and before any replacement worker starts.
 fn notify_stopped() -> Unit {
   parsed_left.v = Option::None
+  typed_prune_sensitive()
+  bus_off()
+  drag_reset()
   match on_stopped.v {
     Some(f) => f()
     Option::None => ()
@@ -137,7 +198,7 @@ pub fn stop() -> Unit {
 }
 
 ///|
-/// What is asked of the core is awaited until answered or first read (see Client::track): an mbui app gives its
+/// What is asked of the core is awaited until answered or first read (see Client::track): an Invar app gives its
 /// runtime's `outside_start` and `outside_end`, so its screens are settled only once what they asked of the core is in.
 pub fn track(start : (String) -> Int, end : (Int) -> Unit) -> Unit {
   client.track(start, end)
@@ -158,6 +219,14 @@ pub fn follow_topic(topic : String, params? : collections::OrderedMap[String, co
   let params = match params { Some(v) => v, None => collections::ordered_map_new() }
 
   client.follow_topic(topic, params=params)
+}
+
+///|
+/// Read-only lookup of an existing subscription's integer id (0 when absent).
+pub fn sub_id(topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Int {
+  let params = match params { Some(v) => v, None => collections::ordered_map_new() }
+
+  client.sub_id(topic, params=params)
 }
 
 ///|
@@ -201,6 +270,24 @@ pub fn stream(name : String, params? : codec::Json, bytes? : Option[Bytes], on_v
 /// calls `screen.ack`).
 pub fn screen_ack(call : Int, ts : Double) -> Bool {
   ffi_screen_ack(call.to_double(), ts) != 0
+}
+
+///|
+/// Rounds and clamps `wait_us` (µs) to `0..=4294967295` (`u32::MAX`) using JS-compatible half-up rounding,
+/// matching `pion/client-core/packages/sync/src/screen_frames.pion` `screen_ack_frame`.
+pub fn clamp_screen_ack_wait_us(wait_us : Double) -> Int64 {
+  if wait_us > 0.0 {
+    let r = (wait_us + 0.5).floor()
+    if r >= 4294967295.0 { 4294967295L } else { r.to_int64() }
+  } else {
+    0L
+  }
+}
+
+///|
+/// Same as `screen_ack`, forwarding `wait_us` (µs held in the client jitter buffer) to `sf_shell_screen_ack_wait`.
+pub fn screen_ack_wait(call : Int, ts : Double, wait_us : Double) -> Bool {
+  ffi_screen_ack_wait(call.to_double(), ts, clamp_screen_ack_wait_us(wait_us)) != 0
 }
 
 ///|
@@ -309,14 +396,23 @@ pub fn fatal() -> Option[String] {
 }
 
 ///|
-/// What the core said, one message (its JSON, the bytes beside it): the app's handler for mbui's channel "core"
-/// (`@ui.on_message("core", @core.receive)`), which mbui calls as a frame begins with everything posted since the last,
+/// What the core said, one message (its JSON, the bytes beside it): the app's handler for Invar's channel "core"
+/// (`@ui.on_message("core", @core.receive)`), which Invar calls as a frame begins with everything posted since the last,
 /// in the order it came; so what came is seen whole at a frame's boundary, never part-way through one, and how much a
 /// frame sees depends on frames, not on when the core's thread answered. A kept conversation given again (replay.mbt)
 /// comes this way too.
 pub fn receive(text : String, bytes : Option[Bytes]) -> Unit {
+  // (one receive_said read and left here was offered to be let be and to wait there, unheld and drag_defer_try: read
+  // already, it is taken as it was read; a frame of the core's bus it read is off the bus, so never kept unread again)
+  let left = match parsed_left.v {
+    Some((t, _, _)) => physical_equal(t, text)
+    Option::None => false
+  }
   // (for an id nothing holds: let be, unread; for one let go of, kept unread)
-  if unheld(text, bytes) {
+  if !left && unheld(text, bytes) {
+    return
+  }
+  if !left && drag_defer_try(text, bytes) {
     return
   }
   let t0 = if perf_counts() { ffi_now() } else { -1.0 }
@@ -364,7 +460,7 @@ pub fn note_names_to(tell : Option[(Array[String]) -> Unit]) -> Unit {
 
 ///|
 /// The names said whatever came: each step's of a message with no id (`?`), of the core's failure, and the fallback of
-/// each kind (`note_kind`).
+/// each kind (`note_kind`), plus replay and effects when a drag ends.
 fn note_names_fixed() -> Array[String] {
   let out : Array[String] = []
   for step in ["decode", "apply"] {
@@ -372,6 +468,8 @@ fn note_names_fixed() -> Array[String] {
       out.push("core \{step} \{what}")
     }
   }
+  out.push("core drag flush replay")
+  out.push("core drag flush effects")
   out
 }
 
@@ -469,14 +567,6 @@ fn unheld(text : String, bytes : Option[Bytes]) -> Bool {
 }
 
 ///|
-/// The messages let be unread since this was last asked, for ids nothing held, by what the ids were (`topic stations`,
-/// `call screen.view`; `?` one let go of longer ago), the most first: how many, their length in all
-/// (Client::unheld_said).
-pub fn unheld_said() -> Array[(String, Int, Int)] {
-  client.unheld_said()
-}
-
-///|
 /// The message receive_said read and left for the frame, with what it read of it: `receive`, handed the same text as
 /// the frame is built, reads it no second time.
 // kept across runs: taken by the `receive` it was left for, another's put in its place
@@ -492,17 +582,40 @@ fn decode_now_ms() -> Double {
 }
 
 ///|
-/// Parses inbound core wire JSON and records its monotonic parse time once (dropping single-parse sleep/clock-jump
-/// outliers > 60 s while preserving legitimate multi-minute cumulative totals).
-fn parse_wire_json(text : String) -> Option[codec::Json] {
-  let t0 = decode_now_ms()
-  let res = codec::parse_json(text)
-  let fg = match decode_fg_check.v {
+/// Whether a message read now is read in front (decode_fg_ms_total's): what set_decode_foreground said, else so.
+fn decode_in_front() -> Bool {
+  match decode_fg_check.v {
     Some(check) => check()
     Option::None => true
   }
+}
+
+///|
+/// A read of a frame of the core's bus begun at `t0` (decode_now_ms's) and ended now, counted apart from JSON parsed
+/// (bus_decode_ms_total, and bus_decode_fg_ms_total in front), so a native app's reads, which parse nothing, are never
+/// said as none. A single read past decode_single_outlier_ms (a sleep, the clock jumping) is dropped, as a parse's is.
+fn bus_billed(t0 : Double) -> Unit {
+  if t0 < 0.0 {
+    return
+  }
+  let dt = decode_now_ms() - t0
+  if dt > 0.0 && dt <= decode_single_outlier_ms {
+    bus_decode_total_ms.v = bus_decode_total_ms.v + dt
+    if decode_in_front() {
+      bus_decode_fg_ms.v = bus_decode_fg_ms.v + dt
+    }
+  }
+}
+
+///|
+/// Parses inbound core wire JSON and records its monotonic parse time once (dropping single-parse sleep/clock-jump
+/// outliers > 60 s while preserving legitimate multi-minute cumulative totals).
+fn parse_wire_json(text : String, topic : String = "") -> Option[codec::Json] {
+  let t0 = decode_now_ms()
+  let res = codec::parse_json(text)
+  let fg = decode_in_front()
   if fg {
-    parsed_count(text, t0)
+    parsed_count(text, t0, match res { Ok(m) => Some(m), Err(_) => Option::None }, topic=topic)
   }
   if t0 >= 0.0 {
     let dt = decode_now_ms() - t0
@@ -523,51 +636,219 @@ fn parse_wire_json(text : String) -> Option[codec::Json] {
 /// Message `text` parsed (unless `receive_said` left it parsed) and taken (receive's), each timed (work_noted); its
 /// counts kept where `t0` (the record's clock as it came) is not below 0.
 fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double) -> Unit {
-  let msg = match parsed_left.v {
-    Some((t, m)) if physical_equal(t, text) => {
+  match parsed_left.v {
+    Some((t, m, n)) if physical_equal(t, text) => {
       parsed_left.v = Option::None
-      m
+      receive_msg(m, bytes, text, t0, size=n)
+      return
     }
-    _ => {
-      let began = hostapi::work_began()
-      let parsed = parse_wire_json(text)
-      let ms = work_long(began)
-      if ms >= 0.0 {
-        work_noted("decode", match parsed { Some(m) => client.perf_name_seen(m), Option::None => "?" }, ms)
-      }
-      match parsed { Some(x) => x, Option::None => return }
+    _ => ()
+  }
+  // (a frame of the core's bus: read off it, never parsed; the bytes beside it came beside its marker)
+  if is_bus_mark(text) {
+    match bus_take_sized(text) {
+      Some((m, n)) => receive_msg(m, bytes, text, t0, size=n)
+      Option::None => ()
     }
+    return
   }
   let began = hostapi::work_began()
+  let parsed = parse_wire_json(text)
+  let ms = work_long(began)
+  if ms >= 0.0 {
+    work_noted("decode", match parsed { Some(m) => client.perf_name_seen(m), Option::None => "?" }, ms)
+  }
+  match parsed {
+    Some(msg) => receive_msg(msg, bytes, text, t0)
+    Option::None => ()
+  }
+}
+
+///|
+/// Message `msg` (read of `text`, "" for a frame of the core's bus kept unread) taken, timed (work_noted) and counted
+/// where `t0` is not below 0.
+fn receive_msg(msg : codec::Json, bytes : Option[Bytes], text : String, t0 : Double, size? : Int) -> Unit {
+  let began = hostapi::work_began()
   let what = client.perf_name(msg)
+  drag_delta_base(msg)
   take(msg, bytes)
   let ms = work_long(began)
   if ms >= 0.0 {
     work_noted("apply", what, ms)
   }
   if t0 >= 0.0 {
-    perf_in(what, text, bytes, ffi_now() - t0)
+    // (a frame of the core's bus: the length its JSON text would have had, bus_frame_sized's; else its text's)
+    perf_in(what, size.unwrap_or(wire_byte_len(text)), bytes, ffi_now() - t0)
   }
 }
 
 ///|
+/// A frame of the core's bus kept unread (one that waited for a drag to stop) taken as receive_taken takes a message:
+/// read, applied and timed.
+fn receive_frame(frame : core_bus::CoreBusFrame, t0 : Double) -> Unit {
+  let began = hostapi::work_began()
+  let (msg, n) = bus_frame_read(frame)
+  let ms = work_long(began)
+  if ms >= 0.0 {
+    work_noted("decode", client.perf_name_seen(msg), ms)
+  }
+  // (none waits with bytes beside it: drag_defer_try)
+  receive_msg(msg, Option::None, "", t0, size=n)
+}
+
+///|
 /// A message of the core's parsed on the frame's thread while the app is in front (`text`, at `now` on decode_now_ms's
-/// clock), counted: how many and their length, and apart those parsed while a finger drags (set_wire_moving said so
-/// within wire_moving_ms), since parsed_said last said them.
-fn parsed_count(text : String, now : Double) -> Unit {
-  let n = wire_byte_len(text)
+/// clock, `msg` what it parsed to), counted: how many and their length, and apart those parsed while a finger drags
+/// (set_wire_moving said so within wire_moving_ms), since parsed_said last said them; those by what they were too
+/// (parsed_moved_note), till parsed_moved_top says them.
+fn parsed_count(text : String, now : Double, msg : Option[codec::Json], topic : String = "") -> Unit {
+  parsed_count_of(wire_byte_len(text), now, msg, topic=topic)
+}
+
+///|
+/// A frame of the core's bus read on the frame's thread while the app is in front (`msg`, `n` the length its JSON
+/// text would have had: bus_frame_sized), counted as parsed_count counts a message parsed: never timed as a parse
+/// (decode_ms_total says JSON parsed alone). Each frame once, where it is read off the bus or out of what waited.
+fn bus_counted(msg : codec::Json, n : Int, topic : String = "") -> Unit {
+  let fg = match decode_fg_check.v {
+    Some(check) => check()
+    Option::None => true
+  }
+  if fg {
+    parsed_count_of(n, decode_now_ms(), Some(msg), topic=topic)
+  }
+}
+
+///|
+/// parsed_count's of a message `n` long. `topic`: the name of the topic it came for where what read it knows it (what
+/// waited for a subscription let go of, its id no more held: Later::now), what it is said as where its id says nothing.
+fn parsed_count_of(n : Int, now : Double, msg : Option[codec::Json], topic : String = "") -> Unit {
   let (k, b) = parsed_in.v
   parsed_in.v = (k + 1, b + n)
   if wire_moving_at.v >= 0.0 && now >= wire_moving_at.v && now - wire_moving_at.v <= wire_moving_ms {
     let (mk, mb) = parsed_moved.v
     parsed_moved.v = (mk + 1, mb + n)
+    let what = match msg {
+      Some(m) => client.perf_name_seen_of(m, topic)
+      Option::None => "?"
+    }
+    parsed_moved_note(parsed_moved_label(what), n)
   }
 }
 
 ///|
-/// A finger drags what a window shows now (the app's frames say it as each is built: stillfail's reports): what the
-/// core says within wire_moving_ms of it is counted apart (parsed_said). Said again each frame it goes on; a finger
-/// held still, lifted, or the app gone from the front says nothing more, so what comes after is not counted so.
+/// What a message parsed while a finger drags was (Client::perf_name), as a hang summary may say it: a topic's name
+/// and how it came (`chats/v` its whole value, `/d` a delta, `/k` kept, `/w` waiting, `/e` an error, `/=` the same),
+/// `a:<call>` a call's answer, `p:<call>` its progress, `?` any other. Only a name `note_kind` takes as one the app's
+/// code wrote is said: no id, address or person's words.
+fn parsed_moved_label(what : String) -> String {
+  let (said, fallback) = note_kind(what)
+  if said == fallback {
+    return "?"
+  }
+  let words = said.split(" ")
+  match words[0] {
+    "topic" => words[1] + parsed_moved_how(words[2])
+    "answer" => "a:" + words[1]
+    "progress" => "p:" + words[1]
+    _ => "?"
+  }
+}
+
+///|
+/// How a topic's message came (note_hows), in two characters a label ends with: a whole value and a delta apart.
+fn parsed_moved_how(how : String) -> String {
+  match how {
+    "value" => "/v"
+    "delta" => "/d"
+    "kept" => "/k"
+    "waiting" => "/w"
+    "error" => "/e"
+    "same" => "/="
+    _ => ""
+  }
+}
+
+///|
+/// A message of `bytes` parsed while a finger drags, `label` what it was (parsed_moved_label), counted.
+fn parsed_moved_note(label : String, bytes : Int) -> Unit {
+  let (k, b) = collections::ordered_map_get_mapkey(parsed_moved_topics, label).unwrap_or((0, 0))
+  parsed_moved_topics.set(label, (k + 1, b + bytes))
+  if bytes > parsed_moved_max.v {
+    parsed_moved_max.v = bytes
+  }
+}
+
+///|
+/// The longest `moved_core_top` says (client.metric keeps 64 code points of a word; each part is ASCII).
+let parsed_moved_top_most : Int = 64
+
+///|
+/// `bytes` as `moved_core_top` says them: `<n>B` under 1 KiB, else whole KiB rounded (`12k`).
+fn parsed_moved_size(bytes : Int) -> String {
+  if bytes < 1024 {
+    bytes.to_string() + "B"
+  } else {
+    ((bytes + 512) / 1024).to_string() + "k"
+  }
+}
+
+///|
+/// What the core's messages parsed while a finger dragged were since this was last asked: the three of the most bytes
+/// in all (the same bytes by name), each `<label>:<count>/<size>` (parsed_moved_label: a topic's whole values and its
+/// deltas apart, `chat/v`, `chat/d`) joined by `,`, as many whole as fit in 64 characters (never one cut), and the
+/// largest message's bytes; ("", 0) where none was. Begun again.
+pub fn parsed_moved_top() -> (String, Int) {
+  let most = parsed_moved_max.v
+  let all = parsed_moved_topics.to_array()
+  parsed_moved_topics.clear()
+  parsed_moved_max.v = 0
+  if all.length() == 0 {
+    return ("", most)
+  }
+  let taken : Array[Bool] = Array::make(all.length(), false)
+  let out = StringBuilder::new()
+  let mut len = 0
+  let mut said = 0
+  while said < 3 {
+    let mut best = -1
+    for i in 0..<all.length() {
+      if taken[i] {
+        continue
+      }
+      if best < 0 {
+        best = i
+        continue
+      }
+      let b = (all[i].1).1
+      let bb = (all[best].1).1
+      if b > bb || (b == bb && all[i].0 < all[best].0) {
+        best = i
+      }
+    }
+    if best < 0 {
+      break
+    }
+    taken[best] = true
+    said = said + 1
+    let (label, counts) = all[best]
+    let part = label + ":" + counts.0.to_string() + "/" + parsed_moved_size(counts.1)
+    let need = if len == 0 { part.length() } else { len + 1 + part.length() }
+    if need > parsed_moved_top_most {
+      break
+    }
+    if len > 0 {
+      out.write_char(',')
+    }
+    out.write_string(part)
+    len = need
+  }
+  (out.to_string(), most)
+}
+
+///|
+/// Mark a touch move or a pressed mouse move on the decode clock. Foreground parses from this instant
+/// through the next 100 ms (inclusive) count as moving, even if no frame is built in that time.
 pub fn set_wire_moving() -> Unit {
   wire_moving_at.v = decode_now_ms()
 }
@@ -597,6 +878,19 @@ pub fn decode_fg_ms_total() -> Double {
 }
 
 ///|
+/// Cumulative monotonic milliseconds spent reading the core bus's frames into the app's JSON on the UI thread
+/// (bus_frame_to_wire's, kept frames too): apart from decode_ms_total, which says JSON parsed alone.
+pub fn bus_decode_ms_total() -> Double {
+  bus_decode_total_ms.v
+}
+
+///|
+/// bus_decode_ms_total's of the reads while the app is foreground/visible.
+pub fn bus_decode_fg_ms_total() -> Double {
+  bus_decode_fg_ms.v
+}
+
+///|
 /// Registers a non-reactive foreground predicate used to separate foreground decode time (`decode_fg_ms_total`) from
 /// background/hidden wire decoding.
 pub fn set_decode_foreground(check : () -> Bool) -> Unit {
@@ -605,10 +899,10 @@ pub fn set_decode_foreground(check : () -> Bool) -> Unit {
 
 ///|
 /// Whether what goes between the app and the core is counted: while the device's performance record is kept, or with
-/// MBUI_PROBE=1 (mbui's probe, which says perf_said's line on the log: a Mac's, which keeps no record).
+/// INVAR_PROBE=1 (Invar's probe, which says perf_said's line on the log: a Mac's, which keeps no record).
 fn perf_counts() -> Bool {
   if probe_env.v < 0 {
-    { let r = probe_env; r.v = (if hostapi::env("MBUI_PROBE") == "1" { 1 } else { 0 }) }
+    { let r = probe_env; r.v = (if hostapi::env("INVAR_PROBE") == "1" { 1 } else { 0 }) }
   }
   probe_env.v == 1 || hostapi::perf_recording()
 }
@@ -630,8 +924,8 @@ fn perf_counts() -> Bool {
 // moved to 00_init_order.pion: perf_outs
 
 ///|
-fn perf_in(what : String, text : String, bytes : Option[Bytes], ms : Double) -> Unit {
-  let n = wire_byte_len(text) +
+fn perf_in(what : String, len : Int, bytes : Option[Bytes], ms : Double) -> Unit {
+  let n = len +
   (match bytes {
     Some(b) => b.length()
     Option::None => 0
@@ -692,8 +986,16 @@ pub fn perf_said(span : Double) -> String {
 /// answer nobody reads), before the frame decides what it does: what read the topic is built again, nothing else
 /// (@ui.on_message_said, "core"). Whether it was; else it is left for `receive`, as the frame is built.
 pub fn receive_said(text : String, bytes : Option[Bytes]) -> Bool {
-  receive_said_now(text, bytes)
+  let prev = engine.in_receive_said
+  engine.in_receive_said = true
+  let taken = receive_said_now(text, bytes)
+  engine.in_receive_said = prev
+  taken
 }
+
+///|
+/// Whether what runs now runs as `receive_said` takes a message (before the frame), not in `receive` (the frame's).
+pub fn receiving_said() -> Bool { engine.in_receive_said }
 
 ///|
 /// Pure supersession planner for `ui::on_messages_supersede("core", core::receive_supersede)`.
@@ -738,8 +1040,19 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
   if unheld(text, bytes) {
     return true
   }
+  // (a topic's change already shown, while a finger drags: kept unread till it stops, drag_defer.pion)
+  if drag_defer_try(text, bytes) {
+    return true
+  }
   let counts = perf_counts()
   let t0 = if counts { ffi_now() } else { -1.0 }
+  // (a frame of the core's bus: read off it, never parsed; the bytes beside it came beside its marker)
+  if is_bus_mark(text) {
+    return match bus_take_sized(text) {
+      Some((m, n)) => receive_said_msg(text, m, bytes, t0, size=n)
+      Option::None => true
+    }
+  }
   // (how long it took, parsed and taken, by what it was, for a hang it is in: work_noted; one left for `receive` is
   // taken there, its parse said here)
   let began = hostapi::work_began()
@@ -757,38 +1070,51 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
   if ms >= 0.0 {
     work_noted("decode", client.perf_name_seen(msg), ms)
   }
+  receive_said_msg(text, msg, bytes, t0)
+}
+
+///|
+/// receive_said's, of message `text` read as `msg` (`bytes` beside it): taken as it comes where it may be, else left
+/// for `receive`, read.
+fn receive_said_msg(text : String, msg : codec::Json, bytes : Option[Bytes], t0 : Double, size? : Int) -> Bool {
+  let len = size.unwrap_or(wire_byte_len(text))
   match msg {
-    codec::Json::Object(m) if !collections::ordered_map_contains_mapkey(m, "mbui_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
+    codec::Json::Object(m) if !collections::ordered_map_contains_mapkey(m, "app_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
       let began = hostapi::work_began()
       let what = client.perf_name(msg)
+      drag_delta_base(msg)
       take(msg, bytes)
       let ms = work_long(began)
       if ms >= 0.0 {
         work_noted("apply", what, ms)
       }
       if t0 >= 0.0 {
-        perf_in(what, text, bytes, ffi_now() - t0)
+        perf_in(what, len, bytes, ffi_now() - t0)
       }
       true
     }
     _ => {
-      // (left for `receive`, which reads it no second time)
-      parsed_left.v = Some((text, msg))
+      // (left for `receive`, which reads it no second time, with how long it is: a bus frame's marker is not)
+      parsed_left.v = Some((text, msg, len))
       false
     }
   }
 }
 
 ///|
+pub fn set_restart_auth_scheduler(f : Option[(Int, () -> Unit) -> Unit]) -> Unit {
+  client.set_restart_auth_scheduler(f)
+}
+
 fn take(msg : codec::Json, bytes : Option[Bytes]) -> Unit {
   match msg {
-    codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "mbui_auth") => web_auth_done(m)
+    codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "app_auth") => web_auth_done(m)
     codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "clocked") => clocked(m)
     // (the web's: the tab whose worker ran the core went, another tab's runs it now, web/src/core/worker.ts: asked
     // again what this client had asked of the one before)
     // (the web's: the tab whose worker ran the core went, another tab's runs it now, web/src/core/worker.ts: asked
     // again what this client had asked of the one before)
-    codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "rejoin") => client.restarted()
+    codec::Json::Object(m) if collections::ordered_map_contains_mapkey(m, "rejoin") => client.restarted(rejoin_id=auth_string_field(m, "rejoinId"))
     _ => {
       match receive_hook.v {
         Some(f) => f()
@@ -841,12 +1167,16 @@ fn restart() -> Unit {
   engine.restarts.push(now)
   ffi_stop()
   notify_stopped()
+  bus_on()
   engine.started = ffi_start(engine.data_dir, engine.cloud, if engine.beta {
     1
   } else {
     0
   }) !=
   0
+  if !engine.started {
+    bus_off()
+  }
   client.restarted()
   // (a core started anew runs on real time until told the app's clock again)
   clock_again()
@@ -941,9 +1271,9 @@ fn error_json(code : String, message : String) -> codec::Json {
 }
 
 ///|
-/// The browser session's end (core_native.c queues it as `{mbui_auth, url}` or `{mbui_auth, error}`).
+/// The browser session's end (core_native.c queues it as `{app_auth, url}` or `{app_auth, error}`).
 fn web_auth_done(m : collections::OrderedMap[String, codec::Json]) -> Unit {
-  let token = match collections::ordered_map_get_mapkey(m, "mbui_auth") {
+  let token = match collections::ordered_map_get_mapkey(m, "app_auth") {
     Some(codec::Json::Number(d, _)) => d.to_int()
     _ => return
   }
@@ -976,4 +1306,15 @@ pub fn keyed_of(topic : String, params : collections::OrderedMap[String, codec::
   // (none till its subscription has a value: a subscription made anew, its first answer on its way, gives no empty list
   // in the place of the one a reader was given before)
   collections::opt_bind(client.peek_topic(topic, params=params), fn(s) { if s.value is Some(_) { Some(s.keyed(field, keys)) } else { None } })
+}
+
+///|
+/// The messages of the chat whose keyed list of `messages` is `list` (keyed_of's) where they come typed
+/// (Client::typed_messages_beside): none where no subscription holds that list.
+pub fn typed_messages_beside(list : signals::KeyedList[String, codec::Json]) -> Option[signals::KeyedList[String, core_bus::TypedChatMsg]] {
+  // (none where the app reads no view typed: a browser's, a trace's, a printing app's)
+  if !core_bus::typed_enabled() {
+    return Option::None
+  }
+  client.typed_messages_beside(list)
 }

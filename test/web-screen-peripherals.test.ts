@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { DEAD_ZONE, MIC_SAMPLES, PAD_MS, PcmChunker, ScreenPeripherals, ScreenViews, padDue, padGone, padInput, resample, type PadRead } from "../web/src/mbui/screen-peripherals.ts";
+import { DEAD_ZONE, MIC_SAMPLES, PAD_MS, PcmChunker, ScreenPeripherals, ScreenViews, padDue, padGone, padInput, resample, type PadRead } from "../web/src/app/screen-peripherals.ts";
 
-const opened = (v: ScreenViews, id = 7, view = "mbui-1") => v.fromApp({ id, call: "screen.view", params: { station: "ws/st", screen: "desktop", view } });
+const opened = (v: ScreenViews, id = 7, view = "screen-view-1") => v.fromApp({ id, call: "screen.view", params: { station: "ws/st", screen: "desktop", view } });
 const state = (v: ScreenViews, s: Record<string, unknown>, id = 7) => v.fromCore({ id, value: { state: { phase: "live", control: true, ...s } } });
 const mic = (active: boolean, epoch = 3) => ({ available: true, active, epoch });
 
@@ -13,13 +13,13 @@ test("the microphone goes to a view only while it drives, is shared and somethin
   state(v, { mic: mic(true) });
   // not shared yet
   assert.equal(v.micFor(), null);
-  assert.equal(v.fromApp({ id: 8, call: "screen.micOn", params: { view: "mbui-1", on: true } }), true);
-  assert.deepEqual(v.micFor(), { view: "mbui-1", epoch: 3 });
+  assert.equal(v.fromApp({ id: 8, call: "screen.micOn", params: { view: "screen-view-1", on: true } }), true);
+  assert.deepEqual(v.micFor(), { view: "screen-view-1", epoch: 3 });
   // its recording over
   state(v, { mic: mic(false) });
   assert.equal(v.micFor(), null);
   state(v, { mic: mic(true, 4) });
-  assert.deepEqual(v.micFor(), { view: "mbui-1", epoch: 4 });
+  assert.deepEqual(v.micFor(), { view: "screen-view-1", epoch: 4 });
   // only looking (the core says no mic then)
   state(v, { control: false });
   assert.equal(v.micFor(), null);
@@ -34,15 +34,15 @@ test("the microphone goes to a view only while it drives, is shared and somethin
   assert.equal(v.micFor(), null);
   state(v, { mic: mic(true, 4) });
   // unshared
-  v.fromApp({ id: 9, call: "screen.micOn", params: { view: "mbui-1", on: false } });
+  v.fromApp({ id: 9, call: "screen.micOn", params: { view: "screen-view-1", on: false } });
   assert.equal(v.micFor(), null);
-  v.fromApp({ id: 10, call: "screen.micOn", params: { view: "mbui-1", on: true } });
+  v.fromApp({ id: 10, call: "screen.micOn", params: { view: "screen-view-1", on: true } });
   assert.ok(v.micFor());
   // the view's call cancelled (out of sight) or answered (ended): gone
   v.fromApp({ id: 7, cancel: true });
   assert.equal(v.micFor(), null);
   opened(v, 11);
-  v.fromApp({ id: 12, call: "screen.micOn", params: { view: "mbui-1", on: true } });
+  v.fromApp({ id: 12, call: "screen.micOn", params: { view: "screen-view-1", on: true } });
   state(v, { mic: mic(true) }, 11);
   assert.ok(v.micFor());
   assert.equal(v.fromCore({ id: 11, ok: null }), true);
@@ -65,12 +65,12 @@ test("the page opens the microphone as it is wanted and lets go of it in the sam
   try {
     const posted: unknown[] = [];
     const p = new ScreenPeripherals({ post: (m) => posted.push(m), canvas: () => null });
-    p.fromApp({ id: 7, call: "screen.view", params: { view: "mbui-1" } });
+    p.fromApp({ id: 7, call: "screen.view", params: { view: "screen-view-1" } });
     p.fromCore({ id: 7, value: { state: { phase: "live", control: true, mic: mic(true) } } });
     assert.equal(asked.length, 0);
-    p.fromApp({ id: 8, call: "screen.micOn", params: { view: "mbui-1", on: true } });
+    p.fromApp({ id: 8, call: "screen.micOn", params: { view: "screen-view-1", on: true } });
     assert.equal(asked.length, 1);
-    assert.equal(p.micView, "mbui-1");
+    assert.equal(p.micView, "screen-view-1");
     // the recording over before the browser answered: let go of; what comes after is stopped as it comes
     p.fromCore({ id: 7, value: { state: { phase: "live", control: true, mic: mic(false) } } });
     assert.equal(p.micView, null);
@@ -137,7 +137,7 @@ test("an active microphone epoch change drops the partial packet and sends new s
     processor!.onaudioprocess!({ inputBuffer: { getChannelData: () => samples } });
   };
   opened(page.views);
-  page.fromApp({ id: 8, call: "screen.micOn", params: { view: "mbui-1", on: true } });
+  page.fromApp({ id: 8, call: "screen.micOn", params: { view: "screen-view-1", on: true } });
   say(3);
   await Promise.resolve();
   audio(MIC_SAMPLES - 1, 0.5);
@@ -197,9 +197,9 @@ for (const failure of ["context", "fallback", null] as const) {
     }
     const page = new ScreenPeripherals({ post: () => undefined, canvas: () => null });
     opened(page.views);
-    page.fromApp({ id: 8, call: "screen.micOn", params: { view: "mbui-1", on: true } });
+    page.fromApp({ id: 8, call: "screen.micOn", params: { view: "screen-view-1", on: true } });
     page.fromCore({ id: 7, value: { state: { phase: "live", control: true, mic: mic(true) } } });
-    assert.equal(page.micView, "mbui-1");
+    assert.equal(page.micView, "screen-view-1");
     stream.resolve({ getTracks: () => [{ stop: () => { stopped++; } }] });
     await new Promise<void>((done) => setImmediate(done));
 
@@ -209,7 +209,7 @@ for (const failure of ["context", "fallback", null] as const) {
     }
     if (failure === null) {
       assert.equal(connected, true);
-      assert.equal(page.micView, "mbui-1");
+      assert.equal(page.micView, "screen-view-1");
       assert.equal(stopped, 0);
       assert.equal(closed, 0);
       page.stop();
@@ -281,9 +281,9 @@ for (const lostControl of [true, false]) {
       });
     }
     const page = new ScreenPeripherals({ post: () => undefined, canvas: () => canvas as unknown as HTMLCanvasElement });
-    page.fromApp({ id: 7, call: "screen.view", params: { view: "mbui-1" } });
+    page.fromApp({ id: 7, call: "screen.view", params: { view: "screen-view-1" } });
     page.fromCore({ id: 7, value: { state: { phase: "live", control: true, pointerLock: true } } });
-    page.fromApp({ id: 8, call: "screen.input", params: { view: "mbui-1", input: { t: "pointer", kind: "down" } } });
+    page.fromApp({ id: 8, call: "screen.input", params: { view: "screen-view-1", input: { t: "pointer", kind: "down" } } });
     assert.equal(requested, 1);
     if (lostControl) {
       page.fromApp({ id: 7, cancel: true });
@@ -296,7 +296,7 @@ for (const lostControl of [true, false]) {
   });
 }
 
-/// A page whose canvas holds the pointer for view "mbui-1" (the browser granted it), the pointer's events dispatched as
+/// A page whose canvas holds the pointer for view "screen-view-1" (the browser granted it), the pointer's events dispatched as
 /// the window gets them and the inputs sent kept.
 function lockedPage(t: TestContext, twoViews = false) {
   const canvas = { requestPointerLock: () => undefined };
@@ -326,13 +326,13 @@ function lockedPage(t: TestContext, twoViews = false) {
     canvas: () => canvas as unknown as HTMLCanvasElement,
   });
   if (twoViews) {
-    page.fromApp({ id: 6, call: "screen.view", params: { view: "mbui-other" } });
+    page.fromApp({ id: 6, call: "screen.view", params: { view: "screen-view-other" } });
     page.fromCore({ id: 6, value: { state: { phase: "live", control: true, pointerLock: true } } });
   }
-  page.fromApp({ id: 7, call: "screen.view", params: { view: "mbui-1" } });
+  page.fromApp({ id: 7, call: "screen.view", params: { view: "screen-view-1" } });
   page.fromCore({ id: 7, value: { state: { phase: "live", control: true, pointerLock: true } } });
-  page.fromApp({ id: 8, call: "screen.input", params: { view: "mbui-1", input: { t: "pointer", kind: "down", x: 0.5, y: 0.5, buttons: 1 } } });
-  page.fromApp({ id: 9, call: "screen.input", params: { view: "mbui-1", input: { t: "pointer", kind: "up", x: 0.5, y: 0.5, buttons: 0 } } });
+  page.fromApp({ id: 8, call: "screen.input", params: { view: "screen-view-1", input: { t: "pointer", kind: "down", x: 0.5, y: 0.5, buttons: 1 } } });
+  page.fromApp({ id: 9, call: "screen.input", params: { view: "screen-view-1", input: { t: "pointer", kind: "up", x: 0.5, y: 0.5, buttons: 0 } } });
   doc.pointerLockElement = canvas;
   doc.dispatchEvent(new Event("pointerlockchange"));
   return {
@@ -354,12 +354,12 @@ test("the pointer stays with the screen that acquired it while another screen al
   p.page.fromCore({ id: 6, value: { state: { phase: "live", control: true, pointerLock: true } } });
   assert.equal(p.held(), true);
   p.pointer("pointerdown", 1);
-  assert.equal(p.inputs.at(-1)?.view, "mbui-1");
+  assert.equal(p.inputs.at(-1)?.view, "screen-view-1");
   assert.equal(p.inputs.at(-1)?.input.relative, true);
 
   p.page.fromCore({ id: 7, value: { state: { phase: "live", control: true, pointerLock: false } } });
   assert.equal(p.held(), false);
-  assert.equal(p.inputs.at(-1)?.view, "mbui-1");
+  assert.equal(p.inputs.at(-1)?.view, "screen-view-1");
   assert.equal(p.inputs.at(-1)?.input.kind, "up");
 });
 
@@ -370,7 +370,7 @@ test("buttons pressed while the pointer is held are sent up as the browser lets 
   assert.deepEqual(p.inputs.map((i) => [i.input.kind, i.input.buttons]), [["down", 2], ["down", 6]]);
   p.lost();
   assert.deepEqual(p.inputs.slice(2), [4, 0].map((buttons) => ({
-    view: "mbui-1", input: { t: "pointer", kind: "up", x: 0.5, y: 0.5, buttons, relative: true },
+    view: "screen-view-1", input: { t: "pointer", kind: "up", x: 0.5, y: 0.5, buttons, relative: true },
   })));
   // (their own up come after, the lock gone: the app's, nothing of #held's sent; lost again, nothing)
   p.pointer("pointerup", 0);
@@ -514,10 +514,10 @@ test("the core stopped or the page hidden: the views gone, the microphone let go
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { ...nav, mediaDevices: { getUserMedia: () => new Promise(() => undefined) } } });
   try {
     const p = new ScreenPeripherals({ post: () => undefined, canvas: () => null });
-    p.fromApp({ id: 7, call: "screen.view", params: { view: "mbui-1" } });
-    p.fromApp({ id: 8, call: "screen.micOn", params: { view: "mbui-1", on: true } });
+    p.fromApp({ id: 7, call: "screen.view", params: { view: "screen-view-1" } });
+    p.fromApp({ id: 8, call: "screen.micOn", params: { view: "screen-view-1", on: true } });
     p.fromCore({ id: 7, value: { state: { phase: "live", control: true, mic: mic(true) } } });
-    assert.equal(p.micView, "mbui-1");
+    assert.equal(p.micView, "screen-view-1");
     p.stop();
     assert.equal(p.micView, null);
     assert.equal(p.views.byCall.size, 0);

@@ -17,13 +17,16 @@ export const HUB_PROTOCOL = 1;
 export const HUB_PEER = "hub";
 export const HUB_PATH = "/v1/hub/ws";
 export const HUB_CONNECTORS = "connectors";
+/// A hub that keeps the workspace's records (`records` state, mesh/ws-records.ts) says so in its `welcome`; a station
+/// whose hub does not keeps them level with the other stations by asking them, as without a hub.
+export const HUB_RECORDS = "records";
 
 /// One `state.put` / `state.event` / `state.sync.ok` item at most (MEMORY.md and a skill, 512 KiB, carried whole).
 export const STATE_MAX_BYTES = 768 * 1024;
 /// Any other frame at most.
 export const MSG_MAX_BYTES = 256 * 1024;
 
-export const STATE_KINDS = ["lock", "person", "bodies", "ways", "marks", "scope", "relays", "memory", "describe", "life"] as const;
+export const STATE_KINDS = ["lock", "person", "bodies", "ways", "marks", "scope", "relays", "memory", "describe", "life", "records"] as const;
 export type StateKind = (typeof STATE_KINDS)[number];
 export const isStateKind = (k: unknown): k is StateKind => typeof k === "string" && (STATE_KINDS as readonly string[]).includes(k);
 

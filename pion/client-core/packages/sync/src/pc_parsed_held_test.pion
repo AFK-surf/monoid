@@ -1,7 +1,8 @@
 // An account counted again (`cc_pc_accounts.pion` `pc_account_again`) parses only those of its members whose profile
-// changed (`pc_parsed_of`), on real SQLite (`sqlite_shell`), every statement asked and every profile parsed counted: a
-// member's quota moved on one station of twelve parses that member alone; the same change told by station after
-// station parses as many as told it, whatever the account's members; a station down and up again parses none. And
+// changed and was not just written here (`pc_parsed_of`; one written is held as it was written, `PcState::parsed_put`),
+// on real SQLite (`sqlite_shell`), every statement asked and every profile parsed counted: a member's quota moved on one
+// station of twelve parses none, its member held as written; the same change told by station after station parses
+// none either, whatever the account's members; a station down and up again parses none. And
 // what is kept after each is, row for row, what a making whole keeps of the same overviews (`pcs_same_as_whole`).
 
 import "base_codec"
@@ -42,7 +43,7 @@ fn pph_turns(core : ClientCore, s : sqlite_shell::SqliteShell, rt : effect::Runt
   let from = s.ran.length()
   pcs_turns(rt)
   let to = s.ran.length()
-  PphCount::{ raw: pcs_raw_reads(s, from, to), accounts: pcs_asked(s, from, to, "INSERT OR REPLACE INTO pc_account "), parsed: core.pc.parses - parses }
+  PphCount::{ raw: pcs_raw_reads(s, from, to), accounts: pcs_asked(s, from, to, "INSERT INTO pc_account "), parsed: core.pc.parses - parses }
 }
 
 fn pph_said(c : PphCount) -> String {
@@ -62,18 +63,18 @@ fn pph_open(rt : effect::Runtime) -> (ClientCore, sqlite_shell::SqliteShell) {
   (core, s)
 }
 
-test "a member's quota alone moved parses that member alone of an account of twelve" {
+test "a member's quota alone moved parses none of an account of twelve, that member held as written" {
   let rt = effect::Runtime::new()
   let (core, s) = pph_open(rt)
   pcs_write(core, 5, pph_overview(5, 80))
   let c = pph_turns(core, s, rt)
   // (the account counted again is as kept already: not written)
-  pcs_must(c.raw == 0 && c.parsed == 1 && c.accounts == 0, "its quota moved: " + pph_said(c))
+  pcs_must(c.raw == 0 && c.parsed == 0 && c.accounts == 0, "its quota moved: " + pph_said(c))
   pcs_same_as_whole(core, rt, "its quota moved")
   core.stop()
 }
 
-test "the same change told by station after station parses as many as told it, whatever the account's members" {
+test "the same change told by station after station parses none, whatever the account's members" {
   let rt = effect::Runtime::new()
   let (core, s) = pph_open(rt)
   let mut left = 80
@@ -86,7 +87,7 @@ test "the same change told by station after station parses as many as told it, w
       raw += c.raw
       parsed += c.parsed
     }
-    pcs_must(raw == 0 && parsed == k, "told by " + k.to_string() + " of 12: " + raw.to_string() + " raw read, " + parsed.to_string() + " parsed")
+    pcs_must(raw == 0 && parsed == 0, "told by " + k.to_string() + " of 12: " + raw.to_string() + " raw read, " + parsed.to_string() + " parsed")
     pcs_same_as_whole(core, rt, "told by " + k.to_string())
     left -= 10
   }
@@ -142,6 +143,9 @@ test "a making whole whose commit fails is made whole again after, never what wa
   s.fail_commits = 1
   core.pc_settle_soon(OPS_WS)
   pcs_turns(rt)
+  // (written in the account's deferred transaction: its commit comes as that is due, here at once)
+  pcs_must(s.fail_commits == 1 && pcs_int(core, "SELECT max(members) FROM pc_account") == 11, "made, its commit not yet asked")
+  pcs_must(core.db.flush_soon() is sql::SqlResult::Err(_), "its deferred commit refused")
   pcs_must(s.fail_commits == 0, "its commit failed")
   pcs_must(pcs_int(core, "SELECT max(members) FROM pc_account") == 12, "rolled back: kept as before")
   // (made again: what is kept is what a making whole keeps of the new roster)
@@ -170,6 +174,7 @@ test "a profile new to a making whose commit fails, gone before the next, is hel
   pcs_write(core, 3, pcs_overview([pcs_own(3), pph_team(90), pcs_sub("x", "X", "x@example.com", true)], 0))
   s.fail_commits = 1
   pcs_turns(rt)
+  pcs_must(core.db.flush_soon() is sql::SqlResult::Err(_), "its deferred commit refused")
   pcs_must(s.fail_commits == 0, "its commit failed")
   // (it is gone again before the next making, which commits)
   pcs_write(core, 3, pph_overview(3, 90))

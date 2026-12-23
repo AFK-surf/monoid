@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { sessionKey } from "../src/sessions/hub.ts";
-import { connectHere, importRows, newCtx } from "../src/store/handover.ts";
+import { chatPage, connectHere, importRows, newCtx } from "../src/store/handover.ts";
 import { Store } from "../src/store/store.ts";
 import { backfillConversationsStep } from "../src/sessions/conversation-backfill.ts";
 import { message } from "./hub-fakes.ts";
@@ -123,4 +123,49 @@ test("connectHere preserves internal chat connect even when an older sender maps
   assert.equal(connectHere("stillfail", connects), "chat");
   assert.equal(connectHere("old-c", connects), "new-c");
   assert.equal(connectHere("keep", connects), "keep");
+});
+
+test("handover column and statement caches refresh automatically after ALTER TABLE on the same DatabaseSync", () => {
+  const dir = mkdtempSync(join(tmpdir(), "handover-schema-cache-"));
+  try {
+    const store = Store.open(join(dir, "db.sqlite"));
+    const db = store.db;
+    const ctx = newCtx({ from: A, here: B, fromData: dir, toData: dir, connects: {}, profiles: {}, ws: "" });
+    const touched = { sessions: new Set<string>(), threads: new Set<number>() };
+
+    // Warm caches for sessions and usage on the initial schema.
+    store.insertSession({
+      key: "chat:s0", connect: "chat", scope: "thread", runtime: "claude", profile: "cc",
+      workspace: join(dir, "w0"), token: "tok-0", createdAt: 500, lastActiveAt: 500, ws: null,
+    });
+    const baseSession = chatPage(db, "sessions", "chat:s0", null, 1)[0]!;
+    importRows(db, ctx, "sessions", [{ ...baseSession, key: "chat:s1", token: "tok-1", workspace: join(dir, "w1") }], touched);
+    db.prepare("INSERT INTO usage (id, at, session, runtime, input, cache_read, cache_write, cache_write_long, output, context_window) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run("u1", 1000, "chat:s1", "claude", 10, 0, 0, 0, 5, 200_000);
+    const usageBefore = chatPage(db, "usage", "chat:s1", null, 10);
+    assert.equal(usageBefore.length, 1);
+    assert.equal(usageBefore[0]!.context_window, 200_000);
+
+    // Alter both tables on the same DatabaseSync handle: add a column to sessions, drop a USAGE_COLUMNS entry from usage.
+    db.exec("ALTER TABLE sessions ADD COLUMN extra_note TEXT");
+    importRows(db, ctx, "sessions", [{ ...baseSession, key: "chat:s2", token: "tok-2", workspace: join(dir, "w2"), extra_note: "kept" }], touched);
+    const s2 = db.prepare("SELECT extra_note FROM sessions WHERE key = ?").get("chat:s2") as { extra_note: string | null };
+    assert.equal(s2.extra_note, "kept");
+
+    // Drop the added column again and confirm importRows stops referencing it instead of reusing the stale statement.
+    db.exec("ALTER TABLE sessions DROP COLUMN extra_note");
+    importRows(db, ctx, "sessions", [{ ...baseSession, key: "chat:s3", token: "tok-3", workspace: join(dir, "w3"), extra_note: "ignored" }], touched);
+    const s3 = db.prepare("SELECT key FROM sessions WHERE key = ?").get("chat:s3") as { key: string } | undefined;
+    assert.equal(s3?.key, "chat:s3");
+
+    // Drop context_window from usage and confirm chatPage refreshes its cached column set and SELECT statement.
+    db.exec("ALTER TABLE usage DROP COLUMN context_window");
+    const usageAfter = chatPage(db, "usage", "chat:s1", null, 10);
+    assert.equal(usageAfter.length, 1);
+    assert.equal("context_window" in usageAfter[0]!, false);
+    assert.equal(usageAfter[0]!.input, 10);
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

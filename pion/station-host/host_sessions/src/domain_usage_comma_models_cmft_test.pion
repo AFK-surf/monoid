@@ -8,6 +8,7 @@ import "station_connects"
 import "station_drivers"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn d2_cmft_install_schema(db : sql_db::Db) -> Unit {
   match db.exec(station_connects::CLOUD_CHANNEL_SCHEMA_SQL) {
@@ -26,7 +27,8 @@ fn d2_cmft_install_schema(db : sql_db::Db) -> Unit {
   }
 }
 
-test "domain2(cmft-host-isolation): launch_instructions isolates mcp_only sessions from host memory/rules while keeping ordinary sessions intact" {
+test "domain2(cmft-host-isolation): launch_instructions isolates mcp_only sessions from host memory/rules while keeping ordinary sessions intact" (w : World) {
+  host_shim::set_world(w)
   let root = lrm_tmp_dir("d2-iso")
   let data = root + "/data"
   let agent = data + "/agent"
@@ -115,7 +117,7 @@ test "domain2(cmft-host-isolation): launch_instructions isolates mcp_only sessio
     Ok(s) => s
     Err(e) => panic("normal launch_instructions failed: " + e)
   }
-  for kept in ["Only chat_post reaches people", "Route memory into four layers", "project_manage", "<memory path=", "HOST_GLOBAL_RULE", "HOST_MACHINE_MEM", "HOST_PERSON_MEM"] {
+  for kept in ["Only chat_post reaches people", "Route memory into four layers", "<memory path=", "HOST_GLOBAL_RULE", "HOST_MACHINE_MEM", "HOST_PERSON_MEM"] {
     debug_assert(norm_inst.contains(kept), "ordinary instructions must keep: " + kept)
   }
 
@@ -234,7 +236,8 @@ test "domain2(pion-cmft-sqlite): CLOUD_CHANNEL_SCHEMA_SQL idempotent migration, 
   db.close()
 }
 
-test "domain2(pion-cmft-sqlite): real builders_usage::Counter deduplicates streaming Claude message.id and increments turn 2 delta" {
+test "domain2(pion-cmft-sqlite): real builders_usage::Counter deduplicates streaming Claude message.id and increments turn 2 delta" (w : World) {
+  host_shim::set_world(w)
   let root = lrm_tmp_dir("d2-cmft-usage")
   let data_dir = root + "/data"
   let home_dir = root + "/home"
@@ -258,9 +261,6 @@ test "domain2(pion-cmft-sqlite): real builders_usage::Counter deduplicates strea
   let sid = "claude-sid-cmft-e2e"
   let seed_r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.exec("CREATE TABLE IF NOT EXISTS usage_counter (id INTEGER PRIMARY KEY CHECK(id=1), since INTEGER NOT NULL, through INTEGER NOT NULL)")?
-    let _ = t.exec("ALTER TABLE usage_files ADD COLUMN counter_cutoff INTEGER")?
-    let _ = t.exec("ALTER TABLE usage_files ADD COLUMN counter_anchor TEXT")?
-    let _ = t.exec("ALTER TABLE usage_files ADD COLUMN speed TEXT")?
     let _ = t.run("INSERT OR REPLACE INTO usage_counter(id, since, through) VALUES (1, 0, 1796180000000)", [])?
     let _ = t.run("INSERT INTO sessions(key, connect, scope, runtime, profile, model, workspace, cwd, runtime_session_id, token, running, created_at, last_active_at) VALUES (?1, 'channel', 'channel', 'claude', 'p1', 'claude-sonnet-4-5', ?2, ?3, ?4, 'tok', 0, 1796180000000, 1796180000000)", [base_codec::json_str(ck), base_codec::json_str(ws_dir), base_codec::json_str(ws_dir), base_codec::json_str(sid)])?
     let _ = t.run("INSERT INTO runtime_sessions(session_key, id, profile, at, runtime) VALUES (?1, ?2, 'p1', 1796180000000, 'claude')", [base_codec::json_str(ck), base_codec::json_str(sid)])?
@@ -313,7 +313,8 @@ test "domain2(pion-cmft-sqlite): real builders_usage::Counter deduplicates strea
   lrm_rm_dir(root)
 }
 
-test "domain2(comma-relay): posted_file slot serving, target restart persistence, and local leave/fetched invariants" {
+test "domain2(comma-relay): posted_file slot serving, target restart persistence, and local leave/fetched invariants" (w : World) {
+  host_shim::set_world(w)
   let root = lrm_tmp_dir("d2-comma-relay")
   let shot = root + "/shot.png"
   debug_assert(station_sys::write_file_atomic(shot, "png!!".to_bytes()), "write shot.png")
@@ -336,15 +337,11 @@ test "domain2(comma-relay): posted_file slot serving, target restart persistence
   // RELAYED_POSTING + read_range_path serves posted attachment bytes accurately for task.posted_file.
   let slot = "cm@st_relay\npost-k1"
   let f = host_connects::CommaOutFile::{ index: 0, name: "shot.png", path: shot, size: 5L }
-  let m = RELAYED_POSTING.lock()
-  m.set(slot, ("cnv_1", [f]))
-  RELAYED_POSTING.unlock()
+  RELAYED_POSTING.with_lock(fn(m) { m.set(slot, ("cnv_1", [f])) })
   match host_connects::read_range_path(shot, 0L, COMMA_PART_BYTES) {
     Ok((chunk, total, _)) => debug_assert(total == 5L && base_codec::base64_encode(chunk) == base_codec::base64_encode("png!!".to_bytes()), "posted_file range read matches")
     Err(e) => panic("read_range_path failed: " + e.to_string())
   }
-  let m2 = RELAYED_POSTING.lock()
-  let _ = m2.remove(slot)
-  RELAYED_POSTING.unlock()
+  RELAYED_POSTING.with_lock(fn(m2) { let _ = m2.remove(slot) })
   lrm_rm_dir(root)
 }

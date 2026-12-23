@@ -2,9 +2,6 @@ import "codec"
 import "collections"
 import "sfbase"
 
-// ⌘K offers 设置 › 项目与标签 where the workspace's chats say a station of it keeps projects (`chats`, held by every
-// frame: switcher_offered reads no stations' topic for it), found by 项目 and 标签; none where none keeps them.
-
 ///|
 fn ss_offered(projects : Option[Bool]) -> Array[(String, String)] {
   let src = sfbase::made_source(topic=fn(name, _) {
@@ -24,11 +21,8 @@ fn ss_offered(projects : Option[Bool]) -> Array[(String, String)] {
 }
 
 ///|
-test "⌘K offers 项目与标签 where the workspace's chats say projects are kept, found by 项目 and 标签" {
-  let on = ss_offered(Some(true))
-  if on.length() != 1 || !on[0].1.contains("项目") || !on[0].1.contains("标签") {
-    panic("offered where kept: " + on.length().to_string())
-  }
+test "⌘K never offers retired settings, even on an older workspace" {
+  if !ss_offered(Some(true)).is_empty() { panic("legacy settings exposed") }
   if ss_offered(Some(false)).length() != 0 || ss_offered(Option::None).length() != 0 {
     panic("offered where none keeps them")
   }
@@ -52,4 +46,112 @@ test "⌘K offers 收起/展开侧边栏 in the wide frame but not in the settin
   let in_settings = toggles()
   sfbase::reset()
   if in_settings != 0 { panic("offered in the settings") }
+}
+
+///|
+test "⌘K and the lists' foot offer no 远程 nor stations' trouble where the workspace's org hid them" {
+  sfbase::reset()
+  let hide = fn(hidden : Array[String]) {
+    let w : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W")), ("role", codec::Json::String("member"))])
+    w.set("org", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("acme")), ("name", codec::Json::String("Acme"))])))
+    w.set("ui_config", codec::Json::Object(collections::ordered_map_from_array([("hidden", codec::Json::Array(collections::arr_map(hidden, fn(k) { codec::Json::String(k) })))])))
+    let account : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("loaded", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(w)]))])
+    sfbase::workspaces_of(Some(codec::Json::Array([codec::Json::Object(account)]))) |> ignore
+  }
+  let trouble = codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("1 台离线")), ("state", codec::Json::String("offline"))]))
+  let src = sfbase::made_source(topic=fn(name, _) {
+    if name == "chats" { Some(codec::Json::Object(collections::ordered_map_from_array([("trouble", trouble)]))) } else { Option::None }
+  })
+  let w : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "W", emoji: "", icon: "", email: "" }
+  let remote = fn() { collections::arr_iter(switcher_offered(src, w, true)).any(fn(o) { o.id == "place.remote" }) }
+  hide([])
+  let before = (remote(), foot_trouble_of(src, fn() { Some(w) }) is Some(_), foot_remote_ok(fn() { Some(w) }))
+  hide(["remote", "stations"])
+  let after = (remote(), foot_trouble_of(src, fn() { Some(w) }) is Some(_), foot_remote_ok(fn() { Some(w) }))
+  sfbase::reset()
+  if !(before == (true, true, true)) { panic("as before: " + before.0.to_string() + before.1.to_string() + before.2.to_string()) }
+  if !(after == (false, false, false)) { panic("hidden: " + after.0.to_string() + after.1.to_string() + after.2.to_string()) }
+}
+
+///|
+test "the rail kept while the workspace's org hides 看板: its place left as it was, never closed" {
+  sfbase::reset()
+  let said : Array[codec::Json] = []
+  let src = sfbase::made_source(call=fn(name, params, done) {
+    if name == "prefs.set" {
+      said.push(params)
+    }
+    done(Ok(codec::Json::Null))
+  })
+  let hide = fn(hidden : Array[String]) {
+    let w : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W")), ("role", codec::Json::String("member"))])
+    w.set("ui_config", codec::Json::Object(collections::ordered_map_from_array([("hidden", codec::Json::Array(collections::arr_map(hidden, fn(k) { codec::Json::String(k) })))])))
+    let account : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("loaded", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(w)]))])
+    sfbase::workspaces_of(Some(codec::Json::Array([codec::Json::Object(account)]))) |> ignore
+  }
+  let was = sfbase::board_feature.get()
+  sfbase::board_feature.set(true)
+  hide(["board"])
+  rail_keep_told(src, "ws1", ["chats", "files"], fn(_) { })
+  let hidden_said = said[0].stringify()
+  hide([])
+  rail_keep_told(src, "ws1", ["chats", "files"], fn(_) { })
+  let shown_said = said[1].stringify()
+  sfbase::board_feature.set(was)
+  sfbase::reset()
+  if hidden_said.contains("boardRail") { panic("board's place closed while hidden: " + hidden_said) }
+  if !shown_said.contains("boardRail") { panic("board's place not kept while shown: " + shown_said) }
+}
+
+///|
+test "⌘K's 后台任务 of the chat open and the lists' foot's 运行中 none where the workspace's org hid jobs" {
+  sfbase::reset()
+  let hide = fn(hidden : Array[String]) {
+    let w : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W")), ("role", codec::Json::String("member"))])
+    w.set("org", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("acme")), ("name", codec::Json::String("Acme"))])))
+    w.set("ui_config", codec::Json::Object(collections::ordered_map_from_array([("hidden", codec::Json::Array(collections::arr_map(hidden, fn(k) { codec::Json::String(k) })))])))
+    let account : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("loaded", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(w)]))])
+    sfbase::workspaces_of(Some(codec::Json::Array([codec::Json::Object(account)]))) |> ignore
+  }
+  let job = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("j1")), ("station", codec::Json::String("ws1/st1"))]))
+  let group = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("g1")), ("head", codec::Json::String("Willow · 1")), ("jobs", codec::Json::Array([job]))]))
+  let src = sfbase::made_source(topic=fn(name, _) {
+    if name == "longJobs" { Some(codec::Json::Object(collections::ordered_map_from_array([("groups", codec::Json::Array([group]))]))) } else { Option::None }
+  })
+  let w : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "W", emoji: "", icon: "", email: "" }
+  sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "" }))
+  let jobs = fn() { collections::arr_iter(switcher_offered(src, w, true)).any(fn(o) { o.id == "chat.jobs" }) }
+  hide([])
+  let before = (jobs(), foot_jobs_of(src, fn() { Some(w) }), open_jobs_any(src, w))
+  hide(["jobs"])
+  let after = (jobs(), foot_jobs_of(src, fn() { Some(w) }), open_jobs_any(src, w))
+  sfbase::reset()
+  if !(before == (true, 1, true)) { panic("as before: " + before.0.to_string() + " " + before.1.to_string() + " " + before.2.to_string()) }
+  if !(after == (false, 0, false)) { panic("hidden: " + after.0.to_string() + " " + after.1.to_string() + " " + after.2.to_string()) }
+}
+
+///|
+test "后台任务 beside a chat whose workspace's org hid jobs: asked to open by anything, nothing opened nor asked" {
+  sfbase::reset()
+  let w : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W")), ("role", codec::Json::String("member"))])
+  w.set("org", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("acme")), ("name", codec::Json::String("Acme"))])))
+  w.set("ui_config", codec::Json::Object(collections::ordered_map_from_array([("hidden", codec::Json::Array([codec::Json::String("jobs")]))])))
+  let account : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("loaded", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(w)]))])
+  sfbase::workspaces_of(Some(codec::Json::Array([codec::Json::Object(account)]))) |> ignore
+  let asked : Array[String] = []
+  let src = sfbase::made_source(topic=fn(name, _) {
+    asked.push(name)
+    Option::None
+  }, call=fn(name, _, done) {
+    asked.push(name)
+    done(Ok(codec::Json::Null))
+  })
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "", station_name: "" }
+  asked.clear()
+  side_tab_open(src, r, "jobs")
+  let said = asked.copy()
+  let tabs = side_now(src, r).0
+  sfbase::reset()
+  if tabs.contains("jobs") { panic("jobs opened beside the chat") }
+  if !(said == []) { panic("asked: " + said.join(",")) }
 }

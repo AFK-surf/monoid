@@ -19,7 +19,7 @@ fn viewer_host_of(src : sfbase::Source) -> sf::ViewerHost {
     // (at a press: kept then, what the host says of it told as it says)
     keep: fn(name, mime, bytes) { sfbase::keep_bytes_now(name, mime, bytes) },
     say: fn(words) { sfbase::toast_later(words) },
-    on_link: sfbase::open_link,
+    on_link: fn(href) { sfbase::open_link(href) },
     reader_style: fn() { reader_prefs(src) },
     set_reader_style: fn(change) { reader_put(src, change) },
     read_book: fn(text, markdown, done) { read_book(src, text, markdown, done) },

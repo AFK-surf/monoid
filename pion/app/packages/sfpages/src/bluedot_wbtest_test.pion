@@ -65,13 +65,14 @@ test "a row's menu offers 标为已读 while unread and 忽略待处理 while a 
   if !bluedot_labels(items).contains(read) || bluedot_labels(items).contains(dismiss) {
     panic("an unread chat offers 标为已读 alone: \{bluedot_labels(items).join(", ")}")
   }
-  // (the chat's own group first, its line after it)
-  if !(bluedot_labels(items)[0] == read) {
-    panic("标为已读 leads the menu: \{bluedot_labels(items).join(", ")}")
-  }
-  match items[1] {
-    Option::None => ()
-    Some(_) => panic("a line follows what the dot says")
+  // This row has no pin or mute capability. Archive, status, and title are separate groups.
+  let keep = sf::t("web-main.chat.keep")
+  let rename = sf::t("web-main.chat.rename")
+  if !(items[0] is Some(a) && a.label == sf::t("web-main.chat.archive") &&
+    items[1] is None && items[2] is Some(b) && b.label == read &&
+    items[3] is Some(c) && c.label == keep && items[4] is None &&
+    items[5] is Some(d) && d.label == rename) {
+    panic("expected top-level read and keep together before rename")
   }
   bluedot_press(items, read)
   if !(calls.length() == 1 && calls[0].0 == "chat.read" && calls[0].1.stringify() == "{\"station\":\"ws1/st1\",\"thread\":7,\"seq\":41}") {
@@ -90,8 +91,26 @@ test "a row's menu offers 标为已读 while unread and 忽略待处理 while a 
   }
   // both unread and waiting: both, apart
   let both = bluedot_row(",\"unread\":true,\"tone\":\"wait\",\"last\":{\"seq\":41,\"preview\":\"ok\"},\"decision\":{\"seq\":39,\"options\":[],\"text\":\"待处理 · 选一个\"}")
-  if !(bluedot_labels(menu(both)).contains(read) && bluedot_labels(menu(both)).contains(dismiss)) {
+  let all = menu(both)
+  if !(all[2] is Some(a) && a.label == dismiss && all[3] is Some(b) && b.label == read && all[4] is Some(c) && c.label == keep) {
     panic("unread and waiting offers both")
+  }
+  // Keep visibility beside retention, after both status actions and before the title group.
+  for on in [false, true] {
+    let rows = menu(sfbase::ChatItem::{ ..both, pinned: Some(on), kept: on, hidden: Some(on) })
+    let pin_label = sf::t(if on { "web-main.chat.unpin" } else { "web-main.chat.pin" })
+    let pin_icon = if on { "pin-off" } else { "pin" }
+    if !(rows[0] is Some(p) && p.label == pin_label && p.icon == pin_icon) {
+      panic("expected pin/unpin menu item to use \{pin_icon} for \{pin_label}")
+    }
+    let rows = menu(sfbase::ChatItem::{ ..both, kept: on, hidden: Some(on) })
+    let retention = sf::t(if on { "web-main.chat.unkeep" } else { "web-main.chat.keep" })
+    let visibility = sf::t(if on { "web-main.chat.unhide" } else { "web-main.chat.hide" })
+    if !(rows[2] is Some(a) && a.label == dismiss && rows[3] is Some(b) && b.label == read &&
+      rows[4] is Some(c) && c.label == retention && rows[5] is Some(d) && d.label == visibility &&
+      rows[6] is None && rows[7] is Some(e) && e.label == rename) {
+      panic("expected Keep and Hide together before the title group")
+    }
   }
   // what an agent needs, no card (the row's askSeq): 忽略待处理 lets it go; askSeq said over a card's seq
   calls.clear()
@@ -120,7 +139,7 @@ test "a row's menu offers 标为已读 while unread and 忽略待处理 while a 
   // in every language, its own words (no key shown)
   for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
     sf::set_language(Some(lang))
-    for k in ["web-main.chat.markRead", "web-main.chat.dismissAsk"] {
+    for k in ["web-main.chat.markRead", "web-main.chat.dismissAsk", "web-main.chat.title", "web-main.chat.organize"] {
       if sf::t(k) == k || sf::t(k) == "" {
         sf::set_language(Option::None)
         panic("\{k} has no words in \{lang}")
@@ -170,11 +189,11 @@ fn bluedot_list(seqs : Array[Int], line_at : Int) -> ChatBodyList {
   for s in seqs {
     if s == line_at {
       keys.push("line")
-      rows.set("line", ChatBodyRow::{ entry: .Line, gap: .Apart, slices: 1 })
+      rows.set("line", ChatBodyRow::new(.Line, .Apart))
     }
     let k = "m" + s.to_string()
     keys.push(k)
-    rows.set(k, ChatBodyRow::{ entry: .Said(sfbase::message_of(bluedot_json("{\"seq\":" + s.to_string() + ",\"role\":\"agent\",\"text\":\"x\"}"))), gap: .Apart, slices: 1 })
+    rows.set(k, ChatBodyRow::new(.Said(sfbase::message_of(bluedot_json("{\"seq\":" + s.to_string() + ",\"role\":\"agent\",\"text\":\"x\"}"))), .Apart))
   }
   ChatBodyList::of_made(fn() { ChatBodyRows::{ keys: keys, rows: rows } })
 }
@@ -406,7 +425,7 @@ test "a recycled badge replaces rotation and breath at the current clock phase" 
 test "a waiting badge held by a picked state releases its clock with its subtree" {
   for reduced in [false, true] {
     let badge = signals::signal("waiting")
-    let env = if reduced { [("MBUI_REDUCE_MOTION", "1")] } else { [] }
+    let env = if reduced { [("INVAR_REDUCE_MOTION", "1")] } else { [] }
     let t = ui::Tester::tree(fn(root) {
       root.pick(fn() { badge.get() }, fn(parent, state) {
         agent_badge_node(parent, state, 20.0)
@@ -421,4 +440,80 @@ test "a waiting badge held by a picked state releases its clock with its subtree
     t.draw()
     if t.wanted_after() != dmath::inf() { panic("removed badge is still requesting frames") }
   }
+}
+
+///|
+test "comma look: agent_badge_slot and agent_badge_node draw static icons on a cutout disc for run/block/failed/waiting and restore legacy animations when toggled back" {
+  let badge = signals::signal("run")
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=120.0, h=60.0, time=0.0)
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    sf::set_comma_look(true)
+    root.row(.Is(true)) |> ignore
+    root.box(fn(slot) {
+      slot.width(.Is(Some(16.0))).height(.Is(Some(16.0))) |> ignore
+      agent_badge_slot(slot, fn() { badge.get() }, 16.0)
+    }) |> ignore
+    root.box(fn(host) {
+      host.width(.Is(Some(20.0))).height(.Is(Some(20.0))) |> ignore
+      host.pick(at_once=true, fn() { badge.get() }, fn(p, st) {
+        agent_badge_node(p, st, 20.0)
+      })
+    }) |> ignore
+  })
+  t.frame_at(0.0)
+  t.finish_all()
+  t.frame_at(0.0)
+  let mut err = ""
+  let icon_pics = fn(side : Double) { collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && (a[2] - side).abs() < 0.05 && (a[3] - side).abs() < 0.05 }) }
+  let discs = fn(side : Double, g : Int64) {
+    collections::arr_filter(t.drawn_rects(), fn(r) { (r.2 - side).abs() < 0.05 && (r.3 - side).abs() < 0.05 && r.4 == g })
+  }
+  let g_slot = capsule_badge_ground()
+  let g_node = sf::theme().p.bg
+  if !t.drawn_lines().is_empty() { err = "comma run badge drew spokes lines: \{t.drawn_lines().length()}" }
+  else if icon_pics(9.6).length() != 1 || icon_pics(12.0).length() != 1 { err = "comma run badge expected 9.6 and 12.0 icons" }
+  else if discs(9.6, g_slot).length() != 1 || discs(12.0, g_node).length() != 1 { err = "comma run badge missing cutout ground disc" }
+  else if t.wanted_after() != dmath::inf() { err = "comma run badge requested a frame: \{t.wanted_why()}" }
+  if err == "" {
+    for st in ["block", "failed", "waiting"] {
+      badge.set(st)
+      t.draw()
+      if !t.drawn_lines().is_empty() || icon_pics(9.6).length() != 1 || icon_pics(12.0).length() != 1 || t.wanted_after() != dmath::inf() {
+        err = "comma \{st} badge did not render static icons"
+        break
+      }
+    }
+  }
+  if err == "" {
+    badge.set("")
+    t.draw()
+    if !icon_pics(9.6).is_empty() || !icon_pics(12.0).is_empty() || t.wanted_after() != dmath::inf() {
+      err = "empty badge kept an icon or clock"
+    }
+  }
+  if err == "" {
+    badge.set("run")
+    t.draw()
+    if icon_pics(9.6).length() != 1 || icon_pics(12.0).length() != 1 || t.wanted_after() != dmath::inf() {
+      err = "restored comma run badge did not render static icons"
+    }
+  }
+  if err == "" {
+    sf::set_comma_look(false)
+    t.draw()
+    if t.drawn_lines().length() != 16 || t.wanted_after() == dmath::inf() {
+      err = "toggling off comma look did not restore 16 animated spokes lines (got \{t.drawn_lines().length()})"
+    }
+  }
+  if err == "" {
+    badge.set("waiting")
+    t.draw()
+    if !icon_pics(9.6).is_empty() || !icon_pics(12.0).is_empty() || t.wanted_after() == dmath::inf() {
+      err = "toggling off comma look did not restore breathing waiting ring"
+    }
+  }
+  t.dispose()
+  sf::set_comma_look(false)
+  if err != "" { panic(err) }
 }

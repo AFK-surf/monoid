@@ -1,0 +1,716 @@
+// A workspace's records on real SQLite (`sqlite_shell`; store's ws_records.pion, sync's cc_ws_records.pion): a row each,
+// a write touching only the rows it wins, the rows kept as one document before moved in and that document let go of,
+// what is kept read again by the next handle, the workspace taken out with its records, and a first read past the
+// stations' limit kept whole.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "ws_records"
+
+fn wsq_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("ws records on SQLite: " + what)
+  }
+}
+
+fn wsq_open(s : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  seed_empty_account(s, name)
+  match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("ws records on SQLite: open: " + e.message)
+  }
+}
+
+fn wsq_row(id : String, name : String, at : Int, by : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("kind", base_codec::json_str("remote_folder")), ("scope", base_codec::json_str("team")), ("owner", base_codec::json_str("")),
+    ("id", base_codec::json_str(id)), ("rank", base_codec::json_str("V")), ("body", base_codec::json_obj([("name", base_codec::json_str(name))])),
+    ("updatedAt", base_codec::json_int(at)), ("updatedBy", base_codec::json_str(by)),
+  ])
+}
+
+fn wsq_key(id : String) -> String { ws_records::record_key("remote_folder", "team", "", id) }
+
+fn wsq_in(db : sql::Sql, f : (sql::Burst) -> sql::SqlResult[Unit]) -> Unit {
+  match sql::Burst::new(db).in_tx(f) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("ws records on SQLite: " + e.message)
+  }
+}
+
+fn wsq_names(db : sql::Sql, ws : String) -> String {
+  let out : Array[String] = []
+  match store::ws_records_live(db, ws, ["remote_folder"], "ana@x") {
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        let name = match base_codec::json_parse(r.body) {
+          base_codec::JsonParseResult::Ok(b) => match base_codec::json_get(b, "name") { Some(base_codec::Json::Str(n)) => n; _ => "?" }
+          _ => "?"
+        }
+        out.push(r.id + "=" + name)
+      }
+    }
+    sql::SqlResult::Err(e) => panic("ws records on SQLite: live: " + e.message)
+  }
+  out.join(",")
+}
+
+fn wsq_has(db : sql::Sql, ws : String, id : String) -> Bool {
+  match db.all("SELECT 1 FROM ws_record WHERE ws = ? AND id = ?", params=[base_codec::json_str(ws), base_codec::json_str(id)]) {
+    sql::SqlResult::Ok(rows) => !rows.is_empty()
+    sql::SqlResult::Err(e) => panic("ws records on SQLite: has: " + e.message)
+  }
+}
+
+fn wsq_count(db : sql::Sql, table : String) -> Int {
+  match db.all("SELECT count(*) FROM " + table) {
+    sql::SqlResult::Ok(rows) => sql::col_int64(rows[0], 0).to_int()
+    sql::SqlResult::Err(e) => panic("ws records on SQLite: count: " + e.message)
+  }
+}
+
+///|
+test "ws records on SQLite: made as first asked, a write touching only the rows it wins, the rest as they were" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = wsq_open(s, "acct-wsq-1")
+  match db.all("SELECT name FROM sqlite_master WHERE name = 'ws_record'") {
+    sql::SqlResult::Ok(rows) => wsq_must(rows.is_empty(), "no table as the account opens")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  wsq_in(db, fn(b) { store::ws_records_ready(b, "ws", ws_records::record_wins) })
+  wsq_in(db, fn(b) {
+    match store::ws_records_put_winners(b, "ws", [wsq_row("a", "A1", 5, "st1"), wsq_row("b", "B1", 5, "st1"), wsq_row("c", "C1", 5, "st1")], ws_records::record_wins) {
+      sql::SqlResult::Ok(n) => { wsq_must(n == 3, "three put"); sql::SqlResult::Ok(()) }
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  })
+  // (b older than kept, c tied but by a lesser station: neither wins; a later: only a written)
+  let before = wsq_count(db, "ws_record")
+  wsq_in(db, fn(b) {
+    match store::ws_records_put_winners(b, "ws", [wsq_row("a", "A2", 9, "st1"), wsq_row("b", "B0", 3, "st1"), wsq_row("c", "C0", 5, "st0")], ws_records::record_wins) {
+      sql::SqlResult::Ok(n) => { wsq_must(n == 1, "only the later written: " + n.to_string()); sql::SqlResult::Ok(()) }
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  })
+  wsq_must(wsq_names(db, "ws") == "a=A2,b=B1,c=C1", "the rest as they were: " + wsq_names(db, "ws"))
+  wsq_must(wsq_count(db, "ws_record") == before, "a row each, none more")
+  // (a deletion kept as a tombstone, never shown; another workspace's apart)
+  let gone = base_codec::json_obj([
+    ("kind", base_codec::json_str("remote_folder")), ("scope", base_codec::json_str("team")), ("owner", base_codec::json_str("")),
+    ("id", base_codec::json_str("b")), ("rank", base_codec::json_str("")), ("body", base_codec::json_obj([])),
+    ("updatedAt", base_codec::json_int(10)), ("updatedBy", base_codec::json_str("st1")), ("deletedAt", base_codec::json_int(10)),
+  ])
+  wsq_in(db, fn(b) { match store::ws_records_put_winners(b, "ws", [gone], ws_records::record_wins) { sql::SqlResult::Ok(_) => sql::SqlResult::Ok(()); sql::SqlResult::Err(e) => sql::SqlResult::Err(e) } })
+  wsq_must(wsq_names(db, "ws") == "a=A2,c=C1", "the deletion hidden")
+  wsq_must(wsq_count(db, "ws_record") == 3, "its tombstone kept")
+  wsq_must(wsq_names(db, "ws2") == "", "another workspace's none")
+  db.close()
+  s.dispose()
+}
+
+///|
+test "ws records on SQLite: the rows kept before as one document moved in at the first ask, that document let go of, read again after the handle is closed" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = wsq_open(s, "acct-wsq-2")
+  let former = base_codec::json_obj([
+    ("rows", base_codec::json_obj([("remote_folder\u{1f}team\u{1f}\u{1f}a", wsq_row("a", "Old", 4, "st1"))])),
+    ("viewer", base_codec::json_str("ana@x")), ("revs", base_codec::json_obj([("st1", base_codec::json_int(7))])),
+  ])
+  match store::put_workspace_pref(db, "ws", "wsRecords", base_codec::json_stringify(former)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  wsq_in(db, fn(b) { store::ws_records_ready(b, "ws", ws_records::record_wins) })
+  wsq_must(wsq_names(db, "ws") == "a=Old", "moved in: " + wsq_names(db, "ws"))
+  match store::get_workspace_pref(db, "ws", "wsRecords") {
+    sql::SqlResult::Ok(v) => wsq_must(v.is_none(), "the document let go of")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  // (how far it read each station not taken: each station it read read again from its first change, deletions too)
+  wsq_must(store::ws_record_rev(db, "ws", "st1") is sql::SqlResult::Ok(Some(0L)), "its station kept at its first change")
+  wsq_must(store::ws_record_viewer(db, "ws") is sql::SqlResult::Ok(Some("ana@x")), "its viewer")
+  db.close()
+  // (the next handle, as the app starts again: all of it there, nothing moved again)
+  let again = match store::open_account_db(s.sh, "acct-wsq-2") { sql::SqlResult::Ok(h) => h.db; sql::SqlResult::Err(e) => panic(e.message) }
+  wsq_in(again, fn(b) { store::ws_records_ready(b, "ws", ws_records::record_wins) })
+  wsq_must(wsq_names(again, "ws") == "a=Old" && store::ws_record_viewer(again, "ws") is sql::SqlResult::Ok(Some("ana@x")), "kept across a restart")
+  again.close()
+  s.dispose()
+}
+
+///|
+test "ws records on SQLite: a workspace taken out lets go of its records, another's kept" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = wsq_open(s, "acct-wsq-3")
+  for ws in ["ws", "ws2"] {
+    wsq_in(db, fn(b) { store::ws_records_ready(b, ws, ws_records::record_wins) })
+    wsq_in(db, fn(b) {
+      match store::ws_records_put_winners(b, ws, [wsq_row("a", "A", 5, "st1")], ws_records::record_wins) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      match store::ws_record_rev_put(b, ws, "st1", 3L) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+      store::ws_record_viewer_put(b, ws, "ana@x")
+    })
+  }
+  match exec_drop_workspace_sql(db, "ws", ["ws/st1"]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  wsq_must(wsq_names(db, "ws") == "" && store::ws_record_rev(db, "ws", "st1") is sql::SqlResult::Ok(None) && store::ws_record_viewer(db, "ws") is sql::SqlResult::Ok(None), "its records gone")
+  wsq_must(wsq_names(db, "ws2") == "a=A" && store::ws_record_rev(db, "ws2", "st1") is sql::SqlResult::Ok(Some(3L)), "another's kept")
+  // (every workspace's let go of in cache.clearAll's one transaction, a document from before of one never asked of
+  // too)
+  match store::put_workspace_pref(db, "ws3", "wsRecords", "{\"rows\":{}}") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  match store::clear_all_kept(db) { Ok(plan) => wsq_must(plan.ws_records, "said they went"); Err(e) => panic(e) }
+  wsq_must(wsq_count(db, "ws_record") == 0 && wsq_count(db, "ws_record_rev") == 0 && wsq_count(db, "ws_record_meta") == 0, "all gone")
+  wsq_must(store::get_workspace_pref(db, "ws3", "wsRecords") is sql::SqlResult::Ok(None), "the document from before gone")
+  db.close()
+  s.dispose()
+}
+
+/// A station of `n` live team rows: a first read cut at the limit, every row read on by rev a page at a time.
+fn wsq_station(n : Int, asked : Array[String]) -> StationTransport {
+  let most = ws_records::WS_RECORDS_READ_MOST
+  let page = fn(from : Int, to : Int, rev : Int) -> String {
+    let rows : Array[String] = []
+    for i in from..<to {
+      rows.push("{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"r" + i.to_string() + "\",\"rank\":\"V\",\"body\":{\"name\":\"n\"},\"updatedAt\":5,\"updatedBy\":\"st1\",\"rev\":" + (i + 1).to_string() + "}")
+    }
+    "{\"rev\":" + rev.to_string() + ",\"viewer\":\"lin@example.com\",\"rows\":[" + rows.join(",") + "]}"
+  }
+  StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      let reply = fn(body : String) { k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: body.to_bytes() })) }
+      if path.starts_with("/ws-records") {
+        asked.push(path)
+        if path == "/ws-records" {
+          reply(page(0, if n < most { n } else { most }, n))
+        } else {
+          let since = path.slice("/ws-records?sinceRev=".length(), path.length()).to_int().unwrap_or(0)
+          let to = if since + most < n { since + most } else { n }
+          reply(page(since, to, if to < n { to } else { n }))
+        }
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route\"}".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+}
+
+///|
+test "ws records on SQLite: a station taken out of its workspace goes, the workspace's records kept" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = wsq_open(s, "acct-wsq-gone")
+  wsq_in(db, fn(b) { store::ws_records_ready(b, "ws", ws_records::record_wins) })
+  wsq_in(db, fn(b) {
+    match store::ws_records_put_winners(b, "ws", [wsq_row("a", "A", 5, "st1")], ws_records::record_wins) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    match b.run("INSERT INTO list (station, list) VALUES ('ws/st1', 'open')") {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  })
+  let optional = match detect_existing_optional_tables(db) { sql::SqlResult::Ok(t) => t; sql::SqlResult::Err(e) => panic(e.message) }
+  wsq_must(optional.contains("ws_record"), "its records' tables are there")
+  wsq_in(db, fn(b) { forget_stations_in_burst(b, ["ws/st1"], optional) })
+  wsq_must(wsq_count(db, "list") == 0, "the station's rows gone")
+  wsq_must(wsq_names(db, "ws") == "a=A", "the workspace's records kept")
+  db.close()
+  s.dispose()
+}
+
+///|
+test "ws records on SQLite: a first read past the stations' limit kept whole, a page at a time, never cut" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = wsq_open(s, "acct-wsq-4")
+  let n = ws_records::WS_RECORDS_READ_MOST * 2 + 7
+  let asked : Array[String] = []
+  let core = ClientCore::new("ws", "ws/st1", rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  core.attach_station_transport("ws/st1", wsq_station(n, asked), workspace="ws")
+  core.read_ws_records("ws/st1")
+  let _ = rt.run_ready()
+  wsq_must(asked.join(" ") == "/ws-records /ws-records?sinceRev=0 /ws-records?sinceRev=5000 /ws-records?sinceRev=10000", "read on by rev: " + asked.join(" "))
+  wsq_must(wsq_count(db, "ws_record") == n, "every row kept: " + wsq_count(db, "ws_record").to_string())
+  wsq_must(store::ws_record_rev(db, "ws", "st1") is sql::SqlResult::Ok(Some(_)), "its rev kept at last")
+  core.stop()
+  db.close()
+  s.dispose()
+}
+
+fn wsq_plan(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> String {
+  match db.all("EXPLAIN QUERY PLAN " + q, params=params) {
+    sql::SqlResult::Ok(rows) => collections_join_details(rows)
+    sql::SqlResult::Err(e) => panic("ws records on SQLite: plan: " + e.message)
+  }
+}
+
+fn collections_join_details(rows : Array[Array[base_codec::Json]]) -> String {
+  let out : Array[String] = []
+  for r in rows { out.push(sql::col_text(r, 3)) }
+  out.join(" | ")
+}
+
+///|
+test "ws records on SQLite: a row's stamp found by its whole key under each key asked, the live rows by the workspace's and kind's, never the table scanned" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = wsq_open(s, "acct-wsq-plan")
+  wsq_in(db, fn(b) { store::ws_records_ready(b, "ws", ws_records::record_wins) })
+  let keys = base_codec::json_str("[[\"remote_folder\",\"team\",\"\",\"a\"],[\"remote_item\",\"personal\",\"ana@x\",\"b\"]]")
+  let stamps = wsq_plan(db, store::WS_RECORD_STAMPS, [base_codec::json_str("ws"), keys])
+  wsq_must(stamps.contains("SEARCH r USING INDEX sqlite_autoindex_ws_record_1 (ws=? AND kind=? AND scope=? AND owner=? AND id=?)") && !stamps.contains("SCAN r"), "stamps: " + stamps)
+  let live = wsq_plan(db, store::WS_RECORD_LIVE, [base_codec::json_str("ws"), base_codec::json_str("[\"remote_folder\",\"remote_item\"]"), base_codec::json_str("ana@x")])
+  wsq_must(live.contains("SEARCH ws_record USING INDEX sqlite_autoindex_ws_record_1 (ws=? AND kind=?)") && !live.contains("SCAN ws_record"), "live: " + live)
+  let any = wsq_plan(db, store::WS_RECORDS_HAS_ANY, [base_codec::json_str("ws")])
+  wsq_must(any.contains("INDEX sqlite_autoindex_ws_record_1 (ws=?)") && !any.contains("SCAN ws_record"), "any: " + any)
+  db.close()
+  s.dispose()
+}
+
+///|
+test "ws records on SQLite: a document from before not of its shape moves nothing and stays; what a rolled-back step made is made again on the same handle, and the document moved once it is whole" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = wsq_open(s, "acct-wsq-bad")
+  let put = fn(raw : String) {
+    match store::put_workspace_pref(db, "ws", "wsRecords", raw) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  }
+  let keyed = base_codec::json_stringify(base_codec::json_obj([("k", wsq_row("a", "Old", 4, "st1"))]))
+  for bad in [
+    "{\"rows\":[],\"revs\":{\"s\":7}}", "[1]", "{\"rows\":{\"k\":{\"kind\":\"remote_folder\"}}}", "{\"viewer\":\"ana@x\",\"revs\":{\"s\":7}}",
+    "{\"rows\":{},\"revs\":{\"s\":\"7\"}}", "{\"rows\":{},\"revs\":[7]}", "{\"rows\":" + keyed + "}",
+  ] {
+    put(bad)
+    match sql::Burst::new(db).in_tx(fn(b) { store::ws_records_ready(b, "ws", ws_records::record_wins) }) {
+      sql::SqlResult::Ok(_) => panic("ws records on SQLite: taken as none: " + bad)
+      sql::SqlResult::Err(_) => ()
+    }
+    wsq_must(store::get_workspace_pref(db, "ws", "wsRecords") is sql::SqlResult::Ok(Some(_)), "left where it is: " + bad)
+    wsq_must(store::ws_records_live_read(db, "ws", ["remote_folder"], "ana@x", ws_records::record_seen) is sql::SqlResult::Err(_), "never read as none: " + bad)
+  }
+  // (made in a step rolled back: nothing of it held, made again)
+  put("{\"rows\":{}}")
+  match db.exec("SAVEPOINT wsq") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  match store::ws_records_ready(sql::Burst::in_step(db), "ws", ws_records::record_wins) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  let _ = db.exec("ROLLBACK TO wsq")
+  let _ = db.exec("RELEASE wsq")
+  wsq_must(store::ws_records_made(db) is sql::SqlResult::Ok(false), "rolled back with it")
+  let whole = base_codec::json_obj([("rows", base_codec::json_obj([(wsq_key("a"), wsq_row("a", "Old", 4, "st1"))])), ("viewer", base_codec::json_str("ana@x"))])
+  put(base_codec::json_stringify(whole))
+  wsq_in(db, fn(b) { store::ws_records_ready(b, "ws", ws_records::record_wins) })
+  wsq_must(wsq_names(db, "ws") == "a=Old" && store::get_workspace_pref(db, "ws", "wsRecords") is sql::SqlResult::Ok(None), "made and moved once whole")
+  db.close()
+  s.dispose()
+}
+
+///|
+test "ws records on SQLite: a database read only is read as it stands, its tables or a document from before not moved yet, and written nothing" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = wsq_open(s, "acct-wsq-ro")
+  wsq_in(db, fn(b) { store::ws_records_ready(b, "ws", ws_records::record_wins) })
+  wsq_in(db, fn(b) {
+    match store::ws_records_put_winners(b, "ws", [wsq_row("a", "A", 5, "st1")], ws_records::record_wins) { sql::SqlResult::Ok(_) => sql::SqlResult::Ok(()); sql::SqlResult::Err(e) => sql::SqlResult::Err(e) }
+  })
+  let former = base_codec::json_obj([("rows", base_codec::json_obj([(wsq_key("b"), wsq_row("b", "B", 4, "st1"))])), ("viewer", base_codec::json_str("ana@x"))])
+  match store::put_workspace_pref(db, "ws2", "wsRecords", base_codec::json_stringify(former)) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  match db.exec("PRAGMA query_only = ON") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  let names = fn(ws : String) -> String {
+    match store::ws_records_live_read(db, ws, ["remote_folder"], "ana@x", ws_records::record_seen) {
+      sql::SqlResult::Ok(rows) => collections_ids(rows)
+      sql::SqlResult::Err(e) => panic("ws records on SQLite: read: " + e.message)
+    }
+  }
+  wsq_must(names("ws") == "a" && names("ws2") == "b", "read as they stand: " + names("ws") + " / " + names("ws2"))
+  wsq_must(store::ws_records_viewer_read(db, "ws2") is sql::SqlResult::Ok(Some("ana@x")), "its viewer from before")
+  match sql::Burst::new(db).in_tx(fn(b) { store::ws_records_ready(b, "ws2", ws_records::record_wins) }) {
+    sql::SqlResult::Ok(_) => panic("ws records on SQLite: a read-only database written")
+    sql::SqlResult::Err(_) => ()
+  }
+  let _ = db.exec("PRAGMA query_only = OFF")
+  wsq_must(store::get_workspace_pref(db, "ws2", "wsRecords") is sql::SqlResult::Ok(Some(_)), "nothing moved of it")
+  db.close()
+  s.dispose()
+}
+
+fn collections_ids(rows : Array[store::WsRecordKept]) -> String {
+  let out : Array[String] = []
+  for r in rows { out.push(r.id) }
+  out.join(",")
+}
+
+///|
+test "ws records on SQLite: cache.clearAll's transaction refused midway leaves every record and rev as they were" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = wsq_open(s, "acct-wsq-clear")
+  wsq_in(db, fn(b) { store::ws_records_ready(b, "ws", ws_records::record_wins) })
+  wsq_in(db, fn(b) {
+    match store::ws_records_put_winners(b, "ws", [wsq_row("a", "A", 5, "st1")], ws_records::record_wins) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    store::ws_record_rev_put(b, "ws", "st1", 7L)
+  })
+  match db.exec("CREATE TRIGGER wsq_refuse BEFORE DELETE ON ws_record_meta BEGIN SELECT RAISE(ABORT, 'refused'); END") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  wsq_in(db, fn(b) { store::ws_record_viewer_put(b, "ws", "ana@x") })
+  match store::clear_all_kept(db) {
+    Ok(_) => panic("ws records on SQLite: a refused write answered as done")
+    Err(_) => ()
+  }
+  wsq_must(wsq_count(db, "ws_record") == 1 && store::ws_record_rev(db, "ws", "st1") is sql::SqlResult::Ok(Some(7L)), "all of it as it was")
+  db.close()
+  s.dispose()
+}
+
+/// A station that holds each read of the records till the test answers it.
+struct WsqHeld {
+  asked : Array[(String, (effect::Exit[HttpReply]) -> Unit)]
+}
+
+fn WsqHeld::transport(self : WsqHeld) -> StationTransport {
+  StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/ws-records") {
+        self.asked.push((path, k))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route\"}".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+}
+
+fn WsqHeld::answer(self : WsqHeld, path : String, body : String) -> Unit {
+  for i in 0..<self.asked.length() {
+    if self.asked[i].0 == path {
+      let k = self.asked[i].1
+      self.asked.remove(i) |> ignore
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: body.to_bytes() }))
+      return
+    }
+  }
+  panic("ws records on SQLite: nothing asked as " + path + " (asked: " + collections_paths(self.asked) + ")")
+}
+
+fn collections_paths(asked : Array[(String, (effect::Exit[HttpReply]) -> Unit)]) -> String {
+  let out : Array[String] = []
+  for a in asked { out.push(a.0) }
+  out.join(" ")
+}
+
+fn wsq_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, held : WsqHeld) -> ClientCore {
+  let db = wsq_open(s, name)
+  let core = ClientCore::new("ws", "ws/st1", rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  core.attach_station_transport("ws/st1", held.transport(), workspace="ws")
+  core
+}
+
+fn wsq_rows(ids : Array[String], rev : Int, more : String) -> String {
+  let rows : Array[String] = []
+  for id in ids {
+    rows.push("{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"" + id + "\",\"rank\":\"V\",\"body\":{\"name\":\"n\"},\"updatedAt\":5,\"updatedBy\":\"st1\"}")
+  }
+  "{\"rev\":" + rev.to_string() + ",\"viewer\":\"lin@example.com\"" + more + ",\"rows\":[" + rows.join(",") + "]}"
+}
+
+///|
+test "ws records on SQLite: read on while the station says more, a page of none it may see too; a station from before read on till the rev it told; an answer to a read begun before the records went taken as none" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let held = WsqHeld::{ asked: [] }
+  let core = wsq_core(rt, s, "acct-wsq-more", held)
+  let step = fn(path : String, body : String) {
+    let _ = rt.run_ready()
+    held.answer(path, body)
+    let _ = rt.run_ready()
+  }
+  // (a first read the station says is cut: read on by rev from the first, through a page of none seen, to the end)
+  core.read_ws_records("ws/st1")
+  step("/ws-records", wsq_rows(["a", "b"], 30, ",\"more\":true"))
+  step("/ws-records?sinceRev=0", wsq_rows(["a"], 10, ",\"more\":true"))
+  step("/ws-records?sinceRev=10", wsq_rows([], 20, ",\"more\":true"))
+  step("/ws-records?sinceRev=20", wsq_rows(["b", "c"], 30, ",\"more\":false"))
+  let _ = rt.run_ready()
+  wsq_must(held.asked.is_empty() && store::ws_record_rev(core.db, "ws", "st1") is sql::SqlResult::Ok(Some(30L)), "read to its end: " + collections_paths(held.asked))
+  wsq_must(wsq_count(core.db, "ws_record") == 3, "every row kept")
+  // (a station from before says no more: an event's rev read up to all the same)
+  core.read_ws_records("ws/st1", want=Some(50L))
+  step("/ws-records?sinceRev=30", wsq_rows(["d"], 40, ""))
+  step("/ws-records?sinceRev=40", wsq_rows(["e"], 50, ""))
+  let _ = rt.run_ready()
+  wsq_must(held.asked.is_empty() && store::ws_record_rev(core.db, "ws", "st1") is sql::SqlResult::Ok(Some(50L)), "read up to the rev told")
+  // (a read on its way as the records go: its answer taken as none)
+  core.read_ws_records("ws/st1", want=Some(60L))
+  core.ws_records_cleared()
+  step("/ws-records?sinceRev=50", wsq_rows(["late"], 60, ""))
+  wsq_must(!wsq_has(core.db, "ws", "late"), "the late answer taken as none")
+  core.stop()
+  s.dispose()
+}
+
+///|
+test "ws records on SQLite: a station from before, asked for changes with no rev to reach, read on while its rev moves (a page of others' own rows says none of them) and no further; one saying more:false read no further" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let held = WsqHeld::{ asked: [] }
+  let core = wsq_core(rt, s, "acct-wsq-old", held)
+  let step = fn(path : String, body : String) {
+    let _ = rt.run_ready()
+    held.answer(path, body)
+    let _ = rt.run_ready()
+  }
+  core.read_ws_records("ws/st1")
+  step("/ws-records", wsq_rows(["a"], 30, ",\"more\":false"))
+  let _ = rt.run_ready()
+  wsq_must(held.asked.is_empty(), "a first read saying more:false: no further")
+  // (from before: a page cut at its limit of others' own rows, none of them said, its last rev; then the rest)
+  core.read_ws_records("ws/st1")
+  step("/ws-records?sinceRev=30", wsq_rows([], 40, ""))
+  wsq_must(wsq_names(core.db, "ws").contains("a="), "a kept live before its deletion")
+  step("/ws-records?sinceRev=40", "{\"rev\":45,\"viewer\":\"lin@example.com\",\"rows\":[{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"a\",\"rank\":\"V\",\"body\":{\"name\":\"n\"},\"updatedAt\":9,\"updatedBy\":\"st1\",\"deletedAt\":9}]}")
+  step("/ws-records?sinceRev=45", wsq_rows([], 45, ""))
+  let _ = rt.run_ready()
+  wsq_must(held.asked.is_empty() && store::ws_record_rev(core.db, "ws", "st1") is sql::SqlResult::Ok(Some(45L)), "read on while its rev moved: " + collections_paths(held.asked))
+  wsq_must(!wsq_names(core.db, "ws").contains("a="), "its deletion past the empty page read: a gone from the live rows: " + wsq_names(core.db, "ws"))
+  // (one that says more:false: its rev moving reads no further)
+  core.read_ws_records("ws/st1")
+  step("/ws-records?sinceRev=45", wsq_rows(["f"], 50, ",\"more\":false"))
+  let _ = rt.run_ready()
+  wsq_must(held.asked.is_empty(), "more:false: no further: " + collections_paths(held.asked))
+  core.stop()
+  s.dispose()
+}
+
+///|
+test "ws records on SQLite: a station whose pages go on past READ_PAGES_MOST read on in a turn of its own (the 21st page asked after), no more than its rounds; none once the records went meanwhile" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let held = WsqHeld::{ asked: [] }
+  let core = wsq_core(rt, s, "acct-wsq-rounds", held)
+  core.read_ws_records("ws/st1")
+  let _ = rt.run_ready()
+  held.answer("/ws-records", wsq_rows(["a"], 1, ",\"more\":false"))
+  let _ = rt.run_ready()
+  // (every page says more, its rev one on: 20 pages a turn, 5 turns, then left for its next event)
+  core.read_ws_records("ws/st1")
+  let mut asked = 0
+  let mut rev = 1
+  while asked < 200 {
+    let _ = rt.run_ready()
+    if held.asked.is_empty() { break }
+    held.answer("/ws-records?sinceRev=" + rev.to_string(), wsq_rows(["p" + rev.to_string()], rev + 1, ",\"more\":true"))
+    rev = rev + 1
+    asked = asked + 1
+  }
+  wsq_must(asked == 100, "20 pages a turn, 5 turns: " + asked.to_string())
+  wsq_must(wsq_has(core.db, "ws", "p21") && wsq_has(core.db, "ws", "p100"), "the 21st page and past it kept")
+  // (the records let go of while a turn waits: nothing asked of it)
+  core.read_ws_records("ws/st1")
+  let mut more = 0
+  while more < 20 {
+    let _ = rt.run_ready()
+    if held.asked.is_empty() { break }
+    held.answer("/ws-records?sinceRev=" + rev.to_string(), wsq_rows(["q" + rev.to_string()], rev + 1, ",\"more\":true"))
+    rev = rev + 1
+    more = more + 1
+  }
+  core.ws_records_cleared(read_again=false)
+  let _ = rt.run_ready()
+  wsq_must(held.asked.is_empty(), "none once the records went: " + collections_paths(held.asked))
+  core.stop()
+  s.dispose()
+}
+
+fn wsq_put_former(db : sql::Sql, ws : String, former : base_codec::Json) -> Unit {
+  match store::put_workspace_pref(db, ws, "wsRecords", base_codec::json_stringify(former)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+///|
+test "ws records on SQLite: rows moved in from a document from before are read of their stations from the first change, so what a station deleted meanwhile goes; one with no rev read so too" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let held = WsqHeld::{ asked: [] }
+  let core = wsq_core(rt, s, "acct-wsq-former-read", held)
+  wsq_put_former(core.db, "ws", base_codec::json_obj([
+    ("rows", base_codec::json_obj([(wsq_key("a"), wsq_row("a", "A", 4, "st1")), (wsq_key("b"), wsq_row("b", "B", 4, "st1"))])),
+    ("viewer", base_codec::json_str("lin@example.com")), ("revs", base_codec::json_obj([("st1", base_codec::json_int(7))])),
+  ]))
+  core.read_ws_records("ws/st1")
+  let _ = rt.run_ready()
+  wsq_must(store::ws_record_rev(core.db, "ws", "st1") is sql::SqlResult::Ok(Some(0L)), "moved in, its station kept at its first change")
+  wsq_must(collections_paths(held.asked) == "/ws-records?sinceRev=0", "read from its first change, never its live rows alone: " + collections_paths(held.asked))
+  // (the station deleted a at rev 8 while the app was away: its live rows would never say so)
+  held.answer("/ws-records?sinceRev=0", "{\"rev\":8,\"rows\":[{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"a\",\"rank\":\"\",\"body\":{},\"updatedAt\":9,\"updatedBy\":\"st1\",\"deletedAt\":9}]}")
+  let _ = rt.run_ready()
+  wsq_must(wsq_names(core.db, "ws") == "b=B", "its deletion taken: " + wsq_names(core.db, "ws"))
+  wsq_must(store::ws_record_rev(core.db, "ws", "st1") is sql::SqlResult::Ok(Some(8L)), "read on to its rev")
+  core.stop()
+  // (a document an older core cut short, naming no station: its rows kept here read of the station from the first
+  // change all the same, what it missed brought)
+  let held2 = WsqHeld::{ asked: [] }
+  let core2 = wsq_core(rt, s, "acct-wsq-former-cut", held2)
+  wsq_put_former(core2.db, "ws", base_codec::json_obj([("rows", base_codec::json_obj([(wsq_key("a"), wsq_row("a", "A", 4, "st1"))]))]))
+  core2.read_ws_records("ws/st1")
+  let _ = rt.run_ready()
+  wsq_must(collections_paths(held2.asked) == "/ws-records?sinceRev=0", "kept rows read from the first change: " + collections_paths(held2.asked))
+  held2.answer("/ws-records?sinceRev=0", wsq_rows(["a", "c"], 3, ""))
+  let _ = rt.run_ready()
+  wsq_must(wsq_has(core2.db, "ws", "c") && store::ws_record_rev(core2.db, "ws", "st1") is sql::SqlResult::Ok(Some(3L)), "what it missed brought")
+  core2.stop()
+  s.dispose()
+}
+
+///|
+test "ws records on SQLite: an answer on its way is taken as the account's list is told again or another workspace goes, and none of it is taken of its own workspace gone" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let held = WsqHeld::{ asked: [] }
+  let held2 = WsqHeld::{ asked: [] }
+  let db = wsq_open(s, "acct-wsq-gens")
+  let core = ClientCore::new("ws", "ws/st1", rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let both = [("ws", "WS", "owner"), ("ws2", "WS2", "owner")]
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", both), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  core.attach_station_transport("ws/st1", held.transport(), workspace="ws")
+  core.attach_station_transport("ws2/st1", held2.transport(), workspace="ws2")
+  let ask = fn() {
+    core.read_ws_records("ws/st1")
+    core.read_ws_records("ws2/st1")
+    let _ = rt.run_ready()
+  }
+  let answer = fn(h : WsqHeld, id : String) {
+    let path = if h.asked.is_empty() { "" } else { h.asked[0].0 }
+    if path != "" { h.answer(path, wsq_rows([id], 5, "")) }
+    let _ = rt.run_ready()
+  }
+  // (the account's list told again, both workspaces still in it: both answers taken)
+  ask()
+  wsq_must(core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", both), req_seq=2L) is Ok(_), "told again")
+  answer(held, "one")
+  answer(held2, "one2")
+  wsq_must(wsq_has(db, "ws", "one") && wsq_has(db, "ws2", "one2"), "both taken as the list is told again")
+  // (another workspace gone: this one's answer taken, the gone one's none)
+  ask()
+  wsq_must(core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [("ws", "WS", "owner")]), req_seq=3L) is Ok(_), "ws2 gone")
+  answer(held, "two")
+  answer(held2, "two2")
+  wsq_must(wsq_has(db, "ws", "two"), "this workspace's taken as another goes")
+  wsq_must(!wsq_has(db, "ws2", "two2") && !wsq_has(db, "ws2", "one2"), "nothing of the gone workspace's taken")
+  core.stop()
+  db.close()
+  s.dispose()
+}
+
+///|
+test "ws records on SQLite: a database turned read only sends no write and says so; a late answer never takes a station's rev back" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let held = WsqHeld::{ asked: [] }
+  let core = wsq_core(rt, s, "acct-wsq-ro-call", held)
+  match core.db.exec("PRAGMA query_only = ON") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  let params = match base_codec::json_parse("{\"workspace\":\"ws\",\"ops\":[{\"op\":\"upsert\",\"kind\":\"remote_folder\",\"scope\":\"team\",\"id\":\"f1\",\"body\":{\"name\":\"One\"}}]}") {
+    base_codec::JsonParseResult::Ok(p) => p
+    _ => panic("ws records on SQLite: params")
+  }
+  match core.call_ws_records_batch(7L, params) {
+    Some(protocol::CoreEvent::Err(_, e)) => wsq_must(e.code == "storage_error", "said as storage_error: " + e.code)
+    _ => panic("ws records on SQLite: a write a read-only database cannot keep answered otherwise")
+  }
+  let _ = rt.run_ready()
+  wsq_must(held.asked.is_empty() && core.ws_records_pending.length() == 0, "nothing sent, nothing shown: " + collections_paths(held.asked))
+  let _ = core.db.exec("PRAGMA query_only = OFF")
+  // (an answer come late with a lesser rev leaves the one reached)
+  core.ws_records_take("ws", "st1", base_codec::json_obj([("rows", base_codec::json_arr([])), ("rev", base_codec::json_int(8))]))
+  core.ws_records_take("ws", "st1", base_codec::json_obj([("rows", base_codec::json_arr([])), ("rev", base_codec::json_int(3))]))
+  wsq_must(store::ws_record_rev(core.db, "ws", "st1") is sql::SqlResult::Ok(Some(8L)), "never taken back")
+  core.stop()
+  s.dispose()
+}
+
+///|
+test "ws records on SQLite: the first wsRecords told on a stream gone on resumed makes the tables after its burst, every station's place in the deferred batch kept" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let held = WsqHeld::{ asked: [] }
+  // (a run before kept where its stream was: this one goes on from it, resumed, reading nothing as it opens)
+  let db = wsq_open(s, "acct-wsq-resumed")
+  match store::put_workspace_pref(db, "ws", store::heard_pref_key("ws/st1"), "\"aa.0\"") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  let core = ClientCore::new("ws", "ws/st1", rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  core.attach_station_transport("ws/st1", held.transport(), workspace="ws")
+  let headers : Array[Option[(Array[(String, String)]) -> Unit]] = [None]
+  let chunks : Array[Option[(Bytes) -> Unit]] = [None]
+  core.events.set_event_stream(Some(StationEventStream::{
+    open_k: fn(_p : String, _h : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit, on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      headers[0] = Some(on_headers)
+      chunks[0] = Some(on_chunk)
+    },
+    open_live_k: None,
+  }))
+  core.start()
+  let _ = rt.run_ready()
+  match headers[0] { Some(h) => h([("stillfail-resumed", "1")]); None => panic("ws records on SQLite: no stream") }
+  let chunk = match chunks[0] { Some(c) => c; None => panic("ws records on SQLite: no stream") }
+  chunk(": ok\n\n".to_bytes())
+  let _ = rt.run_ready()
+  wsq_must(held.asked.is_empty() && store::ws_records_made(db) is sql::SqlResult::Ok(false), "nothing read nor made as a resumed stream opens: " + collections_paths(held.asked))
+  // (another station's place held for the same deferred batch)
+  match core.cache_step_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] { store::heard_stage_in_soon(db, "ws", "ws/st2", "bb.3") }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  chunk("id: aa.1\nevent: wsRecords\ndata: {\"workspace\":\"ws\",\"rev\":3}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  wsq_must(store::ws_records_made(db) is sql::SqlResult::Ok(true), "made after its burst")
+  wsq_must(collections_paths(held.asked) == "/ws-records", "read: " + collections_paths(held.asked))
+  match db.flush_soon() { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  wsq_must(store::heard_read(db, "ws", "ws/st1") == Some("aa.1"), "its own place kept: " + store::heard_read(db, "ws", "ws/st1").unwrap_or("none"))
+  wsq_must(store::heard_read(db, "ws", "ws/st2") == Some("bb.3"), "another station's place kept: " + store::heard_read(db, "ws", "ws/st2").unwrap_or("none"))
+  core.stop()
+  s.dispose()
+}
+
+///|
+test "ws records on SQLite: a row whose kept body is not an object (null, an array, a number) is said as storage_error, never shown as none" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let held = WsqHeld::{ asked: [] }
+  let core = wsq_core(rt, s, "acct-wsq-body", held)
+  wsq_in(core.db, fn(b) { store::ws_records_ready(b, "ws", ws_records::record_wins) })
+  wsq_in(core.db, fn(b) {
+    match store::ws_records_put_winners(b, "ws", [wsq_row("a", "A", 5, "st1")], ws_records::record_wins) { sql::SqlResult::Ok(_) => sql::SqlResult::Ok(()); sql::SqlResult::Err(e) => sql::SqlResult::Err(e) }
+  })
+  let topic = protocol::Topic::{ name: "wsRecords", params: [("workspace", base_codec::json_str("ws")), ("kinds", base_codec::json_str("remote_folder"))] }
+  for bad in ["null", "[]", "7", "\"x\""] {
+    match core.db.run("UPDATE ws_record SET body = ? WHERE ws = 'ws' AND id = 'a'", params=[base_codec::json_str(bad)]) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+    match core.evaluate_ws_records_topic(1L, topic) {
+      Some(protocol::CoreEvent::Err(_, e)) => wsq_must(e.code == "storage_error", "said as storage_error: " + bad)
+      _ => panic("ws records on SQLite: a body of " + bad + " shown")
+    }
+  }
+  core.stop()
+  s.dispose()
+}

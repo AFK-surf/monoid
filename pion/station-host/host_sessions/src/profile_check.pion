@@ -75,44 +75,12 @@ pub fn cursor_login_in(text : String) -> Option[(String, String)] {
 }
 
 /// Parses `kiro-cli whoami --format json` output.
-pub fn kiro_whoami_in(text : String) -> (Bool, String) {
-  match base_codec::json_parse(text.trim()) {
-    Ok(j) => {
-      let email = {
-        let e1 = field(j, "email")
-        if e1 != "" { e1 } else { field(prop(j, "account"), "email") }
-      }
-      let logged = (prop(j, "loggedIn") is Bool(true)) || (prop(j, "authenticated") is Bool(true)) || email != ""
-      (logged, email)
-    }
-    Err(_) => {
-      let lower = station_common::ascii_lower(text)
-      if lower.contains("not logged in") || lower.contains("not authenticated") || lower.contains("sign in") {
-        (false, "")
-      } else {
-        (false, "")
-      }
-    }
-  }
-}
+pub fn kiro_whoami_in(text : String) -> (Bool, String) { host_upkeep::kiro_whoami_in(text) }
 
 /// Whether an Antigravity CLI token file is ready for use (`agents/agy.ts` `agyTokenReady`).
-pub fn agy_token_ready(text : String) -> Bool {
-  match base_codec::json_parse(text) {
-    Ok(j) => {
-      let tok = field(prop(j, "token"), "access_token")
-      if tok == "" { return false }
-      let method = station_common::ascii_lower(field(j, "auth_method"))
-      if method == "company" || method == "enterprise" {
-        return field(j, "project_id") != ""
-      }
-      true
-    }
-    Err(_) => false
-  }
-}
+pub fn agy_token_ready(text : String) -> Bool { host_upkeep::agy_token_ready(text) }
 
-fn check_result_at(now : Int64, state : String, detail : String, models : Option[Array[String]], plan : Option[String]) -> base_codec::Json {
+fn check_result_at(now : Int64, state : String, detail : String, models : Option[Array[String]], plan : Option[String], reason : String = "transient") -> base_codec::Json {
   let listed = match models {
     Some(ms) => {
       let arr : Array[base_codec::Json] = []
@@ -127,6 +95,7 @@ fn check_result_at(now : Int64, state : String, detail : String, models : Option
     ("models", listed),
     ("checkedAt", base_codec::json_int64(now)),
   ]
+  if state == "failed" { fields.push(("reason", base_codec::json_str(reason))) }
   match plan {
     Some(p) if p != "" => fields.push(("plan", base_codec::json_str(p)))
     _ => ()
@@ -134,8 +103,8 @@ fn check_result_at(now : Int64, state : String, detail : String, models : Option
   base_codec::json_obj(fields)
 }
 
-fn check_result(w : World, state : String, detail : String, models : Option[Array[String]], plan : Option[String]) -> base_codec::Json {
-  check_result_at(clock_now_ms(w), state, detail, models, plan)
+fn check_result(w : World, state : String, detail : String, models : Option[Array[String]], plan : Option[String], reason : String = "transient") -> base_codec::Json {
+  check_result_at(clock_now_ms(w), state, detail, models, plan, reason)
 }
 
 fn parse_model_ids(body : String, drop_batch : Bool, sort_ids : Bool = true) -> Array[String] {
@@ -227,6 +196,14 @@ fn status_signed_out(runtime : String, stdout : String, stderr : String) -> Bool
   }
 }
 
+fn machine_home_dir_of(os : String, home_env : Option[String], userprofile_env : Option[String]) -> String {
+  station_sys::env_homedir_of(os, home_env, userprofile_env)
+}
+
+fn machine_home_dir(_w : World) -> String {
+  station_sys::env_homedir()
+}
+
 fn run_status_cmd(
   w : World,
   stop : host_runtime::CancelToken,
@@ -234,11 +211,17 @@ fn run_status_cmd(
   env_set : Map[String, String],
   env_unset : Array[String],
   cwd : String,
+  stdin_str~ : String = "",
   stop_when~ : Option[(String, String) -> Bool] = None,
   deadline_ms~ : Int64 = 20000L,
 ) -> Option[(Int, String, String)] {
+  let run_argv = match pool_cgroup_prepare_spawn(w, argv, env_set, env_unset) {
+    Ok(a) => a
+    Err(_) => return None
+  }
   let options = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_set: env_set, env_unset: env_unset }
-  let child = match proc::child_spawn(w, argv, options) { Ok(c) => c; Err(_) => return None }
+  let child = match proc::child_spawn(w, run_argv, options) { Ok(c) => c; Err(_) => return None }
+  if stdin_str != "" { let _ = proc::child_write_stdin_str(w, child, stdin_str) }
   proc::child_close_stdin(w, child)
   let ended : Array[Bool] = [false]
   let deadline = clock_monotonic_us() / 1000L + deadline_ms
@@ -276,7 +259,7 @@ fn run_status_cmd(
     }
   }
   let _ = proc::child_kill_tree(w, child)
-  let status = match status { Some(st) => st; None => proc::child_wait(w, child) }
+  let status = match status { Some(st) => st; None => match proc::child_wait(w, child) { Ok(st) => Ok(st); Err(e) => Err(e.to_string()) } }
   proc::child_close(w, child)
   let code = match status { Ok(Exited(c)) => c; _ => -1 }
   Some((code, out, err))
@@ -315,7 +298,7 @@ fn check_api_provider_core(
   }
   let at = match station_drivers::resolve_endpoints(source, effective_endpoint, protocol) {
     Some(e) => e
-    None => return check_result_at(now, "failed", words.tr("station.profile.addressNeeded", []), None, None)
+    None => return check_result_at(now, "failed", words.tr("station.profile.addressNeeded", []), None, None, "config")
   }
   if source.served && effective_endpoint.is_none() {
     return check_result_at(now, "ok", words.tr("station.profile.servedCold", [("provider", source.name)]), None, None)
@@ -325,7 +308,7 @@ fn check_api_provider_core(
   }
   if source.id == "google-vertex" {
     if station_drivers::vertex_account_project(key).is_none() {
-      return check_result_at(now, "failed", words.tr("station.profile.vertexKeyInvalid", []), None, None)
+      return check_result_at(now, "failed", words.tr("station.profile.vertexKeyInvalid", []), None, None, "auth")
     }
     return check_result_at(now, "unknown", words.tr("station.profile.vertexUnchecked", []), None, None)
   }
@@ -336,7 +319,7 @@ fn check_api_provider_core(
     Some(u) => u
     None => match at.responses {
       Some(u) => u
-      None => match at.anthropic { Some(u) => u + "/v1"; None => return check_result_at(now, "failed", words.tr("station.profile.addressNeeded", []), None, None) }
+      None => match at.anthropic { Some(u) => u + "/v1"; None => return check_result_at(now, "failed", words.tr("station.profile.addressNeeded", []), None, None, "config") }
     }
   }
   let anthropic_only = at.chat.is_none() && at.responses.is_none()
@@ -353,7 +336,7 @@ fn check_api_provider_core(
     command_code_override.unwrap_or(base)
   } else if source.id == "openrouter" {
     openrouter_override.unwrap_or(base)
-  } else if source.id == "kimi-code" {
+  } else if source.id == "kimi-code" || source.id == "kimi-code-global" {
     kimi_api_override.unwrap_or(base)
   } else {
     base
@@ -364,7 +347,7 @@ fn check_api_provider_core(
     match http_fn("POST", list_at + "/chat/completions", ph, "{}", 15000) {
       Ok((st, _)) if st == 401 || st == 403 => {
         if is_login { return check_result_at(now, "login", words.tr("station.profile.kimiSignedOut", []), None, None) }
-        return check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None)
+        return check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None, http_check_failure(st))
       }
       Ok((st, _)) if st >= 500 => return check_result_at(now, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
       Err(e) => return check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
@@ -373,7 +356,7 @@ fn check_api_provider_core(
   }
   if source.id == "openrouter" {
     match http_fn("GET", list_at + "/key", headers, "", 15000) {
-      Ok((st, _)) if st == 401 || st == 403 => return check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None)
+      Ok((st, _)) if st == 401 || st == 403 => return check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None, http_check_failure(st))
       Ok((st, _)) if st < 200 || st >= 300 => return check_result_at(now, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
       Err(e) => return check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
       _ => ()
@@ -382,7 +365,7 @@ fn check_api_provider_core(
   match http_fn("GET", list_at + "/models", headers, "", 15000) {
     Ok((st, _)) if st == 401 || st == 403 => {
       if is_login { return check_result_at(now, "login", words.tr("station.profile.kimiSignedOut", []), None, None) }
-      check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None)
+      check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None, http_check_failure(st))
     }
     Ok((st, _)) if st < 200 || st >= 300 => check_result_at(now, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
     Ok((_, body)) => {
@@ -391,6 +374,10 @@ fn check_api_provider_core(
     }
     Err(e) => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
   }
+}
+
+fn http_check_failure(status : Int) -> String {
+  if status == 401 || status == 403 { "auth" } else { "transient" }
 }
 
 fn check_opencode_go_core(
@@ -404,7 +391,7 @@ fn check_opencode_go_core(
   let hdrs = [("authorization", "Bearer " + use_key)]
   match http_fn("GET", base + "/v1/usage", hdrs, "", 15000) {
     Ok((st, _)) if is_login && (st == 401 || st == 403) => return check_result_at(now, "login", words.tr("station.profile.consoleSignedOut", []), None, None)
-    Ok((st, _)) if st < 200 || st >= 300 => return check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", "OpenCode Go"), ("status", st.to_string())]), None, None)
+    Ok((st, _)) if st < 200 || st >= 300 => return check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", "OpenCode Go"), ("status", st.to_string())]), None, None, http_check_failure(st))
     Err(e) => return check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
     _ => ()
   }
@@ -413,7 +400,8 @@ fn check_opencode_go_core(
       let models = parse_model_ids(body, false)
       check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
     }
-    Ok((st, _)) => check_result_at(now, "failed", words.tr("station.profile.modelsUnreadable", [("provider", "OpenCode Go"), ("status", st.to_string())]), None, None)
+    Ok((st, _)) if is_login && (st == 401 || st == 403) => check_result_at(now, "login", words.tr("station.profile.consoleSignedOut", []), None, None)
+    Ok((st, _)) => check_result_at(now, "failed", words.tr("station.profile.modelsUnreadable", [("provider", "OpenCode Go"), ("status", st.to_string())]), None, None, http_check_failure(st))
     Err(e) => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
   }
 }
@@ -431,7 +419,7 @@ fn check_anthropic_api_core(
       let models = parse_model_ids(body, false)
       check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
     }
-    Ok((st, _)) => check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", "Anthropic"), ("status", st.to_string())]), None, None)
+    Ok((st, _)) => check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", "Anthropic"), ("status", st.to_string())]), None, None, http_check_failure(st))
     Err(e) => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
   }
 }
@@ -469,9 +457,9 @@ fn check_cursor_subscription_core(
   check_result_at(now, "ok", detail, models, None)
 }
 
-fn check_api_provider(w : World, stop : host_runtime::CancelToken, data : String, source : station_drivers::Source, endpoint : Option[String], protocol : Option[String], key : String, is_login : Bool, words : host_upkeep::Words) -> base_codec::Json {
+fn check_api_provider(w : World, stop : host_runtime::CancelToken, data : String, source : station_drivers::Source, endpoint : Option[String], protocol : Option[String], key : String, is_login : Bool, words : host_upkeep::Words, profile_id~ : String = "") -> base_codec::Json {
   let http_fn = fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
-    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
+    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t, profile_id=profile_id)?
     Ok((st, body))
   }
   // Test endpoint override for kimi-code (corresponds to Node `urls` injection in accounts-kimi.test.ts).
@@ -488,8 +476,9 @@ pub fn check_profile_full(
   share~ : Option[host_upkeep::ShareHandle] = None,
   assets~ : String = "",
   prior_models~ : Option[Array[String]] = None,
+  prev_check~ : Option[base_codec::Json] = None,
 ) -> base_codec::Json {
-  check_profile_into(w, stop, data, profile, recheck, [], share=share, assets=assets, prior_models=prior_models)
+  check_profile_into(w, stop, data, profile, recheck, [], share=share, assets=assets, prior_models=prior_models, prev_check=prev_check)
 }
 
 // A check and the allowance it read on its way that is kept with it (`agy_check_quota`), if any.
@@ -502,9 +491,11 @@ fn check_profile_with_quota(
   share~ : Option[host_upkeep::ShareHandle] = None,
   assets~ : String = "",
   prior_models~ : Option[Array[String]] = None,
+  prev_check~ : Option[base_codec::Json] = None,
+  keep_models_on_codex_err~ : Bool = true,
 ) -> (base_codec::Json, Option[base_codec::Json]) {
   let quota : Array[base_codec::Json] = []
-  let check = check_profile_into(w, stop, data, profile, recheck, quota, share=share, assets=assets, prior_models=prior_models)
+  let check = check_profile_into(w, stop, data, profile, recheck, quota, share=share, assets=assets, prior_models=prior_models, prev_check=prev_check, keep_models_on_codex_err=keep_models_on_codex_err)
   (check, if quota.length() > 0 { Some(quota[0]) } else { None })
 }
 
@@ -518,13 +509,81 @@ fn check_profile_into(
   share~ : Option[host_upkeep::ShareHandle] = None,
   assets~ : String = "",
   prior_models~ : Option[Array[String]] = None,
+  prev_check~ : Option[base_codec::Json] = None,
+  keep_models_on_codex_err~ : Bool = true,
 ) -> base_codec::Json {
-  let check = check_profile_checked(w, stop, data, profile, recheck, quota_out, share=share, assets=assets, prior_models=prior_models)
+  let mut check = check_profile_checked(w, stop, data, profile, recheck, quota_out, share=share, assets=assets, prior_models=prior_models, prev_check=prev_check)
+  // Codex capabilities kept for each account, including providers whose model ids came from their API
+  // (`station/src/accounts/index.ts:2615-2641`, `codex_catalog.pion`).
+  let state = field(check, "state")
+  if (state == "ok" || state == "unknown") && !is_borrowed(profile) && resolved_profile_runtimes(profile).contains("codex") {
+    // (one on the terminal's key lists what its app-server does, as a sign-in's, where its settings name none)
+    let codex_subscription = field(profile, "runtime") == "codex" && (field(prop(profile, "access"), "kind") == "subscription" || on_terminal_key(profile))
+    let prev_codex_revoked = match prev_check { Some(p) => prop(p, "codexRevoked") is Bool(true); None => false }
+    if codex_subscription && prev_codex_revoked {
+      check = preserve_codex_capabilities(check, prev_check, codex_subscription, keep_models=keep_models_on_codex_err)
+    } else {
+      match codex_catalog(w, stop, data, profile) {
+        Ok(catalog) => check = apply_codex_catalog(check, catalog, codex_subscription)
+        Err(err) => {
+          io_eprintln(w, "accounts: could not list codex model capabilities profile=" + field(profile, "id") + " error=" + err)
+          check = apply_codex_catalog_error(check, prev_check, codex_subscription, host_upkeep::config_lang(w, data), err, keep_models=keep_models_on_codex_err)
+        }
+      }
+    }
+  }
+  // (an Antigravity CLI subscription's own check reads its sign-in and allowance; only a session opened to ask says
+  // what it offers: agy_catalog.pion. One that reads none keeps what was found before.)
+  if field(profile, "runtime") == "agy" && field(check, "state") == "ok" && !is_borrowed(profile) && field(prop(profile, "access"), "kind") == "subscription" {
+    match agy_catalog(w, stop, data, profile) {
+      Ok(c) => return agy_catalog_apply(check, c)
+      Err(err) => {
+        io_eprintln(w, "accounts: could not list Antigravity CLI models profile=" + field(profile, "id") + " error=" + err)
+        return set_model_effort_error(check, "agy", err)
+      }
+    }
+  }
   // (fx's own check says whether its credential works; only a session opened to ask says its models' levels:
   // accounts/index.ts `modelEfforts`, fx_catalog.pion)
+  if field(profile, "runtime") == "vibe" {
+    let words = host_upkeep::config_lang(w, data)
+    let is_sub = field(prop(profile, "access"), "kind") == "subscription"
+    let result = vibe_catalog(w, stop, data, profile)
+    let checked = match result {
+      Ok((models, efforts)) => {
+        let listed : Array[base_codec::Json] = []
+        for m in models { listed.push(base_codec::json_str(m)) }
+        let base = check_result(w, "ok", words.tr("station.profile.signedIn", []), if listed.length() > 0 { Some(models) } else { None }, None)
+        if listed.length() == 0 { return set_model_effort_error(base, "vibe", "empty_catalog") }
+        match base {
+          Obj(fs) => {
+            fs.push(("modelEfforts", efforts))
+            base_codec::json_obj(fs)
+          }
+          _ => base
+        }
+      }
+      Err("too_old") => check_result(w, "failed", words.tr("station.vibe.tooOld", [("version", station_drivers::VIBE_MIN_VERSION)]), None, None, "config")
+      Err("probe_exited") => check_result(w, "failed", words.tr("station.vibe.probeExited", []), None, None)
+      Err("probe_timed_out") => check_result(w, "failed", words.tr("station.vibe.probeTimedOut", []), None, None)
+      Err(err) => {
+        let reason = parse_acp::classify("vibe", err)
+        let st = if reason == "auth" && is_sub { "needs_login" } else { "failed" }
+        check_result(w, st, err, None, None, if reason == "auth" { "auth" } else { "transient" })
+      }
+    }
+    return match result {
+      Ok(_) => clear_model_effort_error(checked, "vibe")
+      Err(e) => set_model_effort_error(checked, "vibe", e)
+    }
+  }
   if field(profile, "runtime") != "fx" || field(check, "state") != "ok" { return check }
-  match fx_catalog(w, stop, data, profile) {
-    Some((models, efforts)) => {
+  apply_fx_catalog(check, fx_catalog(w, stop, data, profile))
+}
+
+fn apply_fx_catalog(check : base_codec::Json, result : Result[(Array[String], base_codec::Json), String]) -> base_codec::Json {
+  match result {
+    Ok((models, efforts)) => {
       let listed : Array[base_codec::Json] = []
       for m in models { listed.push(base_codec::json_str(m)) }
       let fs = match check { Obj(fs) => fs; _ => return check }
@@ -534,9 +593,9 @@ fn check_profile_into(
         out.push(if kv.0 == "models" && kv.1 is Null { (kv.0, base_codec::json_arr(listed)) } else { kv })
       }
       out.push(("modelEfforts", efforts))
-      base_codec::json_obj(out)
+      clear_model_effort_error(base_codec::json_obj(out), "fx")
     }
-    None => check
+    Err(err) => set_model_effort_error(check, "fx", err)
   }
 }
 
@@ -550,23 +609,28 @@ fn check_profile_checked(
   share~ : Option[host_upkeep::ShareHandle] = None,
   assets~ : String = "",
   prior_models~ : Option[Array[String]] = None,
+  prev_check~ : Option[base_codec::Json] = None,
 ) -> base_codec::Json {
   let words = host_upkeep::config_lang(w, data)
   let access = prop(profile, "access")
   let kind = { let k = field(access, "kind"); if k == "" { "env" } else { k } }
   let runtime = field(profile, "runtime")
   if runtime == "acp" {
-    return match generic_probe(w,stop,data,profile) {
+    return match generic_probe(w,stop,data,profile,prev_check=prev_check,refresh=recheck) {
       Ok((_,check)) => check
-      Err(detail) => check_result(w,"failed",detail,None,None)
+      Err(detail) => check_result(w,if detail == words.tr("station.profile.signedOut",[]) { "login" } else { "failed" },detail,None,None)
     }
   }
+  let pid = field(profile, "id")
+  let share_id = field(prop(profile, "share"), "id")
+  let pool_borrowed = Some(host_upkeep::is_pool_borrowed_profile(profile))
   let home = home_of_profile(data, profile)
   let is_machine = prop(profile, "machine") is Bool(true)
   let is_login = prop(access, "login") is Bool(true)
   let raw_key = field(access, "key").trim()
+  if is_machine { let _ = machine_home_ready(w, runtime, home) }
   let live_http = fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
-    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
+    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t, profile_id=pid)?
     Ok((st, body))
   }
 
@@ -576,7 +640,7 @@ fn check_profile_checked(
       let urls = colab_urls_for(w)
       return colab_check_with(w, stop, home, urls, words, clock_now_ms(w))
     }
-    return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None)
+    return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None, "config")
   }
 
   if kind == "opencode-go" {
@@ -599,10 +663,10 @@ fn check_profile_checked(
     let provider_id = field(access, "provider")
     let source = match station_drivers::find_source(provider_id) {
       Some(s) => s
-      None => return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None)
+      None => return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None, "config")
     }
-    let key = if is_login && provider_id == "kimi-code" {
-      let (k_tok, signed_out) = maybe_renew_kimi_before_check(w, stop, home)
+    let key = if is_login && (provider_id == "kimi-code" || provider_id == "kimi-code-global") {
+      let (k_tok, signed_out) = maybe_renew_kimi_before_check(w, stop, home, provider=provider_id)
       if signed_out || k_tok == "" {
         return check_result(w, "login", words.tr("station.profile.kimiSignedOut", []), None, None)
       }
@@ -612,13 +676,13 @@ fn check_profile_checked(
     let ep = if ep_raw == "" { None } else { station_drivers::clean_endpoint(ep_raw) }
     let proto_raw = field(access, "protocol")
     let proto = if proto_raw == "" { None } else { Some(proto_raw) }
-    return check_api_provider(w, stop, data, source, ep, proto, key, is_login, words)
+    return check_api_provider(w, stop, data, source, ep, proto, key, is_login, words, profile_id=pid)
   }
 
   if runtime == "copilot" && (kind == "subscription" || kind == "env") {
     let p_obj = copilot_profile_struct(home, profile)
     let api_ov = env_get(w, "STILLFAIL_COPILOT_API_URL")
-    let node_exec = env_get(w, "STILLFAIL_NODE").unwrap_or("node")
+    let node_exec = session_env_get(w, "STILLFAIL_NODE").unwrap_or("node")
     let sdk_dir = find_copilot_sdk(w, data)
     let bridge_path = copilot_bridge_path(w, data, assets)
     let lend_opt : Option[(station_drivers::Profile, Option[String]) -> Result[CopilotLease, String]] = match share {
@@ -659,7 +723,7 @@ fn check_profile_checked(
   }
 
   match station_drivers::ultra_plan_of(runtime, kind, field(access, "plan")) {
-    Some(h) => return ultra_check(w, stop, h, home, words)
+    Some(h) => return ultra_check(w, stop, data, h, home, words, profile_id=pid, share_id=share_id, pool_borrowed=pool_borrowed)
     None => ()
   }
 
@@ -667,18 +731,23 @@ fn check_profile_checked(
     match runtime {
       "claude" => {
         if is_machine {
-          let mhome = env_get(w, "HOME").unwrap_or("")
-          return claude_subscription_check(w, stop, data, mhome + "/.claude", machine=true, recheck=recheck)
+          let mhome = machine_home_dir(w)
+          return claude_subscription_check(w, stop, data, mhome + "/.claude", machine=true, recheck=recheck, profile_id=pid, share_id=share_id, pool_borrowed=pool_borrowed)
         }
-        return claude_subscription_check(w, stop, data, home, machine=false, recheck=recheck)
+        return claude_subscription_check(w, stop, data, home, machine=false, recheck=recheck, profile_id=pid, share_id=share_id, pool_borrowed=pool_borrowed)
       }
       "codex" => {
         let codex_dir = if is_machine {
-          match env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => env_get(w, "HOME").unwrap_or("") + "/.codex" }
+          match session_env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => machine_home_dir(w) + "/.codex" }
         } else { home }
         let env_set : Map[String, String] = Map::new()
         env_set.set("CODEX_HOME", codex_dir)
-        match run_status_cmd(w, stop, ["codex", "login", "status"], env_set, ["OPENAI_API_KEY", "CODEX_API_KEY"], codex_dir) {
+        let unset : Array[String] = ["OPENAI_API_KEY", "CODEX_API_KEY"]
+        match apply_pool_egress_to_env_map(w, data, pid, share_id, env_set, pool_borrowed=pool_borrowed, env_unset=Some(unset)) {
+          Ok(_) => ()
+          Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
+        }
+        match run_status_cmd(w, stop, ["codex", "login", "status"], env_set, unset, codex_dir) {
           None => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", "codex login status")]), None, None)
           Some((code, stdout, stderr)) => {
             let text = (stdout + stderr).trim()
@@ -698,8 +767,15 @@ fn check_profile_checked(
       "grok" => {
         let env_set : Map[String, String] = Map::new()
         env_set.set("GROK_HOME", home + "/grok")
+        let auth_file = grok_auth_file(w, home, is_machine)
+        if is_machine { env_set.set("GROK_AUTH_PATH", auth_file) }
         env_set.set("GROK_DISABLE_AUTOUPDATER", "1")
-        match run_status_cmd(w, stop, ["grok", "models"], env_set, [], home) {
+        let unset : Array[String] = []
+        match apply_pool_egress_to_env_map(w, data, pid, share_id, env_set, pool_borrowed=pool_borrowed, env_unset=Some(unset)) {
+          Ok(_) => ()
+          Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
+        }
+        match run_status_cmd(w, stop, ["grok", "models"], env_set, unset, home) {
           None => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", "grok models")]), None, None)
           Some((code, stdout, stderr)) => {
             let text = stdout + stderr
@@ -710,7 +786,7 @@ fn check_profile_checked(
               return check_result(w, "failed", words.tr("station.profile.checkError", [("error", "grok models")]), None, None)
             }
             let models = grok_models_in(text)
-            let email = match disk_json(w, home + "/grok/auth.json") {
+            let email = match disk_json(w, auth_file) {
               Ok(Obj(fs)) => { let mut e = ""; for kv in fs { let v = field(kv.1, "email"); if v != "" { e = v; break } }; e }
               _ => ""
             }
@@ -729,7 +805,12 @@ fn check_profile_checked(
       "devin" => {
         let env_set : Map[String, String] = Map::new()
         env_set.set("XDG_DATA_HOME", home + "/devin/data")
-        match run_status_cmd(w, stop, ["devin", "auth", "status"], env_set, [], home) {
+        let unset : Array[String] = []
+        match apply_pool_egress_to_env_map(w, data, pid, share_id, env_set, pool_borrowed=pool_borrowed, env_unset=Some(unset)) {
+          Ok(_) => ()
+          Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
+        }
+        match run_status_cmd(w, stop, ["devin", "auth", "status"], env_set, unset, home) {
           None => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", "devin auth status")]), None, None)
           Some((code, stdout, stderr)) => {
             let text = stdout + stderr
@@ -742,15 +823,12 @@ fn check_profile_checked(
               let _ = fs_mkdir_p(w, home + "/devin")
               let _ = host_upkeep::write_private(home + "/devin/account.json", base_codec::json_stringify(base_codec::json_obj([("email", base_codec::json_str(email))])) + "\n")
             }
-            let models = match run_status_cmd(w, stop, ["devin", "models", "list", "--format", "json"], env_set, [], home) {
-              Some((0, ms_out, _)) => {
-                let ms = parse_model_ids(ms_out, false)
-                if ms.length() > 0 { Some(ms) } else { None }
-              }
-              _ => None
+            let listed = match run_status_cmd(w, stop, ["devin", "models", "list", "--format", "json"], env_set, unset, home) {
+              Some((_, said, _)) => said
+              None => ""
             }
             let detail = if email != "" { words.tr("station.profile.signedIn", []) + words.tr("station.list.comma", []) + email } else { words.tr("station.profile.signedIn", []) }
-            return check_result(w, "ok", detail, models, None)
+            return devin_checked(check_result(w, "ok", detail, None, None), listed)
           }
         }
       }
@@ -771,13 +849,13 @@ fn check_profile_checked(
         }
         let plan_str = field(j, "tier")
         let plan = if plan_str != "" { Some(plan_str) } else { None }
-        let probed = agy_quota_probe(w, stop, data, home, false, words, clock_now_ms(w))
+        let probed = agy_quota_probe(w, stop, data, home, false, words, clock_now_ms(w), profile_id=field(profile, "id"))
         match agy_check_quota(probed) { Some(q) => quota_out.push(q); None => () }
         if prop(probed, "signedOut") is Bool(true) {
           return check_result(w, "login", words.tr("station.profile.signedOut", []), None, None)
         }
         if field(probed, "state") == "blocked" {
-          return check_result(w, "failed", field(probed, "detail"), None, plan)
+          return check_result(w, "failed", field(probed, "detail"), None, plan, "blocked")
         }
         let detail = if email != "" { words.tr("station.profile.signedIn", []) + words.tr("station.list.comma", []) + email } else { words.tr("station.profile.signedIn", []) }
         return check_result(w, "ok", detail, None, plan)
@@ -790,7 +868,12 @@ fn check_profile_checked(
         env_set.set("KIRO_DATA_DIR", home + "/kiro/data/kiro-cli")
         env_set.set("KIRO_NO_AUTO_UPDATE", "1")
         env_set.set("KIRO_DISABLE_TELEMETRY", "1")
-        match run_status_cmd(w, stop, ["kiro-cli", "whoami", "--format", "json"], env_set, [], home) {
+        let unset : Array[String] = []
+        match apply_pool_egress_to_env_map(w, data, pid, share_id, env_set, pool_borrowed=pool_borrowed, env_unset=Some(unset)) {
+          Ok(_) => ()
+          Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
+        }
+        match run_status_cmd(w, stop, ["kiro-cli", "whoami", "--format", "json"], env_set, unset, home) {
           None => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", "kiro-cli whoami")]), None, None)
           Some((code, stdout, stderr)) => {
             let (logged, email) = kiro_whoami_in(stdout)
@@ -804,7 +887,7 @@ fn check_profile_checked(
               let _ = fs_mkdir_p(w, home + "/kiro")
               let _ = host_upkeep::write_private(home + "/kiro/account.json", base_codec::json_stringify(base_codec::json_obj([("email", base_codec::json_str(email))])) + "\n")
             }
-            let models = match run_status_cmd(w, stop, ["kiro-cli", "chat", "--list-models", "--format", "json"], env_set, [], home) {
+            let models = match run_status_cmd(w, stop, ["kiro-cli", "chat", "--list-models", "--format", "json"], env_set, unset, home) {
               Some((0, ms_out, _)) => {
                 let ms = parse_model_ids(ms_out, false)
                 if ms.length() > 0 { Some(ms) } else { None }
@@ -821,14 +904,28 @@ fn check_profile_checked(
   }
 
   // fx's own variables: `fx doctor auth` asks its provider whether the credential works (profiles.ts `checkInner`).
-  if kind == "env" && runtime == "fx" { return fx_env_check(w, stop, profile, home, words) }
+  if kind == "env" && runtime == "fx" { return fx_env_check(w, stop, data, profile, home, words) }
 
+  // The key of this machine's terminal: there or not is all a check says of it, and what it can be asked for
+  // (terminal_models.pion).
+  if on_terminal_key(profile) {
+    let key = match host_upkeep::terminal_key(w, stop, runtime) {
+      Some(k) => k
+      None => return check_result(w, "login", words.tr("station.machine.noKey", [("runtime", machine_runtime_label(runtime))]), None, None)
+    }
+    let models = if runtime == "codex" { codex_terminal_models(key) } else {
+      Some(claude_terminal_models(key, fn(headers : Array[(String, String)]) -> Array[String] {
+        match live_http("GET", anthropic_origin(w) + "/v1/models?limit=100", headers, "", 15000) { Ok((200, body)) => parse_model_ids(body, false, sort_ids=false); _ => [] }
+      }))
+    }
+    return check_result(w, "unknown", words.tr("station.machine.keyUsed", []), models, None)
+  }
   check_result(w, "unknown", words.tr("station.profile.envUnchecked", []), None, None)
 }
 
 // An fx profile of its own variables, checked by `fx doctor auth --json` in its FX_HOME with its variables alone
 // (fx.ts `fxEnv`), on the provider its key is for (`fx_provider`).
-fn fx_env_check(w : World, stop : host_runtime::CancelToken, profile : base_codec::Json, home : String, words : host_upkeep::Words) -> base_codec::Json {
+fn fx_env_check(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json, home : String, words : host_upkeep::Words) -> base_codec::Json {
   let env_set : Map[String, String] = Map::new()
   let given : Array[(String, String)] = []
   match prop(profile, "env") {
@@ -849,10 +946,14 @@ fn fx_env_check(w : World, stop : host_runtime::CancelToken, profile : base_code
   env_set.set("FX_HOME", fx_home_abs(home))
   env_set.set("FX_DISABLE_KEYCHAIN", "1")
   env_set.set("FX_AUTO_UPGRADE", "0")
+  match apply_pool_egress_to_env_map(w, data, field(profile, "id"), field(prop(profile, "share"), "id"), env_set, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)), env_unset=Some(unset)) {
+    Ok(_) => ()
+    Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
+  }
   match run_status_cmd(w, stop, ["fx", "doctor", "auth", "--json"], env_set, unset, home) {
     Some((_, stdout, _)) => match station_drivers::fx_doctor(stdout) {
-      Some((auth, _, detail)) if auth == "missing" => check_result(w, "failed", words.tr("station.profile.fxNoKey", [("detail", detail)]), None, None)
-      Some((_, false, detail)) => check_result(w, "failed", words.tr("station.profile.fxKeyRefused", [("detail", detail)]), None, None)
+      Some((auth, _, detail)) if auth == "missing" => check_result(w, "failed", words.tr("station.profile.fxNoKey", [("detail", detail)]), None, None, "auth")
+      Some((_, false, detail)) => check_result(w, "failed", words.tr("station.profile.fxKeyRefused", [("detail", detail)]), None, None, "auth")
       Some(_) => check_result(w, "ok", words.tr("station.profile.signedIn", []), None, None)
       None => check_result(w, "failed", words.tr("station.profile.checkError", [("error", "fx doctor auth --json")]), None, None)
     }

@@ -1,0 +1,162 @@
+import "base_codec"
+import "station_connects"
+import "station_sys"
+
+// A batch's updates: `{"update_id":N,"g":"a"}` is an item of album `a`, one with no `g` is on its own.
+
+fn tgb_id(u : base_codec::Json) -> Int64 { tg_update_id(u).unwrap_or(0L) }
+
+fn tgb_album_of(u : base_codec::Json) -> Option[String] {
+  match base_codec::json_get(u, "g") {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+/// What the closures were asked, in order: `h<id>` handled, `t<id>,<id>` taken, `o<first>x<count>` held asked of.
+/// `fail_take`: the id of the album's first item whose taking fails. `held`: what `hold` answers.
+fn tgb_run(data : String, key : String, updates : Array[base_codec::Json], mem : TgOffsetMem, log : Array[String], fail_take : Int64, held : Bool) -> Result[Int, String] {
+  telegram_process_updates(
+    data,
+    key,
+    updates,
+    mem,
+    fn(u : base_codec::Json) -> Result[Unit, String] {
+      log.push("h" + tgb_id(u).to_string())
+      Ok(())
+    },
+    tgb_album_of,
+    fn(us : Array[base_codec::Json]) -> Result[Unit, String] {
+      let ids : Array[String] = []
+      for u in us { ids.push(tgb_id(u).to_string()) }
+      log.push("t" + ids.join(","))
+      if tgb_id(us[0]) == fail_take { Err("not durably accepted") } else { Ok(()) }
+    },
+    fn(open : station_connects::TgAlbumOpen) -> Bool {
+      log.push("o" + open.first.to_string() + "x" + open.count.to_string())
+      held
+    },
+  )
+}
+
+test "telegram batch: a last album that is not full is held, handed over nothing, and no offset is kept past its first item" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("tgb_held")
+  let key = "ws|1|bot"
+  let mem = TgOffsetMem::new()
+  let log : Array[String] = []
+  let got = tgb_run(data, key, tg_test_updates("[{\"update_id\":5},{\"update_id\":6,\"g\":\"a\"},{\"update_id\":7,\"g\":\"a\"},{\"update_id\":8,\"g\":\"a\"}]"), mem, log, 0L, true)
+  debug_assert(got is Ok(1), "only the update before the album was handled")
+  debug_assert(log.join(" ") == "h5 o6x3", "the single one is handled, the album is asked of hold and not taken: " + log.join(" "))
+  debug_assert(telegram_state_offset(data, key) == Some(6L), "the file's offset is the album's first item")
+  debug_assert(mem.at == Some(6L) && telegram_ask_offset(data, key, mem) == Some(6L), "the next ask is the album's first item")
+}
+
+test "telegram batch: an album another update follows is taken whole and in order, then that update" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("tgb_cut")
+  let key = "ws|1|bot"
+  let mem = TgOffsetMem::new()
+  let log : Array[String] = []
+  let got = tgb_run(data, key, tg_test_updates("[{\"update_id\":10,\"g\":\"a\"},{\"update_id\":11,\"g\":\"a\"},{\"update_id\":12}]"), mem, log, 0L, true)
+  debug_assert(got is Ok(3), "all three were handled")
+  debug_assert(log.join(" ") == "t10,11 h12", "the album first, hold never asked: " + log.join(" "))
+  debug_assert(telegram_state_offset(data, key) == Some(13L), "the offset is past the last")
+}
+
+test "telegram batch: the offset of an album is its last item's, kept once, and a taken album's neighbours keep theirs" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("tgb_offsets")
+  let key = "ws|1|bot"
+  let mem = TgOffsetMem::new()
+  let log : Array[String] = []
+  // (the album that came before another: its offset is its last item's, not asked of hold)
+  let got = tgb_run(data, key, tg_test_updates("[{\"update_id\":20,\"g\":\"a\"},{\"update_id\":21,\"g\":\"a\"},{\"update_id\":22,\"g\":\"b\"}]"), mem, log, 0L, true)
+  debug_assert(got is Ok(2), "the first album was handled, the second is held")
+  debug_assert(log.join(" ") == "t20,21 o22x1", "the album, then the one held: " + log.join(" "))
+  debug_assert(telegram_state_offset(data, key) == Some(22L), "past the first album, not the second")
+}
+
+test "telegram batch: an album of ten is taken at once and an eleventh item begins another, which is asked of hold" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("tgb_ten")
+  let key = "ws|1|bot"
+  let mem = TgOffsetMem::new()
+  let log : Array[String] = []
+  let items : Array[String] = []
+  for i in 0..<11 { items.push("{\"update_id\":" + (30 + i).to_string() + ",\"g\":\"a\"}") }
+  let got = tgb_run(data, key, tg_test_updates("[" + items.join(",") + "]"), mem, log, 0L, true)
+  debug_assert(got is Ok(10), "the ten were handled")
+  debug_assert(log.join(" ") == "t30,31,32,33,34,35,36,37,38,39 o40x1", "ten taken, the eleventh held: " + log.join(" "))
+  debug_assert(telegram_state_offset(data, key) == Some(40L), "the offset is past the tenth")
+}
+
+test "telegram batch: a failed taking stops the batch with the offset kept before the album" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("tgb_fail")
+  let key = "ws|1|bot"
+  let mem = TgOffsetMem::new()
+  let log : Array[String] = []
+  let got = tgb_run(data, key, tg_test_updates("[{\"update_id\":40},{\"update_id\":41,\"g\":\"a\"},{\"update_id\":42,\"g\":\"a\"},{\"update_id\":43}]"), mem, log, 41L, true)
+  debug_assert(got is Err(_), "a failed taking is the batch's failure")
+  debug_assert(log.join(" ") == "h40 t41,42", "nothing after it is handled: " + log.join(" "))
+  debug_assert(telegram_state_offset(data, key) == Some(41L), "the offset stays at the album's first item")
+}
+
+test "telegram batch: an album not held is taken at once, to its last item" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("tgb_free")
+  let key = "ws|1|bot"
+  let mem = TgOffsetMem::new()
+  let log : Array[String] = []
+  let got = tgb_run(data, key, tg_test_updates("[{\"update_id\":50,\"g\":\"a\"},{\"update_id\":51,\"g\":\"a\"}]"), mem, log, 0L, false)
+  debug_assert(got is Ok(2), "both items were handled")
+  debug_assert(log.join(" ") == "o50x2 t50,51", "asked, then taken: " + log.join(" "))
+  debug_assert(telegram_state_offset(data, key) == Some(52L), "the offset is past the last item")
+}
+
+test "telegram batch: with a state file that cannot be written a held album does not move the offset in memory either" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("tgb_unwritable")
+  let key = "ws|1|bot"
+  debug_assert(station_sys::write_file_atomic(telegram_state_path(data), "not json".to_bytes(), mode=384), "an unreadable state file")
+  let mem = TgOffsetMem::new()
+  let log : Array[String] = []
+  let got = tgb_run(data, key, tg_test_updates("[{\"update_id\":60},{\"update_id\":61,\"g\":\"a\"}]"), mem, log, 0L, true)
+  debug_assert(got is Ok(1), "the single one was handled")
+  debug_assert(mem.unwritten && mem.at == Some(61L), "its offset is kept in memory alone")
+  debug_assert(telegram_ask_offset(data, key, mem) == Some(61L), "and is the album's first item, which is held")
+}
+
+test "telegram batch: an update's album is read as the batch reaches it, after what came before it was handled" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("tgb_lazy")
+  let key = "ws|1|bot"
+  let mem = TgOffsetMem::new()
+  let log : Array[String] = []
+  // (the first update unbinds the person: the items after it are of no album any more)
+  let unbound = AtomicInt::new(0)
+  let got = telegram_process_updates(
+    data,
+    key,
+    tg_test_updates("[{\"update_id\":70},{\"update_id\":71,\"g\":\"a\"},{\"update_id\":72,\"g\":\"a\"}]"),
+    mem,
+    fn(u : base_codec::Json) -> Result[Unit, String] {
+      log.push("h" + tgb_id(u).to_string())
+      unbound.store(1)
+      Ok(())
+    },
+    fn(u : base_codec::Json) -> Option[String] { if unbound.load() != 0 { None } else { tgb_album_of(u) } },
+    fn(_us : Array[base_codec::Json]) -> Result[Unit, String] {
+      log.push("take")
+      Ok(())
+    },
+    fn(_o : station_connects::TgAlbumOpen) -> Bool {
+      log.push("hold")
+      true
+    },
+  )
+  debug_assert(got is Ok(3), "all three were handled")
+  debug_assert(log.join(" ") == "h70 h71 h72", "each on its own, no album taken or held: " + log.join(" "))
+  debug_assert(telegram_state_offset(data, key) == Some(73L), "the offset is past the last")
+}

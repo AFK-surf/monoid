@@ -1,5 +1,4 @@
 import "base_codec"
-import "jscase"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
@@ -310,11 +309,8 @@ fn Memory::put(self : Memory, ws : String, request : base_codec::Json) -> Result
   Ok(base_codec::json_obj([("taken", base_codec::json_bool(true))]))
 }
 
-// A station from before the memory was shared: nothing to bring level with it.
-fn before(e : String) -> Bool {
-  let l = jscase::lower(e)
-  l.contains("unsupported peer method") || l.contains("unknown memory method") || l.contains("session and task key are required") || l.contains("unsupported peer request") || l.contains("unknown method")
-}
+// A station from before the memory was shared, or one refusing it: nothing to bring level with it.
+fn before(e : String) -> Bool { host_mesh::peer_sync_unavailable(e) }
 
 fn Memory::hub_changed_on(self : Memory, l : Levels, ws : String) -> Unit {
   let _ = self
@@ -341,6 +337,7 @@ fn Memory::look_all_on(
   let store = self.store()
   let st = match store.state { Some(s) => s; None => return }
   if st.rig.is_some() { return }
+  let home = match self.home_ws() { Some(h) => h; None => return }
   for m in store.full_memberships(now_ms.to_double() / 1000.0) {
     let ws = m.workspace
     let via_hub = plane.hub_carries_ws(ws)
@@ -350,7 +347,12 @@ fn Memory::look_all_on(
     } else {
       for p in m.peers { match base_codec::json_get(p, "id") { Some(Str(id)) if memory_hex64(id) && id != st.station => peers.push(id); _ => () } }
     }
-    if !self.kept.contains(ws) || self.dirty.contains(ws) {
+    let expected_at = if ws == home { "" } else { "workspaces/" + ws }
+    let needs_look = match self.kept.get(ws) {
+      None => true
+      Some(k) => self.dirty.contains(ws) || !kept_dir_is(k.dir, expected_at)
+    }
+    if needs_look {
       match self.look(ws) { Err(e) => { on_err("the memory's files not read: " + e); continue }; Ok(_) => () }
     }
     // (none asked before the mesh listens unless the hub carries this workspace)

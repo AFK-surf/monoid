@@ -135,8 +135,8 @@ test "plugin hooks filter and score without changing decide_json" {
   let plain = decide_json(input)
   sched_must(form::json_stringify(plain) == form::json_stringify(decide_json_with_hooks(input, no_hooks())), "no hooks = decide_json")
   sched_must(path_str(plain, "decision.selected.targetId") == "s-a", "locality picks the host")
-  let hooks = PluginHooks::{
-    custom_filter: Some(fn(b : HookBatch) -> Array[Option[String]] {
+  let hooks = plugin_hooks(
+    Some(fn(b : HookBatch) -> Array[Option[String]] {
       let out : Array[Option[String]] = []
       for p in b.pairs() {
         let (ti, ai) = p
@@ -145,14 +145,14 @@ test "plugin hooks filter and score without changing decide_json" {
       }
       out
     }),
-    custom_scorer: Some(fn(b : HookBatch) -> Array[Array[(String, Double)]] {
+    Some(fn(b : HookBatch) -> Array[Array[(String, Double)]] {
       let out : Array[Array[(String, Double)]] = []
       for _ in b.pairs() {
         out.push([("bonus", 7.0), ("bad", 0.0 / 0.0)])
       }
       out
     }),
-  }
+  )
   let out = decide_json_with_hooks(input, hooks)
   sched_must(path_str(out, "decision.selected.targetId") == "s-b", "the plugin filter moved it")
   sched_must(path_str(out, "trace.filteredOut.0.code") == "PLUGIN_FILTER", "said in the trace")
@@ -312,28 +312,28 @@ test "scored pairs are kept bounded however many there are" {
 
 test "a plugin naming a score twice adds to one breakdown key" {
   let input = parse("{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"s\"}],\"accounts\":[{\"id\":\"x\",\"runtime\":\"claude\",\"hostStationId\":\"s\"}]},\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\"},\"nowMs\":5}")
-  let hooks = PluginHooks::{
-    custom_filter: None,
-    custom_scorer: Some(fn(b : HookBatch) -> Array[Array[(String, Double)]] {
+  let hooks = plugin_hooks(
+    None,
+    Some(fn(b : HookBatch) -> Array[Array[(String, Double)]] {
       let out : Array[Array[(String, Double)]] = []
       for _ in b.pairs() {
         out.push([("x", 1.0), ("x", 2.0)])
       }
       out
     }),
-  }
+  )
   let out = decide_json_with_hooks(input, hooks)
   sched_must(path_str(out, "trace.scored.0.breakdown.plugin:x") == "3", "merged: " + path_str(out, "trace.scored.0.breakdown"))
 }
 
 fn batch_counter(sizes : Array[Int]) -> PluginHooks {
-  PluginHooks::{
-    custom_filter: Some(fn(b : HookBatch) -> Array[Option[String]] {
+  plugin_hooks(
+    Some(fn(b : HookBatch) -> Array[Option[String]] {
       sizes.push(b.pairs().length())
       []
     }),
-    custom_scorer: None,
-  }
+    None,
+  )
 }
 
 test "hooks are asked once a batch, each target and account said once, a wrong length no opinion" {
@@ -343,14 +343,14 @@ test "hooks are asked once a batch, each target and account said once, a wrong l
   sched_must(sizes.length() == 1 && sizes[0] == 6, "one batch of 3 x 2 pairs")
   sched_must(form::json_stringify(out) == form::json_stringify(decide_json(input)), "an answer of the wrong length is no opinion")
   let tables : Array[(Int, Int)] = []
-  let hooks = PluginHooks::{
-    custom_filter: Some(fn(b : HookBatch) -> Array[Option[String]] {
+  let hooks = plugin_hooks(
+    Some(fn(b : HookBatch) -> Array[Option[String]] {
       tables.push((b.targets().length(), b.accounts().length()))
       sched_must(jstr(b.context(), "workload", "") == "chat_placement", "the context names the workload")
       []
     }),
-    custom_scorer: None,
-  }
+    None,
+  )
   let _ = decide_json_with_hooks(input, hooks)
   sched_must(tables.length() == 1 && tables[0].0 == 3 && tables[0].1 == 2, "each target and account once")
 }
@@ -358,8 +358,8 @@ test "hooks are asked once a batch, each target and account said once, a wrong l
 test "a target's own account field never stands in for the pair's account" {
   let input = parse("{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"s-a\",\"account\":\"stale\"}],\"accounts\":[{\"id\":\"x\",\"runtime\":\"claude\",\"hostStationId\":\"s-a\"}]},\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\"},\"nowMs\":5}")
   let seen : Array[String] = []
-  let hooks = PluginHooks::{
-    custom_filter: Some(fn(b : HookBatch) -> Array[Option[String]] {
+  let hooks = plugin_hooks(
+    Some(fn(b : HookBatch) -> Array[Option[String]] {
       let out : Array[Option[String]] = []
       for p in b.pairs() {
         seen.push(jstr(b.accounts()[p.1], "id", ""))
@@ -367,8 +367,8 @@ test "a target's own account field never stands in for the pair's account" {
       }
       out
     }),
-    custom_scorer: None,
-  }
+    None,
+  )
   let _ = decide_json_with_hooks(input, hooks)
   sched_must(seen.length() == 1 && seen[0] == "x", "the pair's account: " + seen.length().to_string())
 }
@@ -376,8 +376,8 @@ test "a target's own account field never stands in for the pair's account" {
 test "a compute task asks of targets with no account" {
   let input = parse("{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"r-1\",\"kind\":\"rig\"},{\"id\":\"r-2\",\"kind\":\"rig\"}],\"accounts\":[]},\"request\":{\"kind\":\"compute_task\",\"cpus\":1},\"nowMs\":5}")
   let pairs : Array[(Int, Int)] = []
-  let hooks = PluginHooks::{
-    custom_filter: Some(fn(b : HookBatch) -> Array[Option[String]] {
+  let hooks = plugin_hooks(
+    Some(fn(b : HookBatch) -> Array[Option[String]] {
       let out : Array[Option[String]] = []
       for p in b.pairs() {
         pairs.push(p)
@@ -385,8 +385,8 @@ test "a compute task asks of targets with no account" {
       }
       out
     }),
-    custom_scorer: None,
-  }
+    None,
+  )
   let out = decide_json_with_hooks(input, hooks)
   let mut none = true
   for p in pairs {
@@ -962,4 +962,150 @@ test "a share scope with an invalid key of its own is refused everywhere" {
   // (a good one given back reads good; a bad one stays bad)
   let good = share_selector_of(parse("{\"matchLabels\":{\"pool\":\"gpu\"}}"))
   sched_must(!jbool(share_selector_of(good), "invalid", false) && matches_share_selector_json(good, labels, ""), "good stays good")
+}
+
+test "scheduler defaults preserve policy bytes and invalid bindings fail validation" {
+  let plain = validate_policy_json(parse("{\"version\":1,\"rules\":[{\"id\":\"r\"}]}"))
+  let explicit = validate_policy_json(parse("{\"version\":1,\"defaultScheduler\":\"\",\"onSchedulerFault\":\"fallback\",\"rules\":[{\"id\":\"r\",\"scheduler\":\"\"}]}"))
+  sched_must(form::json_stringify(plain) == form::json_stringify(explicit), "default fields must be omitted")
+  for field in ["\"defaultScheduler\":\"bad\"", "\"defaultScheduler\":\"bad..id\"", "\"onSchedulerFault\":\"ignore\"", "\"rules\":[{\"id\":\"r\",\"plugins\":\"a.b\"}]", "\"rules\":[{\"id\":\"r\",\"plugins\":[\"a.-b\"]}]", "\"rules\":[{\"id\":\"r\",\"scheduler\":\"A.b\"}]"] {
+    sched_must(!jbool(validate_policy_json(parse("{\"version\":1," + field + "}")), "ok", true), field)
+  }
+}
+
+test "scheduler rejects invalid actions and selections before admission" {
+  let input = "{\"policy\":{\"version\":1,\"defaultScheduler\":\"example.router\",\"onSchedulerFault\":\"reject\"},\"request\":{\"kind\":\"session_handoff\",\"stationId\":\"here\",\"excludedTargets\":[\"skip\"],\"event\":\"turn\",\"session\":{\"id\":\"session-a\"}},\"world\":{\"targets\":[{\"id\":\"here\"},{\"id\":\"skip\"},{\"id\":\"away\"},{\"id\":\"rig\",\"kind\":\"rig\"},{\"id\":\"down\",\"wakeState\":\"offline\"}],\"accounts\":[{\"id\":\"a\",\"hostStationId\":\"here\"}]}}"
+  for choice in [("handoff", "here", ""), ("handoff", "down", ""), ("handoff", "rig", ""), ("handoff", "skip", ""), ("handoff", "missing", ""), ("place", "away", ""), ("bogus", "", ""), ("queue", "", "missing")] {
+    let hooks = plugin_hooks_v2(None, None, Some(fn(ask : DecideAsk) -> DecideVerdict {
+      sched_must(ask.plugin_id == "example.router" && ask.event == "turn" && jstr(ask.session, "id", "") == "session-a", "request context")
+      DecideVerdict::Decided(choice.0, choice.1, choice.2, "test")
+    }))
+    let out = decide_json_with_hooks(parse(input), hooks)
+    sched_must(path_str(out, "decision.why") == "scheduler_fault", form::json_stringify(out))
+  }
+  for pair in [("rig", ""), ("down", ""), ("missing", ""), ("away", "a"), ("here", "missing")] {
+    let hooks = plugin_hooks_v2(None, None, Some(fn(_ask : DecideAsk) -> DecideVerdict {
+      DecideVerdict::Decided("place", pair.0, pair.1, "test")
+    }))
+    let out = decide_json_with_hooks(parse(input.replace("session_handoff", "chat_placement")), hooks)
+    sched_must(path_str(out, "decision.why") == "scheduler_fault", form::json_stringify(out))
+  }
+}
+
+test "scheduler fallback keeps the matched rule and its station-only mode" {
+  let input = parse("{\"policy\":{\"version\":1,\"rules\":[{\"id\":\"entry\",\"scheduler\":\"example.router\",\"stationOnly\":true}]},\"world\":{\"targets\":[{\"id\":\"a\"}]},\"request\":{\"kind\":\"chat_placement\"}}")
+  for verdict in [DecideVerdict::Pass, DecideVerdict::MissingPlugin, DecideVerdict::Fault("trap", "test")] {
+    let out = decide_json_with_hooks(input, plugin_hooks_v2(None, None, Some(fn(_) { verdict })))
+    sched_must(path_str(out, "trace.matchedRuleId") == "entry" && path_str(out, "decision.selected.targetId") == "a", form::json_stringify(out))
+  }
+}
+
+test "scheduler distinguishes an empty account and supplies a rejection reason" {
+  let input = parse("{\"policy\":{\"version\":1,\"defaultScheduler\":\"example.router\"},\"world\":{\"targets\":[{\"id\":\"a\"}]},\"request\":{\"kind\":\"session_handoff\",\"stationId\":\"a\"}}")
+  let stay = decide_json_with_hooks(input, plugin_hooks_v2(None, None, Some(fn(_) { DecideVerdict::Decided("stay", "", "", "") })))
+  sched_must(path_str(stay, "decision.selected.keptCurrent") == "false" && path_str(stay, "decision.why") == "null", form::json_stringify(stay))
+  let reject = decide_json_with_hooks(input, plugin_hooks_v2(None, None, Some(fn(_) { DecideVerdict::Decided("reject", "", "", "") })))
+  sched_must(path_str(reject, "decision.why") == "rejected_by_scheduler", form::json_stringify(reject))
+}
+
+test "scheduler checks borrowed accounts against the station share scope" {
+  let text = "{\"policy\":{\"version\":1,\"defaultScheduler\":\"example.router\",\"onSchedulerFault\":\"reject\"},\"world\":{\"targets\":[{\"id\":\"here\"}],\"accounts\":[{\"id\":\"a\",\"hostStationId\":\"away\",\"borrowedCopy\":true,\"shareScope\":{\"stations\":[\"here\"]}}]},\"request\":{\"kind\":\"chat_placement\"}}"
+  let hooks = plugin_hooks_v2(None, None, Some(fn(_) { DecideVerdict::Decided("place", "here", "a", "") }))
+  let out = decide_json_with_hooks(parse(text), hooks)
+  sched_must(path_str(out, "decision.selected.accountId") == "a" && path_str(out, "decision.why") == "null", form::json_stringify(out))
+  for denied in [text.replace("[\"here\"]", "[]"), text.replace("away", "here"), text.replace("[\"here\"]", "[\"other\"]").replace("true", "false")] {
+    let blocked = decide_json_with_hooks(parse(denied), hooks)
+    sched_must(path_str(blocked, "decision.why") == "scheduler_fault", form::json_stringify(blocked))
+  }
+}
+
+test "plugin placements and turn stays use the same admission actions as tiers" {
+  let text = "{\"policy\":{\"version\":1,\"defaultScheduler\":\"example.router\"},\"world\":{\"targets\":[{\"id\":\"s\",\"wakeState\":\"hot\"}],\"accounts\":[{\"id\":\"a\",\"hostStationId\":\"s\"}]},\"request\":{\"kind\":\"workload\",\"stationId\":\"s\",\"currentAccountId\":\"a\"}}"
+  for kind in ["chat_placement", "compute_task", "turn_account_route", "session_handoff"] {
+    let local = kind == "turn_account_route" || kind == "session_handoff"
+    let hooks = plugin_hooks_v2(None, None, Some(fn(_) {
+      if local { DecideVerdict::Decided("stay", "", "a", "") } else { DecideVerdict::Decided("place", "s", "", "") }
+    }))
+    for wake in ["hot", "sleeping"] {
+      let input = parse(text.replace("workload", kind).replace("hot", wake))
+      let out = decide_json_with_hooks(input, hooks)
+      let action = if kind == "session_handoff" { "stay" } else if wake == "sleeping" { "wakeup" } else { "admit_now" }
+      sched_must(path_str(out, "decision.action") == action, form::json_stringify(out))
+      sched_must(path_str(out, "decision.selected.keptCurrent") == (if local { "true" } else { "false" }), kind)
+      sched_must(path_str(out, "decision.candidates.0.targetId") == "s", kind)
+      sched_must(path_str(out, "decision.candidates.0.accountId") == (if local { "a" } else { "null" }), kind)
+      let lines = explain_lines(out)
+      sched_must(lines[lines.length() - 1].starts_with("→ " + action + " s"), kind)
+    }
+  }
+  let queue = plugin_hooks_v2(None, None, Some(fn(_) { DecideVerdict::Decided("queue", "", "a", "") }))
+  let strict = text.replace("\"version\":1", "\"version\":1,\"onSchedulerFault\":\"reject\"")
+  let out = decide_json_with_hooks(parse(strict.replace("workload", "turn_account_route")), queue)
+  sched_must(path_str(out, "decision.why") == "scheduler_fault" && path_str(out, "decision.candidates") == "[]", form::json_stringify(out))
+}
+
+test "plugin choices honor station runtime and excluded profiles" {
+  let text = "{\"policy\":{\"version\":1,\"defaultScheduler\":\"example.router\",\"onSchedulerFault\":\"reject\"}," +
+  "\"world\":{\"targets\":[{\"id\":\"s\",\"runtimes\":[\"claude\",\"other\"]}],\"accounts\":[{\"id\":\"a\",\"profileId\":\"profile\",\"hostStationId\":\"s\",\"runtime\":\"claude\"}]}," +
+  "\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"explicitStation\":\"s\",\"excludedProfiles\":[]}}"
+  let hooks = plugin_hooks_v2(None, None, Some(fn(_) { DecideVerdict::Decided("place", "s", "a", "") }))
+  let ok = decide_json_with_hooks(parse(text), hooks)
+  sched_must(path_str(ok, "decision.candidates.0.accountId") == "a" && path_str(ok, "decision.candidates.0.targetId") == "s", form::json_stringify(ok))
+  for bad in [
+    text.replace("\"explicitStation\":\"s\"", "\"explicitStation\":\"elsewhere\""),
+    text.replace("[\"claude\",\"other\"]", "[\"other\"]"),
+    text.replace("\"runtime\":\"claude\"}", "\"runtime\":\"other\"}"),
+    text.replace("[]", "[\"profile\"]"),
+    text.replace("[]", "[\"a\"]"),
+    text.replace("excludedProfiles\":[]", "excludedTargets\":[\"s\"]"),
+    text.replace("chat_placement", "compute_task"),
+  ] {
+    let out = decide_json_with_hooks(parse(bad), hooks)
+    sched_must(path_str(out, "decision.why") == "scheduler_fault", bad + form::json_stringify(out))
+  }
+  let no_account = plugin_hooks_v2(None, None, Some(fn(_) { DecideVerdict::Decided("place", "s", "", "") }))
+  let wrong_station = decide_json_with_hooks(parse(text.replace("[\"claude\",\"other\"]", "[]")), no_account)
+  sched_must(path_str(wrong_station, "decision.why") == "scheduler_fault", form::json_stringify(wrong_station))
+}
+
+test "default scheduler uses the ordinary default tier and rule plugins are bounded" {
+  let plain = validate_policy_json(parse("{\"version\":1,\"rules\":[{\"id\":\"r\"}]}"))
+  let explicit = validate_policy_json(parse("{\"version\":1,\"rules\":[{\"id\":\"r\",\"scheduler\":\"default\"}]}"))
+  sched_must(path_str(plain, "policy.rules.0.tiers") == path_str(explicit, "policy.rules.0.tiers") && path_str(explicit, "policy.rules.0.tiers.0.name") == "default", form::json_stringify(explicit))
+  let ids : Array[String] = []
+  for i in 0..<65 {
+    ids.push("example.p" + i.to_string())
+    if i >= 63 {
+      let checked = validate_policy_json(parse("{\"version\":1,\"rules\":[{\"id\":\"r\",\"plugins\":" + form::json_stringify(str_list_json(ids)) + "}]}"))
+      if i == 63 {
+        sched_must(jbool(checked, "ok", false), "64 plugin ids")
+      } else {
+        sched_must(path_str(checked, "errors.0.code") == "E_LIMIT", form::json_stringify(checked))
+      }
+    }
+  }
+}
+
+test "accountResilience.maxCallsPerHour has no default and requires a positive integer" {
+  let plain = validate_policy_json(parse("{\"version\":1,\"rules\":[{\"id\":\"r\"}]}"))
+  let nulled = validate_policy_json(parse("{\"version\":1,\"accountResilience\":{\"maxCallsPerHour\":null},\"rules\":[{\"id\":\"r\"}]}"))
+  sched_must(jbool(plain, "ok", false) && jbool(nulled, "ok", false), "omitted and null are valid")
+  let plain_json = jfield(plain, "policy")
+  let nulled_json = jfield(nulled, "policy")
+  sched_must(form::json_stringify(plain_json) == form::json_stringify(nulled_json), "null normalizes to the same bytes as omitted")
+  sched_must(jget(jfield(plain_json, "accountResilience"), "maxCallsPerHour") is None, "omitted has no default field")
+  sched_must(policy_of(plain_json).resilience.max_calls_per_hour is None, "omitted parses as None")
+
+  let valid = validate_policy_json(parse("{\"version\":1,\"accountResilience\":{\"maxCallsPerHour\":120},\"rules\":[{\"id\":\"r\"}]}"))
+  sched_must(jbool(valid, "ok", false), form::json_stringify(valid))
+  let valid_pol = jfield(valid, "policy")
+  sched_must(path_str(valid, "policy.accountResilience.maxCallsPerHour") == "120", form::json_stringify(valid))
+  sched_must(policy_of(valid_pol).resilience.max_calls_per_hour == Some(120), "parses to Some(120)")
+
+  for bad in ["0", "-5", "1.5", "\"10\"", "true"] {
+    let checked = validate_policy_json(parse("{\"version\":1,\"accountResilience\":{\"maxCallsPerHour\":" + bad + "}}"))
+    sched_must(!jbool(checked, "ok", true), "must reject " + bad)
+    let code = path_str(checked, "errors.0.code")
+    sched_must(code == "E_NUMBER" || code == "E_TYPE", bad + ": " + form::json_stringify(checked))
+  }
 }

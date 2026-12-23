@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "tui_words"
 
 fn scalar_lines(value : codec::Json, wanted : Array[(String, String)]) -> Array[String] {
   let lines : Array[String] = []
@@ -57,7 +58,7 @@ fn stations_to(rows : Array[DetailRow], value : codec::Json, route : String, onl
     let id = first(station, ["station", "address", "id"])
     if id == "" { continue }
     let lines = station_meters(station)
-    for item in scalar_lines(station, [("version", "Version"), ("home", "Home"), ("summary", "Status"), ("blocked", "Access")]) {
+    for item in scalar_lines(station, [("version", tui_words::tr("tui.ui.settings.lists.version")), ("home", tui_words::tr("tui.ui.settings.lists.home")), ("summary", tui_words::tr("tui.ui.settings.lists.status")), ("blocked", tui_words::tr("tui.ui.settings.lists.access"))]) {
       lines.push(item)
     }
     rows.push(DetailRow::{
@@ -72,18 +73,18 @@ fn stations_to(rows : Array[DetailRow], value : codec::Json, route : String, onl
 /// it reaches (`routedStationIds`) and the connects it runs; a workspace without one says so.
 fn hub_rows(rows : Array[DetailRow], hub : codec::Json, stations : codec::Json, connects : codec::Json) -> Unit {
   if !(hub is codec::Json::Object(_)) {
-    rows.push(setting_info("hub", "No Monoid Hub", "This workspace has no Monoid Hub now: it is off, or safe mode keeps every station direct.", []))
+    rows.push(setting_info("hub", tui_words::tr("tui.ui.settings.lists.noHub"), tui_words::tr("tui.ui.settings.lists.noHubNote"), []))
     return
   }
   let routed = integer(get(hub, "routedStations"), 0)
-  let state = if flag(hub, "reconnecting") { "Reconnecting" } else if flag(hub, "online") { "Online" } else { "Offline" }
+  let state = if flag(hub, "reconnecting") { tui_words::tr("tui.ui.settings.lists.reconnecting") } else if flag(hub, "online") { tui_words::tr("tui.ui.settings.lists.online") } else { tui_words::tr("tui.ui.settings.lists.offline") }
   let net = get(hub, "net")
-  let lines : Array[String] = ["Stations  " + routed.to_string() + " through the Hub"]
+  let lines : Array[String] = [tui_words::fill("tui.ui.settings.lists.hubStations", [("count", routed.to_string())])]
   let rtt = field(get(net, "rtt"), "text")
-  if rtt != "" { lines.push("Round trip  " + rtt) }
+  if rtt != "" { lines.push(tui_words::tr("tui.ui.settings.lists.roundTrip") + "  " + rtt) }
   let loss = field(get(net, "loss"), "text")
-  if loss != "" { lines.push("Loss  " + loss) }
-  for item in scalar_lines(net, [("down", "Down"), ("up", "Up"), ("total", "Total")]) { lines.push(item) }
+  if loss != "" { lines.push(tui_words::tr("tui.ui.settings.lists.loss") + "  " + loss) }
+  for item in scalar_lines(net, [("down", tui_words::tr("tui.ui.settings.lists.down")), ("up", tui_words::tr("tui.ui.settings.lists.up")), ("total", tui_words::tr("tui.ui.settings.lists.total"))]) { lines.push(item) }
   rows.push(setting_info("hub", field(hub, "host"), state, lines))
   let ids : Array[String] = []
   for id in array(get(hub, "routedStationIds")) { ids.push(text(id)) }
@@ -108,7 +109,7 @@ fn hub_rows(rows : Array[DetailRow], hub : codec::Json, stations : codec::Json, 
 }
 
 fn fleet_rows(value : codec::Json, usage : codec::Json) -> Array[DetailRow] {
-  let lines = scalar_lines(value, [("at", "As of"), ("chatsText", "Active chats"), ("where", "Station activity"), ("tasksText", "Remote tasks")])
+  let lines = scalar_lines(value, [("at", tui_words::tr("tui.ui.settings.lists.asOf")), ("chatsText", tui_words::tr("tui.ui.settings.lists.activeChats")), ("where", tui_words::tr("tui.ui.settings.lists.stationActivity")), ("tasksText", tui_words::tr("tui.ui.settings.lists.remoteTasks"))])
   let rows : Array[DetailRow] = []
   let trend = StringBuilder::new()
   let top = number(get(usage, "top"), 0.0)
@@ -121,8 +122,8 @@ fn fleet_rows(value : codec::Json, usage : codec::Json) -> Array[DetailRow] {
     }
   }
   let sparkline = trend.to_string()
-  if sparkline != "" { lines.push("Daily spending   " + sparkline) }
-  if !lines.is_empty() { rows.push(setting_info("fleet", "Fleet activity", "", lines)) }
+  if sparkline != "" { lines.push(tui_words::tr("tui.ui.settings.lists.dailySpending") + "   " + sparkline) }
+  if !lines.is_empty() { rows.push(setting_info("fleet", tui_words::tr("tui.ui.settings.lists.fleetActivity"), "", lines)) }
   for item in array(get(value, "spent")) {
     let details = [field(item, "accountsText"), meter(number(get(item, "share"), 0.0), 20)]
     for model in array(get(item, "models")) {
@@ -145,7 +146,16 @@ fn usage_rows(value : codec::Json, prices : Bool) -> Array[DetailRow] {
           let (key, raw) = pair
           if key != "model" && key != "name" && key != "label" && !(raw is codec::Json::Array(_) || raw is codec::Json::Object(_)) {
             let shown = words(raw)
-            if shown != "" { columns.push(key + " " + shown) }
+            if shown != "" {
+              let head = match key {
+                "input" => tui_words::tr("tui.ui.settings.lists.priceInput")
+                "cacheRead" => tui_words::tr("tui.ui.settings.lists.priceCacheRead")
+                "cacheWrite" => tui_words::tr("tui.ui.settings.lists.priceCacheWrite")
+                "output" => tui_words::tr("tui.ui.settings.lists.priceOutput")
+                _ => key
+              }
+              columns.push(head + " " + shown)
+            }
           }
         }
         lines.push(model + "   " + columns.join("  "))
@@ -161,7 +171,7 @@ fn usage_rows(value : codec::Json, prices : Bool) -> Array[DetailRow] {
     chart.push(first(day, ["day", "label"]) + "  " + meter(ratio, 16) + "  " + field(day, "costText"))
   }
   for note in array(get(value, "notes")) { chart.push(text(note)) }
-  if !chart.is_empty() { out.push(setting_info("daily", "Daily spending", field(value, "period"), chart)) }
+  if !chart.is_empty() { out.push(setting_info("daily", tui_words::tr("tui.ui.settings.lists.dailySpending"), field(value, "period"), chart)) }
   for tile in array(get(value, "tiles")) {
     out.push(setting_info(field(tile, "label"), field(tile, "label"), field(tile, "value"), [
       field(tile, "value"), field(tile, "change"), field(tile, "sub"), field(value, "basis"),
@@ -181,7 +191,7 @@ fn model_accounts(rows : Array[DetailRow], entries : Array[codec::Json], station
     let route = if key != "" {
       preference("ProfileAccount", [("id", str(key))])
     } else { preference("Profile", [("station", str(if target == "" { station } else { target })), ("id", str(id))]) }
-    let lines = scalar_lines(profile, [("runtime", "Runtime"), ("planText", "Plan"), ("checkText", "Check")])
+    let lines = scalar_lines(profile, [("runtime", tui_words::tr("tui.ui.settings.lists.runtime")), ("planText", tui_words::tr("tui.ui.settings.lists.plan")), ("checkText", tui_words::tr("tui.ui.settings.lists.check"))])
     let look = get(item, "look")
     let note = first(look, ["text", "stateText", "title"])
     rows.push(DetailRow::{
@@ -193,7 +203,7 @@ fn model_accounts(rows : Array[DetailRow], entries : Array[codec::Json], station
 
 fn profile_details(value : codec::Json) -> Array[String] {
   let profile = get(value, "profile")
-  let rows = scalar_lines(profile, [("runtime", "Runtime"), ("planText", "Plan"), ("checkText", "Check"), ("signInProvider", "Provider")])
+  let rows = scalar_lines(profile, [("runtime", tui_words::tr("tui.ui.settings.lists.runtime")), ("planText", tui_words::tr("tui.ui.settings.lists.plan")), ("checkText", tui_words::tr("tui.ui.settings.lists.check")), ("signInProvider", tui_words::tr("tui.ui.settings.lists.provider"))])
   for quota in array(get(profile, "windows")) {
     let percent = number(get(quota, "percent"), 0.0)
     rows.push(first(quota, ["name", "label", "kind"]) + "  " + meter(percent / 100.0, 18) + "  " + first(quota, ["text", "resetText"]))
@@ -232,11 +242,11 @@ fn vault_rows(rows : Array[DetailRow], workspace : String, value : codec::Json) 
     let note = first(item, ["statusText", "scopeText", "stateText"])
     rows.push(DetailRow::{
       id: "vault:" + id, label: field(item, "name"), note,
-      lines: scalar_lines(item, [("scope", "Scope"), ("itemsText", "Items"), ("stateText", "Status")]), open: None,
+      lines: scalar_lines(item, [("scope", tui_words::tr("tui.ui.settings.lists.scope")), ("itemsText", tui_words::tr("tui.ui.settings.lists.items")), ("stateText", tui_words::tr("tui.ui.settings.lists.status"))]), open: None,
     })
   }
   if !rows.is_empty() && !flag(value, "locked") {
-    rows.push(call_row("lock-now", "Lock this workspace's vaults", "vault.lock", [("workspace", str(workspace))]))
+    rows.push(call_row("lock-now", tui_words::tr("tui.ui.settings.lists.lockWorkspaceVaults"), "vault.lock", [("workspace", str(workspace))]))
   }
 }
 
@@ -245,7 +255,7 @@ fn vault_items(rows : Array[DetailRow], id : String, value : codec::Json) -> Uni
     let key = field(item, "id")
     rows.push(DetailRow::{
       id: key, label: first(item, ["name", "title"]), note: first(item, ["kindText", "lineText"]),
-      lines: scalar_lines(item, [("agentText", "Agent access"), ("howText", "Grant"), ("lastsText", "Duration")]),
+      lines: scalar_lines(item, [("agentText", tui_words::tr("tui.ui.settings.lists.agentAccess")), ("howText", tui_words::tr("tui.ui.settings.lists.grant")), ("lastsText", tui_words::tr("tui.ui.settings.lists.duration"))]),
       open: Some(preference("VaultItem", [("vault", str(id)), ("item", str(key))])),
     })
   }
@@ -254,10 +264,10 @@ fn vault_items(rows : Array[DetailRow], id : String, value : codec::Json) -> Uni
 fn setting_sections() -> Array[Route] {
   [
     Route::Me, Route::Workspace, Route::Stations, Route::Profiles(""), Route::Connects(""),
-    Route::Security, Route::Vault, Route::Usage, Route::Jobs, Route::Projects, Route::Presets, Route::Memories, Route::McpServers,
-    Route::Plugins, Route::AutoDecisions, Route::Archive, Route::Archiving, Route::Backup,
+    Route::Security, Route::Vault, Route::Usage, Route::Jobs, Route::Tags, Route::Presets, Route::Memories, Route::McpServers,
+    Route::Plugins, Route::Archive, Route::Archiving, Route::Backup,
     Route::Network, Route::LocalStation, Route::Appearance, Route::Shortcuts, Route::Notifications,
-    Route::Experimental, Route::KeptFiles, Route::Fonts, Route::BarSettings, Route::Permissions, Route::General,
+    Route::Experimental, Route::KeptFiles, Route::Fonts, Route::BarSettings, Route::Classic, Route::Permissions, Route::General,
     Route::AdbShare(""), Route::Changelog, Route::About,
   ]
 }
@@ -278,9 +288,9 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
       stations_to(rows, stations, "Station", false)
       for update in array(get(self.data("stationUpdates"), "items")) {
         let id = field(update, "station")
-        let lines = scalar_lines(update, [("state", "Update"), ("to", "Version"), ("note", "Details")])
+        let lines = scalar_lines(update, [("state", tui_words::tr("tui.ui.settings.lists.update")), ("to", tui_words::tr("tui.ui.settings.lists.version")), ("note", tui_words::tr("tui.ui.settings.lists.details"))])
         rows.push(DetailRow::{
-          id: "update:" + id, label: field(update, "name") + " update", note: field(update, "state"), lines,
+          id: "update:" + id, label: tui_words::fill("tui.ui.settings.lists.stationUpdate", [("name", field(update, "name"))]), note: field(update, "state"), lines,
           open: Some(preference("Station", [("station", str(id))])),
         })
       }
@@ -295,7 +305,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
       let data = self.data("station")
       let args = [("station", str(station))]
       let meters = station_meters(data)
-      for line in scalar_lines(data, [("version", "Version"), ("home", "Home"), ("blocked", "Access")]) { meters.push(line) }
+      for line in scalar_lines(data, [("version", tui_words::tr("tui.ui.settings.lists.version")), ("home", tui_words::tr("tui.ui.settings.lists.home")), ("blocked", tui_words::tr("tui.ui.settings.lists.access"))]) { meters.push(line) }
       rows.push(title_row(data, first(data, ["name", "station"]), meters))
       rows.push(setting_link(Route::ProfilesManage(station), args))
       rows.push(setting_link(Route::Connects(station), args))
@@ -304,12 +314,12 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
       rows.push(setting_link(Route::StationBackup(station), args))
       rows.push(setting_link(Route::StationArchiving(station), args))
       rows.push(DetailRow::{
-        id: "jobs", label: "Background jobs", note: "", lines: [],
+        id: "jobs", label: tui_words::tr("tui.ui.settings.lists.backgroundJobs"), note: "", lines: [],
         open: Some(SurfaceEffect::Navigate("jobs", obj(args))),
       })
       if !self.ctx.read_only && flag(data, "online") {
-        rows.push(setting_info("agent-env", "Agent environment", "Edit station environment variables", []))
-        rows.push(call_row("software", "Check for updates", "software.check", args))
+        rows.push(setting_info("agent-env", tui_words::tr("tui.ui.settings.lists.agentEnv"), tui_words::tr("tui.ui.settings.lists.agentEnvNote"), []))
+        rows.push(call_row("software", tui_words::tr("tui.ui.settings.lists.checkUpdates"), "software.check", args))
       }
     }
     Route::LocalStation => {
@@ -318,7 +328,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
         let data = self.data("station")
         rows.push(title_row(data, field(data, "name"), station_meters(data)))
         rows.push(setting_link(Route::Station(st), [("station", str(st))]))
-        if !self.ctx.read_only { rows.push(call_row("updates", "Check local station updates", "software.check", [("station", str(st))])) }
+        if !self.ctx.read_only { rows.push(call_row("updates", tui_words::tr("tui.ui.settings.lists.checkLocalUpdates"), "software.check", [("station", str(st))])) }
       }
     }
     Route::Profiles(station) => {
@@ -329,13 +339,13 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
     Route::ProfilesOverview => {
       for item in array(get(self.data("profilesOverview"), "pools")) {
         let title = first(item, ["name", "title", "provider", "key"])
-        let lines = scalar_lines(item, [("lead", "Current"), ("when", "Reset"), ("note", "Status")])
+        let lines = scalar_lines(item, [("lead", tui_words::tr("tui.ui.settings.lists.current")), ("when", tui_words::tr("tui.ui.settings.lists.reset")), ("note", tui_words::tr("tui.ui.settings.lists.status"))])
         rows.push(setting_info(title, title, "", lines))
       }
       for item in array(get(self.data("modelCache"), "rows")) {
         let title = first(item, ["name", "title", "model", "key"])
-        let lines = scalar_lines(item, [("readText", "Cache read"), ("writeText", "Cache write"), ("ratioText", "Hit rate"), ("detail", "Details")])
-        rows.push(setting_info("cache:" + title, title, "Prompt cache", lines))
+        let lines = scalar_lines(item, [("readText", tui_words::tr("tui.ui.settings.lists.cacheRead")), ("writeText", tui_words::tr("tui.ui.settings.lists.cacheWrite")), ("ratioText", tui_words::tr("tui.ui.settings.lists.hitRate")), ("detail", tui_words::tr("tui.ui.settings.lists.details"))])
+        rows.push(setting_info("cache:" + title, title, tui_words::tr("tui.ui.settings.lists.promptCache"), lines))
       }
     }
     Route::ProfilesManage(station) => {
@@ -348,7 +358,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
           let id = field(item, "id")
           rows.push(DetailRow::{
             id, label: first(item, ["label", "name", "runtime", "id"]), note: field(item, "planText"),
-            lines: scalar_lines(item, [("runtime", "Runtime"), ("checkText", "Health")]),
+            lines: scalar_lines(item, [("runtime", tui_words::tr("tui.ui.settings.lists.runtime")), ("checkText", tui_words::tr("tui.ui.settings.lists.health"))]),
             open: Some(preference("Profile", [("station", str(station)), ("id", str(id))])),
           })
         }
@@ -358,8 +368,8 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
       let data = self.data("profile")
       rows.push(title_row(data, field(data, "title"), profile_details(data)))
       if !self.ctx.read_only {
-        rows.push(call_row("check", "Check account", "profile.check", [("station", str(station)), ("id", str(id))]))
-        rows.push(call_row("quota", "Refresh quota", "profile.quota", [("station", str(station)), ("id", str(id))]))
+        rows.push(call_row("check", tui_words::tr("tui.ui.settings.lists.checkAccount"), "profile.check", [("station", str(station)), ("id", str(id))]))
+        rows.push(call_row("quota", tui_words::tr("tui.ui.settings.lists.refreshQuota"), "profile.quota", [("station", str(station)), ("id", str(id))]))
       }
     }
     Route::ProfileAccount(_) => {
@@ -380,7 +390,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
       let home = fallback_station(station, self.ctx)
       if !self.ctx.read_only && home != "" {
         let add = setting_link(Route::Connect(home, ""), [("station", str(home)), ("id", str(""))])
-        rows.push(DetailRow::{ id: "add", label: "Add a connect", note: add.note, lines: add.lines, open: add.open })
+        rows.push(DetailRow::{ id: "add", label: tui_words::tr("tui.ui.settings.lists.addConnect"), note: add.note, lines: add.lines, open: add.open })
       }
       for item in array(get(self.data("connects"), "items")) {
         let addr = field(item, "station")
@@ -389,7 +399,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
         let id = field(connect, "id")
         rows.push(DetailRow::{
           id: addr + "/" + id, label: first(connect, ["name", "title", "kind", "id"]), note: field(item, "stationName"),
-          lines: scalar_lines(connect, [("kind", "Channel"), ("mode", "Mode"), ("stateText", "Status")]),
+          lines: scalar_lines(connect, [("kind", tui_words::tr("tui.ui.settings.lists.channel")), ("mode", tui_words::tr("tui.ui.settings.lists.mode")), ("stateText", tui_words::tr("tui.ui.settings.lists.status"))]),
           open: Some(preference("Connect", [("station", str(addr)), ("id", str(id))])),
         })
       }
@@ -399,17 +409,17 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
       let value = self.data("connect")
       let connect = get(value, "connect")
       rows.push(title_row(connect, first(connect, ["name", "kind", "id"]), scalar_lines(connect, [
-        ("kind", "Channel"), ("mode", "Mode"), ("stateText", "State"), ("note", "Details"),
+        ("kind", tui_words::tr("tui.ui.settings.lists.channel")), ("mode", tui_words::tr("tui.ui.settings.lists.mode")), ("stateText", tui_words::tr("tui.ui.settings.lists.state")), ("note", tui_words::tr("tui.ui.settings.lists.details")),
       ])))
       for chat in array(get(value, "sessions")) { rows.push(search_chat(chat, station)) }
       if !self.ctx.read_only && !flag(value, "hubHosted") && !flag(value, "offline") {
-        rows.push(call_row("reconnect", "Reconnect channel", "connect.reconnect", [("station", str(station)), ("id", str(id))]))
+        rows.push(call_row("reconnect", tui_words::tr("tui.ui.settings.lists.reconnectChannel"), "connect.reconnect", [("station", str(station)), ("id", str(id))]))
       }
     }
     Route::Memories => stations_to(rows, stations, "Memory", false)
     Route::Memory(station) => {
       let data = self.data("memory")
-      add_memory_file(rows, station, get(data, "global"), "Workspace memory")
+      add_memory_file(rows, station, get(data, "global"), tui_words::tr("tui.ui.settings.lists.workspaceMemory"))
       for skill in array(get(data, "skills")) {
         let doc = get(skill, "doc")
         add_memory_file(rows, station, doc, field(skill, "name"))
@@ -420,7 +430,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
       let station = self.data("station")
       for server in array(get(get(station, "overview"), "mcpServers")) {
         let id = field(server, "name")
-        let status = scalar_lines(server, [("transport", "Transport"), ("state", "State"), ("error", "Error")])
+        let status = scalar_lines(server, [("transport", tui_words::tr("tui.ui.settings.lists.transport")), ("state", tui_words::tr("tui.ui.settings.lists.state")), ("error", tui_words::tr("tui.ui.settings.lists.error"))])
         rows.push(DetailRow::{
           id, label: id, note: field(server, "status"), lines: status,
           open: if !self.ctx.read_only { Some(SurfaceEffect::Call("mcpServers.reload", obj([("station", str(st)), ("name", str(id))]))) } else { None },
@@ -436,7 +446,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
     Route::Jobs => {
       for group_key in ["groups", "otherGroups"] {
         for group in array(get(self.data("longJobs"), group_key)) {
-          for job in array(get(group, "jobs")) { rows.push(job_row(job, "")) }
+          for job in array(get(group, "jobs")) { rows.push(said_job_row(job_row(job, ""), job_port(job))) }
         }
       }
     }
@@ -446,13 +456,13 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
         rows.push(setting_info(field(preset, "id"), field(preset, "name"), first(preset, ["stationName", "station"]), []))
       }
     }
-    Route::Projects => {
-      for item in array(get(self.data("projects"), "items")) {
+    Route::Tags => {
+      for item in array(get(self.data("tags"), "items")) {
         let name = field(item, "name")
         rows.push(DetailRow::{
-          id: name, label: name, note: field(item, "description"),
-          lines: scalar_lines(item, [("description", "Description"), ("count", "Chats"), ("repo", "Repository")]),
-          open: Some(preference("Project", [("name", str(name))])),
+          id: name, label: "#" + name, note: "",
+          lines: scalar_lines(item, [("chatCount", tui_words::tr("tui.ui.settings.lists.chats"))]),
+          open: None,
         })
       }
     }
@@ -463,7 +473,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
     }
     Route::Security => {
       let value = self.data("lock")
-      rows.push(title_row(value, "Safe mode", scalar_lines(value, [("stateText", "Status"), ("description", "Details"), ("confirmText", "Confirmation")])))
+      rows.push(title_row(value, tui_words::tr("tui.ui.settings.lists.safeMode"), scalar_lines(value, [("stateText", tui_words::tr("tui.ui.settings.lists.status")), ("description", tui_words::tr("tui.ui.settings.lists.details")), ("confirmText", tui_words::tr("tui.ui.settings.lists.confirmation"))])))
       if !self.ctx.read_only { rows.push(setting_link(Route::SecurityOpen, [])) }
       for person in array(get(value, "members")) {
         for group in array(get(person, "groups")) {
@@ -471,22 +481,22 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
             let id = field(device, "id")
             let name = first(device, ["nameText", "label"])
             rows.push(setting_info(device_row_id(person, id), name, field(person, "nameText"), scalar_lines(device, [
-              ("appText", "App"), ("usedText", "Last seen"), ("metaText", "Status"),
+              ("appText", tui_words::tr("tui.ui.settings.lists.app")), ("usedText", tui_words::tr("tui.ui.settings.lists.lastSeen")), ("metaText", tui_words::tr("tui.ui.settings.lists.status")),
             ])))
           }
         }
       }
       let me = get(value, "me")
       if !self.ctx.read_only && (flag(me, "waiting") || flag(me, "unsigned")) {
-        rows.push(call_row("pair", "Pair a trusted device", "lock.pair", [("workspace", str(ws))]))
+        rows.push(call_row("pair", tui_words::tr("tui.ui.settings.lists.pairDevice"), "lock.pair", [("workspace", str(ws))]))
       }
     }
     Route::Vault => {
       let vault = self.data("vaults")
-      rows.push(title_row(vault, "Vault status", scalar_lines(vault, [("stateText", "State"), ("statusText", "Status"), ("confirmText", "Approval")])))
+      rows.push(title_row(vault, tui_words::tr("tui.ui.settings.lists.vaultStatus"), scalar_lines(vault, [("stateText", tui_words::tr("tui.ui.settings.lists.state")), ("statusText", tui_words::tr("tui.ui.settings.lists.status")), ("confirmText", tui_words::tr("tui.ui.settings.lists.approval"))])))
       rows.push(setting_link(Route::VaultItems, []))
       if !flag(vault, "locked") && flag(vault, "available") {
-        rows.push(call_row("close", "Lock vaults", "vault.lock", [("workspace", str(ws))]))
+        rows.push(call_row("close", tui_words::tr("tui.ui.settings.lists.lockVaults"), "vault.lock", [("workspace", str(ws))]))
       }
     }
     Route::VaultItems => {
@@ -496,13 +506,13 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
     Route::VaultItem(_, id) => {
       for item in array(get(self.data("vaultItems"), "items")) {
         if field(item, "id") != id { continue }
-        let lines = scalar_lines(item, [("kindText", "Kind"), ("agentText", "Agent access"), ("howText", "Grant")])
+        let lines = scalar_lines(item, [("kindText", tui_words::tr("tui.ui.settings.lists.kind")), ("agentText", tui_words::tr("tui.ui.settings.lists.agentAccess")), ("howText", tui_words::tr("tui.ui.settings.lists.grant"))])
         for cell in array(get(item, "shut")) { lines.push(field(cell, "label") + "  ••••••") }
         rows.push(setting_info(id, first(item, ["name", "title"]), field(item, "lineText"), lines))
       }
       for use in array(get(self.data("vaultUses"), "uses")) {
         let title = first(use, ["chatTitle", "command", "mode"])
-        rows.push(setting_info("use:" + title, title, field(use, "howText"), scalar_lines(use, [("station", "Station"), ("mode", "Grant")])))
+        rows.push(setting_info("use:" + title, title, field(use, "howText"), scalar_lines(use, [("station", tui_words::tr("tui.ui.settings.lists.station")), ("mode", tui_words::tr("tui.ui.settings.lists.grant"))])))
       }
     }
     Route::Plugins => {
@@ -513,25 +523,16 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
     }
     Route::Plugin(id) => {
       let value = self.data("passwords")
-      rows.push(title_row(value, id, scalar_lines(value, [("stateText", "State"), ("label", "Name"), ("server", "Server")])))
+      rows.push(title_row(value, id, scalar_lines(value, [("stateText", tui_words::tr("tui.ui.settings.lists.state")), ("label", tui_words::tr("tui.ui.settings.lists.name")), ("server", tui_words::tr("tui.ui.settings.lists.server"))])))
       if id == "bitwarden" && flag(value, "configured") && !flag(value, "locked") {
-        rows.push(call_row("lock", "Lock Bitwarden", "password.lock", [("workspace", str(ws))]))
+        rows.push(call_row("lock", tui_words::tr("tui.ui.settings.lists.lockBitwarden"), "password.lock", [("workspace", str(ws))]))
       }
-    }
-    Route::AutoDecisions => {
-      let settings = self.data("settings")
-      rows.push(title_row(settings, "Automatic decision rules", scalar_lines(settings, [
-        ("decisionsText", "Completion"), ("hintReviewText", "Archive review"),
-      ])))
-      rows.push(setting_link(Route::Progress, []))
-      rows.push(setting_link(Route::AutoCompletion, []))
-      stations_to(rows, stations, "AutoPolicy", true)
     }
     Route::Network => {
       for way in array(get(self.data("workspaceWays"), "ways")) {
         let id = field(way, "id")
         let label = first(way, ["name", "kind", "id"])
-        let note = if flag(way, "on") { "On" } else { "Off" }
+        let note = if flag(way, "on") { tui_words::tr("tui.ui.settings.lists.on") } else { tui_words::tr("tui.ui.settings.lists.off") }
         rows.push(DetailRow::{
           id, label, note, lines: [note, id], open: if self.ctx.read_only { None } else {
             Some(SurfaceEffect::Call("workspace.setWay", obj([("workspace", str(ws)), ("way", str(id)), ("on", yes(!flag(way, "on")))])))
@@ -551,14 +552,14 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
         rows.push(DetailRow::{
           id: station + "/" + words(thread),
           label: first(chat, ["title", "name", "session"]),
-          note: words(get(chat, "bytes")) + " bytes",
-          lines: ["Cached messages: " + words(get(chat, "bytes")) + " bytes"],
+          note: tui_words::fill("tui.ui.settings.lists.bytes", [("bytes", words(get(chat, "bytes")))]),
+          lines: [tui_words::fill("tui.ui.settings.lists.cachedMessages", [("bytes", words(get(chat, "bytes")))])],
           open: Some(preference("KeptChat", [("station", str(station)), ("thread", thread)])),
         })
       }
       let drive = get(cache, "drive")
       if !(drive is codec::Json::Null) {
-        rows.push(setting_info("drive-cache", "Drive cache", "", [words(drive) + " bytes"]))
+        rows.push(setting_info("drive-cache", tui_words::tr("tui.ui.settings.lists.driveCache"), "", [tui_words::fill("tui.ui.settings.lists.bytes", [("bytes", words(drive))])]))
       }
       for key in ["downloads", "keeping"] {
         for item in array(get(value, key)) {
@@ -569,11 +570,11 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
         }
       }
     }
-    Route::Me | Route::Appearance | Route::Experimental | Route::Project(_) | Route::Fonts | Route::Workspace |
+    Route::Me | Route::Appearance | Route::Experimental | Route::Fonts | Route::Workspace |
     Route::SecurityOpen | Route::MemoryDoc(_, _, _) | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::NewProfile(_) | Route::Progress |
-    Route::AutoCompletion | Route::AutoPolicy(_) | Route::BarSettings | Route::KeptChat(_, _) | Route::Changelog |
+    Route::BarSettings | Route::Classic | Route::KeptChat(_, _) | Route::Changelog |
     Route::About | Route::Shortcuts | Route::Notifications | Route::Permissions | Route::General | Route::StationArchiving(_) |
-    Route::StationBackup(_) | Route::StationMove(_) => ()
+    Route::StationBackup(_) | Route::StationMove(_) | Route::VaultGrants | Route::Skydive => ()
   }
   self.list.replace(rows)
 }
@@ -602,34 +603,34 @@ fn scheduling_name(stations : codec::Json, id : String) -> String {
 fn scheduling_rows(rows : Array[DetailRow], read : codec::Json, stations : codec::Json) -> Unit {
   if read is codec::Json::Null {
     let none = scheduling_up(stations).length() == 0 && stations is codec::Json::Array(_)
-    rows.push(setting_info("scheduling", if none { "No station is online" } else { "Reading the scheduling policy" }, if none { "The policy shows here once a station is online." } else { "" }, []))
+    rows.push(setting_info("scheduling", if none { tui_words::tr("tui.ui.settings.lists.noStationOnline") } else { tui_words::tr("tui.ui.settings.lists.readingPolicy") }, if none { tui_words::tr("tui.ui.settings.lists.policyShowsLater") } else { "" }, []))
     return
   }
   if field(read, "failed") != "" {
-    rows.push(setting_info("scheduling", "Couldn't read the scheduling policy", field(read, "failed"), []))
+    rows.push(setting_info("scheduling", tui_words::tr("tui.ui.settings.lists.policyFailed"), field(read, "failed"), []))
     return
   }
   if !flag(read, "supported") {
-    rows.push(setting_info("scheduling", "These stations cannot show a scheduling policy yet", "Update a station to the latest version to see the policy here.", []))
+    rows.push(setting_info("scheduling", tui_words::tr("tui.ui.settings.lists.policyUnsupported"), tui_words::tr("tui.ui.settings.lists.policyUpdateStation"), []))
     return
   }
   let policy = get(read, "policy")
   let mode = if integer(get(read, "epoch"), 0) <= 0 || !(policy is codec::Json::Object(_)) { "" } else { field(policy, "mode") }
   let (said, note) = match mode {
-    "enforce" => ("Enforced", "New chats, accounts and compute tasks are placed by this policy.")
-    "shadow" => ("Shadow", "Placement goes on as before while the policy's own choice is recorded.")
-    "off" => ("Off", "The policy is off: each station places work its own way.")
-    _ => ("Default", "No policy is set yet: each station places work its own way.")
+    "enforce" => (tui_words::tr("tui.ui.settings.lists.modeEnforced"), tui_words::tr("tui.ui.settings.lists.modeEnforcedNote"))
+    "shadow" => (tui_words::tr("tui.ui.settings.lists.modeShadow"), tui_words::tr("tui.ui.settings.lists.modeShadowNote"))
+    "off" => (tui_words::tr("tui.ui.settings.lists.modeOff"), tui_words::tr("tui.ui.settings.lists.modeOffNote"))
+    _ => (tui_words::tr("tui.ui.settings.lists.modeDefault"), tui_words::tr("tui.ui.settings.lists.modeDefaultNote"))
   }
   let lines : Array[String] = []
   if mode != "" {
-    lines.push("Version  " + integer(get(read, "epoch"), 0).to_string())
+    lines.push(tui_words::tr("tui.ui.settings.lists.version") + "  " + integer(get(read, "epoch"), 0).to_string())
     let hash = field(read, "policyHash")
-    if hash != "" { lines.push("Fingerprint  " + (if hash.length() > 8 { hash.slice(0, 8) } else { hash })) }
+    if hash != "" { lines.push(tui_words::tr("tui.ui.settings.lists.fingerprint") + "  " + (if hash.length() > 8 { hash.slice(0, 8) } else { hash })) }
   }
   let stats = get(read, "shadowStats")
   let evaluated = integer(get(stats, "evaluated"), 0)
-  if evaluated > 0 { lines.push("Shadow  " + evaluated.to_string() + " judged, " + integer(get(stats, "diverged"), 0).to_string() + " diverged") }
+  if evaluated > 0 { lines.push(tui_words::fill("tui.ui.settings.lists.shadowStats", [("judged", evaluated.to_string()), ("diverged", integer(get(stats, "diverged"), 0).to_string())])) }
   rows.push(setting_info("scheduling", said, note, lines))
   let mut n = 0
   for rule in array(get(policy, "rules")) {
@@ -637,9 +638,10 @@ fn scheduling_rows(rows : Array[DetailRow], read : codec::Json, stations : codec
     let steps : Array[String] = []
     for tier in array(get(rule, "tiers")) {
       let pool = field(tier, "pool")
-      steps.push(field(tier, "name") + (if pool != "" && pool != field(tier, "name") { " (" + pool + ")" } else { "" }) + (if flag(tier, "allowSleeping") { ", may wake" } else { "" }))
+      let step = field(tier, "name") + (if pool != "" && pool != field(tier, "name") { " (" + pool + ")" } else { "" })
+      steps.push(if flag(tier, "allowSleeping") { tui_words::fill("tui.ui.settings.lists.tierWake", [("tier", step)]) } else { step })
     }
-    rows.push(setting_info("rule:" + n.to_string(), n.to_string() + ". " + field(rule, "id"), steps.join(" -> "), []))
+    rows.push(setting_info("rule:" + n.to_string(), n.to_string() + ". " + field(rule, "id"), steps.join(tui_words::tr("tui.ui.sep.arrow")), []))
   }
   for pool in array(get(policy, "pools")) {
     let members : Array[String] = []
@@ -658,10 +660,10 @@ fn scheduling_rows(rows : Array[DetailRow], read : codec::Json, stations : codec
       _ => ()
     }
     let parts : Array[String] = []
-    if members.length() > 0 { parts.push(members.join(", ")) }
-    if labels.length() > 0 { parts.push("labels " + labels.join(", ")) }
-    if field(pool, "expr") != "" { parts.push("where " + field(pool, "expr")) }
-    let note = if parts.length() > 0 { parts.join("; ") } else { "Every station" }
-    rows.push(setting_info("pool:" + field(pool, "name"), "Pool " + field(pool, "name"), note, []))
+    if members.length() > 0 { parts.push(members.join(tui_words::tr("tui.ui.sep.comma"))) }
+    if labels.length() > 0 { parts.push(tui_words::fill("tui.ui.settings.lists.poolLabels", [("list", labels.join(tui_words::tr("tui.ui.sep.comma")))])) }
+    if field(pool, "expr") != "" { parts.push(tui_words::fill("tui.ui.settings.lists.poolWhere", [("expr", field(pool, "expr"))])) }
+    let note = if parts.length() > 0 { parts.join(tui_words::tr("tui.ui.sep.semicolon")) } else { tui_words::tr("tui.ui.settings.lists.poolEveryStation") }
+    rows.push(setting_info("pool:" + field(pool, "name"), tui_words::fill("tui.ui.settings.lists.poolName", [("name", field(pool, "name"))]), note, []))
   }
 }

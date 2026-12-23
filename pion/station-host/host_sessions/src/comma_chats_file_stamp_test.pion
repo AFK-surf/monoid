@@ -1,0 +1,218 @@
+import "sql_db"
+import "station_ops"
+import "station_sys"
+
+// The index keeper's `outflowChats` answers (comma_chats_cache.pion) past their window: this process's commits to
+// tables no answer reads, on any connection, read nothing again and look at no `PRAGMA data_version`, while another
+// process's commit to the store's file is told by its stamp; a store with no stamp keeps to data_version.
+
+// What the keeper (or its builder) answers another station asking `args` of w1 at `now_ms` on `db`, through `rc`.
+fn ccfs_answer(rc : CommaReadCache, db : sql_db::Db, dir : String, fills : OccFills, args : String, now_ms : Int64) -> String {
+  let en = occ_words(station_ops::Lang::En)
+  let (asked, home) = comma_peer_args(dir, "w1", args, en)
+  let pages = comma_pages_of(dir, Some("w1"), now_ms.to_double() / 1000.0)
+  let key = comma_chats_cache_key("w1", home, field(asked, "lang"), pages, asked, comma_chats_words(en))
+  match rc.chats_answer(db, dir, key, now_ms, fn() -> Result[(String, Bool), String] {
+    fills.n = fills.n + 1
+    comma_read_chats_made(dir, db, asked, en, now_ms, pages, usage_aux_sig(dir))
+  }) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+}
+
+fn ccfs_direct(db : sql_db::Db, dir : String, args : String, now_ms : Int64) -> String {
+  occ_direct(db, dir, "w1", args, occ_words(station_ops::Lang::En), now_ms)
+}
+
+fn ccfs_attach(dir : String) -> sql_db::Db {
+  match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+}
+
+let CCFS_LATEST : String = "CROSS JOIN turns"
+
+fn ccfs_noise() -> Array[String] {
+  [
+    "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j@','s1','job','true','/w','j@','done',1,'')",
+    "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('u@',1,'s1','claude',1,0,0,0,1)",
+    "INSERT OR REPLACE INTO profile_status(profile,checked_at) VALUES('cc',@)",
+    "INSERT OR REPLACE INTO transcript_lengths(session,n) VALUES('s1',@)",
+    "INSERT OR REPLACE INTO mesh_announcements(scope,node,revision,body,signature) VALUES('w1','n',@,'{}','')",
+  ]
+}
+
+test "comma-chats-file-stamp: T1 this process's unrelated commits on two connections across many windows read nothing again" (w : World) {
+  station_sys::set_world(w)
+  let dir = occ_dir("ccfs-t1")
+  let writer = occ_store(dir)
+  let reads = ccfs_attach(dir)
+  let builder = ccfs_attach(dir)
+  let rc = CommaReadCache::new()
+  let fills = OccFills::{ n: 0 }
+  // (the first read makes the chat order; the second is kept)
+  let _ = ccfs_answer(rc, reads, dir, fills, OCC_PAGED, OCC_NOW)
+  let kept = ccfs_answer(rc, builder, dir, fills, OCC_PAGED, OCC_NOW + 1L)
+  debug_assert(fills.n == 2, "kept after the order was made: " + fills.n.to_string())
+  let mr = reads.meter_mark()
+  let mb = builder.meter_mark()
+  let base = fills.n
+  let gen = sql_db::outflow_chats_write_gen()
+  let noise = ccfs_noise()
+  for win in 0..<10 {
+    let t = OCC_NOW + 1L + (win + 1).to_int64() * 16000L
+    for i in 0..<noise.length() {
+      occ_run(writer, noise[i].replace("@", (win * 10 + i).to_string()))
+      let db = if (win + i) % 2 == 0 { reads } else { builder }
+      let got = ccfs_answer(rc, db, dir, fills, OCC_PAGED, t + i.to_int64())
+      debug_assert(got == kept, "kept at window " + win.to_string())
+    }
+    // (one past a whole minute, too)
+    if win == 5 {
+      let got = ccfs_answer(rc, reads, dir, fills, OCC_PAGED, t + 61000L)
+      debug_assert(got == kept, "kept past a minute")
+    }
+  }
+  rc.prune_stale(OCC_NOW + 3600000L, Some(reads))
+  debug_assert(rc.counts().1 == 1, "pruning keeps it")
+  debug_assert(sql_db::outflow_chats_write_gen() == gen, "no chat written")
+  debug_assert(fills.n == base, "nothing read again: " + fills.n.to_string())
+  debug_assert(occ_data_versions(reads, mr) == 0 && occ_data_versions(builder, mb) == 0, "no data_version looked at")
+  debug_assert(occ_ran(reads, mr, CCFS_LATEST) == 0 && occ_ran(builder, mb, CCFS_LATEST) == 0, "no latest turns read")
+  debug_assert(kept == ccfs_direct(reads, dir, OCC_PAGED, OCC_NOW + 200000L), "as read straight, byte for byte")
+  builder.close()
+  reads.close()
+  writer.close()
+  occ_rm(dir)
+}
+
+test "comma-chats-file-stamp: T2 another process's chat written is told past the window, by the answer and by pruning" (w : World) {
+  station_sys::set_world(w)
+  let dir = occ_dir("ccfs-t2")
+  let writer = occ_store(dir)
+  let reads = ccfs_attach(dir)
+  let rc = CommaReadCache::new()
+  let fills = OccFills::{ n: 0 }
+  let _ = ccfs_answer(rc, reads, dir, fills, OCC_PAGED, OCC_NOW)
+  let old = ccfs_answer(rc, reads, dir, fills, OCC_PAGED, OCC_NOW + 1L)
+  debug_assert(fills.n == 2, "kept")
+  occ_external(dir, "UPDATE threads SET title='Outside 3' WHERE id=3")
+  debug_assert(ccfs_answer(rc, reads, dir, fills, OCC_PAGED, OCC_NOW + 14000L) == old && fills.n == 2, "within the window: as kept")
+  let got = ccfs_answer(rc, reads, dir, fills, OCC_PAGED, OCC_NOW + 15001L)
+  debug_assert(fills.n == 3 && got.contains("Outside 3"), "past it: read again: " + got)
+  debug_assert(got == ccfs_direct(reads, dir, OCC_PAGED, OCC_NOW + 15001L), "as read straight")
+  // (then kept again, of the new stamp)
+  debug_assert(ccfs_answer(rc, reads, dir, fills, OCC_PAGED, OCC_NOW + 40000L) == got && fills.n == 3, "kept again")
+  // (pruning: another process's commit past the window lets go at once, one within it keeps)
+  occ_external(dir, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,2,'message','2.2','person','p','out',990)")
+  rc.prune_stale(OCC_NOW + 41000L, Some(reads))
+  debug_assert(rc.counts().1 == 1, "within the window it was checked in: kept")
+  rc.prune_stale(OCC_NOW + 55001L, Some(reads))
+  debug_assert(rc.counts().1 == 0, "past it: let go")
+  let moved = ccfs_answer(rc, reads, dir, fills, OCC_PAGED, OCC_NOW + 55002L)
+  debug_assert(fills.n == 4 && moved == ccfs_direct(reads, dir, OCC_PAGED, OCC_NOW + 55002L), "read again, as read straight")
+  // (another process writing as an answer is read is never kept: the next ask, within the window, reads again)
+  let ran = OccFills::{ n: 0 }
+  let first = rc.chats_answer(reads, dir, "race", OCC_NOW + 60000L, fn() -> Result[(String, Bool), String] {
+    ran.n = ran.n + 1
+    occ_external(dir, "UPDATE threads SET title='During' WHERE id=1")
+    Ok(("before", false))
+  })
+  let second = rc.chats_answer(reads, dir, "race", OCC_NOW + 60001L, fn() -> Result[(String, Bool), String] { ran.n = ran.n + 1; Ok(("after", false)) })
+  debug_assert(first == Ok("before") && second == Ok("after") && ran.n == 2, "the answer read as another process wrote not kept")
+  reads.close()
+  writer.close()
+  occ_rm(dir)
+}
+
+test "comma-chats-file-stamp: T3 this process's chat written lets the answer go at once" (w : World) {
+  station_sys::set_world(w)
+  let dir = occ_dir("ccfs-t3")
+  let writer = occ_store(dir)
+  let reads = ccfs_attach(dir)
+  let builder = ccfs_attach(dir)
+  let rc = CommaReadCache::new()
+  let fills = OccFills::{ n: 0 }
+  let _ = ccfs_answer(rc, reads, dir, fills, OCC_PAGED, OCC_NOW)
+  let mut t = OCC_NOW + 1L
+  let _ = ccfs_answer(rc, reads, dir, fills, OCC_PAGED, t)
+  for sql in [
+    "UPDATE threads SET title='Renamed 3' WHERE id=3",
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','1.2','person','p','again',900)",
+    "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t1','s2','agent',950)",
+  ] {
+    let _ = ccfs_answer(rc, builder, dir, fills, OCC_PAGED, t)
+    let n = fills.n
+    occ_run(writer, sql)
+    t = t + 1L
+    let got = ccfs_answer(rc, reads, dir, fills, OCC_PAGED, t)
+    debug_assert(fills.n == n + 1, "read again at +1 ms: " + sql)
+    debug_assert(got == ccfs_direct(reads, dir, OCC_PAGED, t), "as read straight: " + sql)
+  }
+  builder.close()
+  reads.close()
+  writer.close()
+  occ_rm(dir)
+}
+
+test "comma-chats-file-stamp: T4 a store with no stamp keeps to data_version" (w : World) {
+  station_sys::set_world(w)
+  let dir = occ_dir("ccfs-t4")
+  let writer = occ_store(dir)
+  // (a URI path has no file stamp: `external_write_token` says none)
+  let reads = match sql_db::Db::attach("file:" + dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(reads.external_write_token() is None, "no token")
+  let c = ChatsCache::new()
+  let n = OccFills::{ n: 0 }
+  let fill = fn() -> Result[(String, Bool), String] { n.n = n.n + 1; Ok(("a", false)) }
+  let _ = c.answer(reads, dir, "k", OCC_NOW, fill)
+  let mark = reads.meter_mark()
+  let _ = c.answer(reads, dir, "k", OCC_NOW + 60000L, fill)
+  debug_assert(n.n == 1 && occ_data_versions(reads, mark) == 1, "past the window, the same version: kept, by data_version")
+  occ_run(writer, "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('u4',1,'s1','claude',1,0,0,0,1)")
+  let _ = c.answer(reads, dir, "k", OCC_NOW + 70000L, fill)
+  debug_assert(n.n == 1, "another version within the window it was checked in: kept")
+  let _ = c.answer(reads, dir, "k", OCC_NOW + 75000L, fill)
+  debug_assert(n.n == 2, "another version past it: read again")
+  // (pruning likewise)
+  occ_run(writer, "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('u5',1,'s1','claude',1,0,0,0,1)")
+  c.prune_stale(OCC_NOW + 80000L, Some(reads))
+  debug_assert(c.kept.length() == 1, "within the window: kept")
+  c.prune_stale(OCC_NOW + 90000L, Some(reads))
+  debug_assert(c.kept.length() == 0, "another version past it: let go")
+  // (a version of another connection, or another version, is never one that stands)
+  let dv = usage_data_version(reads)
+  let k = ChatsKept::{ path: "", conn_id: reads.handle_id(), chat_gen: 0, at_ms: 0L, key: "x", version: dv.unwrap_or(0L), ext_token: None, aux: "", answer: "a", size: 1 }
+  debug_assert(chats_kept_stands(k, reads, dv), "the same")
+  debug_assert(!chats_kept_stands(ChatsKept::{ ..k, version: k.version + 1L }, reads, dv), "another version")
+  debug_assert(!chats_kept_stands(ChatsKept::{ ..k, conn_id: k.conn_id + 1L }, reads, dv), "another connection")
+  debug_assert(!chats_kept_stands(k, reads, None), "no version read")
+  reads.close()
+  writer.close()
+  occ_rm(dir)
+}
+
+test "comma-chats-file-stamp: T5 an answer checked past the window stands a new window with nothing looked at" (w : World) {
+  station_sys::set_world(w)
+  let dir = occ_dir("ccfs-t5")
+  let writer = occ_store(dir)
+  let reads = ccfs_attach(dir)
+  let c = ChatsCache::new()
+  let n = OccFills::{ n: 0 }
+  let fill = fn() -> Result[(String, Bool), String] { n.n = n.n + 1; Ok(("a", false)) }
+  let _ = c.answer(reads, dir, "k", OCC_NOW, fill)
+  debug_assert(c.kept[0].ext_token is Some(_) && c.kept[0].at_ms == OCC_NOW, "kept with the file's stamp")
+  occ_run(writer, "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('u6',1,'s1','claude',1,0,0,0,1)")
+  let _ = c.answer(reads, dir, "k", OCC_NOW + 20000L, fill)
+  debug_assert(n.n == 1 && c.kept[0].at_ms == OCC_NOW + 20000L, "checked: its window begins again")
+  // (within the new window, a commit of another process is not looked for: nothing at all is run)
+  occ_external(dir, "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('u7',1,'s1','claude',1,0,0,0,1)")
+  let mark = reads.meter_mark()
+  for i in 0..<200 { let _ = c.answer(reads, dir, "k", OCC_NOW + 20001L + i.to_int64(), fill) }
+  let (ran, _) = reads.ran_since(mark)
+  debug_assert(n.n == 1 && ran.length() == 0, "200 asks within it: nothing run")
+  let _ = c.answer(reads, dir, "k", OCC_NOW + 35000L, fill)
+  debug_assert(n.n == 2, "past it, another process wrote: read again")
+  reads.close()
+  writer.close()
+  occ_rm(dir)
+}

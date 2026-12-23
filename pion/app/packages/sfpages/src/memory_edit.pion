@@ -1,12 +1,12 @@
 import "codec"
 import "collections"
+import "crypto"
 import "settings"
 import "sf"
 import "signals"
 import "ui"
 import "utf16"
 import "view"
-import "zip"
 
 // A memory page's file as a person edits it (memory_doc's 编辑): MEMORY.md, or a team skill's SKILL.md or a Markdown
 // page beside it, its whole text in one field (no card around it), saved with the hash of what was read
@@ -88,10 +88,14 @@ fn memory_writable(core : settings::Core, here : () -> settings::Here, address :
 }
 
 ///|
-/// Whether a station's 404 for PUT /memory says the skill is gone (share/memory.ts `edit`'s words), not that the
-/// station has no such route.
-fn memory_edit_gone(message : String) -> Bool {
-  message.contains("no such skill") || message.contains("no skills here")
+/// Whether a station's 404 for PUT /memory says the skill is gone, not that the station has no such route. By the
+/// code the station gives it (the core says the message in the viewer's language then, so its words say nothing); by
+/// share/memory.ts `edit`'s words for a station from before codes, or a core that does not know the key.
+fn memory_edit_gone(e : codec::Json) -> Bool {
+  let key = settings::text(settings::field(Some(e), "errorCode"), "key")
+  if key != "" { return key == "station.refused.memory.skillGone" }
+  let m = settings::text(Some(e), "message")
+  m.contains("no such skill") || m.contains("no skills here")
 }
 
 ///|
@@ -291,7 +295,7 @@ fn MemoryEdit::save(self : MemoryEdit, core : settings::Core, address : String, 
   }
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", settings::str(address)), ("path", settings::str(self.path.untracked())), ("text", settings::str(self.field.text()))])
   if !force {
-    params.set("baseHash", settings::str(zip::sha256(utf16::encode_utf8(self.base.v))))
+    params.set("baseHash", settings::str(crypto::sha256_hex(utf16::encode_utf8(self.base.v))))
   }
   let resolving = self.resolve.untracked()
   if resolving != "" {
@@ -314,7 +318,7 @@ fn MemoryEdit::save(self : MemoryEdit, core : settings::Core, address : String, 
         let code = settings::text(Some(e), "code")
         if status == 409 || code == "http_409" || code == "conflict" {
           self.conflict.set(true)
-        } else if (status == 404 || code == "http_404") && memory_edit_gone(settings::text(Some(e), "message")) {
+        } else if (status == 404 || code == "http_404") && memory_edit_gone(e) {
           // (the skill gone meanwhile, as the station says it: not a station from before)
           self.failed.set(sf::t("web-main.memory.gone"))
         } else if status == 404 || status == 405 || code == "http_404" || code == "http_405" {

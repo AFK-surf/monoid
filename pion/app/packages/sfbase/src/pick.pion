@@ -8,13 +8,13 @@ import "utf16"
 // move, and a bar over it to quote it into the chat's draft, copy it, or take all of the message; a tap anywhere else
 // lets go of it, as going back does. With a mouse on the desktop (web Chat.tsx useSelectionQuote, Chat.css.ts
 // quotePop): the page's selection (Ctx::selectable), and once it is let go a small dark pill over what is picked, 引用,
-// quoting it. How a finger picks is mbui's (@kit.Pick, over @ui.Ctx::words: a message's paragraphs as one text, where
+// quoting it. How a finger picks is Invar's (@kit.Pick, over @ui.Ctx::words: a message's paragraphs as one text, where
 // each is, the passage drawn behind them); what is here is the chat's: which message, its handles', its bar's and its
 // pill's look. Where the words go is the frame's (`quote`). A message of a chat's list offers its turn shared as a
 // picture too (`share`): on the finger's bar, and in the menu a right click on it opens (share_offered).
 
 ///|
-/// What is picked in the chat: one passage of one message at a time (mbui's @kit.Pick), the message it is of, who
+/// What is picked in the chat: one passage of one message at a time (Invar's @kit.Pick), the message it is of, who
 /// said it and as what (agent | person), what shares its turn (None: it is not a chat's list's), the link to it ("":
 /// none); the press something else in the message took (a link's menu, an image quoted: its frame), which picks nothing.
 pub struct ChatPick {
@@ -121,12 +121,21 @@ pub fn message_items(link : String, words : String, go : () -> Unit) -> Array[Op
       copy_out(link, said=sf::t("common.link.copied"))
     }),))
   }
-  items.push(Some(sf::menu_item_of(sf::t("web-main.chat.selectMessages"), icon="check-circle", fn() {
-    pick_clear()
-    go()
-  }),))
+  // (多选 none where its turn is offered no picture: message_pick_none)
+  if !physical_equal(go, message_pick_none) {
+    items.push(Some(sf::menu_item_of(sf::t("web-main.chat.selectMessages"), icon="check-circle", fn() {
+      pick_clear()
+      go()
+    }),))
+  }
   items
 }
+
+///|
+/// A message's turn offered with no 多选 to share it as a picture (its workspace's org hid `chat_share` from the
+/// person): its words and link alone in its menus (message_items, a right click's).
+// monoid-process-global: a constant compared by identity, never written.
+pub let message_pick_none : () -> Unit = fn() { }
 
 ///|
 /// Let go of what is picked.

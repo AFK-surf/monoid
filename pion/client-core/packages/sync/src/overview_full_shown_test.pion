@@ -1,0 +1,133 @@
+// A station's overview decorated whole once for its page and its parts (`overview_full_shown.pion`): what they say is
+// byte for byte what each made of its own said, through every change of what it is made of and for, and it is let go of
+// with the station's overview.
+
+import "base_codec"
+
+/// Every topic a station's whole decorated overview goes into, said as text: its page, each part and the overview.
+fn fs_said(core : ClientCore, uncached : Bool) -> Array[String] {
+  let out : Array[String] = []
+  let st = ch_st("st1")
+  let topics = ["{\"topic\":\"station\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + st + "\"}"]
+  // (every part a `stationPart` may name: `protocol`'s `is_valid_station_part`)
+  for p in ["logins", "updates", "copies", "profiles", "machineLogins", "archiving"] {
+    topics.push("{\"topic\":\"stationPart\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + st + "\",\"part\":\"" + p + "\"}")
+  }
+  topics.push("{\"topic\":\"overview\",\"station\":\"" + st + "\"}")
+  for i in 0..<topics.length() {
+    // (none kept: each made of its own, as before it was kept)
+    if uncached { core.overview_cache.full_shown.clear() }
+    let said = base_codec::json_stringify(ch_topic(core, 100 + i, topics[i]))
+    ch_must(!said.starts_with("{\"frame\"") && said != "\"waiting\"" && said != "\"none\"", "a value: " + topics[i] + " => " + said)
+    out.push(topics[i] + " => " + said)
+  }
+  out
+}
+
+/// The same steps taken on a core that keeps what it decorated and on one that makes it again each time: each says the
+/// same, step by step.
+fn fs_same(kept : ClientCore, made : ClientCore, what : String) -> Unit {
+  let a = fs_said(kept, false)
+  let b = fs_said(made, true)
+  for i in 0..<a.length() {
+    ch_must(a[i] == b[i], what + ": kept says as made: " + a[i] + "\n  /  " + b[i])
+  }
+}
+
+test "full overview shown: a page and its parts say what each made of its own would, through every change" {
+  let now = [MM_MINUTE + 1000L]
+  let kept = mm_core(now)
+  let made = mm_core(now)
+  let both = fn(f : (ClientCore) -> Unit) { f(kept); f(made) }
+  fs_same(kept, made, "first")
+  now[0] = MM_MINUTE + 30000L
+  fs_same(kept, made, "again in its minute")
+  both(fn(c) { ch_overview(c, "st1", mm_overview(",\"disk\":{}")) })
+  fs_same(kept, made, "its overview written again")
+  now[0] = MM_MINUTE + 61000L
+  fs_same(kept, made, "the next minute")
+  both(fn(c) { c.lang = "en" })
+  fs_same(kept, made, "another language")
+  both(fn(c) { c.set_utc_offset(480) })
+  fs_same(kept, made, "another offset")
+  both(fn(c) { c.set_cloud_origin("https://app.example.com") })
+  fs_same(kept, made, "another product's origin")
+  // (one this core cannot read: none of it said, the page saying so)
+  both(fn(c) { ch_overview(c, "st1", "{\"profiles\":7,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0}}") })
+  fs_same(kept, made, "unreadable")
+  both(fn(c) { ch_overview(c, "st1", mm_overview(",\"sharing\":false")) })
+  fs_same(kept, made, "readable again")
+  both(fn(c) { c.invalidate_overview_cache(ch_st("st1")) })
+  fs_same(kept, made, "its overview let go of")
+  now[0] = MM_MINUTE + 125000L
+  both(fn(c) { c.invalidate_overview_cache("") })
+  fs_same(kept, made, "every overview let go of")
+}
+
+test "full overview shown: a page and its parts of one overview in one minute decorate it once; let go of with it" {
+  let now = [MM_MINUTE + 1000L]
+  let core = mm_core(now)
+  let st = ch_st("st1")
+  let page = "{\"topic\":\"station\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + st + "\"}"
+  let part = fn(p : String) -> String { "{\"topic\":\"stationPart\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + st + "\",\"part\":\"" + p + "\"}" }
+  let counted = fn() -> Int { core.overview_cache.overviews_decorated }
+  let at = counted()
+  let _ = ch_topic(core, 1, page)
+  let _ = ch_topic(core, 2, part("logins"))
+  let _ = ch_topic(core, 3, part("updates"))
+  let _ = ch_topic(core, 4, part("copies"))
+  ch_must(counted() == at + 1, "one decoration for the page and its parts: " + (counted() - at).to_string())
+  now[0] = MM_MINUTE + 40000L
+  let _ = ch_topic(core, 5, page)
+  let _ = ch_topic(core, 6, part("logins"))
+  ch_must(counted() == at + 1, "none again in its minute")
+  // (the overview topic, of now, decorates apart and lets what the page and its parts keep be)
+  let _ = ch_topic(core, 11, "{\"topic\":\"overview\",\"station\":\"" + st + "\"}")
+  ch_must(counted() == at + 2, "the overview topic decorates its own")
+  let _ = ch_topic(core, 12, part("logins"))
+  ch_must(counted() == at + 2, "the parts still kept after it")
+  // (written again: once more, for all)
+  ch_overview(core, "st1", mm_overview(",\"disk\":{}"))
+  let _ = ch_topic(core, 7, page)
+  let _ = ch_topic(core, 8, part("updates"))
+  ch_must(counted() == at + 3, "once more as it is written: " + (counted() - at).to_string())
+  // (a part no topic may name keeps nothing)
+  let held = match core.overview_cache.full_shown.get(st) { Some(e) => e; None => panic("kept") }
+  let parts_before = held.parts.length()
+  let raw_now = match core.station_overview_read(st) { Some(o) => o; None => panic("read") }
+  let decorated = counted()
+  let _ = core.full_overview_part(st, raw_now, "__unknown__", held.clock)
+  let still = match core.overview_cache.full_shown.get(st) { Some(e) => physical_equal(e.shown, held.shown); None => false }
+  ch_must(still && counted() == decorated, "taken of what is kept")
+  ch_must(held.parts.length() == parts_before, "an unknown part keeps nothing: " + held.parts.length().to_string())
+  ch_must(core.overview_cache.full_shown.contains(st), "kept")
+  core.invalidate_overview_cache(st)
+  ch_must(!core.overview_cache.full_shown.contains(st), "let go of with its overview")
+  let _ = ch_topic(core, 9, page)
+  core.invalidate_overview_cache("")
+  ch_must(core.overview_cache.full_shown.length() == 0, "let go of with every overview")
+  let _ = ch_topic(core, 10, page)
+  core.overview_cache.drop_stations(fn(s : String) -> Bool { s == st })
+  ch_must(core.overview_cache.full_shown.length() == 0, "let go of with its workspace")
+  // (at most FULL_SHOWN_MOST kept)
+  let raw = match base_codec::json_parse(mm_overview("")) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("parsed") }
+  let c = core.station_clock()
+  for i in 0..<(FULL_SHOWN_MOST + 3) {
+    let _ = core.full_overview_shown(ch_st("s" + i.to_string()), raw, c)
+    ch_must(core.overview_cache.full_shown.length() <= FULL_SHOWN_MOST, "bounded: " + core.overview_cache.full_shown.length().to_string())
+  }
+}
+
+test "full overview shown: what it is made of is compared as written" {
+  let same = fn(a : String, b : String) -> Bool {
+    match (base_codec::json_parse(a), base_codec::json_parse(b)) {
+      (base_codec::JsonParseResult::Ok(x), base_codec::JsonParseResult::Ok(y)) => full_shown_same(x, y)
+      _ => panic("parsed")
+    }
+  }
+  ch_must(same("{\"a\":[1,\"x\",null,true],\"b\":{}}", "{\"a\":[1,\"x\",null,true],\"b\":{}}"), "the same")
+  ch_must(!same("{\"a\":1,\"b\":2}", "{\"b\":2,\"a\":1}"), "another order")
+  ch_must(!same("{\"a\":1}", "{\"a\":1.0}"), "a number written otherwise")
+  ch_must(!same("{\"a\":0}", "{\"a\":-0}"), "a zero's sign")
+  ch_must(!same("[1,2]", "[1,2,3]") && !same("{\"a\":\"1\"}", "{\"a\":1}") && !same("{\"a\":null}", "{\"a\":false}"), "another")
+}

@@ -22,12 +22,9 @@ import "view"
 // moved to 00_init_order.pion: machine_sessions_asked
 
 ///|
-/// The offer as nodes in `parent`, of the station `station()` names (`name()` its name, ""
-/// this machine): the sessions its machine kept asked once a station, as it is first made for it; shown once it has
-/// any, its mark and words quiet till the hand is on it; pressed, their list (open_machine_sessions).
-
-pub fn machine_sessions_offer_node(parent : view::View, core : Core, station : () -> String, name : () -> String, loc~ : String = "") -> Unit {
-  // (asked once a station, as the page is first made on it: as the answer comes, it shows)
+/// The sessions of station `station`'s own agents, asked once a station, as what shows them (`parent`) is first made on
+/// it: as the answer comes, it shows (machine_sessions_of).
+pub fn machine_sessions_ask(parent : view::View, core : Core, station : () -> String) -> Unit {
   parent.reacts(station, fn(st) {
     guard st != "" && !collections::ordered_map_contains_mapkey(machine_sessions_asked, st) else { return }
     machine_sessions_asked.set(st, true)
@@ -38,6 +35,21 @@ pub fn machine_sessions_offer_node(parent : view::View, core : Core, station : (
       }
     })
   })
+}
+
+///|
+/// What station `station`'s own agents ran, the latest first, as its answer said it (none before).
+pub fn machine_sessions_of(station : String) -> Array[codec::Json] {
+  machine_sessions.get(station).unwrap_or([])
+}
+
+///|
+/// The offer as nodes in `parent`, of the station `station()` names (`name()` its name, ""
+/// this machine): the sessions its machine kept asked once a station, as it is first made for it; shown once it has
+/// any, its mark and words quiet till the hand is on it; pressed, their list (open_machine_sessions).
+
+pub fn machine_sessions_offer_node(parent : view::View, core : Core, station : () -> String, name : () -> String, loc~ : String = "") -> Unit {
+  machine_sessions_ask(parent, core, station)
   let words = fn() {
     fill("android-chat.new.machine.offer", [("station", if name() == "" { tr("android-chat.new.machine.here") } else { name() })])
   }
@@ -364,7 +376,7 @@ pub fn open_machine_sessions(core : Core, station : String, name : String) -> Un
 /// sliding in over the list in the same dialog or sheet, back sliding it off, the list as it was left): what was said in it, the latest at the bottom, the list
 /// standing at its end as it comes (`machineSessions.read`); 继续 makes the chat that goes on with it
 /// (`machineSessions.continue`) and opens it. Where it ran and how long ago under its title.
-fn look_at_machine_session(core : Core, station : String, s : codec::Json) -> Unit {
+pub fn look_at_machine_session(core : Core, station : String, s : codec::Json) -> Unit {
   let sv = Some(s)
   let said : signals::Signal[Option[(Array[codec::Json], Int)]] = signals::signal(Option::None)
   let error : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
@@ -650,7 +662,7 @@ pub fn open_add_people(core : Core, here : Here, view : Option[codec::Json], fro
     key: key,
     view: view,
     inside: inside,
-    roles: if text(view, "role") == "owner" { ["member", "admin", "owner"] } else { ["member", "admin"] },
+    roles: add_people_roles(view),
     typed: signals::signal(field_of(key).text(), same=fn(a, b) { a == b }),
     role: signals::signal("member", same=fn(a, b) { a == b }),
     error: signals::signal("", same=fn(a, b) { a == b }),
@@ -661,10 +673,31 @@ pub fn open_add_people(core : Core, here : Here, view : Option[codec::Json], fro
     picked: signals::signal([]),
     linking: signals::signal(false, same=fn(a, b) { a == b }),
     link: signals::signal(("", "", "", Option::None), same=fn(a, b) { a == b }),
+    there: signals::signal(Option::None),
+    seen: signals::signal(codec::Json::Array([])),
+    first: signals::signal(false, same=fn(a, b) { a == b }),
+    settled: signals::signal([], same=fn(a, b) { a == b }),
+    removing: signals::signal(false, same=fn(a, b) { a == b }),
+    refused: signals::signal("", same=fn(a, b) { a == b }),
+    going: signals::signal([], same=fn(a, b) { a == b }),
+    out: signals::signal([], same=fn(a, b) { a == b }),
   }
   // the library's panel opened `from` what was pressed, most of the window tall, made once as nodes of the window's
   // tree (@sf.panel_nodes): the form, then what came of it in its place
-  sf::panel_nodes(tr("android-settings.add.title"), fn(v, _) { add_people_body(v, core, here, st) }, from=from, tall=0.8, form=true, foot=fn(v, close) { add_people_foot(v, core, here, st, close) })
+  sf::panel_nodes(tr("android-settings.add.title"), fn(v, _) { add_people_body(v, core, here, st) }, from=from, tall=0.8, form=true, steps=true, hugs=true, foot=fn(v, close) { add_people_foot(v, core, here, st, close) })
+}
+
+///|
+/// The roles people may be added as: an org's workspace takes guests as members alone (the cloud's `orgAdmits`
+/// refuses any other role), others what the one adding may give.
+fn add_people_roles(view : Option[codec::Json]) -> Array[String] {
+  if field(view, "org") is Some(codec::Json::Object(_)) {
+    ["member"]
+  } else if text(view, "role") == "owner" {
+    ["member", "admin", "owner"]
+  } else {
+    ["member", "admin"]
+  }
 }
 
 ///|
@@ -688,6 +721,235 @@ struct AddPeople {
   picked : signals::Signal[Array[String]]
   linking : signals::Signal[Bool]
   link : signals::Signal[(String, String, String, Option[Double])]
+  /// The stations the desktop app carries that are to be asked about (add_people_carried), none known until the
+  /// workspace's are read; and the ids of those their person said what is to be done with.
+  there : signals::Signal[Option[Array[codec::Json]]]
+  /// The ids of every station shown there, said with who is let in (`add_people_seen`).
+  seen : signals::Signal[codec::Json]
+  /// Whether the cloud said its person is alone there, whatever `view` says.
+  first : signals::Signal[Bool]
+  settled : signals::Signal[Array[String]]
+  /// Of several, the ids of those to be taken out (all at first), and of those already out: one after them may fail.
+  going : signals::Signal[Array[String]]
+  out : signals::Signal[Array[String]]
+  /// Whether they are being taken out now, and why one could not be.
+  removing : signals::Signal[Bool]
+  refused : signals::Signal[String]
+}
+
+///|
+/// The stations the desktop app carries that are in the workspace, asked about as its person lets the first other one in:
+/// they came in by themselves while nobody else could read them (sfbase's local_join_due). None of them once anyone else
+/// is in, added or invited: they were asked then. One nothing was read of yet (away, on a device new to it) may be one, so
+/// it is asked about too (add_people_unread). Not known (`None`) until the stations are read.
+fn add_people_carried(core : Core, here : Here, st : AddPeople) -> Option[Array[codec::Json]] {
+  if !add_people_first(st) { return Some([]) }
+  match stations_of(core, here).value {
+    Some(codec::Json::Array(a)) => Some(collections::arr_filter(a, fn(s) { station_capability(Some(s), "appCarried") || add_people_unread(s) }))
+    _ => None
+  }
+}
+
+///|
+/// Whether nobody but its person is in the workspace, nor was let into it: as it was when this opened, or as the cloud
+/// said since (`first`: another's invitation taken back meanwhile, say).
+fn add_people_first(st : AddPeople) -> Bool {
+  st.first.get() || items(st.view, "members").length() == 1 && items(st.view, "added").length() == 0 && items(st.view, "invitations").length() == 0
+}
+
+///|
+/// The stations someone is let in beside, none where nothing was asked: the cloud lets no first other one in where a
+/// station that came by itself is not among them (`stations_changed`, add_people_refused).
+fn add_people_seen(core : Core, here : Here, st : AddPeople) -> codec::Json {
+  match if add_people_first(st) { stations_of(core, here).value } else { None } {
+    Some(codec::Json::Array(a)) => codec::Json::Array(collections::arr_map(a, fn(s) { str(text(Some(s), "id")) }))
+    _ => codec::Json::Array([])
+  }
+}
+
+///|
+/// Why nobody was let in, said under the form; where a station is to be asked about first, pressed again it is.
+fn add_people_refused(st : AddPeople, e : codec::Json) -> Unit {
+  if text(Some(e), "code") == "stations_changed" { st.first.set(true) }
+  st.error.set(error_text(e))
+}
+
+///|
+/// Whether it is not known who runs station `s`: nothing was read of it yet, or it is of a build the app carried before
+/// a station said so (`appCarried`).
+fn add_people_unread(s : codec::Json) -> Bool {
+  if !(field(Some(s), "overview") is Some(codec::Json::Object(_))) { return true }
+  let said = text(Some(s), "version")
+  !station_capability(Some(s), "appCarried") && said.starts_with("0.1.") && (match parse_port_int(said.slice(4, said.length()).to_string()) { Some(n) => n >= carried_unsaid_first && n < carried_said_first; None => false })
+}
+
+///|
+/// The builds between the first the app carried and the first to say so.
+let carried_unsaid_first : Int = 17155
+
+///|
+let carried_said_first : Int = 17184
+
+///|
+/// `go` (someone let in, by email or by `link`) at once where there is nothing to ask; else after a step of the panel's
+/// own that asks one thing, what becomes of the stations the app carries, its two answers the buttons that go on. The
+/// form is left as it was, under it. Of what the form followed (`st.there`), never read anew here: a topic read outside
+/// what shows it may say nothing yet. `go` is given the stations they are let in beside as they stand at that press (each
+/// answered for, or needing no question): what comes while it waits for the cloud was never asked about.
+fn add_people_after_carried(core : Core, here : Here, st : AddPeople, link : Bool, go : (codec::Json) -> Unit) -> Unit {
+  let there = match st.there.untracked() {
+    Some(xs) => collections::arr_filter(xs, fn(x) { !st.settled.untracked().contains(text(Some(x), "id")) })
+    None => return
+  }
+  if there.length() == 0 { go(st.seen.untracked()); return }
+  st.refused.set("")
+  let ids = fn(xs : Array[codec::Json]) { collections::arr_map(xs, fn(x) { text(Some(x), "id") }) }
+  // (of these alone: one come in meanwhile is asked about before anyone is let in)
+  let on = fn() {
+    st.settled.set(collections::arr_concat(st.settled.untracked(), ids(there)))
+    sf::panel_back() |> ignore
+    add_people_after_carried(core, here, st, link, go)
+  }
+  // (what is left of them, where some went and one could not)
+  let left = fn() { collections::arr_filter(there, fn(x) { !st.out.get().contains(text(Some(x), "id")) }) }
+  let take = fn(which : Array[codec::Json]) {
+    if st.removing.untracked() { return }
+    st.refused.set("")
+    st.removing.set(true)
+    add_people_take_out(core, here, st, which, 0, on)
+  }
+  if there.length() == 1 && !add_people_unread(there[0]) {
+    sf::panel_go_nodes(tr("android-settings.add.carried.title"), fn(v, _) { add_people_carried_body(v, st, there) }, foot=fn(v, _) {
+      sf::button_node(v, fn() { tr(if link { "android-settings.add.carried.keepLink" } else { "android-settings.add.carried.keepAdd" }) }, fn() { if !st.removing.untracked() { on() } }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+      sf::button_node(v, fn() { tr(if link { "android-settings.add.carried.removeLink" } else { "android-settings.add.carried.removeAdd" }) }, fn() { take(signals::untracked(left)) }, tone=.Primary, busy=fn() { st.removing.get() }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      |> ignore
+    })
+    return
+  }
+  // several, or one not known: which of them go, all known to be the app's until said otherwise; the one button says how
+  // many
+  st.going.set(ids(collections::arr_filter(signals::untracked(left), fn(x) { !add_people_unread(x) })))
+  let going = fn() { collections::arr_filter(left(), fn(x) { st.going.get().contains(text(Some(x), "id")) }) }
+  sf::panel_go_nodes(tr("android-settings.add.carried.titleMany"), fn(v, _) { add_people_carried_many(v, st, left) }, foot=fn(v, _) {
+    sf::button_node(v, fn() {
+      let n = going().length()
+      if n == 0 {
+        tr(if link { "android-settings.add.carried.keepAllLink" } else { "android-settings.add.carried.keepAllAdd" })
+      } else {
+        fill(if link { "android-settings.add.carried.removeManyLink" } else { "android-settings.add.carried.removeManyAdd" }, [("n", n.to_string())])
+      }
+    }, fn() { take(signals::untracked(going)) }, tone=.Primary, busy=fn() { st.removing.get() }, loc="src/sfapp/settings/run_more.pion@stillfail")
+    |> ignore
+  })
+}
+
+///|
+/// The step's body where there are several: each with a switch whose two ends are said in words (remove, keep),
+/// so that it reads as something to set and never as a list of names; on the panel's own ground, where the switch's
+/// track shows (a quiet card's is as grey as it).
+fn add_people_carried_many(v : view::View, st : AddPeople, left : () -> Array[codec::Json]) -> Unit {
+  v.box(fn(list) {
+    sf::style_node(list, fn() { sf::panel_words_in_node(list).then(add_people_carried_rows()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+    list.each(at_once=true, left, fn(x) { text(Some(x), "id") }, fn(row, xv) {
+      let s = Some(xv.untracked())
+      let id = text(s, "id")
+      sf::style_node(row, fn() { add_people_carried_row() }, in_row=true, loc="src/sfapp/settings/run_more.pion@stillfail")
+      station_mark_node_of(row, fn() { s }, 20.0)
+      row.box(fn(w) {
+        sf::style_node(w, fn() { add_people_grow() }, in_row=true, loc="src/sfapp/settings/run_more.pion@stillfail")
+        sf::words_node(w, fn() { text(s, "name") }, fn() { add_people_carried_name }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      |> ignore
+      sf::seg_node(row, fn() { [tr("android-settings.add.carried.remove"), tr("android-settings.add.carried.keep")] }, fn() { if st.going.get().contains(id) { 0 } else { 1 } }, fn(k) {
+        if st.removing.untracked() { return }
+        let next = collections::arr_filter(st.going.untracked(), fn(y) { y != id })
+        if k == 0 { next.push(id) }
+        st.going.set(next)
+      }, said=text(s, "name"), item_w=60.0, loc="src/sfapp/settings/run_more.pion@stillfail")
+      |> ignore
+    }, loc="src/sfapp/settings/run_more.pion@stillfail")
+  }, loc="src/sfapp/settings/run_more.pion@stillfail")
+  |> ignore
+  add_people_carried_said(v, st, "android-settings.add.carried.keptSaidMany", "android-settings.add.carried.removedSaidMany")
+}
+
+///|
+/// That step's body in node `v`: which computers, what a new member could do with them, and what is left once they are out.
+fn add_people_carried_body(v : view::View, st : AddPeople, there : Array[codec::Json]) -> Unit {
+  v.box(fn(card) {
+    sf::style_node(card, fn() { add_people_carried_card().then(sf::panel_card_out_node(card)) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+    card.radius(.Is(sf::look_corner(sf::quiet_card_corner)), loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+    for x in there {
+      let s = Some(x)
+      card.box(fn(row) {
+        sf::style_node(row, fn() { add_people_carried_row() }, in_row=true, loc="src/sfapp/settings/run_more.pion@stillfail")
+        station_mark_node_of(row, fn() { s }, 20.0)
+        sf::words_node(row, fn() { text(s, "name") }, fn() { add_people_carried_name }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      |> ignore
+    }
+  }, loc="src/sfapp/settings/run_more.pion@stillfail")
+  |> ignore
+  add_people_carried_said(v, st, "android-settings.add.carried.keptSaid", "android-settings.add.carried.removedSaid")
+}
+
+///|
+/// Under them: what a new member could do with one kept, what is left once one is out, and why one could not be.
+fn add_people_carried_said(v : view::View, st : AddPeople, kept : String, removed : String) -> Unit {
+  v.box(fn(n) {
+    sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_carried_words()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+    sf::words_node(n, fn() { tr(kept) }, fn() { add_people_said }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+    sf::words_node(n, fn() { tr(removed) }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+    n.show(fn() { st.refused.get() != "" }, fn(e) {
+      sf::words_node(e, fn() { st.refused.get() }, fn() { add_error_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+    }, loc="src/sfapp/settings/run_more.pion@stillfail")
+  }, loc="src/sfapp/settings/run_more.pion@stillfail")
+  |> ignore
+}
+
+/// Under the form's last button: the room its shadow takes, or the panel, as tall as what it holds, cuts it off.
+fn add_people_last_line() -> ui::Style {
+  css_kept("pb=S1")
+}
+
+fn add_people_carried_card() -> ui::Style {
+  style_kept("add_people_carried_card", fn() { ui::css("w=Full p=S4 gap=S3 clip").then(sf::quiet_card_ground()) })
+}
+
+fn add_people_carried_row() -> ui::Style {
+  css_kept("row w=Full gap=S3 align=ACenter")
+}
+
+fn add_people_carried_rows() -> ui::Style {
+  css_kept("w=Full pt=S1 gap=S3")
+}
+
+fn add_people_carried_words() -> ui::Style {
+  css_kept("w=Full pt=S4 gap=S2")
+}
+
+///|
+/// The stations taken out one after another from `at`, then `go`; one that could not be is said in the step, nobody let in.
+fn add_people_take_out(core : Core, here : Here, st : AddPeople, stations : Array[codec::Json], at : Int, go : () -> Unit) -> Unit {
+  if at >= stations.length() {
+    st.removing.set(false)
+    go()
+    return
+  }
+  (core.call)("workspace.removeStation", obj([("workspace", str(here.workspace)), ("station", str(text(Some(stations[at]), "id"))), ("account", str(here.sub))]), fn(r) {
+    match r {
+      Ok(_) => {
+        let out = st.out.untracked().copy()
+        out.push(text(Some(stations[at]), "id"))
+        st.out.set(out)
+        add_people_take_out(core, here, st, stations, at + 1, go)
+      }
+      Err(e) => {
+        st.removing.set(false)
+        st.refused.set(error_text(e))
+      }
+    }
+  })
 }
 
 ///|
@@ -764,6 +1026,15 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
       |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     |> ignore
+    // (an org's workspace, a paragraph of its own: whoever is added here is a guest from outside it; its own people are
+    // let in by the org's console, by department or workspace access. A workspace of no org says `org: null`.)
+    if field(st.view, "org") is Some(codec::Json::Object(_)) {
+      b.box(fn(n) {
+        sf::style_node(n, fn() { sf::panel_words_in_node(n).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+        sf::words_node(n, fn() { fill("android-settings.add.orgNote", [("org", text(field(st.view, "org"), "name"))]) }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      |> ignore
+    }
     b.box(fn(n) {
       sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
       sf::words_node(n, fn() { tr("android-settings.add.emails") }, fn() { add_people_label }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
@@ -799,17 +1070,23 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
         }
       }, loc="src/sfapp/settings/run_more.pion@stillfail")
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
-    b.box(fn(n) {
-      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      sf::words_node(n, fn() { tr("android-settings.add.role") }, fn() { add_people_label }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
-    }, loc="src/sfapp/settings/run_more.pion@stillfail")
-    |> ignore
-    sf::sheet_column_node(b, fn(col) {
-      col.each(at_once=true, fn() { st.roles }, fn(r) { r }, fn(slot, rv) {
-        let r = rv.untracked()
-        sf::choice_row_node(slot, fn() { role_label(r) }, fn() { st.role.get() == r }, press=fn() { st.role.set(r) }, note=fn() { role_hint(r) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+    // (followed by the form, asked about in a step of its own once someone is to be let in)
+    b.reacts(fn() { add_people_carried(core, here, st) }, fn(now) { st.there.set(now) }) |> ignore
+    b.reacts(fn() { add_people_seen(core, here, st) }, fn(now) { st.seen.set(now) }) |> ignore
+    // the role to give, where there is more than one to choose (an org's workspace takes members alone)
+    if st.roles.length() > 1 {
+      b.box(fn(n) {
+        sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+        sf::words_node(n, fn() { tr("android-settings.add.role") }, fn() { add_people_label }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
       }, loc="src/sfapp/settings/run_more.pion@stillfail")
-    }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      |> ignore
+      sf::sheet_column_node(b, fn(col) {
+        col.each(at_once=true, fn() { st.roles }, fn(r) { r }, fn(slot, rv) {
+          let r = rv.untracked()
+          sf::choice_row_node(slot, fn() { role_label(r) }, fn() { st.role.get() == r }, press=fn() { st.role.set(r) }, note=fn() { role_hint(r) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+        }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      }, loc="src/sfapp/settings/run_more.pion@stillfail")
+    }
     // a link to whoever opens it first, of the role chosen, for a group chat: what it is (or why the role chosen has
     // none), then copied as it is made; the last one made under it while its role is the one chosen, to copy by hand
     // where the system took none (one of another role kept, not shown: taken back only as another is made)
@@ -820,8 +1097,8 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     |> ignore
     b.box(fn(n) {
-      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_button_line()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      sf::button_node(n, fn() { tr("android-settings.add.linkCopy") }, fn() { add_people_link(core, here, st) }, busy=fn() { st.linking.get() }, disabled=fn() { add_people_link_role(st) == "" }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_button_line()).then(add_people_last_line()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::button_node(n, fn() { tr("android-settings.add.linkCopy") }, fn() { add_people_after_carried(core, here, st, true, fn(seen) { add_people_link(core, here, st, seen) }) }, busy=fn() { st.linking.get() }, disabled=fn() { add_people_link_role(st) == "" || st.there.get() is Option::None }, loc="src/sfapp/settings/run_more.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     |> ignore
@@ -963,8 +1240,8 @@ fn add_people_foot(v : view::View, core : Core, here : Here, st : AddPeople, clo
       }
     }, fn() {
       p.focus_let_go()
-      add_people_go(core, here, st)
-    }, tone=.Primary, busy=fn() { is_doing(core, ["workspace.addMembers"], [("account", here.sub), ("workspace", here.workspace)]) }, disabled=fn() { add_people_emails(st).length() == 0 }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      add_people_after_carried(core, here, st, false, fn(seen) { add_people_go(core, here, st, seen) })
+    }, tone=.Primary, busy=fn() { is_doing(core, ["workspace.addMembers"], [("account", here.sub), ("workspace", here.workspace)]) }, disabled=fn() { add_people_emails(st).length() == 0 || st.there.get() is Option::None }, loc="src/sfapp/settings/run_more.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/run_more.pion@stillfail")
   sf::foot_place_node(v, fn() { !form() }, fn(p) {
@@ -976,13 +1253,13 @@ fn add_people_foot(v : view::View, core : Core, here : Here, st : AddPeople, clo
 /// Those to add added (`workspace.addMembers`) with the role chosen: what came of it said in the form's place (joined,
 /// added to join at their first sign-in, in already, whose mail could not be sent; where the lock's change no station took yet, that sentence), or
 /// why not under it.
-fn add_people_go(core : Core, here : Here, st : AddPeople) -> Unit {
+fn add_people_go(core : Core, here : Here, st : AddPeople, seen : codec::Json) -> Unit {
   let emails = signals::untracked(fn() { add_people_emails(st) })
   guard emails.length() > 0 else { return }
   st.error.set("")
   (core.call)(
     "workspace.addMembers",
-    obj([("workspace", str(here.workspace)), ("role", str(st.role.untracked())), ("emails", codec::Json::Array(collections::arr_map(emails, str))), ("account", str(here.sub))]),
+    obj([("workspace", str(here.workspace)), ("role", str(st.role.untracked())), ("emails", codec::Json::Array(collections::arr_map(emails, str))), ("stations", seen), ("account", str(here.sub))]),
     fn(r) {
       match r {
         // (a change of the lock no station took yet: its sentence in the done words' place)
@@ -993,7 +1270,7 @@ fn add_people_go(core : Core, here : Here, st : AddPeople) -> Unit {
           st.done.set(fill("android-settings.add.done", [("list", join([if n("joined") > 0 { fill("android-settings.add.joined", [("n", n("joined").to_string())]) } else { "" }, if n("added") > 0 { fill("android-settings.add.added", [("n", n("added").to_string()), ("app", sf::product())]) } else { "" }, if n("already") > 0 { fill("android-settings.add.already", [("n", n("already").to_string())]) } else { "" }, // (the cloud mails each one added; one it could not is sent again as they are added again)
             if n("unmailed") > 0 { fill("android-settings.add.unmailed", [("n", n("unmailed").to_string())]) } else { "" }], tr("android-settings.add.sep")))]))
         }
-        Err(e) => st.error.set(error_text(e))
+        Err(e) => add_people_refused(st, e)
       }
     },
   )
@@ -1025,7 +1302,7 @@ fn add_people_link_said(st : AddPeople) -> String {
 /// A link to whoever opens it first, of the role it may have, put on the system's clipboard and shown under its button:
 /// reuse the same role's link while it can still hold a seat, or replace it with a new one. Take back the old link first
 /// so the replacement holds just one seat even if this device's clock is ahead of the cloud.
-fn add_people_link(core : Core, here : Here, st : AddPeople) -> Unit {
+fn add_people_link(core : Core, here : Here, st : AddPeople, seen : codec::Json) -> Unit {
   let role = signals::untracked(fn() { add_people_link_role(st) })
   guard role != "" && !st.linking.untracked() else { return }
   let (held_role, held_id, held_url, held_expiry) = st.link.untracked()
@@ -1040,7 +1317,7 @@ fn add_people_link(core : Core, here : Here, st : AddPeople) -> Unit {
   st.error.set("")
   st.linking.set(true)
   if held_id == "" {
-    add_people_link_make(core, here, st, role)
+    add_people_link_make(core, here, st, role, seen)
     return
   }
   (core.call)("workspace.revokeInvitation", obj([("workspace", str(here.workspace)), ("invitation", str(held_id)), ("account", str(here.sub))]), fn(r) {
@@ -1051,7 +1328,7 @@ fn add_people_link(core : Core, here : Here, st : AddPeople) -> Unit {
       }
       _ => {
         st.link.set(("", "", "", Option::None))
-        add_people_link_make(core, here, st, role)
+        add_people_link_make(core, here, st, role, seen)
       }
     }
   })
@@ -1059,8 +1336,8 @@ fn add_people_link(core : Core, here : Here, st : AddPeople) -> Unit {
 
 ///|
 /// add_people_link's link of `role` made, kept with its role, id and expiry, and copied.
-fn add_people_link_make(core : Core, here : Here, st : AddPeople, role : String) -> Unit {
-  (core.call)("workspace.invite", obj([("workspace", str(here.workspace)), ("role", str(role)), ("account", str(here.sub))]), fn(r) {
+fn add_people_link_make(core : Core, here : Here, st : AddPeople, role : String, seen : codec::Json) -> Unit {
+  (core.call)("workspace.invite", obj([("workspace", str(here.workspace)), ("role", str(role)), ("stations", seen), ("account", str(here.sub))]), fn(r) {
     st.linking.set(false)
     match r {
       Ok(v) => {
@@ -1072,7 +1349,7 @@ fn add_people_link_make(core : Core, here : Here, st : AddPeople, role : String)
         st.link.set((role, text(Some(v), "id"), url, expires_at))
         add_people_link_copy(core, url)
       }
-      Err(e) => st.error.set(error_text(e))
+      Err(e) => add_people_refused(st, e)
     }
   })
 }

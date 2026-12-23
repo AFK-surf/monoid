@@ -21,6 +21,7 @@ import { writePrivateSoon } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
 import { type NoticeCode, code } from "../ops/notice-code.ts";
 import type { PeerCall } from "./bus.ts";
+import { peerSyncUnavailable } from "./peer.ts";
 
 /// How long a station waits before it tries a peer again that it could not bring level, at first; each failure after
 /// doubles it, up to RETRY_MOST_MS (as lock-sync.ts's).
@@ -320,8 +321,8 @@ export async function levelWays(ways: Ways, call: PeerCall, peer: string, ws: st
   return wordOf(mine);
 }
 
-/// A station from before the ways were the stations': nothing to bring level with it.
-const before = (e: unknown) => /unknown (ways )?method|no such method|not found/i.test((e as Error)?.message ?? "");
+/// A station from before the ways were the stations', or one refusing them: nothing to bring level with it.
+const before = (e: unknown) => peerSyncUnavailable(e, true);
 
 /// Whenever a workspace's ways change here, or a roster comes, each of its stations is brought level with this one; one
 /// that could not be (offline, the line between them down) is tried again, sooner at first, until it is.
@@ -371,6 +372,8 @@ export function followWays(ways: Ways, call: PeerCall, after: (ms: number, f: ()
     const st = cloud.state;
     if (stopped || !st || !cloud.peersCurrent) return;
     for (const m of cloud.memberships()) {
+      // (a workspace this station is a rig of: it asks none of its stations, rig/AGENTS.md; they bring it the ways)
+      if (m.rig !== undefined) continue;
       const skipFull = typeof rigsOnly === "function" ? rigsOnly(m.workspace) : rigsOnly;
       if (!skipFull) for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station) bring(p.id, m.workspace, m.home);
       // Its rigs too (stations that only run tasks, rig/): kept on the relays the workspace keeps on, as a station is
@@ -406,6 +409,8 @@ export function tellWays(ways: Ways, tell: Tell): () => void {
   const said = new Map<string, string>();
   const look = () => {
     for (const m of ways.cloud.memberships()) {
+      // (a workspace this station is a rig of has no members' devices here to tell)
+      if (m.rig !== undefined) continue;
       const now = JSON.stringify(ways.cloud.waysSaid(m.workspace));
       const was = said.get(m.workspace);
       said.set(m.workspace, now);

@@ -211,9 +211,12 @@ pub fn doc_notes_sheet(of : DocNotes) -> Unit {
 /// The notes at the foot of `parent` (the stage), as the pick bar over words is (the same glass, the same buttons):
 /// how many (pressed, them in a sheet: doc_notes_sheet) and 发送; while one is written, its card there in their place,
 /// as a picture's note is written at its viewer's foot (note_box_node), never over the words round it. While `side()`,
-/// the notes stand at the stage's side (doc_notes_side_node) and only the card is here. None while there are none.
-pub fn doc_notes_foot_node(parent : view::View, of : DocNotes, side : () -> Bool, hidden? : () -> Bool) -> Unit {
+/// the notes stand at the stage's side (doc_notes_side_node) and only the card is here. None while there are none. `foot`:
+/// how far the system's navigation bar reaches over the stage's foot (stage_foot_node), the notes' bar and card standing
+/// above it.
+pub fn doc_notes_foot_node(parent : view::View, of : DocNotes, side : () -> Bool, hidden? : () -> Bool, foot? : () -> Double) -> Unit {
   let hidden = match hidden { Some(v) => v, None => fn() { false } }
+  let foot = match foot { Some(v) => v, None => fn() { 0.0 } }
 
   let count = fn() { (of.notes)().length() }
   // (`hidden`: what else stands at the stage's foot now (a reader's phone bars), the notes' bar away for it)
@@ -222,7 +225,7 @@ pub fn doc_notes_foot_node(parent : view::View, of : DocNotes, side : () -> Bool
     l.over(.Is(true), loc="src/sfbase/doc_notes_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/doc_notes_node.pion@stillfail") |> ignore
     l.box(fn(g) { g.grow(.Is(1.0), loc="src/sfbase/doc_notes_node.pion@stillfail") |> ignore }, loc="src/sfbase/doc_notes_node.pion@stillfail") |> ignore
     l.box(fn(r) {
-      r.padding(.Is((12.0, 0.0, 12.0, 16.0)), loc="src/sfbase/doc_notes_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/doc_notes_node.pion@stillfail") |> ignore
+      r.padding(.By(fn() { (12.0, 0.0, 12.0, 16.0 + foot()) }), loc="src/sfbase/doc_notes_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/doc_notes_node.pion@stillfail") |> ignore
       r.pick(fn() {
         // (the note being written; else, where the notes stand at the side, nothing more here ("-side"); else the
         // bar, with as many notes as it says ("-bar"))

@@ -1,8 +1,7 @@
 // A person's own presets changed from here, 1:1 with `client/core-ts/src/views/presets.ts` `run` (`add`, `put`,
 // `delete`, `copy`) and `presets-kept.ts` (`presetId`, `adopted`): the device's record of it (`presetRecords`) made at
 // once, the presets' topics told, and carried to every station of the workspace (`carry_all_presets`), one not reached
-// owed it. A preset a station from before lists is written there the old way too, as an app from before would; one made
-// on such a station is made there as before (its operation). Nothing here waits on a station: the call is answered
+// owed it. Nothing here waits on a station: the call is answered
 // with the record as it was made.
 
 import "base_codec"
@@ -14,7 +13,7 @@ import "store"
 
 /// `presetId`: a preset id made here, as a station makes one (`p-` and ten hexadecimal digits).
 fn ClientCore::preset_new_id(self : ClientCore, ws : String) -> String {
-  let (records, _) = self.choose_presets_held(ws)
+  let records = self.choose_presets_held(ws)
   let id = "p-" + base_codec::hex_encode(self.db.shell.random(5))
   if held_record(records, id).is_none() {
     return id
@@ -22,41 +21,6 @@ fn ClientCore::preset_new_id(self : ClientCore, ws : String) -> String {
   // (a draw already kept here: one more draw, told apart by how many records there are where draws repeat)
   let again = "p-" + base_codec::hex_encode(self.db.shell.random(5))
   if held_record(records, again).is_none() { again } else { again + "-" + records.length().to_string() }
-}
-
-/// `ownRecord`: the person's own preset `id` in `ws` (the device's record, else one a station from before lists that
-/// they made, `at` asked first where it lists it).
-fn ClientCore::preset_own_at(self : ClientCore, ws : String, id : String, at : String) -> Option[base_codec::Json] {
-  let (records, before) = self.choose_presets_held(ws)
-  match held_record(records, id) {
-    Some(r) => return if preset_gone(r) { None } else { Some(r) }
-    None => ()
-  }
-  let first = present::choose_station_id(at)
-  let order : Array[String] = []
-  if present::ch_has(before, first) {
-    order.push(first)
-  }
-  for sid in before {
-    if sid != first {
-      order.push(sid)
-    }
-  }
-  let sub = self.membership.effective_sub()
-  let email = self.viewer_marks.me
-  for sid in order {
-    let address = choose_address(ws, sid)
-    for p in self.choose_listed_before(address, before) {
-      if cj_string(p, "id") != Some(id) {
-        continue
-      }
-      match preset_from_before(p, address) {
-        Some(r) => if preset_json_theirs(r, sub, email) { return Some(r) }
-        None => ()
-      }
-    }
-  }
-  None
 }
 
 /// `dirsGiven`: a preset's folders as the app gives them (`dirs`): one of station `address`'s by its path (its
@@ -152,86 +116,37 @@ fn preset_made(base : base_codec::Json, p : base_codec::Json, dirs : Array[base_
 /// as done, nor told or carried.
 fn ClientCore::preset_keep(self : ClientCore, ws : String, r : base_codec::Json) -> Result[Unit, protocol::CoreError] {
   let unkept = fn(why : String) -> protocol::CoreError { protocol::CoreError::{ code: "sql_error", message: why } }
-  let held = match store::get_workspace_pref(self.db, ws, "presetRecords") {
-    sql::SqlResult::Ok(None) => base_codec::json_obj([])
-    sql::SqlResult::Ok(Some(raw)) =>
-    match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(j) if present::cj_is_obj(j) => j
-      _ => return Err(unkept("presetRecords: not readable"))
-    }
-    sql::SqlResult::Err(e) => return Err(unkept(e.to_string()))
+  let held = match self.preset_state(ws) {
+    Ok(j) => j
+    Err(why) => return Err(unkept(why))
   }
   let existing = if present::cj_is_obj(present::cj_at(held, "records")) { present::cj_fields(present::cj_at(held, "records")).copy() } else { [] }
-  base_codec::json_obj_set(existing, cj_string(r, "id").unwrap_or(""), r)
+  let rid = cj_string(r, "id").unwrap_or("")
+  let is_gone = present::cj_true(r, "gone")
+  if !is_gone {
+    let mut already_live = false
+    let mut live_count = 0
+    for f in existing {
+      if !present::cj_true(f.1, "gone") {
+        live_count += 1
+        if f.0 == rid {
+          already_live = true
+        }
+      }
+    }
+    if !already_live && live_count >= 2000 {
+      return Err(invalid_params("presets: 2000 active presets at most"))
+    }
+  }
+  base_codec::json_obj_set(existing, rid, r)
   let kept = views::records_kept_json(base_codec::json_obj(existing))
-  match store::put_workspace_pref(self.db, ws, "presetRecords", base_codec::json_stringify(present::cj_with(held, "records", kept))) {
+  match self.put_workspace_pref_soon(ws, "presetRecords", base_codec::json_stringify(present::cj_with(held, "records", kept))) {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => return Err(unkept(e.to_string()))
   }
   self.choose_changed()
   self.carry_all_presets(ws)
   Ok(())
-}
-
-/// `writeBefore`: a change of a preset a station from before lists, written there the old way too (its own folders by
-/// their paths, another station's with its `station`): best effort, for its agents and apps from before.
-fn ClientCore::preset_write_before(self : ClientCore, ws : String, r : base_codec::Json) -> Unit {
-  let (_, before) = self.choose_presets_held(ws)
-  let id = cj_string(r, "id").unwrap_or("")
-  let names : Map[String, String] = Map::new()
-  for s in self.choose_listed(ws) {
-    match cj_string(s, "station") {
-      Some(a) => names.set(a, cj_string(s, "name").unwrap_or(""))
-      None => ()
-    }
-  }
-  for sid in before {
-    let address = choose_address(ws, sid)
-    let mut lists = false
-    for p in self.choose_listed_before(address, before) {
-      if cj_string(p, "id") == Some(id) {
-        lists = true
-      }
-    }
-    if !lists {
-      continue
-    }
-    let params = if preset_gone(r) {
-      base_codec::json_obj([("station", base_codec::json_str(address)), ("id", base_codec::json_str(id))])
-    } else {
-      let dirs : Array[base_codec::Json] = []
-      for d in present::cj_arr(r, "dirs") {
-        let at = present::cj_text(d, "station").unwrap_or("")
-        let fs : Array[(String, base_codec::Json)] = [("path", present::cj_at(d, "path")), ("repo", present::cj_at(d, "repo"))]
-        if at != address {
-          fs.push(("station", base_codec::json_str(at)))
-          fs.push(("stationName", base_codec::json_str(names.get(at).unwrap_or(""))))
-        }
-        dirs.push(base_codec::json_obj(fs))
-      }
-      let fs : Array[(String, base_codec::Json)] = [
-        ("station", base_codec::json_str(address)),
-        ("id", base_codec::json_str(id)),
-        ("name", present::cj_at(r, "name")),
-        ("dirs", base_codec::json_arr(dirs)),
-        ("instructions", present::cj_at(r, "instructions")),
-      ]
-      if present::cj_true(r, "autoStation") {
-        fs.push(("autoStation", base_codec::json_bool(true)))
-      }
-      match (present::cj_text(r, "station"), present::cj_get(r, "stations")) {
-        (Some(one), _) if one.length() > 0 => fs.push(("stations", base_codec::json_arr([base_codec::json_str(one)])))
-        (_, Some(base_codec::Json::Arr(xs))) => fs.push(("stations", base_codec::json_arr(xs)))
-        _ => ()
-      }
-      match present::cj_get(r, "model") {
-        Some(m) if !present::cj_none(m) => fs.push(("model", m))
-        _ => ()
-      }
-      base_codec::json_obj(fs)
-    }
-    self.choose_perform_k(if preset_gone(r) { "preset.delete" } else { "preset.put" }, params, fn(_ : Result[base_codec::Json, protocol::CoreError]) -> Unit { () })
-  }
 }
 
 /// `preset.add` / `preset.put` / `preset.delete` / `preset.copy {station, …}` (`run`).
@@ -275,15 +190,6 @@ fn ClientCore::call_presets(self : ClientCore, id : Int64, name : String, params
   }
   match name {
     "preset.add" => {
-      // (on a station from before as the page's: made there as before; it lists it as theirs, taken into the
-      // device's records once they change it)
-      let (_, before) = self.choose_presets_held(ws)
-      if present::ch_has(before, home) {
-        return match self.call_station_op(id, name, params) {
-          Some(answer) => answer
-          None => fail(invalid_params("preset.add"))
-        }
-      }
       let dirs = match self.preset_dirs_given(address, present::cj_at(params, "dirs"), None) {
         Ok(d) => d
         Err(e) => return fail(e)
@@ -298,7 +204,7 @@ fn ClientCore::call_presets(self : ClientCore, id : Int64, name : String, params
       }
     }
     "preset.put" => {
-      let own = match self.preset_own_at(ws, pid, address) {
+      let own = match self.preset_own_record(ws, pid) {
         Some(r) => r
         None => return fail(none_here())
       }
@@ -314,17 +220,14 @@ fn ClientCore::call_presets(self : ClientCore, id : Int64, name : String, params
       match preset_made(base, params, dirs) {
         Ok(r) =>
         match self.preset_keep(ws, r) {
-          Ok(_) => {
-            self.preset_write_before(ws, r)
-            Some(protocol::CoreEvent::Ok(id, r, None))
-          }
+          Ok(_) => Some(protocol::CoreEvent::Ok(id, r, None))
           Err(e) => fail(e)
         }
         Err(e) => fail(e)
       }
     }
     "preset.delete" => {
-      let own = match self.preset_own_at(ws, pid, address) {
+      let own = match self.preset_own_record(ws, pid) {
         Some(r) => r
         None => return fail(none_here())
       }
@@ -336,16 +239,13 @@ fn ClientCore::call_presets(self : ClientCore, id : Int64, name : String, params
         ("updatedAt", base_codec::json_int64(now)),
       ])
       match self.preset_keep(ws, gone) {
-        Ok(_) => {
-          self.preset_write_before(ws, gone)
-          Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
-        }
+        Ok(_) => Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
         Err(e) => fail(e)
       }
     }
     _ => {
       // (`copy`: one's own, someone else's as last read, or the one picked, made one's own anew)
-      let from = match self.preset_own_at(ws, pid, address) {
+      let from = match self.preset_own_record(ws, pid) {
         Some(r) => r
         None =>
         match self.choose_others_found(ws, pid) {

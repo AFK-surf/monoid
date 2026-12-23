@@ -48,6 +48,7 @@ fn peer_read_tool(w : World, call : StationTool, cloud : base_codec::Json, ws : 
     Some((there,station)) if there==ws => (station,chat)
     // (a chat of another workspace shared with this one: read the shared way, xshare_pages.pion `send_to`)
     Some((_,station)) if call.xshare.is_some() && call.name=="chat_read" => (station,chat)
+    Some((_,_)) if call.name=="session_history" => return Err("execution history is not shared with other workspaces; read the chat itself with chat_read")
     Some(_) => return Err("that chat is not shared with your workspace")
     None => {
       let db = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
@@ -114,9 +115,10 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
     }
   }
   if call.name=="chat_configure" && has_classification(args) {
-    if has_chat_settings(args) { return Err("project/tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately") }
-    let classified = plane.ask_cancel(call.stop,request_ws,station,classified_request(call.session,chat,args),None)?
-    return Ok(classified.result)
+    if base_codec::json_get(args,"title").is_some() { return Err("title cannot be combined with other changes; call chat_configure separately") }
+    if has_chat_settings(args) { return Err("tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately") }
+    let classified = plane.ask_cancel(call.stop,request_ws,station,classified_request(call.session,chat,args,tags_only=true),None)?
+    return Ok(base_codec::json_stringify(tag_result(classified.json())))
   }
   let method = if call.name=="chat_archive" { "session.archive" } else { "session.configure" }
   let fields : Array[(String,base_codec::Json)] = [
@@ -218,8 +220,8 @@ fn own_chat_listing(data : String, cloud : base_codec::Json, ws : String, args :
 }
 
 fn remote_chat_list_text(response : host_mesh::PeerAnswer, args : base_codec::Json) -> Result[String,String] {
-  let filtered = prop(args,"compact") is Bool(true) || prop(args,"project") is Str(_) || number_arg(args,"offset",0,2147483647,0)>0
-  if filtered && !(prop(response.json(),"filtered") is Bool(true)) { return Err("station does not support project, offset and compact filters") }
+  let filtered = prop(args,"compact") is Bool(true) || number_arg(args,"offset",0,2147483647,0)>0
+  if filtered && !(prop(response.json(),"filtered") is Bool(true)) { return Err("station does not support offset and compact filters") }
   text_from_peer(response)
 }
 
@@ -227,7 +229,7 @@ fn remote_chat_list_text(response : host_mesh::PeerAnswer, args : base_codec::Js
 // with session_send where allowed. Not for a filtered or compact list.
 fn shared_listing(xshare : Option[XshareHandle], ws : String, args : base_codec::Json) -> String {
   let x = match xshare { Some(x) => x; None => return "" }
-  let filtered = prop(args,"compact") is Bool(true) || field(args,"model") != "" || field(args,"created_by") != "" || prop(args,"archived") is Bool(_) || prop(args,"project") is Str(_) || number_arg(args,"offset",0,2147483647,0) > 0
+  let filtered = prop(args,"compact") is Bool(true) || field(args,"model") != "" || field(args,"created_by") != "" || prop(args,"archived") is Bool(_) || number_arg(args,"offset",0,2147483647,0) > 0
   if filtered { return "" }
   let query = station_common::ascii_lower(field(args,"query").trim())
   let limit = number_arg(args,"limit",1,100,20)

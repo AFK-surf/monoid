@@ -1,0 +1,244 @@
+// Under the tree: gifts (`Mu`, `k2`, `J2`), candy canes (`$2`), the trunk and holly
+// (`X2`, `N2`) and the hanging bells (`w2`, the `uOrnaments` pivots), batched as `Pu`.
+
+import "threep"
+
+///| `V2`: (box, lid, ribbon) colors per palette.
+let gift_palettes : Array[Array[Int]] = [
+  [12657462, 14892602, 16761941],
+  [1140317, 1677955, 16760134],
+  [15633186, 16757837, 13837106],
+  [16767142, 16770743, 14230325],
+  [11671106, 14561344, 16768923],
+  [1279873, 3650978, 15677748],
+  [2441831, 4088721, 16764786],
+]
+
+struct Gift {
+  a : Double
+  r : Double
+  w : Double
+  h : Double
+  d : Double
+  yaw : Double
+  palette : Int
+}
+
+///| `Mu`: the 22 gifts round the tree.
+fn gifts() -> Array[Gift] {
+  let xu = [0, 3, 1, 4, 2, 5, 0, 3, 6, 4, 1, 2, 3, 0, 5, 4, 2, 0, 1, 3, 4, 1]
+  let ar = ft(5838456)
+  let out : Array[Gift] = []
+  for e, i in xu {
+    let t = je * (e.to_double() + ar.next(lo=-0.038, hi=0.038)) / xu.length().to_double()
+    let n = 5.08 + ar.next(lo=-0.097, hi=0.146)
+    let s = e % 3 == 2 || e == 0 || e == 18
+    let r = ar.next(lo=0.967, hi=1.151) * (if s { 0.94 } else { 1.032 })
+    let a = ar.next(lo=0.614, hi=0.841) + (if s { 0.315 } else { 0.0 }) + (1.0 - t.cos()) * 0.088
+    let d = ar.next(lo=0.855, hi=1.056)
+    let yaw = t + ar.next(lo=-0.225, hi=0.243)
+    out.push(Gift::{ a: t, r: n, w: r, h: a, d, yaw, palette: i })
+  }
+  out
+}
+
+///| `$2(batch, angle, yaw, side, height)`: a candy cane.
+fn cane(i : Batch, e : Double, t : Double, n : Double, s : Double) -> Unit {
+  let r = [2.0, 0.09, 0.081, 1.0 + js_mod(e / je + 1.0, 1.0)]
+  i.local(ki(e, 5.144, 0.015), t, fn() {
+    let l = mt * 1.112
+    let c = s + l * 0.255
+    let h = 0.251 * n
+    let u = fn(d : Double, f : Double, p : Double) -> Array[Double] {
+      let b = d * c
+      let g = (b - s).max(0.0) / 0.255
+      let m = n * (0.255 * (1.0 - g.cos()) + p * f.cos() * g.cos())
+      let pp = s.min(b) + 0.255 * g.sin() - p * f.cos() * g.sin()
+      [m * h.cos() + pp * h.sin(), pp * h.cos() - m * h.sin(), p * f.sin()]
+    }
+    i.add(dn(36, 10, fn(d, f, _c, _l) { u(d, f * je, 0.094) }), 16774094, n=r)
+    i.ball1(u(1.0, 0.0, 0.0), 0.094, 14161712, s=[0.0, 0.09, 0.081, r[3]])
+  })
+}
+
+///| `N2(batch, position, yaw, size, id)`: a sprig of holly.
+fn holly(i : Batch, e : Array[Double], t : Double, n : Double, s : Double) -> Unit {
+  let r = [0.0, 0.082, 0.032, s]
+  i.local(e, t, fn() {
+    for a in [-1.0, 1.0] {
+      let o = [0.0, 0.74, 0.46, 1.0, 0.68, 0.97, 0.41, 0.58, 0.0]
+      i.add(
+        dn(8, 2, fn(l, c, h, _r) {
+          let u = 2.0 * c - 1.0
+          [
+            a * (0.04 + 0.97 * l - 0.09 * o[h] * u) * n,
+            (0.14 * l + 0.23 * o[h] * u + 0.192 * l * l + 0.066 * l * a) * n,
+            (0.236 * (l * mt).sin() - 0.154 * u.abs()) * n,
+          ]
+        }),
+        if a < 0.0 { 1138762 } else { 2326865 },
+        n=r,
+      )
+    }
+    for ao in [(0.02, 0.174), (-0.18, -0.053), (0.138, -0.107)] {
+      i.ball1([ao.0 * n, ao.1 * n, 0.113 * n], 0.163 * n, 13573430, s=[0.054, 0.73, 0.031, s])
+    }
+  })
+}
+
+///| `w2(batch, string, pivots)`: bells on the tree, each with its pivot in `uOrnaments`.
+fn bells(i : Batch, e : LightString, t : FixedArray[Float]) -> Unit {
+  let list = [
+    (2.61, 0.49),
+    (3.43, -0.791),
+    (3.08, 2.09),
+    (2.45, 3.49),
+    (3.38, 4.542),
+    (5.82, 0.993),
+    (5.47, -0.497),
+    (5.43, 2.86),
+    (5.89, 4.328),
+    (7.79, 0.277),
+    (7.87, 3.717),
+  ]
+  for a, sr in list {
+    let (s, r) = sr
+    let o = 0.506 - 0.015 * s
+    let l = (e.measure)(s, r).max((e.measure)(s + 0.32, r)) + 0.024
+    let c = ki(r, l, s + 0.768 * o)
+    t[4 * a] = c[0].to_float()
+    t[4 * a + 1] = c[1].to_float()
+    t[4 * a + 2] = c[2].to_float()
+    t[4 * a + 3] = (o * 0.958).to_float()
+    let h = [0.14, 0.91, 0.0, -1.0 - a.to_double()]
+    i.local(c, r, fn() {
+      let u = [0.0, 0.34, 0.0, h[3]]
+      let d = 0.36 * o
+      i.stick([0.0, 0.038, -0.277], [0.0, -d, 0.0], o * 0.021, 13736270, r=u)
+      i.ball([0.0, -d, 0.037], [o * 0.144, o * 0.131, o * 0.142], 11934769, s=u)
+      for p in [-1.0, 1.0] {
+        i.ball([p * 0.22 * o, -d + 0.045, 0.0], [0.191 * o, 0.117 * o, 0.096 * o], 14824503, s=u, r=Eul(0.0, 0.0, p * 0.296))
+      }
+      let f = [0.039, 0.186, 0.278, 0.301, 0.317, 0.34, 0.423, 0.447]
+      i.add(
+        dn(18, 7, fn(p, b, _g, m) {
+          let pp = f[m] * o
+          [(je * p).sin() * pp, -d - o * (0.063 + 0.76 * b), (je * p).cos() * pp]
+        }),
+        16359719,
+        n=h,
+      )
+      i.ring([0.0, -d - o * 0.811, 0.0], o * 0.434, 0.064 * o, 16766567, Eul(mt / 2.0, 0.0, 0.0), h, o=16)
+      i.cylinder([0.0, -d - o * 0.81, 0.0], 0.408 * o, 0.408 * o, 0.036, 9911318, NoRot, u, l=18)
+      i.ball1([0.0, -d - o * 0.901, 0.0], 0.141 * o, 16757814, s=h)
+    })
+  }
+}
+
+///| `X2(batch, gifts)`: the trunk and holly between the gifts.
+fn trunk(i : Batch, e : Array[Gift]) -> Unit {
+  let t = [0.0, 0.05, 0.0, 0.0]
+  i.cylinder([0.0, 0.873, 0.0], 0.437, 0.612, 1.846, 8667178, NoRot, t, l=13)
+  for n in 0..<e.length() {
+    if [1, 4, 8, 13, 17, 20].contains(n) {
+      continue
+    }
+    let s = je * (n.to_double() + 0.5) / e.length().to_double()
+    holly(i, ki(s, 5.412, 0.132), s, 0.397 + 0.078 * (n.to_double() * 3.92).sin(), 1.0 + s / je)
+  }
+}
+
+///| `bu(batch, uniforms, string, gifts)`.
+fn under_tree(i : Batch, e : Map[String, threep::Uniform], t : LightString, n : Array[Gift]) -> Unit {
+  let s = n.length().to_double()
+  for c in [(4.5, 0.235, 1.0, 1.53), (-4.5, -0.126, -1.0, 1.625), (8.5, 2.138, -1.0, 1.6), (-8.5, -2.47, 1.0, 1.52), (1.5, 0.523, -1.0, 1.19), (-1.5, -0.568, 1.0, 1.28)] {
+    cane(i, je * c.0 / s, c.1, c.2, c.3)
+  }
+  let data = FixedArray::make(512, (0.0).to_float())
+  trunk(i, n)
+  bells(i, t, data)
+  let r = threep::DataTexture::from_floats(data, 128, 1)
+  r.needs_update()
+  e.set("uOrnaments", ue_tex(r))
+}
+
+///| `J2(batch, width, height, depth, color, id)`: a gift's ribbon and bow.
+fn bow(i : Batch, e : Double, t : Double, n : Double, s : Int, r : Double) -> Unit {
+  let a = [0.15, 0.28, 0.104, r]
+  let o = e * 0.182
+  for c in [-1.0, 1.0] {
+    i.box([0.0, t * 0.5, c * n * 0.495], [o, t + 0.005, 0.023], s, r=a)
+    i.box([c * e * 0.495, t * 0.5, 0.0], [0.023, t + 0.005, o], s, r=a)
+  }
+  i.box([0.0, t + 0.006, 0.0], [o, 0.014, n * 0.963], s, r=a)
+  i.box([0.0, t + 0.007, 0.0], [e * 0.963, 0.014, o], s, r=a)
+  let l = e.min(1.12)
+  i.local([0.0, t + 0.057, 0.0], 0.138 * (r * 7.0).sin(), fn() {
+    for c in [-1.0, 1.0] {
+      let h = (if c < 0.0 { 0.103 } else { 0.091 }) * l
+      i.add(
+        dn(22, 3, fn(u, d, _c, _r) {
+          let f = je * u
+          let p = 0.5 - 0.5 * f.cos()
+          [c * l * (0.035 + 0.304 * p), h * (f.sin() * (0.678 + 0.44 * p) + 1.266 * p) + 0.023 * d, (d - 0.5) * 0.138 * l + 0.053 * f.sin()]
+        }),
+        s,
+        n=a,
+      )
+    }
+    i.ball([0.0, 0.017, 0.0], [0.114 * l, 0.077 * l, 0.099 * l], s, s=a)
+  })
+}
+
+///| `k2(batch, gift, index)`.
+fn gift(i : Batch, e : Gift, t : Int, vu : threep::BufferGeometry) -> Unit {
+  let pal = gift_palettes[e.palette]
+  let h = pal[0]
+  let u = pal[1]
+  let d = pal[2]
+  let n = e.a
+  let r = e.w
+  let a = e.h
+  let o = e.d
+  let f = 1.0 + js_mod(n / je + 1.0, 1.0)
+  let p = [0.0, 0.02, 0.046, f]
+  let b = 0.227 * a
+  i.local(ki(n, e.r, -0.068), e.yaw, fn() {
+    i.put(vu, [0.0, (a - b) * 0.512, 0.0], [r * 0.953, a - b * 0.94, o * 0.953], h, NoRot, a=p)
+    i.put(vu, [0.0, a - b * 0.5, 0.0], [r, b, o], u, NoRot, a=p)
+    for g in [-1.0, 1.0] {
+      i.box([0.0, 0.399 * a, g * o * 0.476], [0.182 * r, 0.77 * a, 0.017], d, r=p)
+      i.box([g * r * 0.476, 0.399 * a, 0.0], [0.017, 0.77 * a, 0.182 * r], d, r=p)
+    }
+    bow(i, r, a, o, d, f)
+    if t % 4 != 1 {
+      for g in 0..<4 {
+        let m = (if g % 2 == 1 { r } else { o }) * 0.477
+        let pp = if g % 2 == 1 { o } else { r }
+        i.local([0.0, 0.0, 0.0], g.to_double() * mt * 0.5, fn() {
+          for aa in [-1.0, 1.0] {
+            let mm = (if aa > 0.0 { 0.51 } else { 0.234 }) * a
+            let ss = [aa * 0.272 * pp, mm, m + 0.003]
+            if t % 3 == 1 {
+              i.ball(ss, [0.042, 0.042, 0.017], d, s=p)
+            } else {
+              i.star(ss, pp * 0.082, d, NoRot, p, a=4, o=0.352, l=0.056)
+            }
+          }
+        })
+      }
+    }
+  })
+}
+
+///| `Pu(group, uniforms, string)`.
+fn gifts_and_bells(i : threep::Object3D, e : Map[String, threep::Uniform], t : LightString, prims : Prims) -> Unit {
+  let n = Batch::new(i, e, prims, tree=true, frag=GIFT_FS)
+  let mu_ = gifts()
+  let vu = threep::RoundedBoxGeometry::new(width=1.0, height=1.0, depth=1.0, segments=1, radius=0.066)
+  for r, s in mu_ {
+    gift(n, s, r, vu)
+  }
+  under_tree(n, e, t, mu_)
+  n.finish()
+}

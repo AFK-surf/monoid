@@ -71,7 +71,8 @@ fn sbg_plan(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> St
   parts.join(" | ")
 }
 
-test "parity(efforts-upgrade-bounded): concurrent 65-row writer race before BEGIN IMMEDIATE and fault rollback/retry" {
+test "parity(efforts-upgrade-bounded): concurrent 65-row writer race before BEGIN IMMEDIATE and fault rollback/retry" (w : World) {
+  host_shim::set_world(w)
   // 1. External writer adds 65 sessions right before init_schema's OFFSET 63 check under writer lock -> index skipped
   let dir = sbg_temp_dir("sbg-efforts-race")
   let path = dir + "/stillfail.db"
@@ -122,24 +123,28 @@ test "parity(job-chat-latest-prepared-bounded): 9/40/400/4000 own-chat OFFSET 8 
   //      (proving SQLite stops after visiting at most 9 rows; mutating to "read up to 10 rows then check >= 9" visits row 10 on N=10/40 and diverges from N=9!).
   let exact_possible_vms : Array[Int] = []
   for exact_own in [8, 9, 10, 40] {
-    let st = match station_store::Store::open("") { Ok(s) => s; Err(e) => panic(e.message) }
-    sbg_must(read_indexes(st.db).is_ok(), "read_indexes exact")
-    sbg_exec(st.db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('member','ember','thread','claude','cc','/w/m','m',1,1);")
-    let _ = st.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for i in 0..<exact_own {
-        let tid = i + 10
-        let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(?1,'chat','CHAT',?2,1)", [base_codec::json_int(tid), base_codec::json_str("own-" + i.to_string())])?
-        let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'member','chat',1)", [base_codec::json_int(tid)])?
-      }
+    let db = mb_c_db()
+    sbg_exec(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('member','ember','thread','claude','cc','/w/m','m',1,1);")
+    let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run(
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+        "INSERT INTO threads(id,surface,channel,thread_ts,created_at) SELECT i + 10,'chat','CHAT','own-' || i,1 FROM seq",
+        [base_codec::json_int(exact_own)],
+      )?
+      let _ = t.run(
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT i + 10,'member','chat',1 FROM seq",
+        [base_codec::json_int(exact_own)],
+      )?
       Ok(())
     })
     let cc = builders_requested::Cc::new()
-    while !(match cc.names_step(st.db, "member", existing=true, limit=64) { Ok(d) => d; Err(e) => panic(step_err(e)) }) {}
+    while !(match cc.names_step(db, "member", existing=true, limit=64) { Ok(d) => d; Err(e) => panic(step_err(e)) }) {}
     let mut possible_rows = 0
     let mut possible_vm = 0
     let mut prepared_calls = 0
     let mut old_calls = 0
-    st.db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, vm : Int) -> Unit {
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, vm : Int) -> Unit {
       if sql == readops_local::LATEST_NAMING_ORIGIN_POSSIBLE_SQL {
         possible_rows += rows
         possible_vm += vm
@@ -149,11 +154,11 @@ test "parity(job-chat-latest-prepared-bounded): 9/40/400/4000 own-chat OFFSET 8 
         old_calls += 1
       }
     }))
-    let origins = match readops_views::latest_naming_origins(st.db, ["member"]) {
+    let origins = match readops_views::latest_naming_origins(db, ["member"]) {
       Ok(m) => m
       Err(e) => panic("latest_naming_origins exact: " + readops_core::read_error_message(e))
     }
-    st.db.set_query_observer(None)
+    db.set_query_observer(None)
     sbg_must(origins.length() == 0, "0 external origins -> empty array")
     if exact_own >= 9 {
       sbg_must(possible_rows == 1 && prepared_calls == 1 && old_calls == 0, "exact " + exact_own.to_string() + " rows MUST qualify via OFFSET 8 (got possible=" + possible_rows.to_string() + " prep=" + prepared_calls.to_string() + " old=" + old_calls.to_string() + ")")
@@ -161,7 +166,7 @@ test "parity(job-chat-latest-prepared-bounded): 9/40/400/4000 own-chat OFFSET 8 
     } else {
       sbg_must(possible_rows == 0 && prepared_calls == 0 && old_calls == 1, "exact 8 rows MUST NOT qualify via OFFSET 8 (got possible=" + possible_rows.to_string() + " prep=" + prepared_calls.to_string() + " old=" + old_calls.to_string() + ")")
     }
-    st.db.close()
+    db.close()
   }
   sbg_must(
     exact_possible_vms[0] == exact_possible_vms[1] && exact_possible_vms[1] == exact_possible_vms[2] && exact_possible_vms[0] > 0,
@@ -173,31 +178,35 @@ test "parity(job-chat-latest-prepared-bounded): 9/40/400/4000 own-chat OFFSET 8 
   //    Across 9 / 40 / 400 / 4000 own chats, latest_naming_origins vm_steps stays constant and total_changes() == 0.
   let vms : Array[Int] = []
   for own_count in [9, 40, 400, 4000] {
-    let st = match station_store::Store::open("") { Ok(s) => s; Err(e) => panic(e.message) }
-    sbg_must(read_indexes(st.db).is_ok(), "read_indexes")
+    let db = mb_c_db()
     sbg_exec(
-      st.db,
+      db,
       "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('member','ember','thread','claude','cc','/w/m','m',1,1);" +
       "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack','C','ext-1',100);" +
       "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'member','slack',100);" +
       "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,1,'message','person','p','hi',100);",
     )
-    let _ = st.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for i in 0..<own_count {
-        let tid = i + 10
-        let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(?1,'chat','CHAT',?2,1)", [base_codec::json_int(tid), base_codec::json_str("own-" + i.to_string())])?
-        let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'member','chat',1)", [base_codec::json_int(tid)])?
-      }
+    let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run(
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+        "INSERT INTO threads(id,surface,channel,thread_ts,created_at) SELECT i + 10,'chat','CHAT','own-' || i,1 FROM seq",
+        [base_codec::json_int(own_count)],
+      )?
+      let _ = t.run(
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT i + 10,'member','chat',1 FROM seq",
+        [base_codec::json_int(own_count)],
+      )?
       Ok(())
     })
     let cc = builders_requested::Cc::new()
-    while !(match cc.names_step(st.db, "member", existing=true, limit=64) { Ok(d) => d; Err(e) => panic(step_err(e)) }) {}
-    let changes_before = sbg_count(st.db, "SELECT total_changes() AS n", [])
+    while !(match cc.names_step(db, "member", existing=true, limit=64) { Ok(d) => d; Err(e) => panic(step_err(e)) }) {}
+    let changes_before = sbg_count(db, "SELECT total_changes() AS n", [])
     let mut total_vm = 0
     let mut possible_rows = 0
     let mut prepared_calls = 0
     let mut old_calls = 0
-    st.db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, vm : Int) -> Unit {
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, vm : Int) -> Unit {
       total_vm += vm
       if sql == readops_local::LATEST_NAMING_ORIGIN_POSSIBLE_SQL {
         possible_rows += rows
@@ -207,19 +216,19 @@ test "parity(job-chat-latest-prepared-bounded): 9/40/400/4000 own-chat OFFSET 8 
         old_calls += 1
       }
     }))
-    let origins = match readops_views::latest_naming_origins(st.db, ["member"]) {
+    let origins = match readops_views::latest_naming_origins(db, ["member"]) {
       Ok(m) => m
       Err(e) => panic("latest_naming_origins: " + readops_core::read_error_message(e))
     }
-    st.db.set_query_observer(None)
-    let changes_after = sbg_count(st.db, "SELECT total_changes() AS n", [])
+    db.set_query_observer(None)
+    let changes_after = sbg_count(db, "SELECT total_changes() AS n", [])
     sbg_must(changes_before == changes_after, "read must not mutate DB")
     sbg_must(possible_rows == 1, "own_count=" + own_count.to_string() + " must qualify via OFFSET 8 (got possible_rows=" + possible_rows.to_string() + ")")
     sbg_must(prepared_calls == 1, "own_count=" + own_count.to_string() + " must run prepared query once")
     sbg_must(old_calls == 0, "own_count=" + own_count.to_string() + " must NOT fall back to LATEST_NAMING_ORIGIN_SQL (got " + old_calls.to_string() + ")")
     sbg_must(origins.length() == 1 && base_codec::json_stringify(origins[0]) == "1", "found external origin thread 1")
     vms.push(total_vm)
-    st.db.close()
+    db.close()
   }
   sbg_must(vms[0] == vms[1] && vms[1] == vms[2] && vms[2] == vms[3], "vm_steps must be invariant across 9/40/400/4000 own chats: " + vms[0].to_string() + "/" + vms[1].to_string() + "/" + vms[2].to_string() + "/" + vms[3].to_string())
 
@@ -279,44 +288,46 @@ test "parity(job-chat-latest-prepared-bounded): 9/40/400/4000 own-chat OFFSET 8 
   }
 }
 
-test "parity(kept-viewer-bounded): KEPT_CHATS_BY_VIEWER_SQL covering index skips 5000 other-viewer rows and null viewer reads all 5000" {
-  let st = match station_store::Store::open("") { Ok(s) => s; Err(e) => panic(e.message) }
-  sbg_must(read_indexes(st.db).is_ok(), "read_indexes")
-  let _ = st.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 1..<5001 {
-      let _ = t.run("INSERT INTO kept_chats(viewer,thread) VALUES('other',?1)", [base_codec::json_int(n)])?
-    }
+test "parity(kept-viewer-bounded): KEPT_CHATS_BY_VIEWER_SQL covering index skips 5000 other-viewer rows and null viewer reads all 5000" (w : World) {
+  host_shim::set_world(w)
+  let db = mb_c_db()
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 5000) " +
+      "INSERT INTO kept_chats(viewer,thread) SELECT 'other',n FROM seq",
+      [],
+    )?
     let _ = t.exec("INSERT INTO kept_chats(viewer,thread) VALUES('mine',1),('mine',3);")?
     Ok(())
   })
   // Production KEPT_CHATS_BY_VIEWER_SQL uses covering index on viewer=? without scanning 'other's 5000 rows
-  let plan_scoped = sbg_plan(st.db, readops_chats::KEPT_CHATS_BY_VIEWER_SQL, [base_codec::json_str("mine")])
+  let plan_scoped = sbg_plan(db, readops_chats::KEPT_CHATS_BY_VIEWER_SQL, [base_codec::json_str("mine")])
   sbg_must(!plan_scoped.contains("SCAN") && plan_scoped.contains("SEARCH kept_chats USING COVERING INDEX"), "KEPT_CHATS_BY_VIEWER_SQL uses covering index: " + plan_scoped)
   let mut mine_vm = 0
-  st.db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { mine_vm += vm }))
-  let mine_kept = match st.db.all(readops_chats::KEPT_CHATS_BY_VIEWER_SQL, [base_codec::json_str("mine")]) {
+  db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { mine_vm += vm }))
+  let mine_kept = match db.all(readops_chats::KEPT_CHATS_BY_VIEWER_SQL, [base_codec::json_str("mine")]) {
     Ok(rs) => rs
     Err(e) => panic(e.message)
   }
-  st.db.set_query_observer(None)
+  db.set_query_observer(None)
   sbg_must(mine_kept.length() == 2 && int_column(mine_kept[0], "thread") == 1L && int_column(mine_kept[1], "thread") == 3L, "mine kept_chats returns [1, 3]")
   sbg_must(mine_vm > 0 && mine_vm < 60, "mine kept_chats skips 5000 other rows, vm=" + mine_vm.to_string())
-  let absent_kept = match st.db.all(readops_chats::KEPT_CHATS_BY_VIEWER_SQL, [base_codec::json_str("absent")]) {
+  let absent_kept = match db.all(readops_chats::KEPT_CHATS_BY_VIEWER_SQL, [base_codec::json_str("absent")]) {
     Ok(rs) => rs
     Err(e) => panic(e.message)
   }
   sbg_must(absent_kept.length() == 0, "absent viewer returns []")
   // Null viewer (cross-viewer) read selects all 5,000 marks across all viewers, and archive_keep_rows
   // stays synchronized with kept_chats for O(1) cross-viewer lookups (other's thread 2 + mine's 1,3).
-  let all_cnt = sbg_count(st.db, "SELECT COUNT(DISTINCT thread) AS n FROM kept_chats", [])
+  let all_cnt = sbg_count(db, "SELECT COUNT(DISTINCT thread) AS n FROM kept_chats", [])
   sbg_must(all_cnt == 5000, "null viewer selects all 5,000 kept threads, got " + all_cnt.to_string())
-  let keep_idx_cnt = sbg_count(st.db, "SELECT COUNT(DISTINCT thread) AS n FROM archive_keep_rows", [])
+  let keep_idx_cnt = sbg_count(db, "SELECT COUNT(DISTINCT thread) AS n FROM archive_keep_rows", [])
   sbg_must(keep_idx_cnt == 5000, "archive_keep_rows tracks all 5,000 cross-viewer kept threads, got " + keep_idx_cnt.to_string())
 
   // Production readops_chats::viewer_chat_list with archived page (chat_scope = Some(sc)) executes
   // the subset query `SELECT thread FROM kept_chats WHERE viewer = ? AND thread = ?` with covering index
   // and bounded vm_steps across 5,000 other-viewer rows; absent viewer visits zero kept_chats marks.
-  let _ = st.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     for tid in [1, 2, 3] {
       let sid = "kv-" + tid.to_string()
       let _ = t.run(
@@ -342,11 +353,11 @@ test "parity(kept-viewer-bounded): KEPT_CHATS_BY_VIEWER_SQL covering index skips
     }
     Ok(())
   })
-  let subset_plan = sbg_plan(st.db, "SELECT thread FROM kept_chats WHERE viewer = ? AND thread = ?", [base_codec::json_str("mine"), base_codec::json_int(1)])
+  let subset_plan = sbg_plan(db, "SELECT thread FROM kept_chats WHERE viewer = ? AND thread = ?", [base_codec::json_str("mine"), base_codec::json_int(1)])
   sbg_must(!subset_plan.contains("SCAN") && subset_plan.contains("SEARCH kept_chats USING COVERING INDEX"), "subset kept_chats uses covering index: " + subset_plan)
   let mut subset_kept_vm = 0
   let mut subset_kept_hits = 0
-  st.db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
     if sql.contains("FROM kept_chats") {
       subset_kept_vm += vm
       subset_kept_hits += 1
@@ -354,13 +365,13 @@ test "parity(kept-viewer-bounded): KEPT_CHATS_BY_VIEWER_SQL covering index skips
   }))
   let viewer_mine = base_codec::json_obj([("email", base_codec::json_str("mine")), ("workspace", base_codec::json_str("ws-kv"))])
   let paged = conv_read(
-    st.db,
+    db,
     "chats",
     [("viewer", viewer_mine), ("archived", base_codec::json_bool(true)), ("page", base_codec::json_str("9007199254740991:zzzz")), ("limit", base_codec::json_int(10))],
     now=5000L,
   )
-  st.db.set_query_observer(None)
-  sbg_must(subset_kept_hits >= 3 && subset_kept_vm < 150, "scoped viewer_chat_list subset kept_chats skips 5000 other rows, hits=" + subset_kept_hits.to_string() + " vm=" + subset_kept_vm.to_string())
+  db.set_query_observer(None)
+  sbg_must(subset_kept_hits == 1 && subset_kept_vm < 150, "scoped viewer_chat_list subset kept_chats skips 5000 other rows, hits=" + subset_kept_hits.to_string() + " vm=" + subset_kept_vm.to_string())
   let page_rows = values(prop(paged, "rows"))
   sbg_must(page_rows.length() == 3, "archived page returns 3 chats, got " + page_rows.length().to_string())
   let mut k1 = false
@@ -376,25 +387,26 @@ test "parity(kept-viewer-bounded): KEPT_CHATS_BY_VIEWER_SQL covering index skips
   sbg_must(k1 && !k2 && k3, "scoped viewer_chat_list marks kv-1 and kv-3 kept, kv-2 unkept")
   // Absent viewer on scoped viewer_chat_list sees zero kept marks with bounded vm_steps.
   let mut absent_vm = 0
-  st.db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
     if sql.contains("FROM kept_chats") { absent_vm += vm }
   }))
   let viewer_absent = base_codec::json_obj([("email", base_codec::json_str("absent")), ("workspace", base_codec::json_str("ws-kv"))])
   let paged_absent = conv_read(
-    st.db,
+    db,
     "chats",
     [("viewer", viewer_absent), ("archived", base_codec::json_bool(true)), ("page", base_codec::json_str("9007199254740991:zzzz")), ("limit", base_codec::json_int(10))],
     now=5000L,
   )
-  st.db.set_query_observer(None)
+  db.set_query_observer(None)
   sbg_must(absent_vm > 0 && absent_vm < 150, "absent viewer scoped kept_chats bounded vm=" + absent_vm.to_string())
   for r in values(prop(paged_absent, "rows")) {
     sbg_must(!(prop(r, "archiveReminderDismissed") is Bool(true)), "absent viewer sees no kept marks")
   }
-  st.db.close()
+  db.close()
 }
 
-test "parity(left-behind-job-bounded): production sessions_jobs_live::JobsCtx stop + start_end_left_behind_job never scans 40/400 processes, persists state=stopped, and retains other runtime" {
+test "parity(left-behind-job-bounded): production sessions_jobs_live::JobsCtx stop + start_end_left_behind_job never scans 40/400 processes, persists state=stopped, and retains other runtime" (w : World) {
+  host_shim::set_world(w)
   let vms : Array[Int] = []
   for unrelated in [40, 400] {
     let dir = sbg_temp_dir("sbg-left-job")
@@ -690,7 +702,8 @@ test "parity(search-bounded): builders_search Pages priority/ties/offset and SQL
   st.db.close()
 }
 
-test "parity(adb-ask-latest-bounded): 40 vs 400 memberships ReadIndexBuilder LatestThread handover, 0 unbounded sorts, and delivery update" {
+test "parity(adb-ask-latest-bounded): 40 vs 400 memberships ReadIndexBuilder LatestThread handover, 0 unbounded sorts, and delivery update" (w : World) {
+  host_shim::set_world(w)
   for older in [40, 400] {
     let dir = sbg_temp_dir("sbg-adb-latest")
     let path = dir + "/stillfail.db"

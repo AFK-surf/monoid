@@ -1,6 +1,6 @@
 // still.fail's `secure.*` for the Pion core on Android (core_secure.h): the Android Keystore, through the app's own
-// dev.mbui.CoreHost (apps/mbui/android/app/src/main/java/dev/mbui/CoreHost.java), the very code that answers the
-// Hermes core's calls there (apps/mbui/src/host/android_core.c `engine_app_call`), unchanged:
+// dev.mbui.CoreHost (the MoonBit app's android/app/src/main/java/dev/mbui/CoreHost.java), the very code that answers the
+// Hermes core's calls there (host/android_core.c `engine_app_call`), unchanged:
 //   `user: false`: each value a file of <data>/secure (the key's UTF-8 in hex) sealed with AES-GCM under one Keystore
 //     key (StrongBox where the phone has one), its name the cipher's associated data; still.fail's former Android
 //     app's key of the workspace's lock taken over on first read;

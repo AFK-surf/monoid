@@ -14,7 +14,7 @@ let SP_D : String = "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 
 fn sp_sharing(root : String) -> Sharing {
   let c_ex = CopilotExchanger::{ jobs: Channel::new(1), stopping: host_runtime::CancelToken::new() }
-  Sharing::{ data: root, plane: host_mesh::PlaneInbox::new(), answers: host_mesh::ReplyQueue::new(8), state: empty_state(), rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-pool\",\"home\":\"pool-ws\",\"workspaces\":[{\"workspace\":\"pool-ws\",\"stations\":[\"st-pool\",\"st-mate\"]}]}")), asks: Map::new(), next: 0L, passing: true, again: false, outstanding: 0, pending: false, retry_at: -1L, retry_ms: 0L, checked: Map::new(), gens: Map::new(), lending: Lending::new(), agy: AgyRenewer::{ asks: Channel::new(1), stopping: host_runtime::CancelToken::new() }, sessions: None, auto_said: "", auto_untold: Map::new(), auto_told: Map::new(), auto_peers_checked: Map::new(), auto_peers_gen: Map::new(), auto_describing: Map::new(), seen: Mutex::new(Map::new()), statuses: None, copilot_leases: CopilotLeases::new(), copilot_exchanger: c_ex, borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(), local_active: Mutex::new(Map::new()), slots_view: Mutex::new(Map::new()), slot_freed: AtomicInt::new(0), skill_watch: None, watched: Map::new(), sel: ShareSelectors::new(), pool: pool_empty(), pool_untold: Map::new(), pool_retry_ms: SHARE_RETRY_MS, pool_retry_at: 0L }
+  Sharing::{ data: root, plane: host_mesh::PlaneInbox::new(), answers: host_mesh::ReplyQueue::new(8), state: empty_state(), rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-pool\",\"home\":\"pool-ws\",\"workspaces\":[{\"workspace\":\"pool-ws\",\"stations\":[\"st-pool\",\"st-mate\"]}]}")), rosters_unreadable: false, asks: Map::new(), next: 0L, passing: true, again: false, outstanding: 0, pending: false, retry_at: -1L, retry_ms: 0L, checked: Map::new(), gens: Map::new(), lending: Lending::new(), agy: AgyRenewer::{ asks: Channel::new(8), stopping: host_runtime::CancelToken::new() }, sessions: None, auto_said: "", auto_untold: Map::new(), auto_told: Map::new(), auto_peers_checked: Map::new(), auto_peers_gen: Map::new(), auto_describing: Map::new(), seen: Mutex::new(Map::new()), statuses: None, copilot_leases: CopilotLeases::new(), copilot_exchanger: c_ex, borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(), local_active: Mutex::new(Map::new()), slots_view: Mutex::new(Map::new()), slot_freed: AtomicInt::new(0), skill_watch: None, watched: Map::new(), sel: ShareSelectors::new(), pool: pool_empty(), pool_read_error: None, pool_untold: Map::new(), pool_retry_ms: SHARE_RETRY_MS, pool_retry_at: 0L, pool_c: PoolConsumer::new() }
 }
 
 fn sp_refused(r : Result[base_codec::Json, String]) -> Bool {
@@ -43,16 +43,19 @@ test "a pool config is taken only of its shape: no field it does not name, lease
   }
 }
 
-test "a pool lends a subscription to its targets alone, a key never, and a target taken off is owed its gone and refused" {
-  let root = "/tmp/stillfail-share-pool-" + clock_monotonic_us().to_string()
+test "a pool lends a subscription to its targets alone, a key never, and a target taken off is owed its gone and refused" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir root")
   let cfg = "{\"profiles\":[{\"id\":\"claude-sub-1\",\"name\":\"Claude Pro #1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/claude-sub-1\",\"share\":{\"email\":\"lin@example.com\"}},{\"id\":\"deepseek\",\"name\":\"DeepSeek\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-made-up\"}}]}"
   debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "write config")
   // What the station last found of its accounts (`profile_status`): said as each account's health.
+  let mut tier = "P"
+  for _ in 0..<31 { tier = tier + "🌊" }
   let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(_) => panic("stillfail.db") }
   debug_assert(db.exec("CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)").is_ok(), "profile_status")
-  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("claude-sub-1"), base_codec::json_str("{\"state\":\"ok\",\"detail\":\"\"}"), base_codec::json_str("{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":42.4,\"resetsAt\":1796878800000},{\"label\":\"7d\",\"usedPercent\":12}]}")]).is_ok(), "claude status")
-  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, NULL)", [base_codec::json_str("deepseek"), base_codec::json_str("{\"state\":\"login\",\"detail\":\"signed out\"}")]).is_ok(), "key status")
+  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("claude-sub-1"), base_codec::json_str("{\"state\":\"ok\",\"plan\":\"Other\",\"detail\":\"\"}"), base_codec::json_str("{\"state\":\"ok\",\"plan\":\"" + tier + "🌊\",\"extra\":\"private\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":42.4,\"resetsAt\":1796878800000},{\"label\":\"7d\",\"usedPercent\":12}]}")]).is_ok(), "claude status")
+  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("deepseek"), base_codec::json_str("{\"state\":\"login\",\"detail\":\"signed out\",\"plan\":\" Pro \"}"), base_codec::json_str("{\"plan\":\"　\"}")]).is_ok(), "key status")
   db.close()
   let sharing = sp_sharing(root)
   let put = match sharing.put_pool_config(None, sp_config("{\"revision\":7,\"role\":\"pool\",\"leases\":[{\"lease_id\":\"pl_1\",\"profile_id\":\"claude-sub-1\",\"share_id\":null,\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_C + "\"}]},{\"profile_id\":\"deepseek\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_C + "\"}]}]}")) {
@@ -68,6 +71,8 @@ test "a pool lends a subscription to its targets alone, a key never, and a targe
   debug_assert(pool_array(accounts[0], "active_targets").length() == 1 && jget(pool_array(accounts[0], "active_targets")[0], "told_version") is Null, "not told yet: null")
   debug_assert(jget(put, "error") is Null && jtrue(put, "supported"), "no error for a pool")
   debug_assert(jstr(accounts[0], "health") == "ok" && jget(accounts[0], "check_text") is Null, "a signed-in account is ok, as Node says")
+  debug_assert(jstr(accounts[0], "plan") == tier && jstr(accounts[1], "plan") == "Pro", "quota plan within 64 UTF-16 units, then check plan")
+  debug_assert(!base_codec::json_stringify(put).contains("private"), "no other quota fields")
   let summary = jget(accounts[0], "quota_summary")
   debug_assert(jget(summary, "used_pct") is Num(n, _) && n == 42.0 && jstr(summary, "reset_at") == "2026-12-10T05:00:00.000Z", "the most used window, rounded, and when it resets")
   debug_assert(jstr(accounts[1], "health") == "needs_signin" && jstr(accounts[1], "check_text") == "signed out" && jget(accounts[1], "quota_summary") is Null, "one signed out says so")
@@ -101,31 +106,33 @@ test "a pool lends a subscription to its targets alone, a key never, and a targe
   // Put back: lent again, owed nothing.
   let _ = sharing.put_pool_config(None, sp_config("{\"revision\":9,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"claude-sub-1\",\"share_id\":\"" + share + "\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_C + "\"}]}]}"))
   debug_assert(sharing.pool_allows(share, "cust-ws", SP_C) && json_strings(jget(jget(sharing.pool, "owed"), share)).length() == 0, "lent again")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "a consumer's trusted hosts are refused here, and hosts a Node station kept are said unsupported" {
-  let root = "/tmp/stillfail-share-pool-c-" + clock_monotonic_us().to_string()
+test "a consumer's trusted hosts are taken and kept here, and pool_state reports supported and consumer_supported" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-c-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "mkdir root")
   let sharing = sp_sharing(root)
   let hosts = "{\"revision\":1,\"role\":\"consumer\",\"trusted_hosts\":[{\"station\":\"" + SP_C + "\",\"workspace\":\"pool-ws\",\"name\":\"AFK Pool\"}]}"
-  match sharing.put_pool_config(None, sp_config(hosts)) {
-    Err(e) => debug_assert(e == POOL_CONSUMER_UNSUPPORTED, "refused as unsupported (501)")
-    Ok(_) => panic("a consumer's trusted hosts are not taken")
+  let put = match sharing.put_pool_config(None, sp_config(hosts)) {
+    Ok(v) => v
+    Err(e) => panic("consumer trusted hosts should be accepted: " + e)
   }
-  let before = sharing.pool_state(None)
-  debug_assert(jtrue(before, "supported") && jstr(before, "role") == "none" && pool_array(before, "trusted_hosts").length() == 0, "nothing taken")
-  // What a Node station kept before a handover: handed on as it came, said unsupported.
+  debug_assert(jtrue(put, "supported") && jtrue(put, "consumer_supported") && jget(put, "error") is Null, "consumer supported")
+  debug_assert(jstr(put, "role") == "consumer" && pool_array(put, "trusted_hosts").length() == 1 && pool_array(put, "accounts").length() == 0, "consumer hosts kept, no accounts leaked")
+  // What a Node station kept before a handover: read back as supported consumer.
   let kept = "{\"revision\":3,\"role\":\"consumer\",\"leases\":[],\"hosts\":[{\"station\":\"" + SP_C + "\",\"workspace\":\"pool-ws\",\"name\":\"AFK Pool\",\"source\":\"local\"}],\"told\":{},\"owed\":{}}"
   debug_assert(station_sys::write_file_atomic(root + "/share/pool.json", kept.to_bytes()), "pool.json")
   sharing.pool = load_pool(None, root)
   let state = sharing.pool_state(None)
-  debug_assert(!jtrue(state, "supported") && jstr(state, "error") == POOL_CONSUMER_UNSUPPORTED, "said unsupported, never taken for a consumer that borrows")
+  debug_assert(jtrue(state, "supported") && jtrue(state, "consumer_supported") && jget(state, "error") is Null, "supported consumer after handover")
   debug_assert(pool_array(state, "trusted_hosts").length() == 1 && pool_array(state, "accounts").length() == 0 && pool_array(state, "borrowed_leases").length() == 0, "hosts said, no account")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "pool ids are taken as the console makes them, and the pool's state says strings within what it takes" {
+test "pool ids are taken as the console makes them, and the pool's state says strings within what it takes" (w : World) {
+  station_sys::set_world(w)
   let ulid = "01JF8ZQ2N3X4Y5Z6A7B8C9D0EF"
   let uuid = "123e4567-e89b-12d3-a456-426614174000"
   let mut long = ""
@@ -148,7 +155,7 @@ test "pool ids are taken as the console makes them, and the pool's state says st
   ] {
     debug_assert(parse_pool_config(bad).is_err(), "refused: " + bad.slice(0, 80))
   }
-  let root = "/tmp/stillfail-share-pool-s-" + clock_monotonic_us().to_string()
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-s-" + clock_monotonic_us().to_string()
   let mut name = ""
   for _ in 0..<300 { name = name + "n" }
   let cfg = "{\"profiles\":[{\"id\":\"bare\",\"name\":\"" + name + "\",\"home\":\"homes/bare\"}]}"
@@ -156,10 +163,23 @@ test "pool ids are taken as the console makes them, and the pool's state says st
   let sharing = sp_sharing(root)
   let state = match sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[]}")) { Ok(v) => v; Err(e) => panic(e) }
   let bare = pool_array(state, "accounts")[0]
+  debug_assert(base_codec::json_get(bare, "plan").is_none() && base_codec::json_get(state, "workspace_name").is_none() && base_codec::json_get(state, "station_name").is_none(), "unknown fields omitted")
+  let mut home = "组"
+  let mut st_name = "机"
+  for _ in 0..<99 { home = home + "🌊"; st_name = st_name + "🌊" }
+  sharing.rosters = parse_rosters(share_json("{\"station\":\"st-pool\",\"station_name\":\"" + st_name + "🌊\",\"home\":\"pool-ws\",\"home_name\":\"" + home + "🌊\"}"))
+  let named = sharing.pool_state(None)
+  debug_assert(jstr(named, "workspace") == "pool-ws" && jstr(named, "workspace_name") == home, "the home name within 200 UTF-16 units")
+  debug_assert(jstr(named, "station") == "st-pool" && jstr(named, "station_name") == st_name, "the station name within 200 UTF-16 units")
+  sharing.rosters = Rosters::{..sharing.rosters,station_name:"st-pool"}
+  debug_assert(base_codec::json_get(sharing.pool_state(None), "station_name").is_none(), "station_name equal to station omitted")
+  sharing.rosters = Rosters::{..sharing.rosters,station_name:"Old Box",removed:true}
+  let removed = sharing.pool_state(None)
+  debug_assert(jget(removed, "workspace") is Null && base_codec::json_get(removed, "workspace_name").is_none() && base_codec::json_get(removed, "station_name").is_none(), "removed home and station_name omitted")
   debug_assert(jget(bare, "runtime") is Str(r) && r == "", "a runtime is a string, \"\" where none is said")
   debug_assert(jget(bare, "access_kind") is Str(k) && k == "", "an access kind is a string, \"\" where none is said")
   debug_assert(jstr(bare, "label").length() == 200 && !jtrue(bare, "lendable"), "a label within what the console takes")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 fn sp_claude_creds(expires : Int64) -> String {
@@ -171,17 +191,19 @@ fn sp_codex_auth(expires : Int64) -> String {
   "{\"tokens\":{\"id_token\":\"" + jwt + "\",\"access_token\":\"" + jwt + "\",\"refresh_token\":\"rt-made-up\",\"account_id\":\"acct-made-up\"}}"
 }
 
-test "a pool station keeps its own subscriptions signed in while none is lent, through each login's one renewal" {
-  let root = "/tmp/stillfail-share-pool-k-" + clock_monotonic_us().to_string()
+test "a pool station keeps its own subscriptions signed in while none is lent, through each login's one renewal" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-k-" + clock_monotonic_us().to_string()
   let sub = "\"access\":{\"kind\":\"subscription\"}"
-  let cfg = "{\"profiles\":[{\"id\":\"claude-sub-1\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/claude-sub-1\"},{\"id\":\"codex-sub\",\"runtime\":\"codex\"," + sub + ",\"home\":\"homes/codex-sub\",\"enabled\":false},{\"id\":\"codex-far\",\"runtime\":\"codex\"," + sub + ",\"home\":\"homes/codex-far\"},{\"id\":\"agy-sub\",\"runtime\":\"agy\"," + sub + ",\"home\":\"homes/agy-sub\"},{\"id\":\"claude-token\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/claude-token\"},{\"id\":\"deepseek\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-made-up\"}}]}"
+  let cfg = "{\"profiles\":[{\"id\":\"claude-sub-1\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/claude-sub-1\"},{\"id\":\"codex-sub\",\"runtime\":\"codex\"," + sub + ",\"home\":\"homes/codex-sub\"},{\"id\":\"codex-off\",\"runtime\":\"codex\"," + sub + ",\"home\":\"homes/codex-off\",\"enabled\":false},{\"id\":\"codex-far\",\"runtime\":\"codex\"," + sub + ",\"home\":\"homes/codex-far\"},{\"id\":\"agy-sub\",\"runtime\":\"agy\"," + sub + ",\"home\":\"homes/agy-sub\"},{\"id\":\"claude-token\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/claude-token\"},{\"id\":\"deepseek\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-made-up\"}}]}"
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "mkdir root")
   let now = sh_now(None)
-  for d in ["claude-sub-1", "codex-sub", "codex-far", "agy-sub/agy/.gemini/antigravity-cli", "claude-token"] { debug_assert(station_sys::mkdir_p(root + "/homes/" + d), "mkdir " + d) }
+  for d in ["claude-sub-1", "codex-sub", "codex-off", "codex-far", "agy-sub/agy/.gemini/antigravity-cli", "claude-token"] { debug_assert(station_sys::mkdir_p(root + "/homes/" + d), "mkdir " + d) }
   debug_assert(station_sys::write_file_atomic(root + "/homes/claude-sub-1/.credentials.json", sp_claude_creds(now + 30L * 60000L).to_bytes()), "claude near its end")
   // (a setup token says no end: nothing to renew)
   debug_assert(station_sys::write_file_atomic(root + "/homes/claude-token/.credentials.json", sp_claude_creds(0L).to_bytes()), "claude token")
   debug_assert(station_sys::write_file_atomic(root + "/homes/codex-sub/auth.json", sp_codex_auth(now + 2L * 3600000L).to_bytes()), "codex near its end")
+  debug_assert(station_sys::write_file_atomic(root + "/homes/codex-off/auth.json", sp_codex_auth(now + 2L * 3600000L).to_bytes()), "codex disabled near its end")
   debug_assert(station_sys::write_file_atomic(root + "/homes/codex-far/auth.json", sp_codex_auth(now + 10L * 86400000L).to_bytes()), "codex far")
   debug_assert(station_sys::write_file_atomic(agy_token_file(root + "/homes/agy-sub"), ("{\"token\":{\"access_token\":\"ya29.made-up\",\"refresh_token\":\"1//rt-made-up\",\"expiry\":\"" + iso_ms(now + 30L * 60000L) + "\"}}").to_bytes()), "agy near its end")
   let sharing = sp_sharing(root)
@@ -198,14 +220,13 @@ test "a pool station keeps its own subscriptions signed in while none is lent, t
   debug_assert(sharing.pool_keep_delay(now) == 0L, "due at once as it becomes a pool")
   sharing.pool_keep_due(None, now)
   debug_assert(sharing.pool_keep_delay(now) == POOL_KEEP_SOON_MS, "again soon")
-  // Its sessions actor there: each login near its end renewed once (paused too), one far from it, a setup token and a
-  // key left alone.
+  // Its sessions actor there: each enabled login near its end renewed once; disabled, far, setup token and key left alone.
   sharing.sessions = Some((renew_q, homes, 0L))
   let later = now + POOL_KEEP_SOON_MS
   sharing.pool_keep_due(None, later)
   let asked : Array[String] = []
   while true { match renew_q.try_recv() { Ok(Some(id)) => asked.push(id); _ => break } }
-  debug_assert(asked == ["claude-sub-1", "codex-sub"], "claude and codex near their end")
+  debug_assert(asked == ["claude-sub-1", "codex-sub"], "claude and enabled codex near their end; codex-off skipped")
   match sharing.agy.asks.try_recv() { Ok(Some((id, _))) => debug_assert(id == "agy-sub", "agy renewed"); _ => panic("the agy sign-in near its end renewed") }
   debug_assert(sharing.pool_keep_delay(later) == POOL_KEEP_MS, "then every POOL_KEEP_MS")
   sharing.pool_keep_due(None, later + 1000L)
@@ -219,11 +240,137 @@ test "a pool station keeps its own subscriptions signed in while none is lent, t
   // No longer a pool: no keep.
   let _ = sharing.put_pool_config(None, sp_config("{\"revision\":2,\"role\":\"none\"}"))
   debug_assert(sharing.pool_keep_delay(later) == -1L, "none")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "a Claude token from claude setup-token, or a profile lent by a selector, is never lent to an account pool, nor a sign-in lasting longer than its provider's" {
-  let root = "/tmp/stillfail-share-pool-t-" + clock_monotonic_us().to_string()
+test "a pool station skips disabled and terminal profile_status accounts in pool_keep_due and resumes on recovery" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-term-" + clock_monotonic_us().to_string()
+  let sub = "\"access\":{\"kind\":\"subscription\"}"
+  let make_cfg = fn(off_enabled : Bool) -> String {
+    let off = if off_enabled { "true" } else { "false" }
+    "{\"profiles\":[" +
+    "{\"id\":\"claude-off\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/claude-off\",\"enabled\":" + off + "}," +
+    "{\"id\":\"codex-off\",\"runtime\":\"codex\"," + sub + ",\"home\":\"homes/codex-off\",\"enabled\":" + off + "}," +
+    "{\"id\":\"agy-off\",\"runtime\":\"agy\"," + sub + ",\"home\":\"homes/agy-off\",\"enabled\":" + off + "}," +
+    "{\"id\":\"claude-login\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/claude-login\"}," +
+    "{\"id\":\"codex-revoked\",\"runtime\":\"codex\"," + sub + ",\"home\":\"homes/codex-revoked\"}," +
+    "{\"id\":\"claude-blocked\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/claude-blocked\"}," +
+    "{\"id\":\"claude-ok\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/claude-ok\"}," +
+    "{\"id\":\"codex-exhausted\",\"runtime\":\"codex\"," + sub + ",\"home\":\"homes/codex-exhausted\"}," +
+    "{\"id\":\"agy-unknown\",\"runtime\":\"agy\"," + sub + ",\"home\":\"homes/agy-unknown\"}" +
+    "]}"
+  }
+  debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", make_cfg(false).to_bytes()), "mkdir root")
+  let now = sh_now(None)
+  for d in ["claude-off", "codex-off", "agy-off/agy/.gemini/antigravity-cli", "claude-login", "codex-revoked", "claude-blocked", "claude-ok", "codex-exhausted", "agy-unknown/agy/.gemini/antigravity-cli"] {
+    debug_assert(station_sys::mkdir_p(root + "/homes/" + d), "mkdir " + d)
+  }
+  for id in ["claude-off", "claude-login", "claude-blocked", "claude-ok"] {
+    debug_assert(station_sys::write_file_atomic(root + "/homes/" + id + "/.credentials.json", sp_claude_creds(now + 10L * 60000L).to_bytes()), "claude " + id)
+  }
+  for id in ["codex-off", "codex-revoked", "codex-exhausted"] {
+    debug_assert(station_sys::write_file_atomic(root + "/homes/" + id + "/auth.json", sp_codex_auth(now + 2L * 3600000L).to_bytes()), "codex " + id)
+  }
+  for id in ["agy-off", "agy-unknown"] {
+    debug_assert(station_sys::write_file_atomic(agy_token_file(root + "/homes/" + id), ("{\"token\":{\"access_token\":\"ya29.made-up\",\"refresh_token\":\"1//rt-made-up\",\"expiry\":\"" + iso_ms(now + 10L * 60000L) + "\"}}").to_bytes()), "agy " + id)
+  }
+  let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+  debug_assert(db.exec("CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)").is_ok(), "profile_status table")
+  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("claude-login"), base_codec::json_str("{\"state\":\"login\"}"), base_codec::json_null()]).is_ok(), "insert login")
+  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("codex-revoked"), base_codec::json_str("{\"state\":\"ok\",\"codexRevoked\":true}"), base_codec::json_null()]).is_ok(), "insert codexRevoked")
+  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("claude-blocked"), base_codec::json_str("{\"state\":\"ok\"}"), base_codec::json_str("{\"state\":\"blocked\",\"restricted\":true}")]).is_ok(), "insert blocked")
+  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("claude-ok"), base_codec::json_str("{\"state\":\"ok\"}"), base_codec::json_str("{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}]}")]).is_ok(), "insert ok")
+  debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("codex-exhausted"), base_codec::json_str("{\"state\":\"ok\"}"), base_codec::json_str("{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100}]}")]).is_ok(), "insert exhausted")
+  db.close()
+
+  let sharing = sp_sharing(root)
+  let renew_q : Channel[String] = Channel::new(32)
+  let homes : Channel[Bool] = Channel::new(4)
+  sharing.sessions = Some((renew_q, homes, 0L))
+  let _ = sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[]}"))
+  sharing.pool_keep_due(None, now)
+  let asked : Array[String] = []
+  while true { match renew_q.try_recv() { Ok(Some(id)) => asked.push(id); _ => break } }
+  debug_assert(asked == ["claude-ok", "codex-exhausted"], "only healthy enabled claude/codex renewed: got " + asked.join(","))
+  let agy_asked : Array[String] = []
+  while true { match sharing.agy.asks.try_recv() { Ok(Some((id, _))) => agy_asked.push(id); _ => break } }
+  debug_assert(agy_asked == ["agy-unknown"], "only enabled agy renewed: got " + agy_asked.join(","))
+
+  // Clear in-flight renewals, re-enable disabled profiles, and recover terminal profile_status rows.
+  for id in ["claude-ok", "codex-exhausted", "agy-unknown"] { sharing.renewed(None, id, "") }
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", make_cfg(true).to_bytes()), "re-enable config")
+  let db2 = match sql_db::Db::attach(root + "/stillfail.db", wait_ms=2000) { Ok(d) => d; Err(e) => panic("db2: " + e.message) }
+  for id in ["claude-login", "codex-revoked", "claude-blocked"] {
+    debug_assert(db2.run("UPDATE profile_status SET check_json=?2, quota_json=?3 WHERE profile=?1", [base_codec::json_str(id), base_codec::json_str("{\"state\":\"ok\"}"), base_codec::json_str("{\"state\":\"ok\"}")]).is_ok(), "recover " + id)
+  }
+  db2.close()
+
+  let next = now + POOL_KEEP_MS
+  sharing.pool_keep_due(None, next)
+  let asked2 : Array[String] = []
+  while true { match renew_q.try_recv() { Ok(Some(id)) => asked2.push(id); _ => break } }
+  debug_assert(asked2 == ["claude-off", "codex-off", "claude-login", "codex-revoked", "claude-blocked", "claude-ok", "codex-exhausted"], "recovered and re-enabled profiles resume renewing: got " + asked2.join(","))
+  let agy_asked2 : Array[String] = []
+  while true { match sharing.agy.asks.try_recv() { Ok(Some((id, _))) => agy_asked2.push(id); _ => break } }
+  debug_assert(agy_asked2 == ["agy-off", "agy-unknown"], "re-enabled agy resumes renewing: got " + agy_asked2.join(","))
+
+  // Even when `profile_status` in `stillfail.db` still says `"ok"` (unfollowed idle pool station), a permanent
+  // renewal refusal (`over_here`) trips `keep_refused` so the next `pool_keep_due` skips that profile until
+  // `status_updated` / `LoginUpdated` or a successful `renewed` clears it.
+  for id in ["claude-off", "codex-off", "claude-login", "codex-revoked", "claude-blocked", "codex-exhausted", "agy-off", "agy-unknown"] {
+    sharing.renewed(None, id, "")
+  }
+  sharing.renewed(None, "claude-ok", "the host's login has expired: opaque-locale-400")
+  debug_assert(sharing.lending.keep_refused.contains("claude-ok"), "permanent refusal recorded in keep_refused")
+  let next2 = next + POOL_KEEP_MS
+  sharing.pool_keep_due(None, next2)
+  let asked3 : Array[String] = []
+  while true { match renew_q.try_recv() { Ok(Some(id)) => asked3.push(id); _ => break } }
+  debug_assert(!asked3.contains("claude-ok"), "permanently refused profile skipped even while profile_status stays ok: got " + asked3.join(","))
+  while true { match sharing.agy.asks.try_recv() { Ok(Some(_)) => (); _ => break } }
+  for id in asked3 { sharing.renewed(None, id, "") }
+
+  // Recovery via `status_updated` clears `keep_refused` and resumes keepalive on the next pass.
+  sharing.status_updated(None, "claude-ok")
+  debug_assert(!sharing.lending.keep_refused.contains("claude-ok"), "status_updated clears keep_refused")
+  let next3 = next2 + POOL_KEEP_MS
+  sharing.pool_keep_due(None, next3)
+  let asked4 : Array[String] = []
+  while true { match renew_q.try_recv() { Ok(Some(id)) => asked4.push(id); _ => break } }
+  debug_assert(asked4.contains("claude-ok"), "claude-ok resumes renewing after status_updated: got " + asked4.join(","))
+
+  // A subsequent permanent refusal followed by an external credential replacement (new `expiresAt` on disk)
+  // automatically clears `keep_refused` and resumes renewing on the next pass.
+  sharing.renewed(None, "claude-ok", "the host's login has expired: opaque-locale-400")
+  debug_assert(sharing.lending.keep_refused.contains("claude-ok"), "keep_refused set again")
+  for id in asked4 { if id != "claude-ok" { sharing.renewed(None, id, "") } }
+  while true { match sharing.agy.asks.try_recv() { Ok(Some(_)) => (); _ => break } }
+  let next4 = next3 + POOL_KEEP_MS
+  debug_assert(station_sys::write_file_atomic(root + "/homes/claude-ok/.credentials.json", sp_claude_creds(next4 + 12L * 60000L).to_bytes()), "write replaced creds with new expiresAt")
+  sharing.pool_keep_due(None, next4)
+  let asked5 : Array[String] = []
+  while true { match renew_q.try_recv() { Ok(Some(id)) => asked5.push(id); _ => break } }
+  debug_assert(!sharing.lending.keep_refused.contains("claude-ok"), "external credential replacement clears keep_refused")
+  debug_assert(asked5.contains("claude-ok"), "claude-ok resumes renewing after external credential replacement: got " + asked5.join(","))
+
+  // Console `profile_ops` re-enable (`enabled: true`) also clears `keep_refused`.
+  sharing.renewed(None, "claude-ok", "the host's login has expired: opaque-locale-400")
+  debug_assert(sharing.lending.keep_refused.contains("claude-ok"), "keep_refused set before profile_ops")
+  let _ = sharing.put_pool_config(None, sp_config("{\"revision\":2,\"role\":\"pool\",\"leases\":[],\"profile_ops\":[{\"id\":\"op-re-enable\",\"profile_id\":\"claude-ok\",\"enabled\":true}]}"))
+  debug_assert(!sharing.lending.keep_refused.contains("claude-ok"), "profile_ops enabled:true clears keep_refused")
+
+  // A subsequent permanent refusal followed by a successful `renewed` also clears `keep_refused`.
+  sharing.renewed(None, "claude-ok", "the host's login has expired: opaque-locale-400")
+  debug_assert(sharing.lending.keep_refused.contains("claude-ok"), "keep_refused set before renewed ok")
+  sharing.renewed(None, "claude-ok", "")
+  debug_assert(!sharing.lending.keep_refused.contains("claude-ok"), "successful renewed clears keep_refused")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "a Claude token from claude setup-token, or a profile lent by a selector, is never lent to an account pool, nor a sign-in lasting longer than its provider's" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-t-" + clock_monotonic_us().to_string()
   let sub = "\"access\":{\"kind\":\"subscription\"}"
   let cfg = "{\"profiles\":[{\"id\":\"signed-in\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/signed-in\"},{\"id\":\"setup-token\",\"runtime\":\"claude\"," + sub + ",\"home\":\"homes/setup-token\"},{\"id\":\"by-selector\",\"runtime\":\"codex\"," + sub + ",\"home\":\"homes/by-selector\",\"share\":{\"id\":\"sh-selector000001\",\"selector\":{\"labels\":{\"team\":\"a\"}}}}]}"
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::mkdir_p(root + "/homes/signed-in") && station_sys::mkdir_p(root + "/homes/setup-token"), "mkdir")
@@ -243,7 +390,7 @@ test "a Claude token from claude setup-token, or a profile lent by a selector, i
   debug_assert(pool_lent_ok("claude", now + 28800000L, now) && !pool_lent_ok("claude", now + 31536000000L, now) && !pool_lent_ok("claude", 0L, now), "Claude's own hours, never a year or no end")
   debug_assert(pool_lent_ok("codex", now + 9L * 86400000L, now) && !pool_lent_ok("codex", now + 30L * 86400000L, now), "Codex's own days")
   debug_assert(pool_lent_ok("agy", now + 3000000L, now) && !pool_lent_ok("agy", now + 2L * 86400000L, now), "the Antigravity CLI's hour")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 test "an Antigravity CLI sign-in goes to a pool's target made of what is named alone" {
@@ -253,16 +400,19 @@ test "an Antigravity CLI sign-in goes to a pool's target made of what is named a
   debug_assert(lent.contains("ya29.made-up") && lent.contains("g1-pro-tier") && lent.contains("lin@example.com"), "what it runs with")
 }
 
-test "a pool config not written is not said taken, what it takes away stands, and the state says this host borrows from none" {
-  let root = "/tmp/stillfail-share-pool-w-" + clock_monotonic_us().to_string()
+test "a pool config not written is not said taken, what it takes away stands, and the state says this host borrows from none" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-w-" + clock_monotonic_us().to_string()
   let cfg = "{\"profiles\":[{\"id\":\"claude-sub-1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/claude-sub-1\"},{\"id\":\"claude-sub-2\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/claude-sub-2\"}]}"
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "mkdir root")
   let sharing = sp_sharing(root)
   let put = match sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"claude-sub-1\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_C + "\"},{\"workspace\":\"cust-ws\",\"station\":\"" + SP_D + "\"}]}]}")) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(!jtrue(put, "consumer_supported") && jtrue(put, "supported"), "a pool, borrowing from none")
+  debug_assert(jtrue(put, "consumer_supported") && jtrue(put, "supported"), "supported with consumer capability")
+  let idle = sharing.pool_state(None)
+  debug_assert(jget(idle, "login") is Null && jtrue(idle, "browser_supported"), "the pool advertises browser support before a login")
   let share = jstr(pool_array(put, "accounts")[0], "share_id")
   // pool.json cannot be written (a directory in its place).
-  let _ = remove_tree_under_root("/tmp", root + "/share/pool.json")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root + "/share/pool.json")
   debug_assert(station_sys::mkdir_p(root + "/share/pool.json"), "pool.json unwritable")
   match sharing.put_pool_config(None, sp_config("{\"revision\":2,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"claude-sub-1\",\"share_id\":\"" + share + "\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_C + "\"}]},{\"profile_id\":\"claude-sub-2\",\"targets\":[{\"workspace\":\"other-ws\",\"station\":\"" + SP_D + "\"}]}]}")) {
     Err(e) => debug_assert(e == POOL_NOT_KEPT, "not kept (500): " + e)
@@ -274,7 +424,7 @@ test "a pool config not written is not said taken, what it takes away stands, an
   for a in pool_array(state, "accounts") {
     if jstr(a, "profile_id") == "claude-sub-2" { debug_assert(pool_array(a, "active_targets").length() == 0, "nothing new lent") }
   }
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 test "the pool's state says at most 512 accounts, lent and lendable ones first" {
@@ -295,8 +445,9 @@ test "the pool's state says at most 512 accounts, lent and lendable ones first" 
   debug_assert(lent && lendable == 300, "the lent one and every lendable one kept")
 }
 
-test "a slot opening on a pool's share is told to its targets, each in its own workspace" {
-  let root = "/tmp/stillfail-share-pool-slots-" + clock_monotonic_us().to_string()
+test "a slot opening on a pool's share is told to its targets, each in its own workspace" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-slots-" + clock_monotonic_us().to_string()
   let cfg = "{\"profiles\":[{\"id\":\"max\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1,\"home\":\"homes/max\"}]}"
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "mkdir root")
   let sharing = sp_sharing(root)
@@ -316,11 +467,12 @@ test "a slot opening on a pool's share is told to its targets, each in its own w
   // Taken off the lease: told nothing more.
   let _ = sharing.put_pool_config(None, sp_config("{\"revision\":2,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"max\",\"share_id\":\"" + share + "\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_C + "\"}]}]}"))
   debug_assert(sharing.pool_slot_peers(share).get(SP_D).is_none(), "no longer a target")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "a station borrowing one pool share for two workspaces holds its slots apart: one taken back or renewed never lets go of the other's" {
-  let root = "/tmp/stillfail-share-pool-ws2-" + clock_monotonic_us().to_string()
+test "a station borrowing one pool share for two workspaces holds its slots apart: one taken back or renewed never lets go of the other's" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-ws2-" + clock_monotonic_us().to_string()
   let cfg = "{\"profiles\":[{\"id\":\"max\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":4,\"home\":\"homes/max\"}]}"
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "mkdir root")
   let sharing = sp_sharing(root)
@@ -341,7 +493,7 @@ test "a station borrowing one pool share for two workspaces holds its slots apar
   let one = "{\"revision\":2,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"max\",\"share_id\":\"" + share + "\",\"targets\":[{\"workspace\":\"cust-two\",\"station\":\"" + SP_C + "\"}]}]}"
   let _ = sharing.put_pool_config(None, sp_config(one))
   debug_assert(!sharing.slots.hosted.contains(SP_C + "\x00s-one") && sharing.slots.hosted.contains(SP_C + "\x00s-two"), "the lease kept keeps its slot")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 test "a pool's target refusing a gone for now is told it again; one keeping nothing of the pool's is not" {
@@ -350,8 +502,9 @@ test "a pool's target refusing a gone for now is told it again; one keeping noth
   debug_assert(pool_lent_ok("copilot", 1796878800000L + 1800000L, 1796878800000L) && !pool_lent_ok("copilot", 1796878800000L + 2L * 86400000L, 1796878800000L), "Copilot's own, never longer")
 }
 
-test "a local session ending on an account lent only to a pool tells its targets the slot opened" {
-  let root = "/tmp/stillfail-share-pool-local-" + clock_monotonic_us().to_string()
+test "a local session ending on an account lent only to a pool tells its targets the slot opened" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-local-" + clock_monotonic_us().to_string()
   let cfg = "{\"profiles\":[{\"id\":\"max\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1,\"home\":\"homes/max\"}]}"
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "mkdir root")
   let sharing = sp_sharing(root)
@@ -360,21 +513,17 @@ test "a local session ending on an account lent only to a pool tells its targets
   sharing.state.hosted.set(share, [("version", base_codec::json_int(1)), ("told", base_codec::json_obj([]))])
   let profile = base_codec::json_obj([("id", base_codec::json_str("max")), ("maxConcurrentSessions", base_codec::json_int(1))])
   // A session here holds the one slot: C is refused as full.
-  let m = sharing.local_active.lock()
-  m.set("max", 1)
-  sharing.local_active.unlock()
+  sharing.local_active.with_lock(fn(m) { m.set("max", 1) })
   match sharing.handle_slot_claim(100000L, SP_C, share, profile, base_codec::json_obj([("session", base_codec::json_str("s1"))]), as_ws="cust-ws") {
     Ok(v) => debug_assert(jtrue(v, "capped"), "full")
     Err(e) => panic(e)
   }
   // It ends.
-  let m2 = sharing.local_active.lock()
-  m2.set("max", 0)
-  sharing.local_active.unlock()
+  sharing.local_active.with_lock(fn(m2) { m2.set("max", 0) })
   sharing.asks.clear()
   sharing.local_active_changed(100001L)
   debug_assert(ss_pushed(sharing, share, SP_C) == ["0:1"], "C told the slot opened")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 // ── a lease naming a whole workspace (share_pool_zone.pion) ──
@@ -454,8 +603,9 @@ test "a membership token is checked as Node checks it: forged, another type, ori
   }
 }
 
-test "a whole workspace's stations are lent on the cloud's word alone, by its whitelist where it says so, and owed their gone as it is taken off" {
-  let root = "/tmp/stillfail-share-pool-z-" + clock_monotonic_us().to_string()
+test "a whole workspace's stations are lent on the cloud's word alone, by its whitelist where it says so, and owed their gone as it is taken off" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-z-" + clock_monotonic_us().to_string()
   let sharing = sp_zone_sharing(root)
   let put = match sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"claude-sub-1\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"*\",\"scope\":\"all\"}]}]}")) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(jtrue(put, "workspace_targets_supported"), "says it takes a whole workspace")
@@ -514,7 +664,7 @@ test "a whole workspace's stations are lent on the cloud's word alone, by its wh
   // Kept as Node keeps it.
   let kept = match sh_read_json(None, root + "/share/pool.json") { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(obj_fields(jget(jget(kept, "heard"), "cust-ws")).length() == 2, "heard kept")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 test "the stations heard are kept within their most, the oldest let go" {
@@ -532,7 +682,7 @@ test "the stations heard are kept within their most, the oldest let go" {
 }
 
 fn sp_outside(sharing : Sharing, peer : String, body : String) -> Unit {
-  sharing.serve(None, host_mesh::PeerRequest::{ token: 1L, peer: peer, workspace: "pool-ws", request: body, raw: None, spool: None, outside: true, allow_rig: false, bootstrap_peer: false, inbox: sharing.plane, cancelled: AtomicInt::new(0) })
+  sharing.serve(None, host_mesh::PeerRequest::{ token: 1L, peer: peer, workspace: "pool-ws", request: body, raw: None, spool: None, outside: true, hub_inbox_scope: None, hub_inbox_required: false, allow_rig: false, bootstrap_peer: false, inbox: sharing.plane, cancelled: AtomicInt::new(0) })
 }
 
 fn sp_heard(sharing : Sharing, station : String) -> Bool {
@@ -542,8 +692,9 @@ fn sp_heard(sharing : Sharing, station : String) -> Bool {
   }
 }
 
-test "a station of a whole workspace that borrowed is refused every ask once its word ends, leaves the workspace, or is not shown, and after the pool restarts" {
-  let root = "/tmp/stillfail-share-pool-r-" + clock_monotonic_us().to_string()
+test "a station of a whole workspace that borrowed is refused every ask once its word ends, leaves the workspace, or is not shown, and after the pool restarts" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-r-" + clock_monotonic_us().to_string()
   let sharing = sp_zone_sharing(root)
   let put = match sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"claude-sub-1\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"*\",\"scope\":\"all\"}]}]}")) { Ok(v) => v; Err(e) => panic(e) }
   let share = jstr(pool_array(put, "accounts")[0], "share_id")
@@ -577,10 +728,11 @@ test "a station of a whole workspace that borrowed is refused every ask once its
   sharing.save_pool(None)
   sharing.pool = load_pool(None, root)
   debug_assert(!sp_heard(sharing, SP_C) && !sharing.pool_allows(share, "cust-ws", SP_C), "an ended word is not read back")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "a machine's own trusted hosts and its workspace's are taken apart, a console's pause kept" {
+test "a machine's own trusted hosts and its workspace's are taken apart, a console's pause kept" (w : World) {
+  station_sys::set_world(w)
   let ok = sp_config("{\"revision\":1,\"role\":\"consumer\",\"trusted_hosts\":[{\"station\":\"" + SP_C + "\",\"workspace\":\"pool-ws\"}],\"workspace_trusted_hosts\":[{\"station\":\"" + SP_D + "\",\"workspace\":\"pool-ws\",\"name\":\"Team pool\"}]}")
   debug_assert(pool_array(ok, "workspace_trusted_hosts").length() == 1 && pool_array(ok, "trusted_hosts").length() == 1, "both taken")
   debug_assert(jget(sp_config("{\"revision\":1,\"role\":\"consumer\",\"trusted_hosts\":[]}"), "workspace_trusted_hosts") is Null, "not said: none")
@@ -591,15 +743,19 @@ test "a machine's own trusted hosts and its workspace's are taken apart, a conso
   ] {
     debug_assert(parse_pool_config(bad).is_err(), "refused: " + bad)
   }
-  let root = "/tmp/stillfail-share-pool-p-" + clock_monotonic_us().to_string()
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-p-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "mkdir root")
+  debug_assert(station_sys::mkdir_p(root + "/mesh") && station_sys::write_file_atomic(root + "/mesh/secret.key", SP_SEED.to_bytes()), "secret.key")
   let sharing = sp_sharing(root)
-  match sharing.put_pool_config(None, ok) { Err(e) => debug_assert(e == POOL_CONSUMER_UNSUPPORTED, "a consumer's hosts: 501"); Ok(_) => panic("not taken") }
+  let me = match crypto::Ed25519KeyPair::from_seed(SP_SEED.to_bytes()) { Ok(k) => base_codec::hex_encode(k.public_key()); Err(_) => panic("seed") }
+  sharing.rosters = parse_rosters(share_json("{\"current\":true,\"station\":\"" + me + "\",\"home\":\"pool-ws\",\"workspaces\":[{\"workspace\":\"pool-ws\",\"stations\":[\"" + me + "\"]}]}"))
+  let taken = match sharing.put_pool_config(None, ok) { Ok(v) => v; Err(e) => panic("consumer config should be taken: " + e) }
+  debug_assert(jstr(taken, "role") == "consumer" && pool_array(taken, "trusted_hosts").length() == 1 && pool_array(sharing.pool, "hosts").length() == 2, "local and workspace trusted hosts kept apart")
   let _ = sharing.put_pool_config(None, sp_config("{\"revision\":2,\"role\":\"none\",\"trusted_hosts\":[]}"))
   debug_assert(jtrue(sharing.pool, "paused"), "paused by its console, as Node keeps it")
   let _ = sharing.put_pool_config(None, sp_config("{\"revision\":3,\"role\":\"none\",\"trusted_hosts\":[],\"workspace_trusted_hosts\":[]}"))
   debug_assert(!jtrue(sharing.pool, "paused"), "its workspace's said: not paused")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 test "the pool's state names at most 256 stations an account, counts each whole workspace's, and keeps within its budget" {
@@ -643,8 +799,9 @@ fn sp_record(seed : String, ws : String, kind : String, owner : String, at : Int
   "{\"at\":" + at.to_string() + ",\"station\":\"" + station + "\",\"hosts\":[{\"station\":\"" + host + "\",\"workspace\":\"other-ws\",\"name\":\"\u{6c49}\"}],\"sig\":\"" + sig + "\"}"
 }
 
-test "a workspace's records of its pool hosts are kept level here too: signed by a station of it, the newest standing, never another workspace's or this machine's own console's" {
-  let root = "/tmp/stillfail-share-pool-h-" + clock_monotonic_us().to_string()
+test "a workspace's records of its pool hosts are kept level here too: signed by a station of it, the newest standing, never another workspace's or this machine's own console's" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-h-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "mkdir root")
   let sharing = sp_sharing(root)
   let writer = match crypto::Ed25519KeyPair::from_seed(SP_SEED.to_bytes()) { Ok(k) => base_codec::hex_encode(k.public_key()); Err(_) => panic("seed") }
@@ -673,7 +830,7 @@ test "a workspace's records of its pool hosts are kept level here too: signed by
   debug_assert(jstr(pool_array(base_codec::json_obj_get(consoles(), "org-y").unwrap_or(base_codec::json_null()), "hosts")[0], "station") == SP_C, "its own console's stands")
   let kept = match sh_read_json(None, root + "/share/pool.json") { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(obj_fields(jget(jget(jget(kept, "records"), "pool-ws"), "consoles")).length() == 2, "kept as Node keeps it")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 test "the pool's state keeps within its budget whatever its accounts say, every account kept" {
@@ -681,11 +838,12 @@ test "the pool's state keeps within its budget whatever its accounts say, every 
   for _ in 0..<180 { han = han + "汉" }
   let accounts : Array[base_codec::Json] = []
   for i in 0..<512 {
-    accounts.push(base_codec::json_obj([("profile_id", base_codec::json_str("claude-sub-" + i.to_string())), ("label", base_codec::json_str(han)), ("email", base_codec::json_str(han)), ("check_text", base_codec::json_str(han)), ("active_targets", base_codec::json_arr([]))]))
+    accounts.push(base_codec::json_obj([("profile_id", base_codec::json_str("claude-sub-" + i.to_string())), ("label", base_codec::json_str(han)), ("email", base_codec::json_str(han)), ("check_text", base_codec::json_str(han)), ("plan", base_codec::json_str(han.slice(0, 64))), ("active_targets", base_codec::json_arr([]))]))
   }
-  let out = base_codec::json_obj([("accounts", base_codec::json_arr(accounts))])
+  let out = base_codec::json_obj([("workspace", base_codec::json_str("pool-ws")), ("workspace_name", base_codec::json_str(han)), ("station_name", base_codec::json_str(han)), ("accounts", base_codec::json_arr(accounts))])
   debug_assert(base_codec::json_stringify(out).to_bytes().length() > POOL_STATE_BUDGET, "over before")
   pool_state_budgeted(out, accounts, [])
+  debug_assert(base_codec::json_get(out, "workspace_name").is_none() && base_codec::json_get(out, "station_name").is_none() && base_codec::json_get(accounts[0], "plan").is_none(), "optional fields cut")
   debug_assert(base_codec::json_stringify(out).to_bytes().length() <= POOL_STATE_BUDGET && pool_array(out, "accounts").length() == 512, "within, every account")
   // 21 accounts lent to 220 named stations each: the stations named cut, every count kept.
   let named : Array[base_codec::Json] = []
@@ -713,8 +871,9 @@ test "the pool's state keeps within its budget whatever its accounts say, every 
   }
 }
 
-test "a station lent to no longer is owed its gone and its slots let go" {
-  let root = "/tmp/stillfail-share-pool-g-" + clock_monotonic_us().to_string()
+test "a station lent to no longer is owed its gone and its slots let go" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-g-" + clock_monotonic_us().to_string()
   let sharing = sp_zone_sharing(root)
   let put = match sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"claude-sub-1\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"*\",\"scope\":\"whitelist\"}]}]}")) { Ok(v) => v; Err(e) => panic(e) }
   let share = jstr(pool_array(put, "accounts")[0], "share_id")
@@ -729,10 +888,11 @@ test "a station lent to no longer is owed its gone and its slots let go" {
   sharing.pool_settle_lent()
   debug_assert(json_strings(jget(jget(sharing.pool, "owed"), share)) == ["cust-ws/" + SP_C], "owed its gone")
   debug_assert(base_codec::json_obj_get(obj_fields(jget(jget(sharing.pool, "told"), share)), "cust-ws/" + SP_C).is_none() && sharing.slots.hosted.get(SP_C + "\x00s1").is_none(), "told and slot let go")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "the pool's state at its worst stays within its budget; a named station off the whitelist is not by the workspace" {
+test "the pool's state at its worst stays within its budget; a named station off the whitelist is not by the workspace" (w : World) {
+  station_sys::set_world(w)
   // ① 512 accounts of long ids, each a count, 512 copies borrowed by a pool: within, every account and count.
   let accounts : Array[base_codec::Json] = []
   for i in 0..<512 {
@@ -747,7 +907,7 @@ test "the pool's state at its worst stays within its budget; a named station off
   debug_assert(base_codec::json_stringify(out).to_bytes().length() <= POOL_STATE_BUDGET && pool_array(out, "accounts").length() == 512, "within, every account")
   for a in pool_array(out, "accounts") { debug_assert(pool_array(a, "workspace_counts").length() == 1, "every count") }
   // ③ a whitelist's workspace and a named station off it, told: not by the workspace, not counted.
-  let root = "/tmp/stillfail-share-pool-v-" + clock_monotonic_us().to_string()
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-v-" + clock_monotonic_us().to_string()
   let sharing = sp_zone_sharing(root)
   let put = match sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"claude-sub-1\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_C + "\"},{\"workspace\":\"cust-ws\",\"station\":\"*\",\"scope\":\"whitelist\"}]}]}")) { Ok(v) => v; Err(e) => panic(e) }
   let share = jstr(pool_array(put, "accounts")[0], "share_id")
@@ -760,11 +920,12 @@ test "the pool's state at its worst stays within its budget; a named station off
   sharing.pool_zone_heard(None, SP_C, "cust-ws", sp_ask(sp_good(SP_C, "cust-ws"), true))
   let a1 = pool_array(sharing.pool_state(None), "accounts")[0]
   debug_assert(jtrue(pool_array(a1, "active_targets")[0], "via_workspace") && pool_array(a1, "workspace_counts").length() == 1, "by the workspace, counted")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "a lease taken back is owed to each station told of it, a slot held or not, a word ended before or not; one off the whitelist too" {
-  let root = "/tmp/stillfail-share-pool-w-" + clock_monotonic_us().to_string()
+test "a lease taken back is owed to each station told of it, a slot held or not, a word ended before or not; one off the whitelist too" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-w-" + clock_monotonic_us().to_string()
   let sharing = sp_zone_sharing(root)
   let put = match sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"claude-sub-1\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"*\",\"scope\":\"whitelist\"}]}]}")) { Ok(v) => v; Err(e) => panic(e) }
   let share = jstr(pool_array(put, "accounts")[0], "share_id")
@@ -779,11 +940,12 @@ test "a lease taken back is owed to each station told of it, a slot held or not,
   base_codec::json_obj_set(pool_section(sharing.pool, "told"), share, base_codec::json_obj([("cust-ws/" + SP_D, base_codec::json_int(1))]))
   let _ = sharing.put_pool_config(None, sp_config("{\"revision\":2,\"role\":\"pool\",\"leases\":[]}"))
   debug_assert(json_strings(jget(jget(sharing.pool, "owed"), share)) == ["cust-ws/" + SP_D], "a word ended before: owed its gone too")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "a machine's console is one owner's at a time, and its records told on again until taken" {
-  let root = "/tmp/stillfail-share-pool-o-" + clock_monotonic_us().to_string()
+test "a machine's console is one owner's at a time, and its records told on again until taken" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-o-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "mkdir root")
   let sharing = sp_sharing(root)
   base_codec::json_obj_set(obj_fields(sharing.pool), "owned", share_json("{\"pool-ws\":[\"org-a\"]}"))
@@ -801,7 +963,7 @@ test "a machine's console is one owner's at a time, and its records told on agai
   debug_assert(sharing.pool_untold.contains("st-third\npool-ws"), "not reached: told again")
   sharing.pool_hosts_told(None, "st-third", "pool-ws", "", Err("unknown share request share.poolHosts"))
   debug_assert(!sharing.pool_untold.contains("st-third\npool-ws"), "one from before: not again")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 test "the pool's state keeps a delivered station of a whole workspace for each account where it fits, the told first" {
@@ -837,8 +999,9 @@ test "the pool's state keeps a delivered station of a whole workspace for each a
   for t in firsts { debug_assert(!(jget(t, "told_version") is Null), "the told first") }
 }
 
-test "a station made a pool trusts no pool host, its workspace's records kept" {
-  let root = "/tmp/stillfail-share-pool-m-" + clock_monotonic_us().to_string()
+test "a station made a pool trusts no pool host, its workspace's records kept" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-m-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "mkdir root")
   let kept = "{\"revision\":3,\"role\":\"none\",\"leases\":[],\"hosts\":[{\"station\":\"" + SP_C + "\",\"workspace\":\"pool-ws\",\"name\":\"Team\",\"source\":\"member\"}],\"told\":{},\"owed\":{},\"records\":{\"pool-ws\":{\"member\":{\"at\":1,\"station\":\"" + SP_C + "\",\"hosts\":[],\"sig\":\"00\"}}}}"
   debug_assert(station_sys::write_file_atomic(root + "/share/pool.json", kept.to_bytes()), "pool.json")
@@ -847,7 +1010,7 @@ test "a station made a pool trusts no pool host, its workspace's records kept" {
   let _ = sharing.put_pool_config(None, sp_config("{\"revision\":4,\"role\":\"pool\",\"leases\":[]}"))
   debug_assert(pool_array(sharing.pool, "hosts").length() == 0, "none trusted")
   debug_assert(jget(jget(jget(sharing.pool, "records"), "pool-ws"), "member") is Obj(_), "the workspace's record kept")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 test "named_told says which stations a lease names were told, as Node says it" {
@@ -862,8 +1025,9 @@ test "named_told says which stations a lease names were told, as Node says it" {
   debug_assert(pool_named_told(none).is_none(), "none told: none said")
 }
 
-test "a pool's records of a workspace's hosts not written leave it as it was, and an answer to older ones tells them again" {
-  let root = "/tmp/stillfail-share-pool-f-" + clock_monotonic_us().to_string()
+test "a pool's records of a workspace's hosts not written leave it as it was, and an answer to older ones tells them again" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-f-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "mkdir root")
   let sharing = sp_sharing(root)
   let writer = match crypto::Ed25519KeyPair::from_seed(SP_SEED.to_bytes()) { Ok(k) => base_codec::hex_encode(k.public_key()); Err(_) => panic("seed") }
@@ -888,11 +1052,12 @@ test "a pool's records of a workspace's hosts not written leave it as it was, an
   let kept = match jget(jget(sharing.pool, "records"), "pool-ws") { Obj(f) => base_codec::json_stringify(base_codec::json_obj(f)); _ => "" }
   sharing.pool_hosts_told(None, "st-third", "pool-ws", kept, Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("records", base_codec::json_obj([]))]), None)))
   debug_assert(!sharing.pool_untold.contains("st-third\npool-ws"), "an answer to these: told")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "a pool read from a file from before trusts no pool host and says it is supported" {
-  let root = "/tmp/stillfail-share-pool-l-" + clock_monotonic_us().to_string()
+test "a pool read from a file from before trusts no pool host and says it is supported" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-l-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "mkdir root")
   let kept = "{\"revision\":3,\"role\":\"pool\",\"leases\":[],\"hosts\":[{\"station\":\"" + SP_C + "\",\"workspace\":\"pool-ws\",\"name\":\"Team\",\"source\":\"member\"}],\"told\":{},\"owed\":{}}"
   debug_assert(station_sys::write_file_atomic(root + "/share/pool.json", kept.to_bytes()), "pool.json")
@@ -905,7 +1070,7 @@ test "a pool read from a file from before trusts no pool host and says it is sup
   let _ = sharing.put_pool_config(None, sp_config("{\"revision\":4,\"role\":\"pool\",\"leases\":[]}"))
   let file = match sh_read_json(None, root + "/share/pool.json") { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(pool_array(file, "legacyHosts").length() == 1 && pool_array(file, "hosts").length() == 0, "written as kept")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 test "over its budget, an account still names at most 256 stations" {
@@ -924,8 +1089,9 @@ test "over its budget, an account still names at most 256 stations" {
   debug_assert(base_codec::json_stringify(out).to_bytes().length() <= POOL_STATE_BUDGET && pool_array(a, "active_targets").length() == 256, "256 at most, within")
 }
 
-test "a lease naming a station is found among many without looking each up again" {
-  let root = "/tmp/stillfail-share-pool-n-" + clock_monotonic_us().to_string()
+test "a lease naming a station is found among many without looking each up again" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-n-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "mkdir root")
   let sharing = sp_sharing(root)
   let leases : Array[base_codec::Json] = []
@@ -939,11 +1105,12 @@ test "a lease naming a station is found among many without looking each up again
   let mut last = "512"
   while last.length() < 64 { last = "0" + last }
   debug_assert(sharing.pool_named_in("cust-ws", last) && !sharing.pool_named_in("cust-ws", SP_C) && !sharing.pool_named_in("other-ws", last), "found, and only that")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "records of a workspace's pool hosts not taken are told again later each time, and never to a station gone from it" {
-  let root = "/tmp/stillfail-share-pool-b-" + clock_monotonic_us().to_string()
+test "records of a workspace's pool hosts not taken are told again later each time, and never to a station gone from it" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-b-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "mkdir root")
   let sharing = sp_sharing(root)
   sharing.passing = false
@@ -980,11 +1147,12 @@ test "records of a workspace's pool hosts not taken are told again later each ti
   let before = sharing.next
   sharing.pool_hosts_tell(None)
   debug_assert(sharing.next == before + 1L && sharing.pool_retry_at == 0L, "told once the backoff ended, none pending")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "a change to or from a pool not written borrows nothing until a config is written, kept so as records are written" {
-  let root = "/tmp/stillfail-share-pool-bb-" + clock_monotonic_us().to_string()
+test "a change to or from a pool not written borrows nothing until a config is written, kept so as records are written" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-bb-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "mkdir root")
   let sharing = sp_sharing(root)
   let writer = match crypto::Ed25519KeyPair::from_seed(SP_SEED.to_bytes()) { Ok(k) => base_codec::hex_encode(k.public_key()); Err(_) => panic("seed") }
@@ -992,12 +1160,12 @@ test "a change to or from a pool not written borrows nothing until a config is w
   debug_assert(sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"none\"}")).is_ok(), "written")
   debug_assert(!jtrue(sharing.pool, "borrowBlocked"), "nothing blocked")
   // The change to a pool not written (a directory in pool.json's place).
-  let _ = remove_tree_under_root("/tmp", root + "/share/pool.json")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root + "/share/pool.json")
   debug_assert(station_sys::mkdir_p(root + "/share/pool.json"), "pool.json unwritable")
   match sharing.put_pool_config(None, sp_config("{\"revision\":2,\"role\":\"pool\",\"leases\":[]}")) { Err(e) => debug_assert(e == POOL_NOT_KEPT, "not kept: " + e); Ok(_) => panic("not written") }
   debug_assert(jtrue(sharing.pool, "borrowBlocked") && jstr(sharing.pool, "role") == "none", "blocked, neither role")
   // A workspace's record written meanwhile keeps it blocked on disk, for the Node station a handover hands it to.
-  let _ = remove_tree_under_root("/tmp", root + "/share/pool.json")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root + "/share/pool.json")
   let ask = share_json("{\"workspace\":\"pool-ws\",\"records\":{\"consoles\":{\"org-a\":" + sp_record(SP_SEED, "pool-ws", "console", "org-a", host_shim::wall_ms(), SP_C) + "}}}")
   debug_assert(sharing.pool_hosts_heard(None, "st-mate", "pool-ws", ask).is_ok(), "the record taken")
   let file = match sh_read_json(None, root + "/share/pool.json") { Ok(v) => v; Err(e) => panic(e) }
@@ -1006,11 +1174,12 @@ test "a change to or from a pool not written borrows nothing until a config is w
   debug_assert(sharing.put_pool_config(None, sp_config("{\"revision\":3,\"role\":\"none\"}")).is_ok(), "written again")
   let again = match sh_read_json(None, root + "/share/pool.json") { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(!jtrue(again, "borrowBlocked") && !jtrue(sharing.pool, "borrowBlocked"), "let go once written")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "managers' hosts not made a record yet are kept aside whatever the role, but those of a workspace whose record is kept" {
-  let root = "/tmp/stillfail-share-pool-lg-" + clock_monotonic_us().to_string()
+test "managers' hosts not made a record yet are kept aside whatever the role, but those of a workspace whose record is kept" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-lg-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "mkdir root")
   let kept = "{\"revision\":3,\"role\":\"none\",\"leases\":[],\"hosts\":[{\"station\":\"" + SP_C + "\",\"workspace\":\"pool-ws\",\"name\":\"Team\",\"source\":\"member\",\"consumerWorkspace\":\"cust-ws\"},{\"station\":\"" + SP_D + "\",\"workspace\":\"pool-ws\",\"name\":\"Team\",\"source\":\"member\",\"consumerWorkspace\":\"other-ws\"}],\"told\":{},\"owed\":{},\"records\":{\"other-ws\":{\"member\":{\"at\":1,\"station\":\"" + SP_C + "\",\"hosts\":[],\"sig\":\"00\"}}}}"
   debug_assert(station_sys::write_file_atomic(root + "/share/pool.json", kept.to_bytes()), "pool.json")
@@ -1022,5 +1191,35 @@ test "managers' hosts not made a record yet are kept aside whatever the role, bu
   debug_assert(sharing.put_pool_config(None, sp_config("{\"revision\":4,\"role\":\"pool\",\"leases\":[]}")).is_ok(), "written")
   let file = match sh_read_json(None, root + "/share/pool.json") { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(pool_array(file, "legacyHosts").length() == 1 && jstr(pool_array(file, "legacyHosts")[0], "station") == SP_C && pool_array(file, "hosts").length() == 0, "kept aside as a pool")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "pool_state reports sorted deduped pending_revocations even when role is none and omits when empty" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-rev-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "mkdir root")
+  let sharing = sp_sharing(root)
+  // Empty owed: pending_revocations omitted.
+  let s0 = sharing.pool_state(None)
+  debug_assert(base_codec::json_get(s0, "pending_revocations") is None, "omitted when empty")
+  // Owed present while role is none: sorted deterministically by (share_id, workspace, station) and deduped.
+  base_codec::json_obj_set(obj_fields(sharing.pool), "role", base_codec::json_str("none"))
+  base_codec::json_obj_set(obj_fields(sharing.pool), "owed", share_json("{\"sh-bbbbbbbbbbbb\":[\"ws-b/" + SP_D + "\",\"ws-a/" + SP_C + "\",\"ws-a/" + SP_C + "\"],\"sh-aaaaaaaaaaaa\":[\"ws-z/" + SP_D + "\",\"ws-a/" + SP_C + "\"]}"))
+  let s1 = sharing.pool_state(None)
+  let revs = pool_array(s1, "pending_revocations")
+  debug_assert(revs.length() == 4, "4 deduped revocations, got " + revs.length().to_string())
+  debug_assert(jstr(revs[0], "share_id") == "sh-aaaaaaaaaaaa" && jstr(revs[0], "workspace") == "ws-a" && jstr(revs[0], "station") == SP_C, "entry 0 sorted")
+  debug_assert(jstr(revs[1], "share_id") == "sh-aaaaaaaaaaaa" && jstr(revs[1], "workspace") == "ws-z" && jstr(revs[1], "station") == SP_D, "entry 1 sorted")
+  debug_assert(jstr(revs[2], "share_id") == "sh-bbbbbbbbbbbb" && jstr(revs[2], "workspace") == "ws-a" && jstr(revs[2], "station") == SP_C, "entry 2 sorted")
+  debug_assert(jstr(revs[3], "share_id") == "sh-bbbbbbbbbbbb" && jstr(revs[3], "workspace") == "ws-b" && jstr(revs[3], "station") == SP_D, "entry 3 sorted")
+  // Budget trimming trims display fields (check_text) before pending_revocations.
+  let mut big = ""
+  for _ in 0..<5000 { big = big + "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz" }
+  let a = base_codec::json_obj([("label", base_codec::json_str("x")), ("check_text", base_codec::json_str(big)), ("active_targets", base_codec::json_arr([]))])
+  let out = base_codec::json_obj([("role", base_codec::json_str("pool")), ("accounts", base_codec::json_arr([a])), ("borrowed_leases", base_codec::json_arr([])), ("pending_revocations", base_codec::json_arr(revs))])
+  pool_state_budgeted(out, [a], [])
+  debug_assert(base_codec::json_stringify(out).to_bytes().length() <= POOL_STATE_BUDGET, "within budget")
+  debug_assert(jget(a, "check_text") is Null, "display field trimmed first")
+  debug_assert(pool_array(out, "pending_revocations").length() == 4, "pending_revocations preserved over display fields")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }

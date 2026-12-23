@@ -6,7 +6,8 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-test "parity(slack): slack_models_hook_cb surfaces models discovered in profile_status" {
+test "parity(slack): slack_models_hook_cb surfaces models discovered in profile_status" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-slack-models-" + host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir")
   let _ = station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"ws1\"}".to_bytes())
@@ -43,41 +44,44 @@ test "parity(slack): per-thread serial queue drains locally in FIFO order withou
   let cid = "sl-ser-" + host_shim::wall_ms().to_string()
   let key = slack_thread_serial_key(cid, "C1", "1.1")
   let before_count = slack_thread_serial_count()
-  let st = SLACK_THREAD_SERIAL.lock()
-  st.next_gen = st.next_gen + 1L
-  let g_work = st.next_gen
-  st.next_gen = st.next_gen + 1L
-  let g_clear = st.next_gen
-  st.next_gen = st.next_gen + 1L
-  let g_stands = st.next_gen
-  let clear_job = LocalSlackLiveJob::{
-    data: "",
-    local: cid,
-    workspace: "ws1",
-    stands: None,
-    ch: "C1",
-    tts: "1.1",
-    action: SlackLiveAction::Working("", None),
-    gen: g_clear,
-  }
-  let stands_job = LocalSlackLiveJob::{
-    data: "",
-    local: cid,
-    workspace: "ws1",
-    stands: None,
-    ch: "C1",
-    tts: "1.1",
-    action: SlackLiveAction::StandsAt("done", ""),
-    gen: g_stands,
-  }
-  st.threads.set(key, SlackThreadQueue::{
-    running: true,
-    latest_gen: g_stands,
-    latest_working_start_gen: g_work,
-    head: 0,
-    queue: [clear_job, stands_job],
+  let (g_work, g_clear, g_stands) = SLACK_THREAD_SERIAL.with_lock(fn(st) {
+    st.next_gen = st.next_gen + 1L
+    let g_work = st.next_gen
+    st.next_gen = st.next_gen + 1L
+    let g_clear = st.next_gen
+    st.next_gen = st.next_gen + 1L
+    let g_stands = st.next_gen
+    let clear_job = LocalSlackLiveJob::{
+      data: "",
+      local: cid,
+      workspace: "ws1",
+      stands: None,
+      ch: "C1",
+      tts: "1.1",
+      action: SlackLiveAction::Working("", None),
+      gen: g_clear,
+    }
+    let stands_job = LocalSlackLiveJob::{
+      data: "",
+      local: cid,
+      workspace: "ws1",
+      stands: None,
+      ch: "C1",
+      tts: "1.1",
+      action: SlackLiveAction::StandsAt("done", ""),
+      gen: g_stands,
+    }
+    st.threads.set(key, SlackThreadQueue::{
+      running: true,
+      latest_gen: g_stands,
+      latest_working_start_gen: g_work,
+      head: 0,
+      queue: [clear_job, stands_job],
+      deferred_working: None,
+      deferred_due_ms: -1L,
+    })
+    (g_work, g_clear, g_stands)
   })
-  SLACK_THREAD_SERIAL.unlock()
 
   let (latest_gen, latest_work_start) = slack_thread_serial_gens(key)
   debug_assert(g_work < latest_gen, "stale Working(working) is superseded by later clear/standsAt")
@@ -95,4 +99,115 @@ test "parity(slack): per-thread serial queue drains locally in FIFO order withou
   }
   debug_assert(slack_thread_serial_pop_next(key).is_none(), "queue empty after draining both queued jobs")
   debug_assert(slack_thread_serial_count() == before_count, "idle thread entry evicted from SLACK_THREAD_SERIAL")
+}
+
+test "parity(slack): local Working throttles non-empty updates per thread to 2000ms without blocking other threads" {
+  let cid = "sl-thr-" + host_shim::wall_ms().to_string()
+  let k1 = slack_thread_serial_key(cid, "C1", "1.1")
+  let k2 = slack_thread_serial_key(cid, "C2", "2.1")
+  let before_count = slack_thread_serial_count()
+  let t0 = 10000L
+
+  // First Working goes immediately on thread 1.
+  let j1 = slack_thread_serial_enqueue("", cid, "ws1", None, "C1", "1.1", SlackLiveAction::Working("step 1", Some("m1")), t0)
+  debug_assert(j1 is Some(_), "first Working dispatches immediately")
+  // Unrelated thread 2 is never throttled or blocked by thread 1.
+  let j_other = slack_thread_serial_enqueue("", cid, "ws1", None, "C2", "2.1", SlackLiveAction::Working("other", Some("m2")), t0 + 100L)
+  debug_assert(j_other is Some(_), "unrelated thread dispatches immediately")
+  debug_assert(slack_thread_serial_pop_next(k2, now_ms=t0 + 120L).is_none(), "thread 2 drained")
+
+  // Thread 1 finishes at t0+150; next non-empty updates coalesce until t0+2000 and free the worker meanwhile.
+  debug_assert(slack_thread_serial_pop_next(k1, now_ms=t0 + 150L).is_none(), "thread 1 idle after first job")
+  let j2 = slack_thread_serial_enqueue("", cid, "ws1", None, "C1", "1.1", SlackLiveAction::Working("step 2", Some("m1")), t0 + 200L)
+  let j3 = slack_thread_serial_enqueue("", cid, "ws1", None, "C1", "1.1", SlackLiveAction::Working("step 3", Some("m1")), t0 + 400L)
+  debug_assert(j2.is_none() && j3.is_none(), "updates within 2000ms are deferred")
+  let (early, wait_ms) = slack_live_take_due(t0 + 500L)
+  debug_assert(early.length() == 0 && wait_ms == 1500L, "not due before 2000ms: wait=" + wait_ms.to_string())
+  let (due, wait_after) = slack_live_take_due(t0 + 2000L)
+  debug_assert(due.length() == 1 && due[0].0 == k1 && wait_after == -1L, "exactly one coalesced job fires at t0+2000")
+  debug_assert(due[0].1.action is Working("step 3", Some("m1")), "latest coalesced Working wins")
+  debug_assert(slack_thread_serial_pop_next(k1, now_ms=t0 + 2050L).is_none(), "thread 1 idle after coalesced send")
+
+  // Clean up test's tracking maps so the process-global state stays tidy.
+  SLACK_THREAD_SERIAL.with_lock(fn(st) {
+    let _ = st.last_working_ms.remove(k1)
+    let _ = st.last_working_ms.remove(k2)
+    let _ = st.shown_working.remove(k1)
+    let _ = st.shown_working.remove(k2)
+  })
+  debug_assert(slack_thread_serial_count() == before_count, "all thread queues evicted")
+}
+
+test "parity(slack): Working('') clears immediately and suppresses a deferred processing update" {
+  let cid = "sl-clr-" + host_shim::wall_ms().to_string()
+  let k1 = slack_thread_serial_key(cid, "C1", "1.2")
+  let before_count = slack_thread_serial_count()
+  let t0 = 20000L
+
+  // Turn 1 starts and completes within 2000ms; deferred Turn 2 processing is suppressed by Working("").
+  let j1 = slack_thread_serial_enqueue("", cid, "ws1", None, "C1", "1.2", SlackLiveAction::Working("turn 1", Some("m1")), t0)
+  debug_assert(j1 is Some(_), "turn 1 starts immediately")
+  debug_assert(slack_thread_serial_pop_next(k1, now_ms=t0 + 100L).is_none(), "turn 1 finished")
+  let j2 = slack_thread_serial_enqueue("", cid, "ws1", None, "C1", "1.2", SlackLiveAction::Working("turn 2", Some("m2")), t0 + 300L)
+  debug_assert(j2.is_none(), "turn 2 processing deferred inside 2000ms cooldown")
+  let j_clear = slack_thread_serial_enqueue("", cid, "ws1", None, "C1", "1.2", SlackLiveAction::Working("", None), t0 + 500L)
+  match j_clear {
+    Some(jc) => debug_assert(jc.action is Working("", None), "Working('') bypasses cooldown and clears immediately")
+    None => panic("expected immediate Working('') clear")
+  }
+  let (due_later, wait_later) = slack_live_take_due(t0 + 5000L)
+  debug_assert(due_later.length() == 0 && wait_later == -1L, "deferred processing was suppressed by Working('')")
+  debug_assert(slack_thread_serial_pop_next(k1, now_ms=t0 + 550L).is_none(), "idle after clear")
+
+  // Duplicate Working('') when already cleared is skipped without resetting the 2000ms cooldown.
+  debug_assert(slack_thread_serial_enqueue("", cid, "ws1", None, "C1", "1.2", SlackLiveAction::Working("", None), t0 + 600L).is_none(), "duplicate Working('') skipped")
+  // A new Working started after the clear still respects the 2000ms cooldown measured from the clear send (t0+500).
+  let stands_map : Map[String, String] = Map::new()
+  stands_map.set(slack_stands_key(cid, "C1", "1.2"), "1\n8000003\nDone\nnamed it")
+  let stands_mu = Some(Mutex::new(stands_map))
+  let j_next = slack_thread_serial_enqueue("", cid, "ws1", stands_mu, "C1", "1.2", SlackLiveAction::Working("turn 3", Some("m3")), t0 + 700L)
+  match j_next {
+    Some(jc) => debug_assert(jc.action is SlackLiveAction::StandsAt("", ""), "throttled Working still clears standsAt immediately")
+    None => panic("expected immediate StandsAt clear while Working is throttled")
+  }
+  debug_assert(slack_thread_serial_pop_next(k1, now_ms=t0 + 710L).is_none(), "deferred turn 3 stays pending after standsAt clear")
+  let (not_yet, wait_rem) = slack_live_take_due(t0 + 2499L)
+  debug_assert(not_yet.length() == 0 && wait_rem == 1L, "1ms left before t0+2500: wait=" + wait_rem.to_string())
+  let (ready_next, _) = slack_live_take_due(t0 + 2500L)
+  debug_assert(ready_next.length() == 1 && (ready_next[0].1.action is Working("turn 3", Some("m3"))), "turn 3 fires at t0+2500")
+  debug_assert(slack_thread_serial_pop_next(k1, now_ms=t0 + 2550L).is_none(), "idle after turn 3")
+
+  // If a newer Working('') runs while a previous job is in flight, its pop_next resets the 2000ms window and StandsAt also cancels deferred processing.
+  let j_hold = slack_thread_serial_enqueue("", cid, "ws1", None, "C1", "1.2", SlackLiveAction::Working("turn 4", Some("m4")), t0 + 5000L)
+  debug_assert(j_hold is Some(_), "turn 4 starts immediately after cooldown")
+  let _ = slack_thread_serial_enqueue("", cid, "ws1", None, "C1", "1.2", SlackLiveAction::Working("step 4b", Some("m4")), t0 + 5100L)
+  let _ = slack_thread_serial_enqueue("", cid, "ws1", None, "C1", "1.2", SlackLiveAction::StandsAt("done", ""), t0 + 5200L)
+  match slack_thread_serial_pop_next(k1, now_ms=t0 + 5250L) {
+    Some(js) => debug_assert(js.action is StandsAt("done", ""), "StandsAt runs immediately and drops deferred step 4b")
+    None => panic("expected StandsAt")
+  }
+  debug_assert(slack_thread_serial_pop_next(k1, now_ms=t0 + 8000L).is_none(), "no deferred step 4b left behind")
+
+  // 4-step race regression: Working("step 1") running -> Working("") #1 queued -> Working("step 2") bumps latest_working_start_gen & defers -> Working("") #2 must refresh tail gen so clear is NOT skipped.
+  let cid_r = "sl-race-" + host_shim::wall_ms().to_string()
+  let kr = slack_thread_serial_key(cid_r, "C1", "1.3")
+  let tr = 30000L
+  debug_assert(slack_thread_serial_enqueue("", cid_r, "ws1", None, "C1", "1.3", SlackLiveAction::Working("step 1", Some("m1")), tr) is Some(_), "race step 1 dispatched")
+  debug_assert(slack_thread_serial_enqueue("", cid_r, "ws1", None, "C1", "1.3", SlackLiveAction::Working("", None), tr + 100L).is_none(), "race clear #1 queued")
+  debug_assert(slack_thread_serial_enqueue("", cid_r, "ws1", None, "C1", "1.3", SlackLiveAction::Working("step 2", Some("m2")), tr + 200L).is_none(), "race step 2 deferred")
+  debug_assert(slack_thread_serial_enqueue("", cid_r, "ws1", None, "C1", "1.3", SlackLiveAction::Working("", None), tr + 300L).is_none(), "race clear #2 refreshes queued clear gen")
+  let (_, race_ws_gen) = slack_thread_serial_gens(kr)
+  match slack_thread_serial_pop_next(kr, now_ms=tr + 350L) {
+    Some(jr) => debug_assert((jr.action is Working("", None)) && jr.gen >= race_ws_gen, "refreshed Working('') gen=" + jr.gen.to_string() + " must be >= latest_working_start_gen=" + race_ws_gen.to_string())
+    None => panic("expected refreshed Working('') clear")
+  }
+  debug_assert(slack_thread_serial_pop_next(kr, now_ms=tr + 5000L).is_none(), "no deferred step 2 left after clear #2")
+
+  SLACK_THREAD_SERIAL.with_lock(fn(st) {
+    let _ = st.last_working_ms.remove(k1)
+    let _ = st.shown_working.remove(k1)
+    let _ = st.last_working_ms.remove(kr)
+    let _ = st.shown_working.remove(kr)
+  })
+  debug_assert(slack_thread_serial_count() == before_count, "all thread queues evicted")
 }

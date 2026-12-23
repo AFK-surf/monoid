@@ -15,7 +15,7 @@ import { Store, newMessage } from "../src/store/store.ts";
 import { FakeDriver } from "./hub-fakes.ts";
 import { REFERENCE } from "./reference.ts";
 
-function setup() {
+function setup(readOverview?: () => unknown) {
   const prevTestHost = process.env.STILLFAIL_TEST_HOST;
   const data = mkdtempSync(join(tmpdir(), "s1a-cond-"));
   const config = hubConfig({ profiles: [{ id: "cc", runtime: "claude", home: "homes/cc", models: ["opus"] }] }, data);
@@ -37,7 +37,7 @@ function setup() {
     cloud,
     agents: {
       hub,
-      overview: (viewer: any, lang: Lang) => overview({ store, hub, cloud, config: () => config }, viewer, lang),
+      overview: readOverview ?? ((viewer: any, lang: Lang) => overview({ store, hub, cloud, config: () => config }, viewer, lang)),
     } as any,
   });
 
@@ -219,6 +219,47 @@ test("S1A GET /chats?shared=1&check=1, GET /chats?shared=1, and POST /changed/sh
     assert.equal(rtMiss.status, 200);
     assert.deepEqual(JSON.parse(String(rtMiss.body)), { changed: true });
     assert.notEqual(rtMiss.headers?.etag, etag2);
+  } finally {
+    await rig.close();
+  }
+});
+
+test("S1A GET /overview telemetry drift keeps validators but warnings and data invalidate them", async () => {
+  const sample = (free: number, tick = 10, sessions = 1, usedPercent = 42) => ({
+    counts: { sessions },
+    disk: { freeBytes: free * 2 ** 30, totalBytes: 1000 * 2 ** 30 },
+    processes: [{ pid: 7, rssMb: tick }],
+    machine: { cpu: tick },
+    copies: { to: tick, chats: 3, keepers: [{ id: "k", to: tick, at: 600000 + tick }] },
+    profiles: [{ id: "p", runtime: "claude", check: { checkedAt: tick }, quota: { windows: [{ usedPercent }] } }],
+  });
+  let value = sample(500);
+  const rig = setup(() => value);
+  const get = (tag = "") => rig.handle("GET", "/overview", [], { "stillfail-runtimes": "claude", "if-none-match": tag });
+  try {
+    const first = await get();
+    assert.equal(first.status, 200);
+    const tag = first.headers?.etag;
+    assert.ok(tag);
+    assert.deepEqual(JSON.parse(String(first.body)).disk, value.disk);
+    value = sample(499, 11);
+    const hit = await get(tag);
+    assert.equal(hit.status, 304);
+    assert.equal(hit.headers?.etag, tag);
+    assert.ok(Buffer.isBuffer(hit.body) && hit.body.length === 0);
+    for (value of [sample(500, 10, 2), sample(500, 10, 1, 43)]) {
+      const changed = await get(tag);
+      assert.equal(changed.status, 200);
+      assert.ok(changed.headers?.etag && changed.headers.etag !== tag);
+    }
+    value = sample(11);
+    const before = (await get()).headers?.etag;
+    assert.ok(before);
+    value = sample(9);
+    const low = await get(before);
+    assert.equal(low.status, 200);
+    assert.ok(low.headers?.etag && low.headers.etag !== before);
+    assert.deepEqual(JSON.parse(String(low.body)).disk, value.disk);
   } finally {
     await rig.close();
   }

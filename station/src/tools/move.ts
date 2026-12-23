@@ -27,11 +27,11 @@ export const MOVE_TOOL = {
   description:
     "Move this station's chats, accounts, jobs and connects to another station of its workspace, one item or all, and back. Read skill stillfail-move first: it says each option. " +
     "plan {to}: a summary; module (after, limit) pages, item one. move {to, module, item}: one item (a chat: its session key); withNeeds: its needs first; all: everything, once a card is confirmed in the app; history: with/without a chat's execution history (ask the person where a chat has over 1 GB of it). " +
-    "back {module, item, to}: back here. status: where each stands. stop: the move under way stops.",
+    "back {module, item, to}: back here. status, pause/resume chat files, stop.",
   inputSchema: {
     type: "object",
     properties: {
-      action: { type: "string", enum: ["plan", "move", "back", "status", "stop"] },
+      action: { type: "string", enum: ["plan", "move", "back", "status", "pause", "resume", "stop"] },
       to: { type: "string", description: "The other station: name or id (station_list)." },
       module: { type: "string" },
       item: { type: "string" },
@@ -204,12 +204,19 @@ export class MoveAsks {
           return { outcome: outcomeOf(out), say: outcomeWords(out, "back here from", from.name) };
         });
       }
+      case "pause":
+      case "resume": {
+        const paused = args.action === "pause";
+        const why = paused ? this.#d.scheduler.pauseTurn(ws, session) : this.#d.scheduler.resumeTurn(ws);
+        if (why) throw new Refused(tr(stationLang(), why));
+        return { ok: true, paused };
+      }
       case "stop": {
         if (!this.#d.scheduler.stopTurn(session)) throw new Refused(tr(stationLang(), "station.move.notRunning"));
         return { stopping: true, say: "The move under way stops: nothing further of it starts; a chat not yet gone goes on here, one already gone completes there. Its outcome is told as it ends." };
       }
     }
-    throw new Refused("action is one of plan, move, back, status, stop");
+    throw new Refused("action is one of plan, move, back, status, pause, resume, stop");
   }
 
   /// station_move plan or status (`args.action`) toward `to` (null: status of every station).

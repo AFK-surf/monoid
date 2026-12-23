@@ -1,0 +1,821 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+// Full `McpServers` restart/handover persistence test across `<data>/mcp-asks.json`.
+test "McpServers persists pending confirmation cards across restarts with 0600 mode and scrubbed secrets" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-mcp-asks-" + station_sys::random_hex(6).unwrap_or("x")
+  dh_check(station_sys::mkdir_p(root), "mkdir root")
+  let cfg_path = root + "/config.json"
+  let asks_path = root + "/mcp-asks.json"
+  dh_check(station_sys::write_file_atomic(cfg_path, "{}".to_bytes(), mode=384), "seed config.json")
+
+  let db = si_open_store()
+  dh_check(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','c1','1.1',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(2,'slack','C1','2.1',2000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'s_slack','sl1',2000);",
+    ).is_ok(),
+    "seed threads",
+  )
+
+  scope(w, fn(s : Scope) -> Unit {
+    let secret = "Bearer door-handover-secret-42"
+    let upsert_args = base_codec::json_obj(
+      [
+        ("action", base_codec::json_str("upsert")),
+        (
+          "args",
+          base_codec::json_obj(
+            [
+              ("name", base_codec::json_str("mobbin")),
+              ("type", base_codec::json_str("http")),
+              ("url", base_codec::json_str("https://api.mobbin.com/mcp")),
+              ("headers", base_codec::json_obj([("Authorization", base_codec::json_str(secret))])),
+              ("shared", base_codec::json_bool(true)),
+            ],
+          ),
+        ),
+      ],
+    )
+
+    // 1. Process 1 posts confirmation card; `<data>/mcp-asks.json` written 0600 with patch secret.
+    let m1 = host_upkeep::ManagedMcp::start(w, s, root, None)
+    let srv1 = McpServers::new(w, m1, data=root)
+    let tool_res = srv1.tool(w, db, root, "s1", Some("ws1"), upsert_args)
+    let is_err = match base_codec::json_get(tool_res, "isError") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => false
+    }
+    dh_check(!is_err, "McpServers::tool upsert succeeded: " + base_codec::json_stringify(tool_res))
+    let raw_asks = match station_sys::read_file_strict(asks_path) {
+      Ok(b) => b.to_string()
+      Err(_) => panic("mcp-asks.json missing after posting card")
+    }
+    dh_check(raw_asks.contains(secret), "pending ask persisted")
+    match station_sys::lstat_raw(asks_path) {
+      Some(st) => {
+        let parts = st.split("|")
+        if parts.length() >= 7 {
+          dh_check(parts[6] == "384", "mcp-asks.json must be mode 0600, got " + parts[6])
+        }
+      }
+      None => panic("lstat mcp-asks.json failed")
+    }
+
+    // Extract posted card row from entries.
+    let row = match db.first("SELECT thread, n, card FROM entries WHERE thread=1 ORDER BY n DESC LIMIT 1", []) {
+      Ok(Some(r)) => r
+      _ => panic("missing card entry")
+    }
+    let card_tid = int_column(row, "thread")
+    let card_n = int_column(row, "n")
+    let card_json = match base_codec::json_parse(text_column(row, "card")) {
+      Ok(j) => j
+      Err(_) => panic("bad card json")
+    }
+    let card_ts = station_store::format_message_ts(
+      int_column(
+        match db.first("SELECT at FROM entries WHERE thread=1 AND n=?1", [base_codec::json_int64(card_n)]) {
+          Ok(Some(r)) => r
+          _ => panic("missing entry at")
+        },
+        "at",
+      ),
+      card_n,
+    )
+    m1.stop()
+
+    // 2. Process 2 starts fresh from same `<data>` dir (simulating auto-update handover).
+    let m2 = host_upkeep::ManagedMcp::start(w, s, root, None)
+    let srv2 = McpServers::new(w, m2, data=root)
+    dh_check(
+      srv2.may(card_json, "member", Some("ws1"), card_tid, card_ts) == Some(("Only workspace owners or admins can approve MCP server changes.", "station.refused.mcp.approveManagersOnly")),
+      "member refused after restart",
+    )
+    dh_check(srv2.may(card_json, "owner", Some("ws1"), card_tid, card_ts).is_none(), "owner allowed after restart")
+
+    // Failed post_mcp_card (Slack surface) must not overwrite or lose the persisted pending ask.
+    let slack_res = srv2.tool(w, db, root, "s_slack", Some("ws1"), base_codec::json_obj([("action", base_codec::json_str("reload"))]))
+    let slack_err = match base_codec::json_get(slack_res, "isError") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => false
+    }
+    dh_check(slack_err, "slack surface card post rejected")
+    dh_check(srv2.may(card_json, "owner", Some("ws1"), card_tid, card_ts).is_none(), "existing ask still pending after failed post")
+
+    // Approve by optionId="confirm" with English label.
+    let owner = wt_test_owner(root)
+    srv2.chosen(w, db, owner, card_json, "owner@example.com", "Approve and apply", card_tid, card_ts, Some("confirm"))
+    m2.stop()
+
+    let cfg_after = match station_sys::read_file_strict(cfg_path) {
+      Ok(b) => b.to_string()
+      Err(_) => panic("config.json unreadable")
+    }
+    dh_check(cfg_after.contains(secret), "config.json received approved secret")
+    let asks_after = match station_sys::read_file_strict(asks_path) {
+      Ok(b) => b.to_string()
+      Err(_) => panic("mcp-asks.json unreadable after approval")
+    }
+    dh_check(asks_after.contains("\"confirmed\""), "mcp-asks.json marked confirmed")
+    dh_check(!asks_after.contains(secret), "approved mcp-asks.json scrubbed secret")
+    dh_check(!asks_after.contains("\"patch\":"), "approved mcp-asks.json omitted patch")
+
+    // 3. Process 3 sees decided card as askGone.
+    let m3 = host_upkeep::ManagedMcp::start(w, s, root, None)
+    let srv3 = McpServers::new(w, m3, data=root)
+    dh_check(
+      srv3.may(card_json, "owner", Some("ws1"), card_tid, card_ts) == Some(("This MCP confirmation card is no longer pending.", "station.refused.mcp.askGone")),
+      "decided card stays askGone across restart",
+    )
+    m3.stop()
+
+    // 4. Node-serialized mcp-asks.json loads and approves cleanly in Pion.
+    let node_json = "[{\"id\":\"mcp_fromnode\",\"session\":\"s1\",\"ws\":\"ws1\",\"action\":\"reload\",\"name\":null,\"confirmLabel\":\"批准并应用\",\"state\":\"asked\",\"thread\":1,\"ts\":\"1700.9\",\"by\":null}]"
+    dh_check(station_sys::write_file_atomic(asks_path, node_json.to_bytes(), mode=384), "write node mcp-asks.json")
+    let node_card = base_codec::json_obj([("mcpServer", base_codec::json_obj([("ask", base_codec::json_str("mcp_fromnode"))]))])
+    let m4 = host_upkeep::ManagedMcp::start(w, s, root, None)
+    let srv4 = McpServers::new(w, m4, data=root)
+    dh_check(srv4.may(node_card, "owner", Some("ws1"), 1L, "1700.9").is_none(), "node-written ask approvable in Pion")
+    m4.stop()
+  })
+
+  let _ = db.close()
+  remove_tree_if_exists(root)
+}
+
+test "McpServers handles reconcile_startup, stale close_card, chmod errors, set-aside, and async WaitPool writes" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-mcp-hard-" + station_sys::random_hex(6).unwrap_or("x")
+  dh_check(station_sys::mkdir_p(root), "mkdir root")
+  let cfg_path = root + "/config.json"
+  let asks_path = root + "/mcp-asks.json"
+  let corrupt_path = asks_path + ".corrupt"
+  dh_check(station_sys::write_file_atomic(cfg_path, "{}".to_bytes(), mode=384), "seed config.json")
+
+  let db = si_open_store()
+  dh_check(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','c1','1.1',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(2,'chat','c2','2.1',2000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'s2','ember',2000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(3,'chat','c3','3.1',3000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(3,'s3','ember',3000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(4,'chat','c4','4.1',4000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(4,'s4','ember',4000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(5,'chat','c5','5.1',5000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(5,'s5','ember',5000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(6,'chat','c6','6.1',6000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(6,'s6','ember',6000);",
+    ).is_ok(),
+    "seed threads",
+  )
+
+  let count_cards = fn(tid : Int64) -> Int64 {
+    match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND card IS NOT NULL", [sql_db::int64_to_json(tid)]) {
+      Ok(Some(r)) => int_column(r, "c")
+      _ => -1L
+    }
+  }
+  let is_closed = fn(tid : Int64, ts : String) -> Bool {
+    match db.first(
+      "SELECT 1 FROM closed_cards c JOIN entries e ON e.thread=c.thread AND e.n=c.n WHERE c.thread=?1 AND e.ts=?2",
+      [sql_db::int64_to_json(tid), base_codec::json_str(ts)],
+    ) {
+      Ok(Some(_)) => true
+      _ => false
+    }
+  }
+  let upsert_for = fn(name : String, secret : String) -> base_codec::Json {
+    base_codec::json_obj(
+      [
+        ("action", base_codec::json_str("upsert")),
+        (
+          "args",
+          base_codec::json_obj(
+            [
+              ("name", base_codec::json_str(name)),
+              ("type", base_codec::json_str("http")),
+              ("url", base_codec::json_str("https://api.example.com/mcp")),
+              ("headers", base_codec::json_obj([("Authorization", base_codec::json_str(secret))])),
+            ],
+          ),
+        ),
+      ],
+    )
+  }
+
+  scope(w, fn(s : Scope) -> Unit {
+    // 1. reconcile_startup scrubs ended cards (closed/withdrawn/replied/superseded).
+    let m1 = host_upkeep::ManagedMcp::start(w, s, root, None)
+    let srv1 = McpServers::new(w, m1, data=root)
+    let r1 = srv1.tool(w, db, root, "s1", Some("ws1"), upsert_for("closed_srv", "Bearer closed-secret"))
+    dh_check(!(match base_codec::json_get(r1, "isError") { Some(Bool(b)) => b; _ => false }), "post card 1")
+    let row1 = match db.first("SELECT n, ts, card FROM entries WHERE thread=1 ORDER BY n DESC LIMIT 1", []) {
+      Ok(Some(r)) => r
+      _ => panic("missing card 1")
+    }
+    let n1 = int_column(row1, "n")
+    let ts1 = text_column(row1, "ts")
+    let card1 = match base_codec::json_parse(text_column(row1, "card")) { Ok(j) => j; Err(_) => panic("bad card1 json") }
+    // Close card 1 in SQLite (declined) while mcp-asks.json still holds "asked".
+    let close_stale_owner = wt_test_owner(root)
+    let _ = close_card(w, db, "1", base_codec::json_stringify(base_codec::json_obj([("n", base_codec::json_int64(n1)), ("option", base_codec::json_str("Refuse")), ("optionId", base_codec::json_str("decline"))])), "owner@example.com", owner=Some(close_stale_owner), role="owner", ws=Some("ws1"))
+    m1.stop()
+
+    // 2. Route-level stale close_card: reload fresh srv2 (BEFORE reconcile_startup), close already-closed card with confirm -> 0 config writes, stale ask scrubbed.
+    let m2 = host_upkeep::ManagedMcp::start(w, s, root, None)
+    let srv2 = McpServers::new(w, m2, data=root)
+    let owner2 = TurnOwner::{ ..wt_test_owner(root), mcp: Some(srv2) }
+    let stale_reply = close_card(
+      w,
+      db,
+      "1",
+      base_codec::json_stringify(base_codec::json_obj([("n", base_codec::json_int64(n1)), ("option", base_codec::json_str("Approve and apply")), ("optionId", base_codec::json_str("confirm"))])),
+      "owner@example.com",
+      owner=Some(owner2),
+      role="owner",
+      ws=Some("ws1"),
+    )
+    dh_check(stale_reply.status == 200, "stale double close returns 200")
+    let cfg_stale = match station_sys::read_file_strict(cfg_path) { Ok(b) => b.to_string(); Err(_) => panic("config unreadable") }
+    dh_check(!cfg_stale.contains("closed-secret"), "stale double close must not write config.json")
+    let asks_after_stale = match station_sys::read_file_strict(asks_path) { Ok(b) => b.to_string(); Err(_) => panic("asks missing") }
+    dh_check(!asks_after_stale.contains("closed-secret"), "stale double close scrubs secret")
+    dh_check(asks_after_stale.contains("\"declined\""), "stale double close marks ask declined")
+
+    // Verify reconcile_startup also scrubs replied/ended cards.
+    let r2 = srv2.tool(w, db, root, "s1", Some("ws1"), upsert_for("replied_srv", "Bearer replied-secret"))
+    dh_check(!(match base_codec::json_get(r2, "isError") { Some(Bool(b)) => b; _ => false }), "post card 2")
+    let _ = db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,99,'message','99.1','person','owner@example.com','later',9999)")
+    srv2.reconcile_startup(w, db, root)
+    let asks_after_rec = match station_sys::read_file_strict(asks_path) { Ok(b) => b.to_string(); Err(_) => panic("asks missing after reconcile") }
+    dh_check(!asks_after_rec.contains("replied-secret"), "reconcile_startup scrubs replied card secret")
+
+    // 3. Corrupt JSON and oversized (> 1 MiB) set aside to mcp-asks.json.corrupt.
+    dh_check(station_sys::write_file_atomic(asks_path, "{corrupt-pion".to_bytes(), mode=384), "write corrupt")
+    let srv_corrupt = McpServers::new(w, m2, data=root)
+    let _ = srv_corrupt
+    let corrupt_got = match station_sys::read_file_strict(corrupt_path) { Ok(b) => b.to_string(); Err(_) => panic("corrupt file missing") }
+    dh_check(corrupt_got.contains("corrupt-pion"), "corrupt file moved to .corrupt")
+
+    let big_sb = StringBuilder::new()
+    big_sb.write_string("[{\"junk\":\"")
+    for _ in 0..<1048700 { big_sb.write_byte(97 as Byte) }
+    big_sb.write_string("\"}]")
+    dh_check(station_sys::write_file_atomic(asks_path, big_sb.to_string().to_bytes(), mode=384), "write oversized")
+    let _ = McpServers::new(w, m2, data=root)
+    let big_got = match station_sys::read_file_strict(corrupt_path) { Ok(b) => b.to_string(); Err(_) => panic("oversized .corrupt missing") }
+    dh_check(big_got.length() > 1048576, "oversized file moved to .corrupt")
+
+    // 4. chmod 000 unreadable mcp-asks.json preserved untouched; tool() refuses before posting; recovers after chmod 384.
+    let r3 = srv2.tool(w, db, root, "s2", Some("ws1"), upsert_for("kept_srv", "Bearer kept-secret"))
+    dh_check(!(match base_codec::json_get(r3, "isError") { Some(Bool(b)) => b; _ => false }), "post card 3")
+    let kept_raw = match station_sys::read_file_strict(asks_path) { Ok(b) => b.to_string(); Err(_) => panic("kept asks missing") }
+    if station_sys::os_name() != "win32" && station_sys::chmod(asks_path, 0) {
+      let non_root = match station_sys::read_file_strict(asks_path) { Err(_) => true; Ok(_) => false }
+      if non_root {
+        let srv_blocked = McpServers::new(w, m2, data=root)
+        let cards_before = count_cards(2L)
+        let blocked_res = srv_blocked.tool(w, db, root, "s2", Some("ws1"), base_codec::json_obj([("action", base_codec::json_str("reload"))]))
+        dh_check(match base_codec::json_get(blocked_res, "isError") { Some(Bool(b)) => b; _ => false }, "blocked storage refuses tool")
+        dh_check(count_cards(2L) == cards_before, "blocked storage posts zero cards")
+        let _ = station_sys::chmod(asks_path, 384)
+        let preserved = match station_sys::read_file_strict(asks_path) { Ok(b) => b.to_string(); Err(_) => panic("preserved missing") }
+        dh_check(preserved == kept_raw, "unreadable mcp-asks.json untouched")
+        let ok_after = srv_blocked.tool(w, db, root, "s3", Some("ws1"), base_codec::json_obj([("action", base_codec::json_str("reload"))]))
+        dh_check(!(match base_codec::json_get(ok_after, "isError") { Some(Bool(b)) => b; _ => false }), "recovers after chmod 600")
+      } else {
+        let _ = station_sys::chmod(asks_path, 384)
+      }
+    }
+
+    // 5. chmod 0500 dir save failure rolls back ask, withdraws card in SQLite, returns isError: true.
+    let srv_ro = McpServers::new(w, m2, data=root)
+    if station_sys::os_name() != "win32" && station_sys::chmod(root, 320) {
+      let probe_path = root + "/.probe-write"
+      let is_ro = !station_sys::write_file_atomic(probe_path, "x".to_bytes(), mode=384)
+      if !is_ro { let _ = station_sys::unlink(probe_path) }
+      if is_ro {
+        let ro_res = srv_ro.tool(w, db, root, "s4", Some("ws1"), upsert_for("ro_srv", "Bearer ro-secret"))
+        let _ = station_sys::chmod(root, 448)
+        dh_check(match base_codec::json_get(ro_res, "isError") { Some(Bool(b)) => b; _ => false }, "ro dir save failure returns isError")
+        let last_ro = match db.first("SELECT ts FROM entries WHERE thread=4 ORDER BY n DESC LIMIT 1", []) {
+          Ok(Some(r)) => text_column(r, "ts")
+          _ => panic("missing ro card")
+        }
+        dh_check(is_closed(4L, last_ro), "failed save withdraws posted card")
+      } else {
+        let _ = station_sys::chmod(root, 448)
+      }
+    }
+    let _ = ts1
+    let _ = card1
+
+    // 6. Async dedicated writer tool_later + on_asks_written + drain_writes.
+    let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+    let req_box = match box_r { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
+    let srv_async = McpServers::new(w, m2, data=root)
+    srv_async.start_writer(s, req_box)
+    let ch1 : Channel[host_http::Headed] = Channel::new(1)
+    let ret1 = srv_async.tool_later(w, db, root, "s5", Some("ws1"), upsert_for("async_ok", "Bearer async-ok-secret"), base_codec::json_int(1), host_http::Pending::headed(ch1))
+    dh_check(ret1.is_none(), "tool_later defers reply while writer persists")
+    srv_async.drain_writes(w, db, root)
+    let ans1 = match ch1.try_recv() { Ok(Some(h)) => h.body; _ => panic("missing async reply 1") }
+    dh_check(ans1.contains("posted"), "async flush answered posted: " + ans1)
+    let asks_async = match station_sys::read_file_strict(asks_path) { Ok(b) => b.to_string(); Err(_) => panic("asks missing after async flush") }
+    dh_check(asks_async.contains("async-ok-secret"), "async flush wrote secret")
+
+    // Queued re-snapshot after earlier write fails: fail seq A, verify A rolled back & withdrawn and queued B flushed without A.
+    let p_a = match srv_async.asks.prepare_tool("s1", Some("ws1"), upsert_for("fail_a", "Bearer fail-a-secret"), [], []) {
+      Ok(station_tools::McpToolPlan::PostCard(p)) => p
+      _ => panic("prepare fail_a")
+    }
+    let (tid_a, ts_a) = match post_mcp_card(w, db, "s1", p_a.text, p_a.card) {
+      Ok(Some(p)) => p
+      _ => panic("post fail_a")
+    }
+    let (rep_a, raw_a, rep_json_a) = match srv_async.asks.commit_posted(p_a, tid_a, ts_a) {
+      Ok(r) => r
+      Err(e) => panic("commit fail_a: " + e)
+    }
+    srv_async.writer.mark_dirty()
+    let snap_a = srv_async.writer.mutation_seq
+    let ch_a : Channel[host_http::Headed] = Channel::new(1)
+    srv_async.writer.next_seq = srv_async.writer.next_seq + 1L
+    let seq_a = srv_async.writer.next_seq
+    srv_async.writer.pending.set(seq_a, McpAskPendingWrite::{
+      ask_id: p_a.ask.id, session: "s1", replaced: rep_a, thread: tid_a, ts: ts_a,
+      done: host_http::Pending::headed(ch_a), rid: "2", result_json: text_result(base_codec::json_stringify(rep_json_a), false),
+    })
+    srv_async.writer.inflight = true
+    srv_async.writer.inflight_seq = seq_a
+    srv_async.writer.inflight_snap = snap_a
+    srv_async.writer.inflight_done = None
+    let _ = raw_a
+
+    let p_b = match srv_async.asks.prepare_tool("s6", Some("ws1"), upsert_for("keep_b", "Bearer keep-b-secret"), [], []) {
+      Ok(station_tools::McpToolPlan::PostCard(p)) => p
+      _ => panic("prepare keep_b")
+    }
+    let (tid_b, ts_b) = match post_mcp_card(w, db, "s6", p_b.text, p_b.card) {
+      Ok(Some(p)) => p
+      _ => panic("post keep_b")
+    }
+    let (rep_b, raw_b, rep_json_b) = match srv_async.asks.commit_posted(p_b, tid_b, ts_b) {
+      Ok(r) => r
+      Err(e) => panic("commit keep_b: " + e)
+    }
+    srv_async.writer.mark_dirty()
+    let snap_b = srv_async.writer.mutation_seq
+    let ch_b : Channel[host_http::Headed] = Channel::new(1)
+    let _ = srv_async.enqueue_write(root, raw_b, snap_b, Some(McpAskPendingWrite::{
+      ask_id: p_b.ask.id, session: "s6", replaced: rep_b, thread: tid_b, ts: ts_b,
+      done: host_http::Pending::headed(ch_b), rid: "3", result_json: text_result(base_codec::json_stringify(rep_json_b), false),
+    }))
+    // Simulate failure of inflight seq_a without pumping yet, then drain queued seq_b.
+    srv_async.on_asks_written(w, db, root, seq_a, Some("write_failed"), pump_next=false)
+    let ans_a = match ch_a.try_recv() { Ok(Some(h)) => h.body; _ => panic("missing fail_a reply") }
+    dh_check(ans_a.contains("cannot persist"), "fail_a returned persistence error")
+    dh_check(is_closed(tid_a.to_int64(), ts_a), "fail_a card withdrawn in SQLite")
+    match srv_async.writer.queued {
+      Some((_, _, qcontent)) => dh_check(!qcontent.contains("fail-a-secret") && qcontent.contains("keep-b-secret"), "queued write re-snapshotted without failed ask A")
+      None => panic("expected queued write for B")
+    }
+    srv_async.drain_writes(w, db, root)
+    let ans_b = match ch_b.try_recv() { Ok(Some(h)) => h.body; _ => panic("missing keep_b reply") }
+    dh_check(ans_b.contains("posted"), "keep_b flushed and replied posted")
+    let final_asks = match station_sys::read_file_strict(asks_path) { Ok(b) => b.to_string(); Err(_) => panic("final asks missing") }
+    dh_check(!final_asks.contains("fail-a-secret") && final_asks.contains("keep-b-secret"), "disk reflects B without dead ask A")
+
+    m2.stop()
+  })
+
+  let _ = db.close()
+  remove_tree_if_exists(root)
+}
+
+test "McpServers round 3 regressions: uncommitted gating, occupancy rollback, isolated drain, unknown SQLite preserve, nested gate, dirty scrub retry" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-mcp-r3-" + station_sys::random_hex(6).unwrap_or("x")
+  dh_check(station_sys::mkdir_p(root), "mkdir root")
+  let cfg_path = root + "/config.json"
+  let asks_path = root + "/mcp-asks.json"
+  dh_check(station_sys::write_file_atomic(cfg_path, "{}".to_bytes(), mode=384), "seed config.json")
+
+  let db = si_open_store()
+  dh_check(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','c1','1.1',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(2,'chat','c2','2.1',2000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'s2','ember',2000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(3,'chat','c3','3.1',3000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(3,'s3','ember',3000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(4,'chat','c4','4.1',4000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(4,'s4','ember',4000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(5,'chat','c5','5.1',5000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(5,'s5','ember',5000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(6,'chat','c6','6.1',6000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(6,'s6','ember',6000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(7,'chat','c7','7.1',7000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(7,'s7','ember',7000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(8,'chat','c8','8.1',8000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(8,'s8','ember',8000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(10,'chat','c10','10.1',10000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'s_multi','ember',10000);",
+    ).is_ok(),
+    "seed r3 threads",
+  )
+
+  let upsert_for = fn(name : String, secret : String) -> base_codec::Json {
+    base_codec::json_obj(
+      [
+        ("action", base_codec::json_str("upsert")),
+        (
+          "args",
+          base_codec::json_obj(
+            [
+              ("name", base_codec::json_str(name)),
+              ("type", base_codec::json_str("http")),
+              ("url", base_codec::json_str("https://api.example.com/mcp")),
+              ("headers", base_codec::json_obj([("Authorization", base_codec::json_str(secret))])),
+            ],
+          ),
+        ),
+      ],
+    )
+  }
+  let count_cards = fn(tid : Int64) -> Int64 {
+    match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND card IS NOT NULL", [sql_db::int64_to_json(tid)]) {
+      Ok(Some(r)) => int_column(r, "c")
+      _ => -1L
+    }
+  }
+  let is_closed = fn(tid : Int64, ts : String) -> Bool {
+    match db.first(
+      "SELECT 1 FROM closed_cards c JOIN entries e ON e.thread=c.thread AND e.n=c.n WHERE c.thread=?1 AND e.ts=?2",
+      [sql_db::int64_to_json(tid), base_codec::json_str(ts)],
+    ) {
+      Ok(Some(_)) => true
+      _ => false
+    }
+  }
+  let last_card = fn(tid : Int64) -> (Int64, String, base_codec::Json) {
+    let row = match db.first("SELECT n, ts, card FROM entries WHERE thread=?1 AND card IS NOT NULL ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid)]) {
+      Ok(Some(r)) => r
+      _ => panic("missing card for thread " + tid.to_string())
+    }
+    let cj = match base_codec::json_parse(text_column(row, "card")) { Ok(j) => j; Err(_) => panic("bad card json") }
+    (int_column(row, "n"), text_column(row, "ts"), cj)
+  }
+  let confirm_body = fn(n : Int64) -> String {
+    base_codec::json_stringify(base_codec::json_obj([("n", base_codec::json_int64(n)), ("option", base_codec::json_str("Approve and apply")), ("optionId", base_codec::json_str("confirm"))]))
+  }
+  let is_ro_dir = fn() -> Bool {
+    if station_sys::os_name() == "win32" || !station_sys::chmod(root, 320) { return false }
+    let probe = root + "/.probe-write"
+    let ro = !station_sys::write_file_atomic(probe, "x".to_bytes(), mode=384)
+    if !ro { let _ = station_sys::unlink(probe) }
+    if !ro { let _ = station_sys::chmod(root, 448) }
+    ro
+  }
+
+  scope(w, fn(s : Scope) -> Unit {
+    let m = host_upkeep::ManagedMcp::start(w, s, root, None)
+
+    // P1-2: uncommitted ask is unavailable to close_card and chosen() until initial save completes (fail & success).
+    let box_u_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+    let box_u = match box_u_r { Ok(b) => b; Err(e) => panic("box_u: " + e) }
+    let srv_u = McpServers::new(w, m, data=root)
+    srv_u.start_writer(s, box_u)
+    let owner_u = TurnOwner::{ ..wt_test_owner(root), mcp: Some(srv_u) }
+
+    // P1-2a: failure path
+    srv_u.writer.inflight = true
+    srv_u.writer.inflight_seq = 1L
+    srv_u.writer.next_seq = 0L
+    srv_u.writer.inflight_done = None
+    let ch_uf : Channel[host_http::Headed] = Channel::new(1)
+    let ret_uf = srv_u.tool_later(w, db, root, "s1", Some("ws1"), upsert_for("u_fail", "Bearer ufail-secret"), base_codec::json_int(1), host_http::Pending::headed(ch_uf))
+    dh_check(ret_uf.is_none(), "u_fail deferred while inflight slot occupied")
+    let (nf, tsf, cf) = last_card(1L)
+    let close_uf = close_card(w, db, "1", confirm_body(nf), "owner@example.com", owner=Some(owner_u), role="owner", ws=Some("ws1"))
+    dh_check(close_uf.status == 403 && close_uf.body.contains("askGone"), "uncommitted ask rejected on close_card (fail): " + close_uf.body)
+    srv_u.chosen(w, db, owner_u, cf, "owner@example.com", "Approve and apply", 1L, tsf, Some("confirm"))
+    dh_check(!(match station_sys::read_file_strict(cfg_path) { Ok(b) => b.to_string(); Err(_) => "" }).contains("ufail-secret"), "uncommitted chosen ignored (fail)")
+    srv_u.on_asks_written(w, db, root, 1L, Some("write_failed"), pump_next=false)
+    let ans_uf = match ch_uf.try_recv() { Ok(Some(h)) => h.body; _ => panic("missing u_fail reply") }
+    dh_check(ans_uf.contains("cannot persist"), "u_fail replied cannot persist: " + ans_uf)
+    dh_check(is_closed(1L, tsf), "u_fail card withdrawn")
+    srv_u.writer.queued = None
+
+    // P1-2b: success path
+    srv_u.writer.inflight = true
+    srv_u.writer.inflight_seq = 2L
+    srv_u.writer.next_seq = 1L
+    srv_u.writer.inflight_done = None
+    let ch_uo : Channel[host_http::Headed] = Channel::new(1)
+    let ret_uo = srv_u.tool_later(w, db, root, "s2", Some("ws1"), upsert_for("u_ok", "Bearer uok-secret"), base_codec::json_int(2), host_http::Pending::headed(ch_uo))
+    dh_check(ret_uo.is_none(), "u_ok deferred while inflight slot occupied")
+    let (no, tso, co) = last_card(2L)
+    let close_uo_held = close_card(w, db, "2", confirm_body(no), "owner@example.com", owner=Some(owner_u), role="owner", ws=Some("ws1"))
+    dh_check(close_uo_held.status == 403 && close_uo_held.body.contains("askGone"), "uncommitted ask rejected on close_card (ok): " + close_uo_held.body)
+    srv_u.chosen(w, db, owner_u, co, "owner@example.com", "Approve and apply", 2L, tso, Some("confirm"))
+    dh_check(!(match station_sys::read_file_strict(cfg_path) { Ok(b) => b.to_string(); Err(_) => "" }).contains("uok-secret"), "uncommitted chosen ignored (ok)")
+    srv_u.drain_writes(w, db, root)
+    let ans_uo = match ch_uo.try_recv() { Ok(Some(h)) => h.body; _ => panic("missing u_ok reply") }
+    dh_check(ans_uo.contains("posted"), "u_ok replied posted: " + ans_uo)
+    let close_uo_ok = close_card(w, db, "2", confirm_body(no), "owner@example.com", owner=Some(owner_u), role="owner", ws=Some("ws1"))
+    dh_check(close_uo_ok.status == 200, "committed ask closes 200: " + close_uo_ok.body)
+    dh_check((match station_sys::read_file_strict(cfg_path) { Ok(b) => b.to_string(); Err(_) => "" }).contains("uok-secret"), "committed ask writes config.json")
+
+    // P1-3: same-thread occupancy refusal & cross-thread replacement rollback leaves original card usable.
+    let srv_occ = McpServers::new(w, m, data=root)
+    let owner_occ = TurnOwner::{ ..wt_test_owner(root), mcp: Some(srv_occ) }
+    let r_occ1 = srv_occ.tool(w, db, root, "s3", Some("ws1"), upsert_for("occ_first", "Bearer occ-first-secret"))
+    dh_check(!(match base_codec::json_get(r_occ1, "isError") { Some(Bool(b)) => b; _ => false }), "post occ_first")
+    let r_occ2 = srv_occ.tool(w, db, root, "s3", Some("ws1"), upsert_for("occ_second", "Bearer occ-second-secret"))
+    dh_check(match base_codec::json_get(r_occ2, "isError") { Some(Bool(b)) => b; _ => false }, "same-thread second card refused")
+    dh_check(count_cards(3L) == 1L, "refused second card not inserted")
+    let (n_occ, _, _) = last_card(3L)
+    let close_occ = close_card(w, db, "3", confirm_body(n_occ), "owner@example.com", owner=Some(owner_occ), role="owner", ws=Some("ws1"))
+    dh_check(close_occ.status == 200, "original card still closes 200 after same-thread refusal")
+    dh_check((match station_sys::read_file_strict(cfg_path) { Ok(b) => b.to_string(); Err(_) => "" }).contains("occ-first-secret"), "original card applied")
+
+    let r_m1 = srv_occ.tool(w, db, root, "s_multi", Some("ws1"), upsert_for("rep_orig", "Bearer rep-orig-secret"))
+    dh_check(!(match base_codec::json_get(r_m1, "isError") { Some(Bool(b)) => b; _ => false }), "post rep_orig on thread 10")
+    let (n_m1, _, _) = last_card(10L)
+    dh_check(
+      db.exec(
+        "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(11,'chat','c11','11.1',11000);" +
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(11,'s_multi','ember',11000);",
+      ).is_ok(),
+      "add newer thread 11 for s_multi",
+    )
+    if is_ro_dir() {
+      let r_m2 = srv_occ.tool(w, db, root, "s_multi", Some("ws1"), upsert_for("rep_new", "Bearer rep-new-secret"))
+      let _ = station_sys::chmod(root, 448)
+      dh_check(match base_codec::json_get(r_m2, "isError") { Some(Bool(b)) => b; _ => false }, "replacement on thread 11 fails when dir read-only")
+      let (_, ts_m2, _) = last_card(11L)
+      dh_check(is_closed(11L, ts_m2), "failed replacement card on thread 11 withdrawn")
+      let close_m1 = close_card(w, db, "10", confirm_body(n_m1), "owner@example.com", owner=Some(owner_occ), role="owner", ws=Some("ws1"))
+      dh_check(close_m1.status == 200, "thread 10 original card still closes 200 after rollback: " + close_m1.body)
+      let cfg_m = match station_sys::read_file_strict(cfg_path) { Ok(b) => b.to_string(); Err(_) => "" }
+      dh_check(cfg_m.contains("rep-orig-secret") && !cfg_m.contains("rep-new-secret"), "original thread 10 card applied and failed replacement ignored")
+    }
+
+    // P2-A: successful cross-thread posting for one session keeps both cards pending across restart.
+    dh_check(
+      db.exec(
+        "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(12,'chat','c12','12.1',12000);" +
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(12,'s_multi2','ember',12000);",
+      ).is_ok(),
+      "seed thread 12 for s_multi2",
+    )
+    let r_ct1 = srv_occ.tool(w, db, root, "s_multi2", Some("ws1"), upsert_for("ct_orig", "Bearer ct-orig-secret"))
+    dh_check(!(match base_codec::json_get(r_ct1, "isError") { Some(Bool(b)) => b; _ => false }), "post ct_orig on thread 12")
+    let (n_ct1, _, _) = last_card(12L)
+    dh_check(
+      db.exec(
+        "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(13,'chat','c13','13.1',13000);" +
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(13,'s_multi2','ember',13000);",
+      ).is_ok(),
+      "add newer thread 13 for s_multi2",
+    )
+    let r_ct2 = srv_occ.tool(w, db, root, "s_multi2", Some("ws1"), upsert_for("ct_new", "Bearer ct-new-secret"))
+    dh_check(!(match base_codec::json_get(r_ct2, "isError") { Some(Bool(b)) => b; _ => false }), "post ct_new on thread 13")
+    let (n_ct2, _, _) = last_card(13L)
+    let asks_ct = match station_sys::read_file_strict(asks_path) { Ok(b) => b.to_string(); Err(_) => "" }
+    dh_check(asks_ct.contains("ct-orig-secret") && asks_ct.contains("ct-new-secret"), "both cross-thread asks persisted")
+    let srv_ct_reload = McpServers::new(w, m, data=root)
+    let owner_ct_reload = TurnOwner::{ ..wt_test_owner(root), mcp: Some(srv_ct_reload) }
+    let close_ct1 = close_card(w, db, "12", confirm_body(n_ct1), "owner@example.com", owner=Some(owner_ct_reload), role="owner", ws=Some("ws1"))
+    dh_check(close_ct1.status == 200, "thread 12 card closes 200 after restart: " + close_ct1.body)
+    let close_ct2 = close_card(w, db, "13", confirm_body(n_ct2), "owner@example.com", owner=Some(owner_ct_reload), role="owner", ws=Some("ws1"))
+    dh_check(close_ct2.status == 200, "thread 13 card closes 200 after restart: " + close_ct2.body)
+    let cfg_ct = match station_sys::read_file_strict(cfg_path) { Ok(b) => b.to_string(); Err(_) => "" }
+    dh_check(cfg_ct.contains("ct-orig-secret") && cfg_ct.contains("ct-new-secret"), "both cross-thread approvals applied config.json")
+
+    // P1-4: dedicated off-pool writer drains cleanly when the actor Mailbox(1) is completely full.
+    let full_box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
+    let full_box = match full_box_r { Ok(b) => b; Err(e) => panic("full_box: " + e) }
+    dh_check(full_box.try_send(Request::McpAsksWritten), "fill actor mailbox slot 1")
+    dh_check(!full_box.try_send(Request::McpAsksWritten), "actor mailbox is full")
+    let srv_drain = McpServers::new(w, m, data=root)
+    srv_drain.start_writer(s, full_box)
+    let ch_d : Channel[host_http::Headed] = Channel::new(1)
+    let ret_d = srv_drain.tool_later(w, db, root, "s4", Some("ws1"), upsert_for("drain_ok", "Bearer drain-ok-secret"), base_codec::json_int(4), host_http::Pending::headed(ch_d))
+    dh_check(ret_d.is_none(), "drain_ok deferred")
+    srv_drain.drain_writes(w, db, root)
+    let ans_d = match ch_d.try_recv() { Ok(Some(h)) => h.body; _ => panic("missing drain_ok reply") }
+    dh_check(ans_d.contains("posted"), "dedicated off-pool writer drained with full mailbox: " + ans_d)
+    dh_check((match station_sys::read_file_strict(asks_path) { Ok(b) => b.to_string(); Err(_) => "" }).contains("drain-ok-secret"), "drain_ok persisted")
+
+    // P1-5: SQLite read error preserves live ask and upgrades unrelated prune to full reconcile.
+    let bad_db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic("bad_db: " + e.message) }
+    let srv_err = McpServers::new(w, m, data=root)
+    let r_e = srv_err.tool(w, db, root, "s5", Some("ws1"), upsert_for("err_srv", "Bearer err-keep-secret"))
+    dh_check(!(match base_codec::json_get(r_e, "isError") { Some(Bool(b)) => b; _ => false }), "post err_srv")
+    let (_, ts_e, card_e) = last_card(5L)
+    srv_err.prune_ended_in_thread(w, bad_db, root, Some(5))
+    srv_err.reconcile_startup(w, bad_db, root)
+    dh_check(srv_err.writer.needs_reconcile, "SQLite read error sets needs_reconcile")
+    dh_check((match station_sys::read_file_strict(asks_path) { Ok(b) => b.to_string(); Err(_) => "" }).contains("err-keep-secret"), "SQLite error keeps secret on disk")
+    dh_check(srv_err.may(card_e, "owner", Some("ws1"), 5L, ts_e).is_none(), "SQLite error keeps ask pending")
+    let _ = db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(5,99,'message','99.1','person','owner@example.com','later',9999)")
+    srv_err.prune_ended_in_thread(w, db, root, Some(999))
+    dh_check(!srv_err.writer.needs_reconcile, "full reconcile clears needs_reconcile")
+    dh_check(!(match station_sys::read_file_strict(asks_path) { Ok(b) => b.to_string(); Err(_) => "" }).contains("err-keep-secret"), "upgraded reconcile scrubs ended secret")
+    let _ = bad_db.close()
+
+    // P2-1: nested args.action cannot bypass blocked storage; recovery reconciles before fitting/saving.
+    let srv_p21_seed = McpServers::new(w, m, data=root)
+    let r_p21 = srv_p21_seed.tool(w, db, root, "s6", Some("ws1"), upsert_for("p21_old", "Bearer p21-old-secret"))
+    dh_check(!(match base_codec::json_get(r_p21, "isError") { Some(Bool(b)) => b; _ => false }), "post p21_old")
+    if station_sys::os_name() != "win32" && station_sys::chmod(asks_path, 0) {
+      let non_root = match station_sys::read_file_strict(asks_path) { Err(_) => true; Ok(_) => false }
+      if non_root {
+        let box_p21_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+        let box_p21 = match box_p21_r { Ok(b) => b; Err(e) => panic("box_p21: " + e) }
+        let srv_p21 = McpServers::new(w, m, data=root)
+        let nested = base_codec::json_obj([("action", base_codec::json_str("list")), ("args", base_codec::json_obj([("action", base_codec::json_str("reload"))]))])
+        let cards_before = count_cards(6L)
+        let res_sync = srv_p21.tool(w, db, root, "s6", Some("ws1"), nested)
+        dh_check(match base_codec::json_get(res_sync, "isError") { Some(Bool(b)) => b; _ => false }, "nested action refused in tool() while blocked")
+        dh_check(base_codec::json_stringify(res_sync).contains("storage is unavailable"), "nested action error mentions storage unavailable")
+        srv_p21.start_writer(s, box_p21)
+        let ch_p21 : Channel[host_http::Headed] = Channel::new(1)
+        let res_later = match srv_p21.tool_later(w, db, root, "s6", Some("ws1"), nested, base_codec::json_int(7), host_http::Pending::headed(ch_p21)) {
+          Some(r) => r
+          None => panic("nested action must be refused synchronously in tool_later")
+        }
+        dh_check(base_codec::json_stringify(res_later).contains("storage is unavailable"), "nested action refused in tool_later() while blocked")
+        dh_check(count_cards(6L) == cards_before, "blocked nested action posts zero cards")
+        let _ = db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(6,99,'message','99.1','person','owner@example.com','later',9999)")
+        let _ = station_sys::chmod(asks_path, 384)
+        let res_rec = srv_p21.tool(w, db, root, "s7", Some("ws1"), base_codec::json_obj([("action", base_codec::json_str("reload"))]))
+        dh_check(!(match base_codec::json_get(res_rec, "isError") { Some(Bool(b)) => b; _ => false }), "recovery reload succeeds after chmod 600")
+        dh_check(!(match station_sys::read_file_strict(asks_path) { Ok(b) => b.to_string(); Err(_) => "" }).contains("p21-old-secret"), "post-recovery reconcile scrubs ended secret")
+        srv_p21.drain_writes(w, db, root)
+      } else {
+        let _ = station_sys::chmod(asks_path, 384)
+      }
+    }
+
+    // P2-2: failed decision scrub keeps dirty flag and retries on drain_writes.
+    let srv_p22 = McpServers::new(w, m, data=root)
+    let owner_p22 = TurnOwner::{ ..wt_test_owner(root), mcp: Some(srv_p22) }
+    let r_p22 = srv_p22.tool(w, db, root, "s8", Some("ws1"), upsert_for("p22_srv", "Bearer p22-scrub-secret"))
+    dh_check(!(match base_codec::json_get(r_p22, "isError") { Some(Bool(b)) => b; _ => false }), "post p22_srv")
+    let (_, ts_p22, card_p22) = last_card(8L)
+    if is_ro_dir() {
+      srv_p22.chosen(w, db, owner_p22, card_p22, "owner@example.com", "Refuse", 8L, ts_p22, Some("decline"))
+      dh_check(srv_p22.writer.dirty, "failed decision scrub keeps dirty flag")
+      dh_check((match station_sys::read_file_strict(asks_path) { Ok(b) => b.to_string(); Err(_) => "" }).contains("p22-scrub-secret"), "failed scrub leaves secret until retry")
+      let _ = station_sys::chmod(root, 448)
+      srv_p22.drain_writes(w, db, root)
+      dh_check(!srv_p22.writer.dirty, "drain_writes clears dirty flag after retry")
+      dh_check(!(match station_sys::read_file_strict(asks_path) { Ok(b) => b.to_string(); Err(_) => "" }).contains("p22-scrub-secret"), "drain_writes retries failed scrub")
+    }
+
+    // P2-B: failing small replacement A restores larger O so queued B exceeds 1 MiB; normal completion path
+    // (`pump_next=true`) rolls back & withdraws B, writes valid <= 1 MiB [D0..D6, O], and startup loads cleanly.
+    let big_val_sb = StringBuilder::new()
+    for _ in 0..<4000 { big_val_sb.write_byte(120 as Byte) }
+    let big_val = big_val_sb.to_string()
+    let big_env_fields : Array[(String, base_codec::Json)] = []
+    for i in 0..<32 {
+      let k = if i < 10 { "K0" + i.to_string() } else { "K" + i.to_string() }
+      big_env_fields.push((k, base_codec::json_str(big_val)))
+    }
+    let big_env = base_codec::json_obj(big_env_fields)
+    let near_items : Array[base_codec::Json] = []
+    for i in 0..<7 {
+      let name = "dur" + i.to_string()
+      let id = "mcp_dur_" + i.to_string()
+      let tid = 20 + i
+      near_items.push(
+        base_codec::json_obj(
+          [
+            ("id", base_codec::json_str(id)),
+            ("session", base_codec::json_str("s_d" + i.to_string())),
+            ("ws", base_codec::json_str("ws1")),
+            ("action", base_codec::json_str("upsert")),
+            ("name", base_codec::json_str(name)),
+            ("patch", base_codec::json_obj([(name, base_codec::json_obj([("command", base_codec::json_str("echo")), ("env", big_env)]))])),
+            ("confirmLabel", base_codec::json_str("Approve")),
+            ("state", base_codec::json_str("asked")),
+            ("thread", base_codec::json_int(tid)),
+            ("ts", base_codec::json_str("20." + (i + 1).to_string())),
+            ("by", base_codec::json_null()),
+          ],
+        ),
+      )
+    }
+    near_items.push(
+      base_codec::json_obj(
+        [
+          ("id", base_codec::json_str("mcp_big_o")),
+          ("session", base_codec::json_str("s_o")),
+          ("ws", base_codec::json_str("ws1")),
+          ("action", base_codec::json_str("upsert")),
+          ("name", base_codec::json_str("orig_o")),
+          ("patch", base_codec::json_obj([("orig_o", base_codec::json_obj([("command", base_codec::json_str("echo")), ("env", big_env)]))])),
+          ("confirmLabel", base_codec::json_str("Approve")),
+          ("state", base_codec::json_str("asked")),
+          ("thread", base_codec::json_int(27)),
+          ("ts", base_codec::json_str("27.1")),
+          ("by", base_codec::json_null()),
+        ],
+      ),
+    )
+    let near_raw = base_codec::json_stringify(base_codec::json_arr(near_items))
+    dh_check(near_raw.to_bytes().length().to_int64() < station_tools::MAX_MCP_ASKS_BYTES, "near-limit seed stays under 1 MiB")
+    dh_check(station_sys::write_file_atomic(asks_path, near_raw.to_bytes(), mode=384), "seed near-limit mcp-asks.json")
+    dh_check(
+      db.exec(
+        "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(27,'chat','c27','27.1',27000);" +
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(27,'s_o','ember',27000);" +
+        "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(28,'chat','c28','28.1',28000);" +
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(28,'s_b','ember',28000);",
+      ).is_ok(),
+      "seed p2b threads",
+    )
+    let corrupt_path = asks_path + ".corrupt"
+    let _ = station_sys::unlink(corrupt_path)
+    let box_p2b_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+    let box_p2b = match box_p2b_r { Ok(b) => b; Err(e) => panic("box_p2b: " + e) }
+    let srv_p2b = McpServers::new(w, m, data=root)
+    srv_p2b.start_writer(s, box_p2b)
+    // Commit small replacement A on (s_o, thread 27), replacing larger O in memory while seq_a is inflight.
+    let p_a = match srv_p2b.asks.prepare_tool("s_o", Some("ws1"), upsert_for("small_a", "Bearer small-a-secret"), [], []) {
+      Ok(station_tools::McpToolPlan::PostCard(p)) => p
+      Err(e) => panic("prepare small_a failed: " + e)
+      _ => panic("expected PostCard small_a")
+    }
+    let (tid_a, ts_a) = match post_mcp_card(w, db, "s_o", p_a.text, p_a.card) {
+      Ok(Some(p)) => p
+      _ => panic("post small_a")
+    }
+    let (rep_a, _, rep_json_a) = match srv_p2b.asks.commit_posted(p_a, tid_a, ts_a) {
+      Ok(r) => r
+      Err(e) => panic("commit small_a: " + e)
+    }
+    dh_check(rep_a.length() == 1 && rep_a[0].id == "mcp_big_o", "small_a replaced mcp_big_o on same thread 27")
+    srv_p2b.writer.uncommitted.set(p_a.ask.id, true)
+    srv_p2b.writer.mark_dirty()
+    let snap_a = srv_p2b.writer.mutation_seq
+    let ch_a : Channel[host_http::Headed] = Channel::new(1)
+    srv_p2b.writer.next_seq = 1L
+    srv_p2b.writer.pending.set(1L, McpAskPendingWrite::{
+      ask_id: p_a.ask.id, session: "s_o", replaced: rep_a, thread: tid_a, ts: ts_a,
+      done: host_http::Pending::headed(ch_a), rid: "201", result_json: text_result(base_codec::json_stringify(rep_json_a), false),
+    })
+    srv_p2b.writer.inflight = true
+    srv_p2b.writer.inflight_seq = 1L
+    srv_p2b.writer.inflight_snap = snap_a
+    srv_p2b.writer.inflight_done = None
+    // Queue large B on (s_b, thread 28): fits with small_a, exceeds 1 MiB once mcp_big_o is restored.
+    let big_b_args = base_codec::json_obj(
+      [
+        ("action", base_codec::json_str("upsert")),
+        ("args", base_codec::json_obj([("name", base_codec::json_str("big_b")), ("command", base_codec::json_str("echo")), ("env", big_env)])),
+      ],
+    )
+    let ch_b : Channel[host_http::Headed] = Channel::new(1)
+    let ret_b = srv_p2b.tool_later(w, db, root, "s_b", Some("ws1"), big_b_args, base_codec::json_int(202), host_http::Pending::headed(ch_b))
+    dh_check(ret_b.is_none(), "big_b queued behind inflight small_a")
+    let (_, ts_b, _) = last_card(28L)
+    // Fail seq_a on the normal completion path (`pump_next=true`) so queued big_b is re-snapshotted and submitted.
+    srv_p2b.on_asks_written(w, db, root, 1L, Some("write_failed"), pump_next=true)
+    srv_p2b.drain_writes(w, db, root)
+    let ans_a = match ch_a.try_recv() { Ok(Some(h)) => h.body; _ => panic("missing small_a reply") }
+    dh_check(ans_a.contains("cannot persist"), "small_a replied cannot persist: " + ans_a)
+    dh_check(is_closed(tid_a.to_int64(), ts_a), "small_a withdrawn")
+    let ans_b = match ch_b.try_recv() { Ok(Some(h)) => h.body; _ => panic("missing big_b reply") }
+    dh_check(ans_b.contains("store is full"), "overflowing queued big_b rejected as full: " + ans_b)
+    dh_check(is_closed(28L, ts_b), "overflowing queued big_b withdrawn")
+    let p2b_disk = match station_sys::read_file_strict(asks_path) { Ok(b) => b.to_string(); Err(_) => panic("p2b asks missing") }
+    dh_check(p2b_disk.to_bytes().length().to_int64() <= station_tools::MAX_MCP_ASKS_BYTES, "persisted snapshot stays within 1 MiB")
+    dh_check(p2b_disk.contains("mcp_dur_0") && p2b_disk.contains("mcp_big_o"), "durable asks preserved on disk")
+    dh_check(!p2b_disk.contains("small-a-secret") && !p2b_disk.contains("big_b"), "rolled-back A and B omitted from disk")
+    let srv_p2b_reload = McpServers::new(w, m, data=root)
+    dh_check(station_sys::read_file_strict(corrupt_path).is_err(), "startup does not set aside snapshot as .corrupt")
+    let d0_card = base_codec::json_obj([("mcpServer", base_codec::json_obj([("ask", base_codec::json_str("mcp_dur_0"))]))])
+    let o_card = base_codec::json_obj([("mcpServer", base_codec::json_obj([("ask", base_codec::json_str("mcp_big_o"))]))])
+    dh_check(srv_p2b_reload.may(d0_card, "owner", Some("ws1"), 20L, "20.1").is_none(), "mcp_dur_0 still approvable after reload")
+    dh_check(srv_p2b_reload.may(o_card, "owner", Some("ws1"), 27L, "27.1").is_none(), "mcp_big_o still approvable after reload")
+
+    m.stop()
+  })
+
+  let _ = db.close()
+  remove_tree_if_exists(root)
+}

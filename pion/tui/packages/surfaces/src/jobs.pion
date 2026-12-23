@@ -1,6 +1,7 @@
 import "codec"
 import "cellbuf"
 import "input"
+import "tui_words"
 
 pub enum JobsPage {
   Station(String)
@@ -14,9 +15,11 @@ pub struct Jobs {
   page : JobsPage
   list : ListDetail
   mut download_note : String
+  /// Row id -> Core `port` of a job row, kept raw: its label is said at render so a language change shows at once.
+  mut ports : Array[(String, String)]
 }
 
-pub fn Jobs::new(page : JobsPage) -> Jobs { Jobs::{ page, list: ListDetail::new(), download_note: "" } }
+pub fn Jobs::new(page : JobsPage) -> Jobs { Jobs::{ page, list: ListDetail::new(), download_note: "", ports: [] } }
 
 pub fn Jobs::download_status(self : Jobs, note : String) -> Bool {
   if !(self.page is JobsPage::Downloads) { return false }
@@ -42,11 +45,10 @@ fn job_row(job : codec::Json, default_station : String) -> DetailRow {
   let station = if default_station == "" { field(job, "station") } else { default_station }
   let id = field(job, "id")
   let state = if flag(job, "watch") && field(job, "state") == "running" {
-    "watching"
+    "watching" // code, said at render (`localized_rows`)
   } else { first(job, ["state", "word"]) }
   let detail = [first(job, ["detail", "age"]), field(job, "whereText"), field(job, "command")]
   let port = get(job, "port")
-  if !(port is codec::Json::Null) { detail.push("Port " + words(port)) }
   let special = get(job, "stop")
   let open = if field(special, "terminal") != "" {
     SurfaceEffect::Navigate("Terminal", obj([("station", str(station)), ("terminal", get(special, "terminal"))]))
@@ -70,18 +72,30 @@ fn transfer_row(job : codec::Json, action : Option[SurfaceEffect]) -> DetailRow 
   }
 }
 
+fn job_port(job : codec::Json) -> String {
+  let port = get(job, "port")
+  if port is codec::Json::Null { "" } else { words(port) }
+}
+
 pub fn Jobs::receive(self : Jobs, value : codec::Json) -> Unit {
   let rows : Array[DetailRow] = []
+  let ports : Array[(String, String)] = []
+  let add = fn(job : codec::Json, station : String) {
+    let item = job_row(job, station)
+    rows.push(item)
+    let port = job_port(job)
+    if port != "" { ports.push((item.id, port)) }
+  }
   match self.page {
     JobsPage::Station(station) => {
       let entries = if value is codec::Json::Array(_) { value } else { get(value, "jobs") }
-      for job in array(entries) { rows.push(job_row(job, station)) }
+      for job in array(entries) { add(job, station) }
     }
-    JobsPage::Chat(station, _, _) => { for job in array(get(value, "jobs")) { rows.push(job_row(job, station)) } }
+    JobsPage::Chat(station, _, _) => { for job in array(get(value, "jobs")) { add(job, station) } }
     JobsPage::Watches(_) => {
       for group_key in ["groups", "otherGroups"] {
         for group in array(get(value, group_key)) {
-          for job in array(get(group, "jobs")) { rows.push(job_row(job, "")) }
+          for job in array(get(group, "jobs")) { add(job, "") }
         }
       }
     }
@@ -97,6 +111,7 @@ pub fn Jobs::receive(self : Jobs, value : codec::Json) -> Unit {
       }
     }
   }
+  self.ports = ports
   self.list.replace(rows)
 }
 
@@ -104,16 +119,40 @@ pub fn Jobs::handle(self : Jobs, event : input::Event, cols : Int, rows : Int) -
   self.list.handle(event, rows, cols < 85)
 }
 
+/// A job row with the words it stores as codes (the `watching` state) and its port label said now.
+fn said_job_row(item : DetailRow, port : String) -> DetailRow {
+  let lines = item.lines.copy()
+  if port != "" { lines.push(tui_words::fill("tui.ui.jobs.port", [("port", port)])) }
+  let note = if item.note == "watching" { tui_words::tr("tui.ui.jobs.stateWatching") } else { item.note }
+  DetailRow::{ id: item.id, label: item.label, note, lines, open: item.open }
+}
+
+fn Jobs::localized_rows(self : Jobs) -> Array[DetailRow] {
+  let out : Array[DetailRow] = []
+  for item in self.list.rows {
+    let mut port = ""
+    for entry in self.ports {
+      let (id, shown) = entry
+      if id == item.id { port = shown }
+    }
+    out.push(said_job_row(item, port))
+  }
+  out
+}
+
 pub fn Jobs::render(self : Jobs, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false, embedded : Bool = false) -> Unit {
   let title = match self.page {
-    JobsPage::Station(_) => "Station jobs"
-    JobsPage::Chat(_, _, _) => "Chat jobs"
-    JobsPage::Watches(_) => "Jobs and watches"
-    JobsPage::Transfers(_) => "Drive transfers"
-    JobsPage::Downloads => "Downloads"
+    JobsPage::Station(_) => tui_words::tr("tui.ui.jobs.titleStation")
+    JobsPage::Chat(_, _, _) => tui_words::tr("tui.ui.jobs.titleChat")
+    JobsPage::Watches(_) => tui_words::tr("tui.ui.jobs.titleWatches")
+    JobsPage::Transfers(_) => tui_words::tr("tui.ui.jobs.titleTransfers")
+    JobsPage::Downloads => tui_words::tr("tui.ui.jobs.titleDownloads")
   }
-  let help = if self.download_note == "" { "↑↓ select   Enter details   Esc back" } else { self.download_note }
-  self.list.render(buf, area, title, help, "No items", light=light, embedded=embedded)
+  let help = if self.download_note == "" {
+    footer([tui_words::tr("tui.ui.hint.select"), tui_words::tr("tui.ui.hint.details"), tui_words::tr("tui.ui.hint.back")], area.w)
+  } else { self.download_note }
+  let shown = ListDetail::{ rows: self.localized_rows(), at: self.list.at, detail: self.list.detail, offset: self.list.offset }
+  shown.render(buf, area, title, help, tui_words::tr("tui.ui.jobs.empty"), light=light, embedded=embedded)
 }
 
 pub struct JobLog {
@@ -212,21 +251,25 @@ pub fn JobLog::handle(self : JobLog, event : input::Event, height : Int) -> Arra
 
 pub fn JobLog::render(self : JobLog, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false) -> Unit {
   let link = self.link()
-  let help = if self.confirm_stop { "Stop this job? y stop   any other key cancel" } else {
-    "f follow   / filter   ↑↓ scroll" + (if !self.read_only { "   x stop" } else { "" }) + (if link != "" { "   o open service" } else { "" })
+  let help = if self.confirm_stop { prompt_footer(tui_words::tr("tui.ui.jobs.stopConfirm"), area.w) } else {
+    let atoms = [tui_words::tr("tui.ui.hint.jobsFollow"), tui_words::tr("tui.ui.hint.jobsFilter"), tui_words::tr("tui.ui.hint.jobsScroll")]
+    if !self.read_only { atoms.push(tui_words::tr("tui.ui.hint.jobsStop")) }
+    if link != "" { atoms.push(tui_words::tr("tui.ui.hint.jobsOpenService")) }
+    atoms.push(tui_words::tr("tui.ui.hint.back"))
+    footer(atoms, area.w)
   }
   let name = if self.name != "" { self.name } else { field(self.job, "name") }
-  let body = panel(buf, area, "Job output  /  " + name, help, light=light)
-  row(buf, body, 0, (if self.follow { "Following" } else { "Paused" }) + "   " + field(self.live, "state") + "   /" + self.filter, muted, light=light)
+  let body = panel(buf, area, tui_words::tr("tui.ui.jobs.logTitle") + "  /  " + name, help, light=light)
+  row(buf, body, 0, (if self.follow { tui_words::tr("tui.ui.jobs.following") } else { tui_words::tr("tui.ui.jobs.paused") }) + "   " + field(self.live, "state") + "   /" + self.filter, muted, light=light)
   let lines = self.lines()
   let log_top = if link == "" { 1 } else {
-    row(buf, body, 1, "Open service", cellbuf::Style::{ fg: heading.fg, bg: -1, attrs: 8, link_id: buf.link(link) }, light=light)
+    row(buf, body, 1, tui_words::tr("tui.ui.jobs.openService"), cellbuf::Style::{ fg: heading.fg, bg: -1, attrs: 8, link_id: buf.link(link) }, light=light)
     2
   }
   let count = max(0, body.h - log_top)
   let tail = max(0, lines.length() - count)
   let start = if self.follow { tail } else { min(self.cursor, tail) }
-  if lines.is_empty() { row(buf, body, log_top, "No matching log lines", muted, light=light) }
+  if lines.is_empty() { row(buf, body, log_top, tui_words::tr("tui.ui.jobs.noLines"), muted, light=light) }
   for y in 0..<min(count, lines.length() - start) {
     let line = lines[start + y]
     highlight_row(buf, body, y + log_top, words(get(line, "n")) + "  " + log_text(line), self.filter, cellbuf::Style::plain(), light=light)

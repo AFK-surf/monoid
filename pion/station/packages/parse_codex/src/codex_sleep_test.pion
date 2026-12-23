@@ -1,0 +1,18 @@
+// Regression test for Codex `sleep` tool item live step mapping.
+
+import "js_json"
+
+test "parse_codex: sleep item emits tool start/end with durationMs and transitions working/requesting" {
+  let live = Live::new()
+  let start_params = cparse("{\"threadId\":\"t1\",\"turnId\":\"u1\",\"item\":{\"type\":\"sleep\",\"id\":\"slp-1\",\"durationMs\":194000,\"startedAtMs\":1797499399658,\"completedAtMs\":null}}")
+  let started = live.feed_with("item/started", start_params, codex_fmt_num)
+  debug_assert(started.length() == 2, "expected phase + start for sleep item, got " + started.length().to_string())
+  debug_assert(js_json::stringify_with_num(started[0], codex_fmt_num) == "{\"kind\":\"phase\",\"phase\":\"working\"}", "expected working phase, got " + js_json::stringify_with_num(started[0], codex_fmt_num))
+  debug_assert(js_json::stringify_with_num(started[1], codex_fmt_num) == "{\"kind\":\"start\",\"id\":\"slp-1\",\"step\":\"tool\",\"tool\":\"sleep\",\"input\":\"194000ms\"}", "expected sleep tool start, got " + js_json::stringify_with_num(started[1], codex_fmt_num))
+
+  let end_params = cparse("{\"threadId\":\"t1\",\"turnId\":\"u1\",\"item\":{\"type\":\"sleep\",\"id\":\"slp-1\",\"durationMs\":194000,\"startedAtMs\":1797499399658,\"completedAtMs\":1797499593658}}")
+  let ended = live.feed_with("item/completed", end_params, codex_fmt_num)
+  debug_assert(ended.length() == 2, "expected phase + end for sleep item, got " + ended.length().to_string())
+  debug_assert(js_json::stringify_with_num(ended[0], codex_fmt_num) == "{\"kind\":\"phase\",\"phase\":\"requesting\"}", "expected requesting phase, got " + js_json::stringify_with_num(ended[0], codex_fmt_num))
+  debug_assert(js_json::stringify_with_num(ended[1], codex_fmt_num) == "{\"kind\":\"end\",\"id\":\"slp-1\"}", "expected sleep tool end, got " + js_json::stringify_with_num(ended[1], codex_fmt_num))
+}

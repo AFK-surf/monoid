@@ -1,0 +1,48 @@
+import "crypto"
+import "plugin_proto" as proto
+
+// The speech-to-text providers this app carries built in (`plugin.stt.device.start` with `station: "builtin"`): the
+// examples `pion/plugin_sdk/examples/provider_stt_{dashscope,gemini,grok}`, each a standard `monoid-plugin-v1` module
+// (`builtin_stt_*.wasm`, embedded as built) with its committed manifest (builtin_stt_*.pion), both held byte for byte
+// to the examples by `pion/plugin_sdk/scripts/check-app-fixture.py`. Nothing of a provider is known here but its id:
+// its module is hashed as a session begins against its manifest's `wasm.sha256` and run as any other provider is
+// (plugin_stt_device.pion: `plugin_stt_check`, `SttHost`), granted all its manifest asks for, its alpha API taken.
+
+/// A built-in provider: its manifest, its module and the module's SHA-256 (hex), the manifest's own.
+pub struct BuiltinStt {
+  pub manifest : String
+  pub module : Bytes
+  pub sha256 : String
+  pub granted : String
+}
+
+/// The ids of the providers built in, in the order the app lists them.
+pub let builtin_stt_ids : Array[String] = ["monoid.stt.dashscope", "monoid.stt.gemini", "monoid.stt.grok"]
+
+/// Built-in provider `id`'s manifest and module; None where it is none.
+fn builtin_stt_parts(id : String) -> Option[(String, Bytes)] {
+  match id {
+    "monoid.stt.dashscope" => Some((stt_dashscope_manifest, stt_dashscope_wasm()))
+    "monoid.stt.gemini" => Some((stt_gemini_manifest, stt_gemini_wasm()))
+    "monoid.stt.grok" => Some((stt_grok_manifest, stt_grok_wasm()))
+    _ => None
+  }
+}
+
+/// Built-in provider `id`, its module hashed: Err where it is none (`plugin_not_found`) or its module is
+/// not the one its manifest names (`plugin_refused`).
+pub fn builtin_stt_resolve(id : String) -> Result[BuiltinStt, (String, String)] {
+  let (manifest, module) = match builtin_stt_parts(id) {
+    Some(t) => t
+    None => return Err(("plugin_not_found", "no built-in speech-to-text provider " + id))
+  }
+  let m = match proto::parse_manifest(manifest) {
+    Ok(m) => m
+    Err(_) => return Err(("plugin_refused", "the built-in manifest of " + id + " is not valid"))
+  }
+  let sha = crypto::sha256_hex(module)
+  if sha != m.wasm.sha256 {
+    return Err(("plugin_refused", "the built-in module of " + id + " is not the one its manifest names"))
+  }
+  Ok(BuiltinStt::{ manifest, module, sha256: sha, granted: proto::full_grants(m) })
+}

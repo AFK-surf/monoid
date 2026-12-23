@@ -1,0 +1,291 @@
+// Both sessions hosts own a single blocking worker. It alone touches the LRU,
+// file descriptors, hash states and volume cache. Submit and cancel run inline.
+import "base_codec"
+import "host_shim"
+import "js_json"
+import "sessions_core"
+
+extern "C" fn sth_dd_register(key : Ptr, len : Int) -> Int64
+extern "C" fn sth_dd_cancel(key : Ptr, len : Int, all : Int) -> Int
+extern "C" fn sth_dd_stopped(id : Int64) -> Int
+extern "C" fn sth_dd_finish(id : Int64) -> Unit
+extern "C" fn sth_dd_reply(id : Int64, json : Ptr, len : Int) -> Unit
+extern "C" fn sth_dd_platform() -> Int
+extern "C" fn sth_dd_root(path : Ptr, meta : Ptr) -> Int
+extern "C" fn sth_dd_free(path : Ptr) -> Int64
+extern "C" fn sth_dd_probe(fd : Int, block : Int64) -> Int
+extern "C" fn sth_dd_close(fd : Int) -> Unit
+
+struct DedupJob {
+  id : Int64
+  token : Int64
+  json : String
+  key : String
+}
+
+pub struct DedupWorker {
+  jobs : Channel[DedupJob]
+  slots : Channel[Int]
+}
+
+pub fn DedupWorker::new() -> DedupWorker {
+  let slots : Channel[Int] = Channel::new(2)
+  for _ in 0..<2 { let _ = slots.send(0) }
+  DedupWorker::{ jobs: Channel::new(2), slots: slots }
+}
+
+fn dedup_reply(id : Int64, j : base_codec::Json) -> Unit {
+  let data = base_codec::json_stringify(j)
+  sth_dd_reply(id, data.as_cstr(), data.length())
+}
+
+fn dedup_key(j : base_codec::Json) -> String {
+  let s = sessions_core::text_of(j, "sessionKey")
+  if s == "" { return "default" }
+  // Unicode White_Space, as in Rust str::trim. JS includes BOM and omits NEL.
+  let units = js_json::utf16_units(s)
+  let space = fn(c : Int) -> Bool { c == 0x85 || (c != 0xfeff && js_json::is_js_space(c)) }
+  let mut begin = 0
+  let mut end = units.length()
+  while begin < end && space(units[begin]) { begin = begin + 1 }
+  while end > begin && space(units[end-1]) { end = end - 1 }
+  if begin == end { return "default" }
+  if begin == 0 && end == units.length() { return s }
+  let key : Array[Int] = []
+  for i in begin..<end { key.push(units[i]) }
+  js_json::sanitize_str(key)
+}
+
+fn dedup_args(json : String) -> base_codec::Json {
+  match sessions_core::parse_json_strict(json) { Ok(j) => j; Err(_) => base_codec::Json::Null }
+}
+
+pub fn DedupWorker::transport(self : DedupWorker, live : sessions_core::HostTransport) -> sessions_core::HostTransport {
+  let forward = live.shell_call
+  sessions_core::HostTransport::{ ..live, shell_call: fn(id, op, json, bytes) {
+    if op != "fs.dedup" && op != "fs.dedup_cancel" { forward(id, op, json, bytes); return }
+    let args = dedup_args(json)
+    let key = dedup_key(args)
+    if op == "fs.dedup_cancel" {
+      let all = sessions_core::field_of(args, "all") is Bool(true)
+      let n = sth_dd_cancel(key.as_cstr(), key.length(), if all { 1 } else { 0 })
+      dedup_reply(id, base_codec::json_obj([("cancelled", if all { base_codec::json_int(n) } else { sessions_core::jbool(n > 0) })]))
+      return
+    }
+    let token = sth_dd_register(key.as_cstr(), key.length())
+    if self.slots.try_recv() is Ok(Some(_)) {
+      if self.jobs.send(DedupJob::{ id: id, token: token, json: json, key: key }) { return }
+      let _ = self.slots.send(0)
+    }
+    sth_dd_finish(token)
+    dedup_reply(id, dedup_report().error("dedup worker busy").json())
+  } }
+}
+
+pub fn DedupWorker::start(self : DedupWorker, s : Scope) -> Unit {
+  let jobs = self.jobs
+  let slots = self.slots
+  spawn(s, fn() -> Unit { run_dedup(jobs, slots) })
+}
+
+fn run_dedup(jobs : Channel[DedupJob], slots : Channel[Int]) -> Unit {
+  let cache = dedup_cache()
+  while true {
+    let job = match jobs.recv() { Some(j) => j; None => return }
+    let report = cache.round(dedup_args(job.json), job.key, job.token)
+    sth_dd_finish(job.token)
+    let _ = slots.send(0)
+    dedup_reply(job.id, report.json())
+  }
+}
+
+pub fn DedupWorker::stop(self : DedupWorker) -> Unit {
+  let _ = sth_dd_cancel("".as_cstr(), 0, 1)
+  self.jobs.close()
+}
+
+struct DedupReport {
+  started : Int64
+  mut phase : String
+  mut reason : String
+  mut scanned : Int64
+  mut buckets : Int
+  mut matched : Int64
+  mut files : Int
+  mut bytes : Int64
+  mut differs : Int
+  mut unsupported : Int
+  mut before : Int64
+  mut after : Int64
+  mut cursor : String
+  mut cancelled : Bool
+  mut truncated : Bool
+  mut hashed : Int64
+  mut advanced : Int64
+}
+
+fn dedup_report() -> DedupReport {
+  DedupReport::{ started: host_shim::now_ms(), phase: "done", reason: "", scanned: 0L,
+    buckets: 0, matched: 0L, files: 0, bytes: 0L, differs: 0, unsupported: 0,
+    before: -1L, after: -1L, cursor: "", cancelled: false, truncated: false, hashed: 0L, advanced: 0L }
+}
+
+fn DedupReport::error(self : DedupReport, reason : String) -> DedupReport {
+  self.phase = "error"
+  self.reason = reason
+  self
+}
+
+fn DedupReport::unsupported_fs(self : DedupReport, reason : String) -> DedupReport {
+  self.phase = "unsupported"
+  self.reason = reason
+  self
+}
+
+fn DedupReport::json(self : DedupReport) -> base_codec::Json {
+  let null = base_codec::json_null()
+  base_codec::json_obj([
+    ("supported", sessions_core::jbool(self.phase != "unsupported")),
+    ("reason", if self.reason == "" { null } else { sessions_core::jstr(self.reason) }),
+    ("phase", sessions_core::jstr(self.phase)),
+    ("done", sessions_core::jbool(self.phase == "done" || self.phase == "error" || self.phase == "unsupported")),
+    ("scanned", base_codec::json_int64(self.scanned)),
+    ("candidateBuckets", base_codec::json_int(self.buckets)),
+    ("matchedBytes", base_codec::json_int64(self.matched)),
+    ("extentsDedupedFiles", base_codec::json_int(self.files)),
+    ("extentsDedupedBytes", base_codec::json_int64(self.bytes)),
+    ("skippedDiffers", base_codec::json_int(self.differs)),
+    ("skippedUnsupported", base_codec::json_int(self.unsupported)),
+    ("freeBeforeBytes", if self.before < 0L { null } else { base_codec::json_int64(self.before) }),
+    ("freeAfterBytes", if self.after < 0L { null } else { base_codec::json_int64(self.after) }),
+    ("nextCursor", if self.cursor == "" { null } else { sessions_core::jstr(host_shim::decode_utf8_lossy_bytes(self.cursor.to_bytes())) }),
+    ("cancelled", sessions_core::jbool(self.cancelled)),
+    ("truncated", sessions_core::jbool(self.truncated)),
+    ("ms", base_codec::json_int64(host_shim::now_ms() - self.started)),
+  ])
+}
+
+struct DedupLimits {
+  token : Int64
+  min : Int64
+  max : Int64
+  walk : Int64
+  total : Int64
+  hash : Int64
+  dedup : Int64
+  ms : Int64
+}
+
+fn dedup_limit(j : base_codec::Json, key : String, fallback : Int64) -> Int64 {
+  match sessions_core::field_of(j, key) {
+    Num(d, repr) => {
+      let n = if repr == "" { d.to_int64() } else { base_codec::parse_int64_str(repr).unwrap_or(-1L) }
+      if n > 0L || (key == "minFileBytes" && n == 0L) { n } else { fallback }
+    }
+    _ => fallback
+  }
+}
+
+fn dedup_limits(j : base_codec::Json, token : Int64) -> DedupLimits {
+  let lo = dedup_limit(j, "minFileBytes", 16384L)
+  let hi = dedup_limit(j, "maxFileBytes", 268435456L)
+  DedupLimits::{ token: token, min: lo, max: if hi < lo { lo } else { hi },
+    walk: dedup_limit(j, "maxWalkEntries", 50000L), total: dedup_limit(j, "maxTotalEntries", 500000L),
+    hash: dedup_limit(j, "maxBytesHashed", 268435456L), dedup: dedup_limit(j, "maxDedupBytes", 536870912L),
+    ms: dedup_limit(j, "maxMs", 4000L) }
+}
+
+struct DedupRoot {
+  path : String
+  dev : Int64
+  block : Int64
+}
+
+struct DedupCache {
+  volumes : Map[Int64, Bool]
+  sessions : Map[String, DedupSession]
+  mut tick : Int64
+}
+
+fn dedup_cache() -> DedupCache {
+  DedupCache::{ volumes: Map::new(), sessions: Map::new(), tick: 0L }
+}
+
+fn DedupCache::roots(self : DedupCache, j : base_codec::Json, token : Int64, r : DedupReport) -> Array[DedupRoot] {
+  let paths : Array[String] = []
+  let items = match sessions_core::field_of(j, "roots") { Arr(a) => a; _ => [sessions_core::field_of(j, "root")] }
+  for v in items {
+    match v { Str(s) if s != "" && !s.contains("\x00") => paths.push(s); _ => () }
+  }
+  merge_sort_by(paths, fn(a, b) { if a < b { -1 } else if a == b { 0 } else { 1 } })
+  let roots : Array[DedupRoot] = []
+  let meta = Bytes::new(16)
+  let mut transient = ""
+  let mut unsupported = false
+  for i in 0..<paths.length() {
+    if sth_dd_stopped(token) != 0 { r.cancelled = true; r.phase = "cancelled"; return [] }
+    let path = paths[i]
+    if i > 0 && paths[i-1] == path { continue }
+    let fd = sth_dd_root(path.as_cstr(), bytes_data_ptr(meta))
+    if fd < 0 {
+      let err = ptr_read_i64(bytes_data_ptr(meta), 0L)
+      if err > 0L && transient == "" { transient = "probe root failed: errno=" + err.to_string() }
+      continue
+    }
+    let dev = ptr_read_i64(bytes_data_ptr(meta), 0L)
+    let block = ptr_read_i64(bytes_data_ptr(meta), 8L)
+    let status = match self.volumes.get(dev) {
+      Some(ok) => if ok { 1 } else { 0 }
+      None => {
+        let result = sth_dd_probe(fd, block)
+        if result >= 0 { self.volumes[dev] = result == 1 }
+        result
+      }
+    }
+    sth_dd_close(fd)
+    if status == 1 { roots.push(DedupRoot::{ path: path, dev: dev, block: block }) }
+    else if status == 0 { unsupported = true }
+    else if transient == "" { transient = "probe failed: errno=" + (0-status).to_string() }
+  }
+  if roots.length() == 0 {
+    if transient != "" { let _ = r.error(transient) }
+    else if unsupported { let _ = r.unsupported_fs("fs-reflink-unsupported") }
+  }
+  roots
+}
+
+fn DedupCache::round(self : DedupCache, j : base_codec::Json, key : String, token : Int64) -> DedupReport {
+  let r = dedup_report()
+  if sth_dd_stopped(token) != 0 { r.cancelled = true; r.phase = "cancelled"; return r }
+  match sth_dd_platform() {
+    1 => return r.unsupported_fs("apfs-inplace-unsupported")
+    2 => return r.unsupported_fs("unsupported-platform")
+    _ => ()
+  }
+  let roots = self.roots(j, token, r)
+  if roots.length() == 0 { return r }
+  r.before = sth_dd_free(roots[0].path.as_cstr())
+  let limits = dedup_limits(j, token)
+  self.tick = self.tick + 1L
+  let session = match self.sessions.get(key) {
+    Some(s) if !(sessions_core::field_of(j, "reset") is Bool(true)) && s.compatible(roots, limits) => s
+    _ => new_dedup_session(roots, limits)
+  }
+  let _ = self.sessions.remove(key)
+  session.used = self.tick
+  if session.walking { session.walk(limits, r) }
+  if !session.walking && !r.cancelled { session.process(limits, r) }
+  if !r.cancelled && r.phase != "done" {
+    if self.sessions.length() >= 32 {
+      let mut oldest = key
+      let mut age = self.tick
+      for k in self.sessions.keys() {
+        if self.sessions[k].used < age { oldest = k; age = self.sessions[k].used }
+      }
+      let _ = self.sessions.remove(oldest)
+    }
+    self.sessions[key] = session
+  }
+  r.after = sth_dd_free(roots[0].path.as_cstr())
+  r
+}

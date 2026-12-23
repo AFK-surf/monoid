@@ -1,0 +1,150 @@
+// The usage counter lets the transcripts' positions go after a pass past its bound (`Counter::release_files`) and
+// reads them from the store again as the next pass needs them: what it counts is the same as a counter that kept them.
+
+import "base_codec"
+import "builders_core"
+import "builders_usage"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn ucr_store(tmp : String, name : String, ws : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(tmp + "/" + name + ".db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  bc_exec(
+    db,
+    "CREATE TABLE IF NOT EXISTS usage_counter(id INTEGER PRIMARY KEY CHECK(id=1), since INTEGER NOT NULL, through INTEGER NOT NULL);" +
+    "INSERT OR IGNORE INTO usage_counter(id,since,through) VALUES(1,0,0);" +
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:c-rel','ember','chat:c-rel','claude','cc','" + ws + "','tok',1763979000000,1763979000000,'mine');" +
+    "INSERT INTO turns(id,session_key,kind,profile,person,started_at) VALUES('t1','chat:c-rel','input','cc','a@x',1763979000000);",
+    "seed " + name,
+  )
+  db
+}
+
+fn ucr_write(path : String, prefix : String, from : Int, n : Int) -> Unit {
+  let sb = StringBuilder::new()
+  for i in from..<(from + n) { sb.write_string(w6_claude_line(prefix + "-" + i.to_string(), "2025-11-24T10:30:01.000Z", 10 + i, 5) + "\n") }
+  debug_assert(station_sys::write_file_mode(path, sb.to_string().to_bytes(), mode=420, append=true), "write " + path)
+}
+
+fn ucr_ids(db : sql_db::Db) -> String {
+  match db.all("SELECT id FROM usage ORDER BY id", []) {
+    Ok(rows) => {
+      let ids : Array[String] = []
+      for r in rows { match sql_db::row_val(r, "id") { Str(s) => ids.push(s); _ => () } }
+      ids.join(",")
+    }
+    Err(e) => panic(e.message)
+  }
+}
+
+test "usage counter: positions let go after a pass are read again, and what is counted does not change" (w : World) {
+  host_shim::set_world(w)
+  let tmp = station_sys::tmpdir() + "/usage-release-" + host_shim::pid().to_string()
+  debug_assert(station_sys::mkdir_p(tmp), "mkdir tmp")
+  debug_assert(host_native::acquire_shell(tmp), "acquire_shell")
+  let ws = tmp + "/ws-rel"
+  debug_assert(station_sys::mkdir_p(ws), "mkdir ws")
+  let tdir = tmp + "/transcripts/claude/" + builders_usage::claude_project(ws)
+  debug_assert(station_sys::mkdir_p(tdir), "mkdir tdir")
+  let files = [tdir + "/a.jsonl", tdir + "/b.jsonl", tdir + "/c.jsonl"]
+  for i in 0..<files.length() { ucr_write(files[i], "p" + i.to_string(), 0, 30) }
+
+  let kept_db = ucr_store(tmp, "kept", ws)
+  let freed_db = ucr_store(tmp, "freed", ws)
+  let kept = builders_usage::Counter::new(builders_core::ShellClient::new(), kept_db, "/")
+  let freed = builders_usage::Counter::new(builders_core::ShellClient::new(), freed_db, "/")
+  freed.files_kept_most = 0
+  let mut at = 1763980200000L
+  for round in 0..<3 {
+    at = at + 1000L
+    for c in [kept, freed] {
+      match c.read(w6_usage_ask(tmp, ["chat:c-rel"], at)) { Ok(_) => (); Err(e) => panic("round " + round.to_string() + ": " + e) }
+    }
+    debug_assert(freed.kept_files() == 0, "positions let go after each pass")
+    debug_assert(kept.kept_files() == files.length(), "positions kept under the bound")
+    debug_assert(ucr_ids(kept_db) == ucr_ids(freed_db), "the same calls counted in round " + round.to_string())
+    // (more lines, read on from where each file was counted: never counted twice)
+    for i in 0..<files.length() { ucr_write(files[i], "p" + i.to_string(), 30 + round * 7, 7) }
+  }
+  debug_assert(bc_i64(freed_db, "SELECT COUNT(*) AS n FROM usage") == (3L * 30L + 3L * 2L * 7L), "every call once")
+  // (as the counter's thread tells `stillfail heap` after each pass: transcript_usage.pion)
+  let base = host_runtime::live_count(host_runtime::Live::UsageCounterFiles)
+  let kept_told = host_runtime::Told::new(host_runtime::Live::UsageCounterFiles)
+  let freed_told = host_runtime::Told::new(host_runtime::Live::UsageCounterFiles)
+  kept_told.set(kept.kept_files())
+  freed_told.set(freed.kept_files())
+  debug_assert(host_runtime::live_count(host_runtime::Live::UsageCounterFiles) == base + files.length(), "kept positions told")
+  kept.files_kept_most = 0
+  kept.release_files()
+  kept_told.set(kept.kept_files())
+  debug_assert(host_runtime::live_count(host_runtime::Live::UsageCounterFiles) == base, "let go, told back")
+  kept_told.forget()
+  freed_told.forget()
+  kept_db.close()
+  freed_db.close()
+  host_native::release_shell()
+}
+
+fn ucr_flush(counter : UsageCounter, key : String) -> Unit {
+  let gen = counter.changed_seq(key)
+  let deadline = host_shim::now_ms() + 5000L
+  while counter.flushed_at(key) < gen {
+    let left = deadline - host_shim::now_ms()
+    debug_assert(left > 0L && !counter.is_dead() && counter.failed_at(key) < gen, "flush " + key)
+    match host_shim::wait(left) {
+      Some(host_shim::HostEvent::ShellDone(d)) if d.id == usage_shell_id => {
+        let _ = counter.done.send(UsageCompletion::{ error: d.error, json: d.json, bytes: match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None } })
+      }
+      _ => ()
+    }
+  }
+}
+
+fn ucr_serve(w : World, wait_ms : Int64, resume : Bool) -> Unit {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("idle-" + wait_ms.to_string())
+  debug_assert(host_native::acquire_shell(dir), "acquire shell")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "init schema")
+  bc_exec(db, "INSERT INTO usage_totals(session,runtime,model,fast,calls,input,cache_read,cache_write,cache_write_long,output) VALUES" +
+    "('s1','claude','idle-model',0,1,1000000,0,0,0,0),('s2','claude','idle-model',0,1,1000000,0,0,0,0)", "seed totals")
+  let catalog = dir + "/model-catalog.json"
+  debug_assert(station_sys::write_file_atomic(catalog, "{\"models\":{\"idle-model\":{\"cost\":{\"input\":2,\"output\":1}}}}".to_bytes()), "write catalog")
+  let counter = UsageCounter::new()
+  let stop = host_runtime::CancelToken::new()
+  let exited : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      counter.serve(w, dir, 1L, stop, idle_trim_wait_ms=wait_ms)
+      let _ = exited.send(true)
+    })
+    ucr_flush(counter, "s1")
+    debug_assert(bc_i64(db, "SELECT json_extract(usage,'$.cost') AS n FROM session_usage WHERE session='s1'") == 2L, "first sweep used the catalog")
+    if resume {
+      // Without a file to load, only a reader kept across the idle timeout could still price this model.
+      debug_assert(station_sys::unlink(catalog), "remove catalog")
+      debug_assert(exited.recv_timeout(100L) == Err(()), "counter stays alive past the idle deadline")
+      ucr_flush(counter, "s2")
+      debug_assert(bc_i64(db, "SELECT json_extract(usage,'$.unpricedCalls') AS n FROM session_usage WHERE session='s2'") == 1L, "fresh reader saved the unpriced call")
+    }
+    host_runtime::cancel(stop)
+    counter.wake.close()
+    debug_assert(exited.recv_timeout(2000L) == Ok(Some(true)) && counter.is_dead(), "close ends the wait within two seconds")
+  })
+  db.close()
+  host_native::release_shell()
+  uc_rm_rf(dir)
+}
+
+test "usage counter: a sweep after idle saves usage with a fresh reader" (w : World) {
+  ucr_serve(w, 25L, true)
+}
+
+test "usage counter: close interrupts a long idle wait" (w : World) {
+  ucr_serve(w, 600000L, false)
+}

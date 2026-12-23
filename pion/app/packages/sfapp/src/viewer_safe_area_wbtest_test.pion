@@ -1,0 +1,293 @@
+import "collections"
+import "dmath"
+import "hostapi"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+// A picture fitted in the viewer keeps clear of the system's bars over the window (the phone's status bar above, its
+// home indicator below) while its floating bar and its tools stay over it: what is fitted, panned to its edges, marked
+// and unmarked, flown in and out, swiped and kept by the keyboard, is told on the phone's two safe-area numbers alone.
+
+///|
+/// A 1170 × 2532 picture opened on a 390 × 844 window of `platform` (a phone's, 1, as it is) with the system's bars `top`
+/// and `bottom` over it, the tester and the viewer.
+fn safe_open(top : Double, bottom : Double, platform? : Int) -> (ui::Tester, sfbase::Viewer) {
+  let platform = match platform { Some(v) => v, None => 1 }
+  let t = preview_tester("image", w=390.0, platform=platform)
+  bars_post(t, top, bottom)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  v.zoom.natural(1170.0, 2532.0, at=t.ctx().moment())
+  t.run_for(ui::move_most_ms)
+  (t, v)
+}
+
+///|
+/// The system's bars `top` and `bottom` said, settled.
+fn bars_post(t : ui::Tester, top : Double, bottom : Double) -> Unit {
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":\{dmath::format_double_shortest(top)},\"bottom\":\{dmath::format_double_shortest(bottom)},\"left\":0,\"right\":0}}")
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+/// Whether `r` is `want` (x, y, w, h), to a hundredth of a point.
+fn same_rect(r : (Double, Double, Double, Double), want : (Double, Double, Double, Double)) -> Bool {
+  (r.0 - want.0).abs() < 0.01 && (r.1 - want.1).abs() < 0.01 && (r.2 - want.2).abs() < 0.01 && (r.3 - want.3).abs() < 0.01
+}
+
+///|
+fn rect_text(r : (Double, Double, Double, Double)) -> String {
+  "(\{dmath::format_double_shortest(r.0)}, \{dmath::format_double_shortest(r.1)}, \{dmath::format_double_shortest(r.2)}, \{dmath::format_double_shortest(r.3)})"
+}
+
+///|
+test "viewer safe area: a tall picture on a phone fits between the status bar's foot and the home indicator's top" {
+  let (t, v) = safe_open(59.0, 34.0)
+  let (_, y, _, h) = collections::opt_unwrap(v.zoom.rect_at(t.time()))
+  if !(y >= 59.0 && y + h <= 810.0) { panic("clear of both bars: y=\{dmath::format_double_shortest(y)} foot=\{dmath::format_double_shortest(y + h)}") }
+  if !((y - 65.0).abs() < 1.0 && (y + h - 804.0).abs() < 1.0) { panic("its margin round it: y=\{dmath::format_double_shortest(y)} foot=\{dmath::format_double_shortest(y + h)}") }
+}
+
+///|
+test "viewer safe area: where the system has no bars the picture is fitted as it was, bar 0 and foot 0" {
+  let (t, v) = safe_open(0.0, 0.0)
+  let r = collections::opt_unwrap(v.zoom.rect_at(t.time()))
+  let want = collections::opt_unwrap(sfbase::fitted_rect(1170.0, 2532.0, 390.0, 844.0, bar=0.0, foot=0.0))
+  if !(same_rect(r, want)) { panic("as fitted_rect: \{rect_text(r)} vs \{rect_text(want)}") }
+}
+
+///|
+test "viewer safe area: entering, marking and leaving marking never move a picture clear of the bars; the keyboard changes neither its fit nor its stage" {
+  let (t, v) = safe_open(59.0, 34.0, platform=2)
+  let r0 = collections::opt_unwrap(v.zoom.rect_at(t.time()))
+  sfbase::marks_start()
+  sfbase::marking.tool = sfbase::MarkTool::Words
+  t.draw()
+  let r1 = collections::opt_unwrap(v.zoom.rect_at(t.time()))
+  if !(r1 == r0) { panic("entering marking: \{rect_text(r0)} -> \{rect_text(r1)}") }
+  t.touch(0, r1.0 + r1.2 / 2.0, r1.1 + r1.3 * 0.85)
+  t.touch(2, r1.0 + r1.2 / 2.0, r1.1 + r1.3 * 0.85)
+  if !(sfbase::marking.writing is Some(_)) { panic("words begun low on the picture") }
+  let (fit0, bh0) = (v.zoom.fit(), v.zoom.bh)
+  t.set_ime_inset(340.0)
+  t.resize_next(390.0, 844.0 - 340.0)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(v.zoom.fit() == fit0 && v.zoom.bh == bh0) { panic("the keyboard up: fit \{dmath::format_double_shortest(fit0)} -> \{dmath::format_double_shortest(v.zoom.fit())}, stage \{dmath::format_double_shortest(bh0)} -> \{dmath::format_double_shortest(v.zoom.bh)}") }
+  if !(v.lift.target() > 0.0) { panic("the keyboard lifts what is written") }
+  let r2 = collections::opt_unwrap(v.zoom.rect_at(t.time()))
+  if !(r2 == r0) { panic("the keyboard up: the picture's rect before its lift: \{rect_text(r0)} -> \{rect_text(r2)}") }
+  t.set_ime_inset(0.0)
+  t.resize_next(390.0, 844.0)
+  t.draw()
+  sfbase::marks_leave()
+  t.run_for(ui::move_most_ms)
+  let r3 = collections::opt_unwrap(v.zoom.rect_at(t.time()))
+  if !(r3 == r0) { panic("leaving marking: \{rect_text(r0)} -> \{rect_text(r3)}") }
+}
+
+///|
+test "viewer safe area: zoomed in, a picture pans freely to the window's edges, as far as the top bar's foot and the home indicator's top and no further" {
+  let (t, v) = safe_open(59.0, 34.0)
+  v.zoom.zoom_to(2.0 * v.zoom.fit(), 195.0, 422.0, false, at=t.time())
+  t.run_for(ui::move_most_ms)
+  let z = v.zoom
+  z.pan(0.0, 4000.0, at=t.time())
+  t.run_for(ui::move_most_ms)
+  let down = collections::opt_unwrap(z.rect_at(t.time()))
+  if !((down.1 - 59.0).abs() < 0.01) { panic("pulled down: its top at the status bar's foot: \{rect_text(down)}") }
+  z.pan(0.0, -4000.0, at=t.time())
+  t.run_for(ui::move_most_ms)
+  let up = collections::opt_unwrap(z.rect_at(t.time()))
+  if !((up.1 + up.3 - 810.0).abs() < 0.01) { panic("pulled up: its foot at the home indicator's top: \{rect_text(up)}") }
+  // (between them, the middle of it past both edges of the window)
+  z.pan(0.0, 400.0, at=t.time())
+  t.run_for(ui::move_most_ms)
+  let mid = collections::opt_unwrap(z.rect_at(t.time()))
+  if !(mid.1 < 0.0 && mid.1 + mid.3 > 844.0) { panic("zoomed in the middle, past both edges: \{rect_text(mid)}") }
+}
+
+///|
+test "viewer safe area: a picture swiped to is drawn beside this one where it will rest, clear of the bars as it is, and rests there" {
+  let (t, v) = {
+    let t = preview_tester("step", w=390.0, platform=1)
+    bars_post(t, 59.0, 34.0)
+    (t, collections::opt_unwrap(sfbase::viewer.get()))
+  }
+  let src = collections::opt_unwrap(preview_src.v)
+  let next = collections::opt_unwrap(v.near(src).1)
+  let (nw, nh) = next.natural_size(src)
+  let want = collections::opt_unwrap(sfbase::fitted_rect(nw, nh, 390.0, 844.0, bar=59.0, foot=34.0))
+  t.touch(0, 300.0, 422.0)
+  t.touch(1, 240.0, 422.0)
+  t.touch(1, 200.0, 422.0)
+  t.draw()
+  let beside = drawn_of(t, "mem:preview/" + next.id())
+  if !(beside.length() == 1) { panic("the next picture drawn once beside this: \{beside.length()}") }
+  let b = beside[0]
+  if !((b.1 - want.1).abs() < 0.01 && (b.2 - want.2).abs() < 0.01 && (b.3 - want.3).abs() < 0.01) { panic("beside, y w h as it will rest: \{rect_text(b)} vs \{rect_text(want)}") }
+  t.touch(2, 200.0, 422.0)
+  t.run_for(strip_rest(t))
+  let now = collections::opt_unwrap(sfbase::viewer.get())
+  if !(physical_equal(now, next)) { panic("swiped on to the next") }
+  let rested = collections::opt_unwrap(now.zoom.rect_at(t.time()))
+  if !(same_rect(rested, want)) { panic("rested as it was drawn beside: \{rect_text(rested)} vs \{rect_text(want)}") }
+}
+
+///|
+test "viewer safe area: a picture flying in lands where it rests, and flies back out from there" {
+  new_run()
+  let src = sffixture::fixture("chat-preview-named")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=1, loc="src/sfapp/viewer_safe_area_wbtest.pion:1")
+  bars_post(t, 59.0, 34.0)
+  nav_rested(t)
+  let mut tries = 0
+  while t.locate("img:compare.png").length() == 0 && tries < 12 {
+    let (first, _) = t.visible()
+    t.scroll_to(if first > 0 { first - 1 } else { 0 })
+    t.draw()
+    tries += 1
+  }
+  let at = t.locate("img:compare.png")
+  if !(at.length() > 0) { panic("its thumbnail") }
+  t.tap(at[0].0, at[0].1)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  if !(pic_flies(t, v)) { panic("flying in") }
+  let end = pic_flight_end(t, v)
+  t.frame_at(end - 1.0)
+  let last = flight_nodes(v, src)[0]
+  t.frame_at(end + ui::frame_period_default)
+  if !(!pic_flies(t, v)) { panic("landed") }
+  let (nw, nh) = v.natural_size(src)
+  let want = collections::opt_unwrap(sfbase::fitted_rect(nw, nh, 390.0, 844.0, bar=59.0, foot=34.0))
+  let rested = collections::opt_unwrap(v.zoom.rect_at(t.time()))
+  if !(same_rect(rested, want)) { panic("landed as fitted: \{rect_text(rested)} vs \{rect_text(want)}") }
+  if !((last.0 - want.0).abs() < 1.0 && (last.1 - want.1).abs() < 1.0 && (last.2 - want.2).abs() < 1.0 && (last.3 - want.3).abs() < 1.0) { panic("its last frame in flight at where it lands: \{rect_text(last)} vs \{rect_text(want)}") }
+  let drawn = drawn_of(t, "mem:preview/" + v.id())
+  if !(drawn.length() == 1 && same_rect(drawn[0], want)) { panic("drawn once where it rests: \{rect_text(want)}") }
+  // (closed: it flies back out of where it rests, its first frame there)
+  t.key(ui::key_escape)
+  t.draw()
+  if !(pic_flies(t, v)) { panic("flying back out") }
+  let first = flight_nodes(v, src)
+  if !(first.length() == 1) { panic("flying out, drawn once: \{first.length()}") }
+  let f = first[0]
+  if !((f.0 - want.0).abs() < 3.0 && (f.1 - want.1).abs() < 3.0 && (f.2 - want.2).abs() < 3.0 && (f.3 - want.3).abs() < 3.0) { panic("its first frame out from where it rested: \{rect_text(f)} vs \{rect_text(want)}") }
+}
+
+///|
+test "viewer safe area: a phone's browser saying no bottom band while its keyboard is up changes neither the picture's fit nor its place" {
+  let (t, v) = safe_open(59.0, 34.0)
+  let r0 = collections::opt_unwrap(v.zoom.rect_at(t.time()))
+  let fit0 = v.zoom.fit()
+  t.set_ime_inset(340.0)
+  t.resize_next(390.0, 844.0 - 340.0)
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":59,\"bottom\":0,\"left\":0,\"right\":0}}")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(v.zoom.fit() == fit0) { panic("fit \{dmath::format_double_shortest(fit0)} -> \{dmath::format_double_shortest(v.zoom.fit())}") }
+  let r1 = collections::opt_unwrap(v.zoom.rect_at(t.time()))
+  if !(r1 == r0) { panic("the keyboard up: \{rect_text(r0)} -> \{rect_text(r1)}") }
+}
+
+///|
+test "viewer safe area: with the keyboard up, a picture swiped to is drawn beside this one where it rests" {
+  let t = preview_tester("step", w=390.0, platform=1)
+  bars_post(t, 59.0, 34.0)
+  t.set_ime_inset(340.0)
+  t.resize_next(390.0, 844.0 - 340.0)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  let src = collections::opt_unwrap(preview_src.v)
+  let next = collections::opt_unwrap(v.near(src).1)
+  let (nw, nh) = next.natural_size(src)
+  let want = collections::opt_unwrap(sfbase::fitted_rect(nw, nh, 390.0, 844.0, bar=59.0, foot=34.0))
+  t.touch(0, 300.0, 300.0)
+  t.touch(1, 240.0, 300.0)
+  t.touch(1, 200.0, 300.0)
+  t.draw()
+  let beside = drawn_of(t, "mem:preview/" + next.id())
+  if !(beside.length() == 1) { panic("the next picture drawn once beside this: \{beside.length()}") }
+  let b = beside[0]
+  if !((b.1 - want.1).abs() < 0.01 && (b.2 - want.2).abs() < 0.01 && (b.3 - want.3).abs() < 0.01) { panic("beside, y w h as it rests: \{rect_text(b)} vs \{rect_text(want)}") }
+  t.touch(2, 200.0, 300.0)
+  t.run_for(strip_rest(t))
+  let now = collections::opt_unwrap(sfbase::viewer.get())
+  if !(physical_equal(now, next)) { panic("swiped on to the next") }
+  let rested = collections::opt_unwrap(now.zoom.rect_at(t.time()))
+  if !(same_rect(rested, want)) { panic("rested as it was drawn beside: \{rect_text(rested)} vs \{rect_text(want)}") }
+}
+
+///|
+test "viewer safe area: an iPhone Duo's picture is laid out as it was, whatever its bars say" {
+  let t = native_chat(669.0, 951.0, true, mode="chat-preview-image")
+  if !(sf::native_on()) { panic("a Duo") }
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  v.zoom.natural(1170.0, 2532.0, at=t.ctx().moment())
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":59,\"bottom\":90,\"left\":0,\"right\":0}}")
+  t.run_for(ui::move_most_ms)
+  let r0 = collections::opt_unwrap(v.zoom.rect_at(t.time()))
+  let want = collections::opt_unwrap(sfbase::fitted_rect(1170.0, 2532.0, v.zoom.bw, v.zoom.bh, bar=0.0, foot=0.0))
+  if !(same_rect(r0, want)) { panic("with bars 59 and 90: \{rect_text(r0)} vs \{rect_text(want)}") }
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":59,\"bottom\":20,\"left\":0,\"right\":0}}")
+  t.run_for(ui::move_most_ms)
+  let r1 = collections::opt_unwrap(v.zoom.rect_at(t.time()))
+  if !(r1 == r0) { panic("with bars 59 and 20: \{rect_text(r0)} -> \{rect_text(r1)}") }
+}
+
+///|
+test "viewer safe area: a narrow desktop window's picture is as it was and its bar sits 6 under the title band" {
+  let t0 = preview_tester("image", w=390.0, platform=0)
+  let v0 = collections::opt_unwrap(sfbase::viewer.get())
+  v0.zoom.natural(1170.0, 2532.0, at=t0.ctx().moment())
+  t0.run_for(ui::move_most_ms)
+  let plain = collections::opt_unwrap(v0.zoom.rect_at(t0.time()))
+  let t = preview_tester("image", w=390.0, platform=0)
+  t.set_window_inset(true)
+  t.draw()
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  v.zoom.natural(1170.0, 2532.0, at=t.ctx().moment())
+  t.run_for(ui::move_most_ms)
+  let r = collections::opt_unwrap(v.zoom.rect_at(t.time()))
+  if !(r == plain) { panic("with the window's inset: \{rect_text(plain)} -> \{rect_text(r)}") }
+  if !(sf::viewer_room_at(390.0).0 == 28.0) { panic("the title band: \{sf::viewer_room_at(390.0).0}") }
+  // (the capsule 44 high from y 34 = 28 + 6: its way back, in its middle, at 34 + 22)
+  if t.all(.Button, label=sf::t("common.back")).length() != 0 { panic("unexpected left back button") }
+  let back = t.get(.Button, label=sf::t("web-main.preview.closeKey")).rect
+  if back.0 <= 310.0 { panic("expected close at the right") }
+  if !((back.1 + back.3 / 2.0 - 56.0).abs() < 0.5) { panic("the bar's capsule 6 under the title band: its way back at \{rect_text(back)}") }
+  if !(sf::viewer_bar_clear(390.0) == 78.0) { panic("its foot at 78: \{sf::viewer_bar_clear(390.0)}") }
+}
+
+///|
+test "viewer safe area: a phone's browser saying no bottom band with its keyboard up, a picture swiped to is drawn beside this one where it rests, and rests there" {
+  let t = preview_tester("step", w=390.0, platform=1)
+  bars_post(t, 59.0, 34.0)
+  t.set_ime_inset(340.0)
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":59,\"bottom\":0,\"left\":0,\"right\":0}}")
+  t.resize_next(390.0, 844.0 - 340.0)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  let src = collections::opt_unwrap(preview_src.v)
+  let next = collections::opt_unwrap(v.near(src).1)
+  let (nw, nh) = next.natural_size(src)
+  let want = collections::opt_unwrap(sfbase::fitted_rect(nw, nh, 390.0, 844.0, bar=59.0, foot=34.0))
+  t.touch(0, 300.0, 300.0)
+  t.touch(1, 240.0, 300.0)
+  t.touch(1, 200.0, 300.0)
+  t.draw()
+  let beside = drawn_of(t, "mem:preview/" + next.id())
+  if !(beside.length() == 1) { panic("the next picture drawn once beside this: \{beside.length()}") }
+  let b = beside[0]
+  if !((b.1 - want.1).abs() < 0.01 && (b.2 - want.2).abs() < 0.01 && (b.3 - want.3).abs() < 0.01) { panic("beside, y w h as it rests: \{rect_text(b)} vs \{rect_text(want)}") }
+  t.touch(2, 200.0, 300.0)
+  t.run_for(strip_rest(t))
+  let now = collections::opt_unwrap(sfbase::viewer.get())
+  if !(physical_equal(now, next)) { panic("swiped on to the next") }
+  let rested = collections::opt_unwrap(now.zoom.rect_at(t.time()))
+  if !(same_rect(rested, want)) { panic("rested as it was drawn beside: \{rect_text(rested)} vs \{rect_text(want)}") }
+}

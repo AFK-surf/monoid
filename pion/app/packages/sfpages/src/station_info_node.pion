@@ -399,9 +399,10 @@ pub fn station_info_card_node(parent : view::View, stations : Array[StationInfoI
         si_card()
       }
     }, loc="src/sfpages/station_info_node.pion@stillfail")
-    card.radius(.Is(if small { sf::row_corner } else { sf::quiet_card_corner }), loc="src/sfpages/station_info_node.pion@stillfail") |> ignore
+    let radius = sf::look_corner(if small { sf::row_corner } else { sf::quiet_card_corner })
+    card.radius(.Is(radius), loc="src/sfpages/station_info_node.pion@stillfail") |> ignore
     if !small {
-      card.min_height(.Is(Some(sf::quiet_card_corner * 2.0)), loc="src/sfpages/station_info_node.pion@stillfail") |> ignore
+      card.min_height(.Is(Some(radius * 2.0)), loc="src/sfpages/station_info_node.pion@stillfail") |> ignore
     }
     for i, item in stations {
       if i > 0 {

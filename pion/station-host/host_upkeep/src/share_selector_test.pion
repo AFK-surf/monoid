@@ -96,7 +96,8 @@ fn sel_says(node : ShareNode, scheduling : String) -> Unit {
   sel_must(r.is_ok(), "config.json's scheduling written")
 }
 
-test "stations lend a profile by its selector as each says its labels and egress group, and take the copy back as they change" {
+test "stations lend a profile by its selector as each says its labels and egress group, and take the copy back as they change" (w : World) {
+  station_sys::set_world(w)
   let (a_id, b_id, c_id) = ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")
   let mesh = ShareMesh::new()
   mesh.rosters.set("w", [a_id, b_id, c_id])
@@ -181,7 +182,8 @@ fn sel_writes(node : ShareNode, id : String, selector : String) -> Unit {
 
 fn sel_selector(node : ShareNode) -> String { base_codec::json_stringify(jget(jget(sa_prof(node.data, "acct-key"), "share"), "selector")) }
 
-test "a login shared by a selector is lent for a move only where the selector lends it, and nothing changes or goes out where it does not" {
+test "a login shared by a selector is lent for a move only where the selector lends it, and nothing changes or goes out where it does not" (w : World) {
+  station_sys::set_world(w)
   let (mesh, a, b, c, sid) = sel_mesh("lend", SEL_EAST, SEL_WEST)
   sel_must(sa_has_copy(b, sid) && !sa_has_copy(c, sid), "lent by its selector")
   let before = base_codec::json_stringify(sa_prof(a.data, "acct-key"))
@@ -239,7 +241,8 @@ test "a login shared by a selector is lent for a move only where the selector le
   mesh.cleanup()
 }
 
-test "an account shared by a selector keeps it as another station takes it over, and goes only to a station that reads selectors" {
+test "an account shared by a selector keeps it as another station takes it over, and goes only to a station that reads selectors" (w : World) {
+  station_sys::set_world(w)
   let (mesh, a, b, c, sid) = sel_mesh("take", SEL_EAST, SEL_EAST)
   sel_must(sa_has_copy(b, sid) && sa_has_copy(c, sid), "lent by its selector")
   // The new host is a station that may use the account, as every other: C, which reads selectors and has left the
@@ -346,7 +349,8 @@ test "an account shared by a selector keeps it as another station takes it over,
   mesh.cleanup()
 }
 
-test "a station from before is asked its scheduling by describe, and one put back to an older build keeps nothing it said before" {
+test "a station from before is asked its scheduling by describe, and one put back to an older build keeps nothing it said before" (w : World) {
+  station_sys::set_world(w)
   let (mesh, a, b, c, sid) = sel_mesh("before", SEL_EAST, SEL_WEST)
   sel_must(sa_has_copy(b, sid) && a.sharing.sel.reads.contains(b.id), "B said its scheduling itself")
   // `share.autoChats` as a station from before says it: nothing of its scheduling.

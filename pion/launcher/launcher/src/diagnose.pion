@@ -1,0 +1,148 @@
+import "json"
+
+fn tokens(line : String) -> Array[String] {
+  let parts : Array[String] = []
+  for p in line.replace("\t", " ").split(" ") {
+    if p != "" { parts.push(p) }
+  }
+  parts
+}
+
+fn kernel_stack(text : String) -> String {
+  let mut result = ""
+  let mut n = 0
+  for line in text.split("\n") {
+    let pieces = line.split(">]")
+    let fields = tokens(pieces[pieces.length() - 1].trim())
+    if fields.length() > 0 {
+      if n > 0 { result = result + " <- " }
+      result = result + fields[0]
+      n = n + 1
+      if n == 16 { break }
+    }
+  }
+  shorten(result, 800)
+}
+
+fn proc_fields(stat : String, status : String, wchan : String, stack : String, count : Int) -> String {
+  let out = StringBuilder()
+  let pieces = stat.split(") ")
+  if pieces.length() > 1 { out.write_string(",\"procState\":" + quote(shorten(pieces[pieces.length() - 1], 1))) }
+  for line in status.split("\n") {
+    let parts = tokens(line)
+    if parts.length() >= 2 {
+      let n = whole(parts[1])
+      if parts[0] == "Threads:" && n >= 0 { out.write_string(",\"threads\":" + n.to_string()) }
+      if parts[0] == "VmRSS:" && n >= 0 { out.write_string(",\"rssBytes\":" + (n.to_int64() * 1024L).to_string()) }
+    }
+  }
+  if count >= 0 { out.write_string(",\"openFds\":" + count.to_string()) }
+  if wchan.trim() != "" { out.write_string(",\"wchan\":" + quote(shorten(wchan.trim(), 64))) }
+  let frames = kernel_stack(stack)
+  if frames != "" { out.write_string(",\"kernelStack\":" + quote(frames)) }
+  out.to_string()
+}
+
+fn ps_fields(text : String) -> String {
+  let parts = tokens(text.trim().split("\n")[0])
+  if parts.length() == 0 { return "" }
+  let mut out = ",\"procState\":" + quote(shorten(parts[0], 16))
+  if parts.length() > 1 {
+    match parse(parts[1]) {
+      json::JsonValue::JFloat(x) => if x >= 0.0 { out = out + ",\"pcpu\":" + parts[1] }
+      json::JsonValue::JInt(x) => if x >= 0L { out = out + ",\"pcpu\":" + parts[1] }
+      _ => ()
+    }
+  }
+  if parts.length() > 2 && whole(parts[2]) >= 0 { out = out + ",\"rssBytes\":" + (whole(parts[2]).to_int64() * 1024L).to_string() }
+  if parts.length() > 3 && parts[3] != "-" { out = out + ",\"wchan\":" + quote(shorten(parts[3], 64)) }
+  out
+}
+
+fn leaf(path : String) -> String {
+  let names = path.replace("\\", "/").split("/")
+  names[names.length() - 1]
+}
+
+fn symbol(body : String) -> String {
+  let left = body.split(" [0x")[0].split(" + ")[0].trim()
+  let pair = left.split("(in ")
+  let mut result = ""
+  for token in tokens(pair[0]) {
+    if result != "" { result = result + " " }
+    result = result + (if ascii_lower(token).starts_with("0x") { "???" } else { leaf(token) })
+  }
+  if pair.length() > 1 && left.ends_with(")") {
+    let module = pair[pair.length() - 1]
+    result = result + " (in " + leaf(module.slice(0, module.length() - 1)) + ")"
+  }
+  result
+}
+
+struct Frame {
+  depth : Int
+  samples : Int
+  name : String
+  mut best : Int
+}
+
+// The active ancestors link each frame to its heaviest child. A tie keeps
+// the first branch, so siblings never appear as callers of one another.
+fn main_stack(text : String) -> String {
+  let blocks = text.split("Call graph:")
+  if blocks.length() < 2 { return "" }
+  let lines = blocks[1].split("\n")
+  let mut start = -1
+  let mut i = 0
+  while i < lines.length() {
+    let parts = tokens(lines[i])
+    if parts.length() >= 2 && whole(parts[0]) >= 0 && parts[1].starts_with("Thread_") {
+      if start < 0 || lines[i].contains("com.apple.main-thread") { start = i + 1 }
+      if lines[i].contains("com.apple.main-thread") { break }
+    }
+    i = i + 1
+  }
+  if start < 0 { return "" }
+  let frames = [Frame::{ depth : -1, samples : 0, name : "", best : -1 }]
+  let stack = [0]
+  i = start
+  while i < lines.length() {
+    let line = lines[i]
+    let trim = line.trim()
+    if trim == "" || trim.starts_with("Binary Images:") || trim.starts_with("Total number") { break }
+    let mut j = 0
+    while j < line.length() && (line.code_unit_at(j) < 48 || line.code_unit_at(j) > 57) { j = j + 1 }
+    let depth = j
+    while j < line.length() && line.code_unit_at(j) >= 48 && line.code_unit_at(j) <= 57 { j = j + 1 }
+    let count = whole(line.slice(depth, j))
+    let body = line.slice(j, line.length()).trim()
+    if body.starts_with("Thread_") { break }
+    let name = symbol(body)
+    if count >= 0 && name != "" {
+      while stack.length() > 1 && frames[stack[stack.length() - 1]].depth >= depth { let _ = stack.pop() }
+      let parent = frames[stack[stack.length() - 1]]
+      let id = frames.length()
+      frames.push(Frame::{ depth : depth, samples : count, name : name, best : -1 })
+      if parent.best < 0 || frames[parent.best].samples < count { parent.best = id }
+      stack.push(id)
+    }
+    i = i + 1
+  }
+  let path : Array[String] = []
+  i = frames[0].best
+  while i >= 0 {
+    path.push(frames[i].name)
+    i = frames[i].best
+  }
+  let mut result = ""
+  i = path.length()
+  while i > 0 && path.length() - i < 25 {
+    let next = path[i - 1] + (if result == "" { "" } else { " -> " + result })
+    if next.length() > 1600 || (i > 1 && next.length() > 1593) { break }
+    result = next
+    i = i - 1
+  }
+  if i > 0 {
+    "… -> " + (if result == "" { shorten(path[i - 1], 1593) } else { result })
+  } else { result }
+}

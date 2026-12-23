@@ -58,7 +58,8 @@ fn lr_events(name : String) -> MemberEvents {
   open_member_events(dir, events_db(dir), None)
 }
 
-test "parity(live.ts rate): output counted is told as a rate, 0 once quiet, and nothing left once the turn ends" {
+test "parity(live.ts rate): output counted is told as a rate, 0 once quiet, and nothing left once the turn ends" (w : World) {
+  station_sys::set_world(w)
   let ev = lr_events("live-rates")
   let (m, _) = lr_local(ev)
   let _ = lr_told(m)
@@ -123,7 +124,8 @@ test "parity(live.ts rate): output counted is told as a rate, 0 once quiet, and 
   debug_assert(lr_told(m).length() == 0, "no rate told after the turn")
 }
 
-test "parity(events.ts LIVE_RATES): a running stream opens saying it follows rates, with each session's rate now" {
+test "parity(events.ts LIVE_RATES): a running stream opens saying it follows rates, with each session's rate now" (w : World) {
+  station_sys::set_world(w)
   let ev = lr_events("live-rates-open")
   let (pool, box) = test_events_pool_box()
   attach_test_lane(ev, pool, box)
@@ -135,7 +137,7 @@ test "parity(events.ts LIVE_RATES): a running stream opens saying it follows rat
   let opened = fn(token : Int64, path : String) -> (String, String) {
     ev.open(host_mesh::MemberAsk::new(home, "GET", path, "{}", "", token, inbox), fn(_) { None })
     match lane_take(ev) {
-      Some(LaneJob::SharedOf(j)) => ev.shared_read_done(SharedOfDone::{ seq: j.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
+      Some(LaneJob::SharedOf(j)) => ev.shared_read_done(SharedOfDone::{ dirty_gen: j.dirty_gen, seq: j.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
       _ => ()
     }
     while true {
@@ -153,6 +155,51 @@ test "parity(events.ts LIVE_RATES): a running stream opens saying it follows rat
   let (hdrs, body) = opened(1L, "/events?running=1&noping=1")
   debug_assert(hdrs.contains("stillfail-follows") && hdrs.contains("stillfail-live-rates"), "says it follows rates: " + hdrs)
   debug_assert(body.contains("event: live\ndata: {\"type\":\"rate\",\"tokensPerSecond\":40,\"key\":\"home\"}\n\n"), "the rate now: " + body)
+  let (spared, compact) = opened(3L, "/events?running=1&spare=1&rates=1&noping=1")
+  debug_assert(spared.contains("stillfail-spare-rates") && compact.contains(live_rate_message("home", 40)), "rate snapshot")
+  debug_assert(!compact.contains("thinking"), "unopened step omitted")
   let (plain, plain_body) = opened(2L, "/events?noping=1")
   debug_assert(!plain.contains("stillfail-live-rates") && !plain_body.contains("\"type\":\"rate\""), "a stream following nothing running is told none: " + plain)
+}
+
+test "parity(live.ts rate): retiring two model steps still reports zero when only the first had output" {
+  let live = live_now_new()
+  let send = fn(raw : String, at : Int64) -> Option[Int] {
+    let event = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }
+    live.take(event, at).1
+  }
+  let _ = send("{\"kind\":\"start\",\"id\":\"a\",\"step\":\"thinking\"}", 1000L)
+  let rate = send("{\"kind\":\"delta\",\"id\":\"a\",\"field\":\"text\",\"tokens\":50}", 2000L)
+  debug_assert(rate == Some(50), "first step writes")
+  // A legacy snapshot can also contain a second model step with no rate bucket.
+  live.steps.push(base_codec::json_obj([("id", base_codec::json_str("b")), ("step", base_codec::json_str("thinking"))]))
+  let zero = send("{\"kind\":\"phase\",\"phase\":\"requesting\"}", 2000L)
+  debug_assert(live.steps.length() == 0 && live.rate_due() < 0L, "both retired")
+  debug_assert(zero == Some(0), "retiring the silent step must preserve zero")
+}
+
+test "parity(live.ts rate): unfinished thinking leaves the snapshot and rate together" {
+  let live = live_now_new()
+  let send = fn(raw : String, at : Int64) -> Option[Int] {
+    let event = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }
+    live.take(event, at).1
+  }
+  let tool = "{\"kind\":\"start\",\"id\":\"cmd\",\"step\":\"tool\"}"
+  let _ = send(tool, 1000L)
+  for i in 0..<8 {
+    let t = 1000L + i.to_int64() * 2000L
+    let id = "rs_" + i.to_string()
+    let _ = send("{\"kind\":\"start\",\"id\":\"" + id + "\",\"step\":\"thinking\"}", t)
+    let _ = send("{\"kind\":\"phase\",\"phase\":\"responding\"}", t)
+    let _ = send("{\"kind\":\"start\",\"id\":\"child\",\"step\":\"text\",\"subagent\":true}", t)
+    debug_assert(live.steps.length() == 3 && live_text(live.steps[1], "id") == id, "thinking in flight")
+    let rate = send("{\"kind\":\"delta\",\"id\":\"" + id + "\",\"field\":\"text\",\"tokens\":50}", t + 1000L)
+    debug_assert(rate == Some(50) && live.rate_due() > t, "rate due")
+    let phase = if i % 3 == 1 { "requesting" } else { "working" }
+    let next = if i % 3 == 0 { tool } else { "{\"kind\":\"phase\",\"phase\":\"" + phase + "\"}" }
+    let zero = send(next, t + 1000L)
+    let snapshot = live.message("home", t + 1000L)
+    debug_assert(live.steps.length() == 2 && snapshot.contains("\"cmd\"") && snapshot.contains("\"child\""), snapshot)
+    debug_assert(zero == Some(0) && live.rate_due() < 0L, "rate retired")
+  }
 }

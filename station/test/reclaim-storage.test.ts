@@ -2,7 +2,7 @@
 // on session deletion, workspace emptying, upkeep, and low disk space.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { statSync, truncateSync, unlinkSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
@@ -222,6 +222,51 @@ describe("Item 3: deleteSession deletes exclusive transcripts, preserves shared/
       assert.equal(rig.store.transcriptReferenced("codex", "shared-id", "s1"), false, "different runtime does not reference it");
       rig.store.deleteSession("s2");
       assert.equal(rig.store.transcriptReferenced("claude", "shared-id", "s1"), false, "no other session references it after s2 is deleted");
+    } finally {
+      await rig.close();
+    }
+  });
+
+  test("deleteSession removes all managed Codex rollouts only after the last reference", async () => {
+    const rig = new Rig();
+    const host = tempDir(join(tmpdir(), "codex-host-"));
+    const id = "01944c61-75d2-78ec-b56f-5705a1ee2987";
+    const root = join(rig.dir, "transcripts", "codex");
+    const write = (path: string) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, "kept");
+      return path;
+    };
+    try {
+      rig.config.profiles.push({ ...rig.config.profiles[1]!, id: "external", home: host });
+      const copies: string[] = [], keep: string[] = [];
+      for (const day of ["10", "11"]) {
+        const rel = join("2026", "12", day, `rollout-2026-12-${day}T10-10-10-${id}.jsonl`);
+        const file = join(root, rel);
+        copies.push(write(file), write(packed(file)));
+        keep.push(write(join(host, "sessions", rel)));
+      }
+      copies.push(write(join(rig.dir, "homes", "cx", "sessions", `rollout-earlier-${id}_1.jsonl.zst`)));
+      keep.push(write(join(root, `rollout-neighbor-x${id}.jsonl`)), write(join(root, `rollout-copy-${id}0.jsonl`)));
+      if (process.platform !== "win32") symlinkSync(join(host, "sessions"), join(root, "external"), "dir");
+      const add = (key: string) => {
+        const workspace = join(rig.dir, "sessions", "gpt", key, "workspace");
+        mkdirSync(workspace, { recursive: true });
+        rig.store.insertSession({ key, workspace, runtime: "codex", connect: "gpt", profile: "cx",
+          runtimeSessionId: id, token: key, createdAt: 1, lastActiveAt: 1 });
+        rig.store.ranIn(key, id, "cx");
+      };
+      add("first");
+      add("second");
+      await deleteSession(rig.hub, "first");
+      for (const path of copies) assert.equal(readFileSync(path, "utf8"), "kept");
+      // A new owner can appear after the row is deleted and before the files are removed.
+      rig.hub.onClose(key => { if (key === "second") add("third"); });
+      await deleteSession(rig.hub, "second");
+      for (const path of copies) assert.equal(readFileSync(path, "utf8"), "kept");
+      await deleteSession(rig.hub, "third");
+      assert.deepEqual(copies.filter(path => existsSync(path)), []);
+      for (const path of keep) assert.equal(readFileSync(path, "utf8"), "kept");
     } finally {
       await rig.close();
     }
@@ -755,10 +800,19 @@ describe("Module 1 & P0: nested relieveRepos empty-parent rmdir, resolveMachineR
     utimesSync(join(pionCas, "index.tsv"), oldCacheSec, oldCacheSec);
     utimesSync(pionCas, oldCacheSec, oldCacheSec);
 
+    const cargo = join(homeDir, ".cache", "busy-target");
+    mkdirSync(cargo);
+    writeFileSync(join(cargo, ".cargo-lock"), "");
+    writeFileSync(join(cargo, "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55");
+    writeFileSync(join(cargo, "output"), "busy");
+    for (const path of [cargo, join(cargo, ".cargo-lock")]) utimesSync(path, oldCacheSec, oldCacheSec);
+    mkdirSync(join(homeDir, ".cache", "go-build", "ab"), { recursive: true });
+    mkdirSync(join(homeDir, ".cache", "stillfail-native", "reader"), { recursive: true });
+
     // 1. `"personal"` role: strictly 0 syscalls/deletions under `homeDir`!
     let lockCalls = 0;
     const rPersonal = await cleanDedicatedCaches(dataDir, "personal", "low", now, {
-      homeDir,
+      get homeDir(): string { throw new Error("personal read home"); },
       tryLock: async () => {
         lockCalls++;
         return { status: "acquired", release: async () => {} };
@@ -783,7 +837,7 @@ for fd in fds:
 sys.stdout.write("LOCKED\\n")
 sys.stdout.flush()
 sys.stdin.readline()`,
-        heldMbcLock,
+        heldMbcLock, join(cargo, ".cargo-lock"),
       ],
       { stdio: ["pipe", "pipe", "ignore"] },
     );
@@ -812,6 +866,7 @@ sys.stdin.readline()`,
         noGain,
         freeBytes: async () => 5 * 1024 ** 3,
       });
+      assert.ok(existsSync(join(cargo, "output")), "real Cargo lock protects busy output");
       assert.equal(rLow.mbcUnitsRemoved, 1, "evicted 2h uSoft on low tier");
       assert.equal(rLow.noGainBackoffTriggered, true, "68 MiB removed with 0 free gain triggered 6h backoff");
       assert.equal(noGain.until, now + EXTERNAL_NO_GAIN_BACKOFF_MS);
@@ -836,4 +891,93 @@ sys.stdin.readline()`,
       locker.kill("SIGTERM");
     }
   });
+});
+
+test("dedicated native, Go and Cargo caches without mbc share pressure and preserve protected paths", { skip: process.platform === "win32" }, async () => {
+  const homeDir = tempDir(join(tmpdir(), "cache-contracts-"));
+  const cache = join(homeDir, ".cache");
+  const now = 1_800_000_000_000;
+  const age = (path: string, hours: number) => {
+    const sec = now / 1000 - hours * 3600;
+    utimesSync(path, sec, sec);
+  };
+  const file = (path: string, hours: number, text = "x") => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    age(path, hours);
+    return path;
+  };
+  const native = join(cache, "stillfail-native");
+  const version = (key: string, hours: number) => {
+    const name = "linux-x64-" + key.repeat(24);
+    const path = join(native, "reader", name);
+    file(join(path, "bin"), 200);
+    age(path, 200);
+    const stamp = file(join(native, ".access", "reader", name), hours);
+    return { path, stamp };
+  };
+  const idle = version("a", 80);
+  const budget = version("b", 10);
+  const cold = version("c", 5);
+  const latest = version("d", 1);
+  const busy = version("e", 90);
+  mkdirSync(busy.path + ".lock");
+  const prune = file(join(native, ".prune.lock"), 100);
+  const go = join(homeDir, "Library", "Caches", "go-build", "ab");
+  const old = file(join(go, "a".repeat(64) + "-a"), 10);
+  const data = file(join(go, "b".repeat(64) + "-d"), 10);
+  const other = ["README", "trim.txt", "g".repeat(64) + "-d"].map((n) => file(join(go, n), 200));
+  const fresh = file(join(go, "c".repeat(64) + "-d"), 1);
+  const link = join(go, "d".repeat(64) + "-a");
+  symlinkSync(fresh, link);
+  const cargo = (name: string) => {
+    const dir = join(cache, name);
+    file(join(dir, "CACHEDIR.TAG"), 200, "Signature: 8a477f597d28d172789f06886806bc55");
+    file(join(dir, ".cargo-lock"), 200);
+    file(join(dir, "debug", "out"), 200);
+    age(join(dir, "debug"), 13);
+    age(dir, 13);
+    return dir;
+  };
+  const target = cargo("cargo-target-idle");
+  file(join(target, "debug", "incremental", "crate", "s-1.lock"), 200, "");
+  file(join(target, "debug", "deps", "vf-object"), 200, "");
+  age(join(target, "debug"), 13);
+  const inode = statSync(join(target, ".cargo-lock")).ino;
+  const partial = join(cargo("cargo-target-partial"), "debug");
+  const deep = file(join(partial, "d/".repeat(65), "untouched"), 200);
+  age(partial, 13);
+  const protectedDirs = ["vf-foo-target", "Vesperforge-target", "app-target", "bad-target"].map(cargo);
+  unlinkSync(join(cache, "app-target", ".cargo-lock"));
+  age(join(cache, "app-target"), 200);
+  file(join(cache, "bad-target", "CACHEDIR.TAG"), 200, "invalid");
+  const cas = file(join(cache, "pion", "cas", "index.tsv"), 200);
+  symlinkSync(dirname(cas), join(target, "link"));
+  age(target, 13);
+  const clamped = await cleanDedicatedCaches(join(homeDir, "unknown"), "dedicated", "low", now, { homeDir });
+  assert.equal(clamped.cacheEntriesRemoved, 0);
+  unlinkSync(prune);
+  const ok = await cleanDedicatedCaches(homeDir, "dedicated", "ok", now, { homeDir });
+  assert.equal(ok.cacheEntriesRemoved, 1);
+  assert.ok(!existsSync(idle.stamp) && !existsSync(idle.path));
+  assert.ok(existsSync(budget.path));
+  // A sparse payload exceeds the normal budget without allocating 9 GiB.
+  truncateSync(join(budget.path, "bin"), 9 * 1024 ** 3);
+  const over = await cleanDedicatedCaches(homeDir, "dedicated", "ok", now, { homeDir });
+  assert.equal(over.cacheEntriesRemoved, 1);
+  assert.ok(!existsSync(budget.path));
+  truncateSync(old, 32 * 1024 ** 2);
+  truncateSync(join(target, "debug", "out"), 32 * 1024 ** 2);
+  age(old, 10);
+  const noGain = { until: 0 };
+  const low = await cleanDedicatedCaches(homeDir, "dedicated", "low", now, { homeDir, noGain, freeBytes: async () => 42 });
+  assert.equal(low.cacheEntriesRemoved, 4, "count partial Cargo cleanup too");
+  assert.ok(existsSync(deep) && !existsSync(join(partial, "out")));
+  assert.equal(low.logicalBytesRemoved, 64 * 1024 ** 2 + 2);
+  assert.equal(noGain.until, now + EXTERNAL_NO_GAIN_BACKOFF_MS);
+  assert.equal(statSync(join(target, ".cargo-lock")).ino, inode);
+  assert.ok(existsSync(join(target, "CACHEDIR.TAG")));
+  for (const path of [old, data, join(target, "debug"), join(target, "link")]) assert.ok(!existsSync(path), path);
+  for (const path of [latest.path, busy.path, cold.path, ...other, link, fresh, cas]) assert.ok(existsSync(path), path);
+  for (const dir of protectedDirs) assert.ok(existsSync(join(dir, "debug", "out")), dir);
 });

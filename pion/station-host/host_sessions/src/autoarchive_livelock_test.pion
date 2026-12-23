@@ -1,0 +1,176 @@
+// An auto-archive pass waiting on its `s:`/`al:` keys never asks the ready session bindings again, and
+// the keys' ends wake the pass once a batch, not once a key.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn aal_seed_long_thread(db : sql_db::Db, tid : Int64, entries : Int) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(?1,'chat','CHAT',?2,0)",
+      [sql_db::int64_to_json(tid), base_codec::json_str("aal-" + tid.to_string())],
+    ).is_ok(),
+    "seed thread " + tid.to_string(),
+  )
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,1,'message','person','me','message',1)", [sql_db::int64_to_json(tid)])?
+      for n in 2..<entries {
+        let _ = t.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,?2,'edit','person','me','edit',?2)",
+          [sql_db::int64_to_json(tid), base_codec::json_int(n)],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed entries " + tid.to_string(),
+  )
+}
+
+fn aal_unready_up_jobs(db : sql_db::Db) -> Unit {
+  debug_assert(station_store::install_session_up_jobs(db).is_ok(), "install session_up_jobs")
+  debug_assert(
+    db.exec("DELETE FROM session_up_job_rows; DELETE FROM session_up_job_scopes; UPDATE session_up_job_meta SET fresh=0").is_ok(),
+    "session_up_job_rows unready",
+  )
+}
+
+fn aal_pending_has(b : ReadIndexBuilder, key : String) -> Bool {
+  b.pending.with_lock(fn(p) { p.contains(key) })
+}
+
+fn aal_autoarchive_keys_left(b : ReadIndexBuilder) -> Int {
+  b.pending.with_lock(fn(p) {
+    let mut n = 0
+    for k in p.keys() {
+      if k.starts_with(KEY_SESSION_PREFIX) || k.starts_with(KEY_ARCHIVE_LAST_PREFIX) { n += 1 }
+    }
+    n
+  })
+}
+
+test "autoarchive: a pass waiting on s:/al: keys never asks the ready bindings again and archives within bounded steps" (w : World) {
+  station_sys::set_world(w)
+  let d = scratch("aal-livelock")
+  let db = wt_setup_db(d)
+  let db_path = d + "/stillfail.db"
+  debug_assert(station_store::install_archive_mark_index(db).is_ok(), "marks")
+  debug_assert(station_store::install_session_binding_index(db).is_ok(), "bindings")
+  debug_assert(archive_pin_index_ready(db), "archive marks ready")
+  debug_assert(station_store::session_bindings_ready(db) is Ok(true), "session bindings ready")
+  aal_unready_up_jobs(db)
+  abp_seed_session(db, "aal-idle")
+  aal_seed_long_thread(db, 11L, 150)
+  let jobs = abp_jobs(d)
+  let owner = wt_test_owner(d)
+  let stop = host_runtime::CancelToken::new()
+  let builder = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  set_active_read_index_builder(Some(builder))
+  let timer = AutoArchiveTimer::new()
+  let now = 10L * 86400000L
+  let fire = fn() -> Unit {
+    timer.fire(db, jobs, owner, 1.0, now, fn(c : host_runtime::CancelToken) -> Bool {
+      enqueue_autoarchive_prep_with_cancel(db, c)
+    })
+  }
+  fire()
+  debug_assert(timer.prep_in_flight, "the pass waits on the keys it queued")
+  debug_assert(aal_pending_has(builder, KEY_SESSION_PREFIX + "aal-idle"), "s:aal-idle queued")
+  debug_assert(aal_pending_has(builder, KEY_ARCHIVE_LAST_PREFIX + "11"), "al:11 queued")
+  debug_assert(!aal_pending_has(builder, KEY_SESSION_BINDINGS), "ready session bindings are not asked again")
+  // The sessions actor's loop as it runs: one builder step, and a moved generation runs the pass again at once.
+  let mut seen = bindings_ready_gen()
+  let mut passes = 1
+  let mut done = false
+  for _ in 0..<40 {
+    match builder.step_one(db) {
+      Ok(_) => ()
+      Err(e) => panic("builder.step_one failed: " + step_error_text(e))
+    }
+    let cur = bindings_ready_gen()
+    if cur != seen {
+      seen = cur
+      timer.on_bindings_ready()
+      fire()
+      passes += 1
+      debug_assert(!aal_pending_has(builder, KEY_SESSION_BINDINGS), "a pass never asks the ready bindings again")
+    }
+    if abp_count(db, "SELECT COUNT(*) AS n FROM threads WHERE id=11 AND hidden_by='auto'") == 1L &&
+    abp_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE key='aal-idle' AND archived_by='auto'") == 1L {
+      done = true
+      break
+    }
+  }
+  clear_active_read_index_builder(db_path)
+  builder.stop()
+  timer.stop()
+  debug_assert(done, "session and thread archived within 40 builder steps")
+  debug_assert(passes == 2, "one pass queued the keys, one archived once they were built: " + passes.to_string())
+  db.close()
+}
+
+test "autoarchive: s:/al: ends wake the pass once the last queued key is built" (w : World) {
+  station_sys::set_world(w)
+  let d = scratch("aal-batch")
+  let db = wt_setup_db(d)
+  let db_path = d + "/stillfail.db"
+  aal_unready_up_jobs(db)
+  abp_seed_session(db, "aal-a")
+  abp_seed_session(db, "aal-b")
+  aal_seed_long_thread(db, 21L, 3)
+  aal_seed_long_thread(db, 22L, 3)
+  let stop = host_runtime::CancelToken::new()
+  let builder = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  builder.enqueue_keys([KEY_SESSION_PREFIX + "aal-a", KEY_SESSION_PREFIX + "aal-b", KEY_ARCHIVE_LAST_PREFIX + "21", KEY_ARCHIVE_LAST_PREFIX + "22"])
+  let gen0 = bindings_ready_gen()
+  let fail0 = bindings_fail_gen()
+  let mut steps = 0
+  for _ in 0..<40 {
+    match builder.step_one(db) {
+      Ok(_) => ()
+      Err(e) => panic("builder.step_one failed: " + step_error_text(e))
+    }
+    steps += 1
+    let left = aal_autoarchive_keys_left(builder)
+    if left > 0 {
+      debug_assert(bindings_ready_gen() == gen0, "no wake while " + left.to_string() + " keys are left (step " + steps.to_string() + ")")
+    } else {
+      break
+    }
+  }
+  debug_assert(aal_autoarchive_keys_left(builder) == 0, "all four keys built")
+  debug_assert(bindings_ready_gen() == gen0 + 1, "one wake for the batch: " + (bindings_ready_gen() - gen0).to_string())
+  debug_assert(bindings_fail_gen() == fail0, "no failure")
+  // A failed key is told at once, whatever is left.
+  builder.enqueue_keys([KEY_ARCHIVE_LAST_PREFIX + "21", KEY_ARCHIVE_LAST_PREFIX + "22"])
+  builder.finish_work_with(ReadIndexWork::ArchiveLast(21L), Err("failed"))
+  debug_assert(bindings_fail_gen() == fail0 + 1, "a failure is told while al:22 is left")
+  builder.stop()
+  db.close()
+}
+
+test "autoarchive: a key a member's read alone waits on never holds back the pass's wake" (w : World) {
+  station_sys::set_world(w)
+  let d = scratch("aal-waiter-only")
+  let db = wt_setup_db(d)
+  let db_path = d + "/stillfail.db"
+  let stop = host_runtime::CancelToken::new()
+  let builder = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  builder.enqueue_keys([KEY_ARCHIVE_LAST_PREFIX + "11"])
+  let member = host_runtime::CancelToken::new()
+  debug_assert(builder.try_register_waiter(KEY_ARCHIVE_LAST_PREFIX + "99", member).is_some(), "member waits on al:99")
+  debug_assert(aal_pending_has(builder, KEY_ARCHIVE_LAST_PREFIX + "99"), "al:99 pending for the member alone")
+  let gen0 = bindings_ready_gen()
+  builder.finish_work_with(ReadIndexWork::ArchiveLast(11L), Ok(()))
+  debug_assert(bindings_ready_gen() == gen0 + 1, "the pass's last key woke it, whatever the member waits on")
+  // The member gives up: al:99 goes unbuilt, and nothing was owed to the pass.
+  host_runtime::cancel(member)
+  builder.prune_cancelled_key(KEY_ARCHIVE_LAST_PREFIX + "99")
+  debug_assert(!aal_pending_has(builder, KEY_ARCHIVE_LAST_PREFIX + "99"), "al:99 let go unbuilt")
+  debug_assert(bindings_ready_gen() == gen0 + 1, "no wake owed")
+  builder.stop()
+  db.close()
+}

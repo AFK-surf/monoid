@@ -1,29 +1,58 @@
 import assert from "node:assert/strict";
-import { execFile, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { describe, test } from "node:test";
+import { delimiter, join } from "node:path";
+import { after, describe, test } from "node:test";
 import { promisify } from "node:util";
 import { bundledWindowsInstallScript, windowsInstallScript } from "../src/install-windows.ts";
 
-const hasWinPowershell = spawnSync("powershell", ["-NoProfile", "-Command", "exit 0"]).status === 0;
+function findExecutable(name: string): string | undefined {
+  const isWin = process.platform === "win32";
+  const exts = isWin
+    ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)
+    : [""];
+  const check = (candidate: string): string | undefined => {
+    try {
+      if (!statSync(candidate).isFile()) return undefined;
+      if (!isWin) accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      return undefined;
+    }
+  };
+  if (name.includes("/") || (isWin && name.includes("\\"))) {
+    return check(name) ?? (isWin ? exts.map((ext) => check(name + ext)).find(Boolean) : undefined);
+  }
+  for (const dir of (process.env.PATH ?? "").split(delimiter).filter(Boolean)) {
+    const hit = isWin
+      ? exts.map((ext) => check(join(dir, name + ext))).find(Boolean) ?? check(join(dir, name))
+      : check(join(dir, name));
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+const hasWinPowershell = process.platform === "win32" && Boolean(findExecutable("powershell"));
 /** PowerShell here, if any: Windows' own, or pwsh (STILLFAIL_PWSH names one elsewhere). */
 const powershell =
-  (process.env.STILLFAIL_PWSH && spawnSync(process.env.STILLFAIL_PWSH, ["-NoProfile", "-Command", "exit 0"]).status === 0
+  (process.env.STILLFAIL_PWSH && findExecutable(process.env.STILLFAIL_PWSH)
     ? process.env.STILLFAIL_PWSH
     : undefined) ??
   (hasWinPowershell ? "powershell" : undefined) ??
-  (spawnSync("pwsh", ["-NoProfile", "-Command", "exit 0"]).status === 0 ? "pwsh" : undefined);
-const hasCmd = Boolean(powershell) && spawnSync("cmd", ["/d", "/c", "exit 0"]).status === 0;
+  (findExecutable("pwsh") ? "pwsh" : undefined);
+const hasCmd = Boolean(powershell) && process.platform === "win32" && Boolean(findExecutable("cmd"));
 const execFileAsync = promisify(execFile);
 const q = (s: string) => s.replaceAll("'", "''");
+const psValue = (v: string | undefined) => (v === undefined || v === "" ? "$null" : `'${q(v)}'`);
+
+type PsResult = { status: number; stdout: string; stderr: string };
 
 async function runPs(
   exe: string,
   args: string[],
   options: { env?: NodeJS.ProcessEnv; timeout?: number } = {},
-): Promise<{ status: number; stdout: string; stderr: string }> {
+): Promise<PsResult> {
   try {
     const { stdout, stderr } = await execFileAsync(exe, args, {
       encoding: "utf8" as const,
@@ -41,7 +70,205 @@ async function runPs(
   }
 }
 
+// One persistent PowerShell per executable avoids paying cold CLR and
+// Microsoft.PowerShell.Management module-load cost (~22-30 s on Windows ARM64) per test.
+type SharedPsWorker = {
+  dir: string;
+  proc: ReturnType<typeof spawn>;
+  stderr: string;
+  buf: string;
+  seq: number;
+  exited: Promise<void>;
+  dead: Error | null;
+  waiter: { token: string; resolve: () => void; reject: (err: Error) => void } | null;
+  queue: Promise<void>;
+};
+
+const sharedWorkers = new Map<string, SharedPsWorker>();
+
+function getSharedWorker(exe: string): SharedPsWorker {
+  const existing = sharedWorkers.get(exe);
+  if (existing && !existing.dead) return existing;
+  const dir = mkdtempSync(join(tmpdir(), "install-ps-worker-"));
+  const host = join(dir, "worker.ps1");
+  writeFileSync(
+    host,
+    "\ufeff" +
+      [
+        "$ErrorActionPreference = 'Stop'",
+        "while ($null -ne ($__job = [Console]::In.ReadLine())) {",
+        "  if ($__job -eq 'EXIT') { break }",
+        "  try { & $__job } catch { [Console]::Error.WriteLine($_.ToString()) }",
+        "}",
+      ].join("\n") +
+      "\n",
+  );
+  const proc = spawn(exe, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", host], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const worker: SharedPsWorker = {
+    dir,
+    proc,
+    stderr: "",
+    buf: "",
+    seq: 0,
+    exited: new Promise<void>((resolve) => {
+      proc.once("close", () => resolve());
+      proc.once("error", () => resolve());
+    }),
+    dead: null,
+    waiter: null,
+    queue: Promise.resolve(),
+  };
+  const fail = (err: Error) => {
+    if (worker.dead) return;
+    worker.dead = err;
+    const w = worker.waiter;
+    worker.waiter = null;
+    if (w) w.reject(err);
+  };
+  proc.stderr?.on("data", (chunk: Buffer) => {
+    worker.stderr += chunk.toString("utf8");
+  });
+  proc.stdout?.on("data", (chunk: Buffer) => {
+    worker.buf += chunk.toString("utf8");
+    let nl: number;
+    while ((nl = worker.buf.indexOf("\n")) >= 0) {
+      const line = worker.buf.slice(0, nl).replace(/\r$/, "");
+      worker.buf = worker.buf.slice(nl + 1);
+      if (worker.waiter && line === worker.waiter.token) {
+        const w = worker.waiter;
+        worker.waiter = null;
+        w.resolve();
+      }
+    }
+  });
+  proc.once("error", (err) => fail(err));
+  proc.once("close", (code, signal) => {
+    fail(new Error(`shared PowerShell exited (${code ?? signal}): ${worker.stderr.trim()}`));
+  });
+  sharedWorkers.set(exe, worker);
+  return worker;
+}
+
+function runSharedPs(
+  exe: string,
+  target: { file: string } | { command: string },
+  options: { envOverrides?: Record<string, string | undefined>; timeout?: number } = {},
+): Promise<PsResult> {
+  const worker = getSharedWorker(exe);
+  const run = async (): Promise<PsResult> => {
+    const id = ++worker.seq;
+    const token = `__PS_JOB_DONE_${id}__`;
+    const innerFile = "file" in target ? target.file : join(worker.dir, `inner-${id}.ps1`);
+    const wrapperFile = join(worker.dir, `wrap-${id}.ps1`);
+    const outFile = join(worker.dir, `out-${id}.txt`);
+    const errFile = join(worker.dir, `err-${id}.txt`);
+    const exitFile = join(worker.dir, `exit-${id}.txt`);
+    if ("command" in target) {
+      writeFileSync(innerFile, "\ufeff" + target.command + "\n");
+    }
+    const overrides = Object.entries(options.envOverrides ?? {});
+    const applyEnv = overrides.map(
+      ([k, v]) => `[Environment]::SetEnvironmentVariable('${q(k)}', ${psValue(v)}, 'Process')`,
+    );
+    writeFileSync(
+      wrapperFile,
+      "\ufeff" +
+        [
+          `$__out = '${q(outFile)}'`,
+          `$__err = '${q(errFile)}'`,
+          `$__exit = '${q(exitFile)}'`,
+          "$__code = 0",
+          "$__errText = ''",
+          "$__outLines = @()",
+          "$__savedCwd = (Get-Location).Path",
+          "$__savedEnv = @{}",
+          "$__curEnv = [Environment]::GetEnvironmentVariables('Process')",
+          "foreach ($__k in $__curEnv.Keys) { $__savedEnv[[string]$__k] = [string]$__curEnv[$__k] }",
+          ...applyEnv,
+          "try {",
+          "  $ErrorActionPreference = 'Continue'",
+          `  $__outLines = @(& '${q(innerFile)}' | ForEach-Object { [string]$_ })`,
+          "} catch {",
+          "  $__code = 1",
+          "  $__errText = $_.ToString()",
+          "} finally {",
+          "  $__afterEnv = [Environment]::GetEnvironmentVariables('Process')",
+          "  foreach ($__k in @($__afterEnv.Keys)) { if (-not $__savedEnv.ContainsKey([string]$__k)) { [Environment]::SetEnvironmentVariable([string]$__k, $null, 'Process') } }",
+          "  foreach ($__k in $__savedEnv.Keys) { [Environment]::SetEnvironmentVariable($__k, $__savedEnv[$__k], 'Process') }",
+          "  try { Set-Location -LiteralPath $__savedCwd } catch {}",
+          "}",
+          "[IO.File]::WriteAllText($__out, ($__outLines -join \"`n\"), [Text.UTF8Encoding]::new($false))",
+          "[IO.File]::WriteAllText($__err, $__errText, [Text.UTF8Encoding]::new($false))",
+          "[IO.File]::WriteAllText($__exit, [string]$__code, [Text.UTF8Encoding]::new($false))",
+          `[Console]::Out.WriteLine('${token}')`,
+          "[Console]::Out.Flush()",
+        ].join("\n") +
+        "\n",
+    );
+    try {
+      if (worker.dead) throw worker.dead;
+      const done = new Promise<void>((resolve, reject) => {
+        const timer =
+          options.timeout !== undefined
+            ? setTimeout(() => {
+                if (worker.waiter?.token !== token) return;
+                worker.waiter = null;
+                worker.proc.kill();
+                reject(new Error(`shared PowerShell timed out after ${options.timeout} ms`));
+              }, options.timeout)
+            : undefined;
+        worker.waiter = {
+          token,
+          resolve: () => {
+            if (timer) clearTimeout(timer);
+            resolve();
+          },
+          reject: (err) => {
+            if (timer) clearTimeout(timer);
+            reject(err);
+          },
+        };
+      });
+      worker.proc.stdin!.write(wrapperFile + "\n");
+      await done;
+      const status = Number.parseInt(readFileSync(exitFile, "utf8").trim(), 10) || 0;
+      const stdout = readFileSync(outFile, "utf8");
+      const stderr = readFileSync(errFile, "utf8");
+      return { status, stdout, stderr };
+    } catch (err) {
+      return { status: 1, stdout: "", stderr: err instanceof Error ? err.message : String(err) };
+    } finally {
+      if ("command" in target) rmSync(innerFile, { force: true });
+      for (const f of [wrapperFile, outFile, errFile, exitFile]) rmSync(f, { force: true });
+    }
+  };
+  const next = worker.queue.then(run, run);
+  worker.queue = next.then(
+    () => {},
+    () => {},
+  );
+  return next;
+}
+
 describe("Windows installer", { concurrency: 4 }, () => {
+
+after(async () => {
+  const workers = [...sharedWorkers.values()];
+  sharedWorkers.clear();
+  for (const w of workers) {
+    try {
+      if (!w.dead && w.proc.stdin?.writable) w.proc.stdin.end("EXIT\n");
+    } catch {}
+    const timer = setTimeout(() => {
+      try { w.proc.kill(); } catch {}
+    }, 2000);
+    await w.exited;
+    clearTimeout(timer);
+    rmSync(w.dir, { recursive: true, force: true });
+  }
+});
 
 test("the Windows installer has every placeholder filled, in both languages and channels", () => {
   for (const lang of ["zh", "en"] as const) {
@@ -71,6 +298,16 @@ test("the installer a Windows release carries is the cloud's, its cloud the one 
   assert.match(script, /if \(\$env:STILLFAIL_RELEASE_SHA256 -and -not \$env:STILLFAIL_INSTALLER_HANDED -and \(Test-Path -LiteralPath \$itsOwn\)\)/);
   // node.exe checked by its signed hash when there is one.
   assert.match(script, /if \(\$signedNode -and \(Get-FileHash -Algorithm SHA256 \(Join-Path \$part 'node\.exe'\)\)\.Hash -ne \$signedNode\) \{ Fail/);
+});
+
+test("a running Windows station joins one more workspace before anything of it is stopped or replaced", () => {
+  const script = windowsInstallScript("https://ember.test");
+  const early = script.indexOf("$enrollCode = JoinStation $new");
+  assert.ok(early > 0);
+  assert.match(script, /if \(\$kept -and \$null -eq \$kept\.removed_at\) \{\n    \$enrollCode = JoinStation \$new\n    if \(\$enrollCode -ne 0\) \{ exit \$enrollCode \}\n    \$joining = \$false/);
+  for (const later of ["if (Ask 'handover')", "if (Ask 'drain')", "Stop-ScheduledTask -TaskName $task", "try { Swap }", "$enrollCode = JoinStation $app"]) assert.ok(script.indexOf(later) > early, later);
+  // What the station's command says is shown, never taken for the function's answer.
+  assert.match(script, /enroll \$origin \$asked --stay --data \$data @pin \| Out-Host\n    \$code = \$LASTEXITCODE/);
 });
 
 test("the station's logon task runs elevated only when -Admin is asked for, and keeps it over updates", () => {
@@ -115,14 +352,24 @@ test("what the installer and the uninstaller stop is every program a Windows rel
   ]);
 });
 
-test("the Windows installer checks for Git Bash and warns when missing (FB-54)", () => {
+test("the Windows installer checks for Git Bash and warns before and after install when missing (FB-54, FB-143)", () => {
   for (const lang of ["zh", "en"] as const) {
     const script = windowsInstallScript("https://ember.test", "stable", lang);
+    assert.match(script, /^function Test-GitBash \{/m);
     assert.match(script, /CLAUDE_CODE_GIT_BASH_PATH/);
     assert.match(script, /Git\\bin\\sh\.exe/);
     assert.match(script, /git-scm\.com\/download\/win/);
     assert.match(script, /Get-Command winget/);
     assert.match(script, /winget install --id Git\.Git -e --source winget/);
+    // Pre-install reminder runs before download, skipped on handoff and silent self-updates (STILLFAIL_RELEASE_SHA256).
+    const preIdx = script.indexOf("if (-not $env:STILLFAIL_INSTALLER_HANDED -and -not $env:STILLFAIL_RELEASE_SHA256 -and -not (Test-GitBash))");
+    const dlIdx = script.indexOf("Step 'download'");
+    const postIdx = script.indexOf("if (-not (Test-GitBash))");
+    assert.ok(preIdx > 0, "pre-install Git Bash check missing");
+    assert.ok(dlIdx > preIdx, "pre-install Git Bash check must run before download");
+    assert.ok(postIdx > dlIdx, "post-install Git Bash check must run after install");
+    const noGitCount = script.match(/git-scm\.com\/download\/win/g)?.length ?? 0;
+    assert.equal(noGitCount, 2, "expected both pre-install and post-install Git Bash reminders");
   }
 });
 
@@ -202,6 +449,61 @@ test("another product's command the installer writes runs its release on its own
   }
 });
 
+test("InstallCli installs native <product>.exe, replaces in place, manages custom -Data sidecar, and removes legacy .cmd", { skip: !hasWinPowershell && "no PowerShell" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "install-cli-"));
+  try {
+    const home = join(dir, "张😀");
+    const bin = join(dir, "bin");
+    const defaultData = join(home, ".stillfail");
+    const defaultApp = join(defaultData, "app");
+    const customData = join(dir, "custom-data");
+    const customApp = join(customData, "app");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(defaultApp, { recursive: true });
+    mkdirSync(customApp, { recursive: true });
+    const src1 = join(dir, "src1.exe");
+    const src2 = join(dir, "src2.exe");
+    writeFileSync(src1, "cli-v1");
+    writeFileSync(src2, "cli-v2");
+    writeFileSync(join(bin, "stillfail.cmd"), "@legacy\r\n");
+    writeFileSync(join(bin, "stillfail.app"), "D:\\stale\\app");
+    const script = windowsInstallScript("https://ember.test");
+    const fn = script.match(/^function InstallCli\(.*?^}$/ms)![0];
+    assert.doesNotMatch(fn, /\bFail\b/, "InstallCli must throw rather than calling Fail so RollbackRestart catches errors");
+    const psFile = join(dir, "run.ps1");
+    writeFileSync(
+      psFile,
+      "\uFEFF" + [
+        "$ErrorActionPreference = 'Stop'",
+        "$product = 'stillfail'",
+        "$data = $env:TEST_DATA",
+        "$app = $env:TEST_APP",
+        fn,
+        "InstallCli (Join-Path $env:TEST_BIN 'stillfail.exe') $env:TEST_SRC",
+      ].join("\n"),
+    );
+    // 1. Default home install: copies binary, removes stale sidecar and legacy .cmd.
+    let res = await runPs("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", psFile], {
+      env: { ...process.env, USERPROFILE: home, TEST_BIN: bin, TEST_DATA: defaultData, TEST_APP: defaultApp, TEST_SRC: src1 },
+    });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.equal(readFileSync(join(bin, "stillfail.exe"), "utf8"), "cli-v1");
+    assert.equal(existsSync(join(bin, "stillfail.cmd")), false, "legacy .cmd removed");
+    assert.equal(existsSync(join(bin, "stillfail.app")), false, "stale sidecar removed for default home");
+    // 2. Custom -Data upgrade: replaces binary in place and writes UTF-8 sidecar without BOM.
+    res = await runPs("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", psFile], {
+      env: { ...process.env, USERPROFILE: home, TEST_BIN: bin, TEST_DATA: customData, TEST_APP: customApp, TEST_SRC: src2 },
+    });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.equal(readFileSync(join(bin, "stillfail.exe"), "utf8"), "cli-v2");
+    const sidecarBytes = readFileSync(join(bin, "stillfail.app"));
+    assert.notEqual(sidecarBytes[0], 0xef, "sidecar written without UTF-8 BOM");
+    assert.equal(sidecarBytes.toString("utf8"), customApp);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the Windows installer is one PowerShell parses", { skip: !hasWinPowershell && "no PowerShell" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "install-ps1-"));
   try {
@@ -212,11 +514,9 @@ test("the Windows installer is one PowerShell parses", { skip: !hasWinPowershell
       return `@('${lang}','${q(file)}')`;
     });
     // Parse both in one PowerShell without Join-Path (avoids loading Microsoft.PowerShell.Management, ~22 s on ARM64).
-    const parsed = await runPs("powershell", [
-      "-NoProfile",
-      "-Command",
-      `@(${entries.join(",")}) | ForEach-Object { $e = $null; $l = $_[0]; [void][System.Management.Automation.Language.Parser]::ParseFile($_[1], [ref]$null, [ref]$e); $e | ForEach-Object { ('{0}:{1}: {2}' -f $l, $_.Extent.StartLineNumber, $_.Message) } }`,
-    ]);
+    const parsed = await runSharedPs("powershell", {
+      command: `@(${entries.join(",")}) | ForEach-Object { $e = $null; $l = $_[0]; [void][System.Management.Automation.Language.Parser]::ParseFile($_[1], [ref]$null, [ref]$e); $e | ForEach-Object { ('{0}:{1}: {2}' -f $l, $_.Extent.StartLineNumber, $_.Message) } }`,
+    });
     assert.equal(parsed.status, 0, parsed.stderr);
     assert.equal(parsed.stdout.trim(), "", parsed.stdout);
   } finally {
@@ -248,7 +548,7 @@ test("the Windows installer reports the new process's handover reason, falling b
         ].join("\n") +
         "\n",
     );
-    const result = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file]);
+    const result = await runSharedPs(powershell!, { file });
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(result.stdout.trim().split(/\r?\n/), [
       "the new station exited with 1",
@@ -298,6 +598,71 @@ test("a Windows station updating itself installs only the release its signed wor
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a Windows station updating itself asks first for its build's own archive, the channel's name only where none is kept", () => {
+  for (const script of [windowsInstallScript("https://ember.test"), bundledWindowsInstallScript("en"), bundledWindowsInstallScript("zh")]) {
+    // Only a build that is a number and a hash that is one name the archive, its hash in lower case as kept.
+    // (anchored by \A and \z: .NET's $ also matches before a final newline, which would end up in the path)
+    assert.ok(script.includes("$env:STILLFAIL_RELEASE_BUILD -match '\\A[0-9]+\\z' -and $env:STILLFAIL_RELEASE_SHA256 -match '\\A[0-9a-fA-F]{64}\\z'"));
+    assert.doesNotMatch(script, /STILLFAIL_RELEASE_(BUILD|SHA256) -match '[^']*\$'/, "never $, which matches before a final newline too");
+    assert.ok(script.includes('$own = "station/archive/$channel/$($env:STILLFAIL_RELEASE_BUILD)-$($env:STILLFAIL_RELEASE_SHA256.ToLowerInvariant())-$platform.zip"'));
+    const own = script.indexOf('Download "$origin/releases/$own" $zip');
+    const named = script.indexOf('Download "$origin/releases/$release" $zip');
+    assert.ok(own > 0 && own < named && named < script.indexOf("Expand-Archive -Path $zip"), "its own archive first, before anything is opened");
+    // Its own archive not kept (404) falls back to the channel's name; anything else fails.
+    assert.ok(/Download "\$origin\/releases\/\$own" \$zip\n\s*\} catch \{\n\s*\$status = \$null\n\s*try \{ \$status = \[int\]\$_\.Exception\.Response\.StatusCode \} catch \{\}\n\s*if \(\$status -ne 404\) \{ throw \}\n\s*Download "\$origin\/releases\/\$release" \$zip/.test(script), "404 alone falls back");
+  }
+});
+
+test("a Windows station updating itself downloads its build's own archive, never what the channel's name holds by then", { skip: !powershell && "no PowerShell" }, async () => {
+  const { createHash } = await import("node:crypto");
+  const { execFile, execFileSync } = await import("node:child_process");
+  const { createServer } = await import("node:http");
+  for (const [name, own, ok, asked] of [
+    ["the channel's name already holds a newer release", 200, true, ["own"]],
+    ["its own archive not kept", 404, true, ["own", "named"]],
+    ["the cloud failing its own archive", 500, false, ["own"]],
+  ] as const) {
+    const dir = mkdtempSync(join(tmpdir(), "install-own-"));
+    const said: string[] = [];
+    let ownPath = "";
+    const server = createServer((req, res) => {
+      said.push(req.url ?? "");
+      if (req.url === ownPath) return void (own === 200 ? res.end(readFileSync(join(dir, "release.zip"))) : res.writeHead(own).end());
+      if (req.url === "/releases/beta/stillfail-station-win32-x64.zip") return void res.end(readFileSync(join(dir, own === 200 ? "newer.zip" : "release.zip")));
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const release = join(dir, "release", "stillfail", "bin");
+      mkdirSync(release, { recursive: true });
+      writeFileSync(join(release, "install.en.ps1"), "Set-Content -Path (Join-Path $env:STILLFAIL_DATA 'handed') -Value 'handed'\nexit 0\n");
+      execFileSync("zip", ["-qr", join(dir, "release.zip"), "stillfail"], { cwd: join(dir, "release") });
+      writeFileSync(join(release, "VERSION"), "newer\n");
+      execFileSync("zip", ["-qr", join(dir, "newer.zip"), "stillfail"], { cwd: join(dir, "release") });
+      const sha = createHash("sha256").update(readFileSync(join(dir, "release.zip"))).digest("hex");
+      ownPath = `/releases/station/archive/beta/8164-${sha}-win32-x64.zip`;
+      const data = join(dir, "data");
+      mkdirSync(join(data, "mesh"), { recursive: true });
+      writeFileSync(join(data, "mesh", "cloud.json"), "{}");
+      const script = join(dir, "install.ps1");
+      writeFileSync(script, bundledWindowsInstallScript("en"));
+      const done = await new Promise<{ code: number; out: string }>((resolve) =>
+        execFile(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], {
+          env: { ...process.env, STILLFAIL_ORIGIN: `http://127.0.0.1:${(server.address() as { port: number }).port}`, STILLFAIL_DATA: data, STILLFAIL_CHANNEL: "beta", STILLFAIL_RELEASE_SHA256: sha.toUpperCase(), STILLFAIL_RELEASE_BUILD: "8164", STILLFAIL_INSTALL_LANG: "en", PROCESSOR_ARCHITECTURE: "AMD64", USERPROFILE: dir },
+          timeout: 120_000,
+        }, (e, out, err) => resolve({ code: e ? ((e as { code?: number }).code ?? 1) : 0, out: out + err })),
+      );
+      assert.equal(done.code === 0, ok, `${name}: ${done.out}`);
+      assert.doesNotMatch(done.out, /doesn't match its signature/, name);
+      assert.deepEqual([...new Set(said)], asked.map((a) => (a === "own" ? ownPath : "/releases/beta/stillfail-station-win32-x64.zip")), name);
+      assert.equal(existsSync(join(data, "handed")), ok, name);
+    } finally {
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 
@@ -556,7 +921,9 @@ test("PeSubsystem reads a PE file's subsystem, and 0 from what is not one", { sk
     const notPe = pe(2);
     notPe.write("XX", 0x80, "latin1");
     writeFileSync(join(dir, "notpe.exe"), notPe);
-    const run = await runPs(powershell!, ["-NoProfile", "-Command", `${fn}\n'gui','cui','short','notpe','missing' | ForEach-Object { PeSubsystem (Join-Path '${q(dir)}' "$_.exe") }`]);
+    const run = await runSharedPs(powershell!, {
+      command: `${fn}\n'gui','cui','short','notpe','missing' | ForEach-Object { PeSubsystem (Join-Path '${q(dir)}' "$_.exe") }`,
+    });
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(run.stdout.trim().split(/\r?\n/), ["2", "3", "0", "0", "0"]);
   } finally {
@@ -615,7 +982,9 @@ test("the Windows installer's architecture: the machine's, STILLFAIL_ARCH's, or 
       const set = ["STILLFAIL_ARCH", "STILLFAIL_RELEASE_SHA256"].map((k) => `$env:${k} = '${env[k] ?? ""}'`).join("\n");
       return `& {\n${set}\n$data = '${q(data)}'\ntry {\n${block}\nWrite-Output "$platform $nodeArch $('{0:X}' -f $wantMachine)"\n} catch { Write-Output "fail $($_.Exception.Message)" }\n}`;
     });
-    const done = await runPs(powershell!, ["-NoProfile", "-Command", `function Fail([string]$m) { throw $m }\n${each.join("\n")}`]);
+    const done = await runSharedPs(powershell!, {
+      command: `function Fail([string]$m) { throw $m }\n${each.join("\n")}`,
+    });
     assert.equal(done.status, 0, done.stderr);
     const lines = done.stdout.trim().split(/\r?\n/);
     assert.equal(lines.length, cases.length, done.stdout);
@@ -661,7 +1030,9 @@ test("PeMachine reads a PE file's machine, and 0 from what is not one", { skip: 
     writeFileSync(join(dir, "arm64.exe"), pe(0xaa64));
     writeFileSync(join(dir, "x64.exe"), pe(0x8664));
     writeFileSync(join(dir, "short.exe"), Buffer.from("MZ"));
-    const run = await runPs(powershell!, ["-NoProfile", "-Command", `${fn}\n'arm64','x64','short','missing' | ForEach-Object { PeMachine (Join-Path '${q(dir)}' "$_.exe") }`]);
+    const run = await runSharedPs(powershell!, {
+      command: `${fn}\n'arm64','x64','short','missing' | ForEach-Object { PeMachine (Join-Path '${q(dir)}' "$_.exe") }`,
+    });
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(run.stdout.trim().split(/\r?\n/), [String(0xaa64), String(0x8664), "0", "0"]);
   } finally {
@@ -727,8 +1098,8 @@ test("Windows on ARM64 installs x64's release where its own is not out on the ch
         ].join("\n") +
         "\n",
     );
-    const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", psFile], {
-      env: { ...process.env, STILLFAIL_DOWNLOAD_PAUSES: "", STILLFAIL_RELEASE_SHA256: "", STILLFAIL_ARCHIVE: "" },
+    const ran = await runSharedPs(powershell!, { file: psFile }, {
+      envOverrides: { STILLFAIL_DOWNLOAD_PAUSES: undefined, STILLFAIL_RELEASE_SHA256: undefined, STILLFAIL_ARCHIVE: undefined },
       timeout: 120_000,
     });
     assert.equal(ran.status, 0, ran.stdout + ran.stderr);
@@ -775,7 +1146,7 @@ test("RescueTakesOver: a console rescue or one of the other machine is replaced,
       [f("x64-gui.exe"), f("arm64-gui.exe"), f("missing"), true], // no version known: replaced
     ];
     const lines = cases.map(([i, s2, v]) => `RescueTakesOver '${q(i)}' '${q(s2)}' '${q(v)}' '${q(f("build"))}'`).join("\n");
-    const run = await runPs(powershell!, ["-NoProfile", "-Command", `${fns.join("\n")}\n${lines}`]);
+    const run = await runSharedPs(powershell!, { command: `${fns.join("\n")}\n${lines}` });
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(run.stdout.trim().split(/\r?\n/), cases.map(([, , , w]) => (w ? "True" : "False")));
   } finally {
@@ -813,6 +1184,39 @@ test("the Windows non-handoff restart holds install.lock\\pid, backs up the Sche
   const startIdx = script.indexOf("Register-ScheduledTask -TaskName $task -Action $action");
   const cleanupCallIdx = script.indexOf("\nCleanupOld\n");
   assert.ok(startIdx > 0 && cleanupCallIdx > startIdx, "CleanupOld must run after station startup succeeds");
+});
+
+test("Windows RollbackRestart, handoff, and upToDate gates reject self-heal startedAt=0", async (t) => {
+  const scripts = [windowsInstallScript("https://ember.test", "stable", "en"), bundledWindowsInstallScript("en")];
+  const handoff = "(StartedReady $now) -and $now.startedAt -ne $started -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue)";
+  for (const script of scripts) {
+    assert.ok(script.includes("function StartedReady($s) { [bool]($s -and ($s.startedAt -as [int64]) -gt 0) }"));
+    assert.ok(script.includes("if (-not $joining -and $station -and (StartedReady $said) -and $haveTask"));
+    assert.ok(script.includes("$handoffWaitSec = if ($env:STILLFAIL_HANDOFF_WAIT_SEC) { [int]$env:STILLFAIL_HANDOFF_WAIT_SEC } else { 180 }"));
+    assert.ok(script.includes("$deadline = (Get-Date).AddSeconds($handoffWaitSec)"));
+    assert.ok(script.includes(`if (${handoff})`));
+    assert.ok(script.includes("if ((StartedReady $now) -and ($now.startedAt -ne $prevStarted) -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue))"));
+  }
+  await t.test("RollbackRestart checks launcher receipts in PowerShell", { skip: !powershell && "no PowerShell" }, async () => {
+    const fn = /^function StartedReady.*$/m.exec(scripts[0]!)![0];
+    const result = await runSharedPs(powershell!, { command: `
+$ErrorActionPreference = 'Stop'
+${fn}
+foreach ($json in @('{"startedAt":0}', '{"startedAt":"0"}', '{}', '{"startedAt":null}', '{"startedAt":-1}')) {
+  if (StartedReady ($json | ConvertFrom-Json)) { throw $json }
+}
+if (StartedReady $null) { throw 'null receipt' }
+if (-not (StartedReady ('{"startedAt":1700000000000}' | ConvertFrom-Json))) { throw 'ready' }
+$started = 1700000000000
+$now = '{"startedAt":0}' | ConvertFrom-Json
+$now | Add-Member -NotePropertyName pid -NotePropertyValue $PID
+if (${handoff}) { throw 'idle launcher accepted' }
+$started = 0
+$now.startedAt = 1700000099999
+if (-not (${handoff})) { throw 'recovery rejected' }
+` });
+    assert.equal(result.status, 0, result.stderr);
+  });
 });
 
 test("Windows RollbackRestart restores the previous app directory, Scheduled Task XML, and falls back or unregisters newly created tasks", { skip: !powershell && "no PowerShell" }, async () => {
@@ -870,7 +1274,7 @@ test("Windows RollbackRestart restores the previous app directory, Scheduled Tas
       runner,
       "\ufeff" + ["$ErrorActionPreference = 'Stop'", ...prepared.map(({ file }) => `& '${q(file)}'`)].join("\n") + "\n",
     );
-    const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", runner]);
+    const ran = await runSharedPs(powershell!, { file: runner });
     assert.equal(ran.status, 0, ran.stdout + ran.stderr);
     for (const { mode, appDir, oldDir, logFile, errFile } of prepared) {
       assert.equal(existsSync(errFile), true, `${mode}: Fail was called`);

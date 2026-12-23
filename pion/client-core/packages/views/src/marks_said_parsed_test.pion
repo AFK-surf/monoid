@@ -1,0 +1,184 @@
+// 待处理 made without writing out what it read: a row's state line (`row_state_what`) says what `row_state_line` says
+// of the row with its agents stated, a row read cold without its text (`ColdMarkRow`'s `parsed`) makes what its text
+// makes, and the topology read again after its stations' generation moved reads only the records whose text moved.
+
+import "base_codec"
+import "i18n"
+import "session_state"
+import "sql"
+import "store"
+
+/// What 待处理 said of a row before `row_state_what`: its agents stated (`agent_stated`) and set on it, its line's `what`.
+fn msp_ref_what(held : base_codec::Json, agents : Array[session_state::RawSession], lang : String) -> String {
+  let stated : Array[base_codec::Json] = []
+  for a in agents { stated.push(agent_stated(a, lang).as_json()) }
+  match row_state_line(nv_set(held, "agents", base_codec::json_arr(stated)), lang) {
+    Some(l) => l.what
+    None => ""
+  }
+}
+
+fn msp_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("marks said parsed: " + what) }
+}
+
+/// Agents of every kind a row's line reads: none an object, running, queued, idle, failed to start, done (asking or
+/// not), asking (saying what or not), failed (saying why or not), stopped, ended unexpectedly, waiting on work and on a
+/// watch, one saying words of its own already, one whose state is about a message.
+fn msp_agents() -> Array[String] {
+  [
+    "7", "null", "\"s\"",
+    "{\"key\":\"run\",\"process\":\"running\"}",
+    "{\"key\":\"queue\",\"pending\":2}",
+    "{\"key\":\"idle\",\"process\":\"idle\"}",
+    "{\"key\":\"start\",\"startFailed\":true,\"pending\":1}",
+    "{\"key\":\"done\",\"lastTurn\":{\"ending\":\"final\",\"outcome\":\"done\",\"endedAt\":5}}",
+    "{\"key\":\"doneneed\",\"lastTurn\":{\"ending\":\"final\",\"outcome\":\"done\",\"endedAt\":5,\"need\":\"  Look at the diff  \",\"about\":{\"thread\":9,\"seq\":4}}}",
+    "{\"key\":\"block\",\"lastTurn\":{\"ending\":\"block\",\"outcome\":\"done\",\"endedAt\":5,\"need\":\"Pick a branch\"}}",
+    "{\"key\":\"blockbare\",\"lastTurn\":{\"ending\":\"need_decision\",\"outcome\":\"done\",\"endedAt\":5,\"need\":\"   \"}}",
+    "{\"key\":\"fail\",\"lastTurn\":{\"outcome\":\"failed\",\"endedAt\":5,\"detail\":\"exit 1: boom\"}}",
+    "{\"key\":\"failbare\",\"lastTurn\":{\"outcome\":\"failed\",\"endedAt\":5}}",
+    "{\"key\":\"cap\",\"lastTurn\":{\"outcome\":\"failed\",\"endedAt\":5,\"detail\":\"other: session_cap\"}}",
+    "{\"key\":\"abort\",\"lastTurn\":{\"outcome\":\"aborted\",\"endedAt\":5}}",
+    "{\"key\":\"odd\",\"lastTurn\":{\"outcome\":\"weird\",\"endedAt\":5,\"about\":{\"thread\":9,\"seq\":2}}}",
+    "{\"key\":\"wait\",\"process\":\"idle\",\"lastTurn\":{\"ending\":\"waiting\",\"endedAt\":5,\"need\":\"CI\"}}",
+    "{\"key\":\"watch\",\"process\":\"idle\",\"watch\":{\"names\":[\"ci\"]},\"lastTurn\":{\"ending\":\"waiting\",\"endedAt\":5}}",
+    "{\"key\":\"said\",\"statusText\":\"old words\",\"statusLead\":\"need\",\"statusRest\":\"x\",\"lastTurn\":{\"ending\":\"final\",\"outcome\":\"done\",\"endedAt\":5,\"need\":\"Fresh\"}}",
+  ]
+}
+
+/// Rows of every shape a line reads besides its agents: nothing asked, a card asking, a card let go of, a decision
+/// whose words lead with the decision's lead or not, a need asked and let go of, an empty one.
+fn msp_rows(lang : String) -> Array[String] {
+  let lead = i18n::tr(lang, "core-logic.decisions.line", args=[("text", "")])
+  let led = base_codec::json_stringify(base_codec::json_str(lead + "Ship it?"))
+  [
+    "{\"thread\":9}",
+    "{\"thread\":9,\"card\":{\"seq\":3,\"card\":{\"type\":\"options\"},\"message\":{\"text\":\"Which one?\\nmore\"}}}",
+    "{\"thread\":9,\"card\":{\"seq\":3,\"card\":{\"type\":\"options\"},\"dismissed\":true,\"message\":{\"text\":\"Which?\"}}}",
+    "{\"thread\":9,\"decision\":{\"seq\":4,\"card\":{\"type\":\"text\"},\"text\":" + led + "}}",
+    "{\"thread\":9,\"decision\":{\"seq\":4,\"options\":[\"a\",\"b\"],\"text\":\"Plain words\"}}",
+    "{\"thread\":9,\"card\":{\"seq\":3,\"card\":{\"type\":\"options\"},\"message\":{\"text\":\"\"}}}",
+    "{\"thread\":9,\"need\":{\"seq\":5,\"message\":{\"text\":\"Need you\"}}}",
+    "{}",
+  ]
+}
+
+test "row_state_what says what row_state_line says of the row with its agents stated, in every branch" {
+  let pool = msp_agents()
+  let lists : Array[Array[String]] = [[]]
+  for a in pool { lists.push([a]) }
+  for a in pool {
+    for b in pool { lists.push([a, b]) }
+  }
+  let mut said = 0
+  for lang in ["zh", "en"] {
+    for row in msp_rows(lang) {
+      for unread in [false, true] {
+        for list in lists {
+          let raw = parse_json_or_null(row)
+          let parsed : Array[base_codec::Json] = []
+          for x in list { parsed.push(parse_json_or_null(x)) }
+          let held = nv_set(nv_set(raw, "agents", base_codec::json_arr(parsed)), "unread", base_codec::json_bool(unread))
+          let agents = session_state::raw_sessions_of_row(held)
+          let want = msp_ref_what(held, agents, lang)
+          let got = row_state_what(held, agents, lang)
+          msp_must(got == want, lang + " " + row + " unread=" + unread.to_string() + " [" + list.join(",") + "]: " + got + " != " + want)
+          msp_must(marks_state_what(held, agents, lang) == want, "marks_state_what")
+          if want.length() > 0 { said += 1 }
+        }
+      }
+    }
+  }
+  msp_must(said > 1000, "too few lines said: " + said.to_string())
+  // (no row, or no object: nothing said)
+  msp_must(row_state_what(base_codec::json_null(), [], "zh") == msp_ref_what(base_codec::json_null(), [], "zh"), "null row")
+}
+
+test "a row read cold of its record says what its text says, at once and as a list first names it" {
+  let lang = "en"
+  let me = base_codec::json_obj([("email", base_codec::json_str("lin@example.com"))])
+  let mut lazy = 0
+  for row in msp_rows(lang) {
+    for list in [[], [msp_agents()[11]], [msp_agents()[9]], [msp_agents()[8], msp_agents()[16]]] {
+      for unread in [false, true] {
+        for muted in [false, true] {
+          let text = "{\"id\":\"c-1\",\"session\":\"c-1\",\"mine\":true,\"unread\":" + unread.to_string() + ",\"muted\":" + muted.to_string() +
+          ",\"lastActiveAt\":12,\"title\":\"T\",\"agents\":[" + list.join(",") + "]" +
+          (if row.length() > 2 { "," + row.slice(1, row.length()) } else { "}" })
+          let slim = match store::chat_marks_slim_parsed(text) { Some(j) => j; None => panic("not an object: " + text) }
+          let text_slim = store::chat_marks_slim_json(text)
+          for said in [false, true] {
+            for unread_col in [None, Some(0L), Some(1L)] {
+              let a = match read_marked_row("ws/st", "c-1", 1L, text_slim, unread_col, me, lang, said) { Some(r) => r; None => panic("dropped") }
+              let cold = ColdMarkRow::{ station: "ws/st", id: "c-1", last_active: 1L, text: "", parsed: Some(slim), unread: unread_col }
+              let b = match cold_marked_row(cold, me, lang, said) { Some(r) => r; None => panic("dropped cold") }
+              msp_must(a.what == b.what && a.tone == b.tone && a.title == b.title && a.waits == b.waits && a.unread == b.unread, "same row " + text)
+              msp_must(b.said_raw.length() == 0 && b.said_parsed.is_some() == (a.said_raw.length() > 0), "kept as its record " + text)
+              if b.what.is_none() {
+                lazy += 1
+                msp_must(a.what_of(lang) == b.what_of(lang), "same line made later " + text)
+                msp_must(b.said_parsed.is_none() && b.said_raw.length() == 0 && a.said_raw.length() == 0, "record let go of " + text)
+                msp_must(b.what_of(lang) == a.what_of(lang), "made once")
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  msp_must(lazy > 20, "too few rows made later: " + lazy.to_string())
+}
+
+test "a row read cold answered since is read again of its record answered" {
+  let lang = "zh"
+  let me = base_codec::json_obj([("email", base_codec::json_str("lin@example.com"))])
+  let text = "{\"id\":\"c-2\",\"session\":\"c-2\",\"thread\":7,\"mine\":true,\"unread\":true,\"lastActiveAt\":12,\"agents\":[" + msp_agents()[9] +
+  "],\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[\"A\",\"B\"]},\"message\":{\"text\":\"Pick\"}}}"
+  let slim = match store::chat_marks_slim_parsed(text) { Some(j) => j; None => panic("slim") }
+  let answered_text = base_codec::json_stringify(row_answered(parse_json_or_null(store::chat_marks_slim_json(text))))
+  for said in [false, true] {
+    let a = match read_marked_row("ws/st", "c-2", 1L, answered_text, None, me, lang, said) { Some(r) => r; None => panic("dropped") }
+    let b = match read_marked_row_parsed("ws/st", "c-2", 1L, row_answered(slim), None, None, me, lang, said) { Some(r) => r; None => panic("dropped") }
+    msp_must(a.what == b.what && a.tone == b.tone && a.waits == b.waits && a.decision_seq == b.decision_seq, "answered alike")
+    msp_must(a.what_of(lang) == b.what_of(lang), "answered line alike")
+  }
+}
+
+test "the marks topology read again reads only the records whose text moved, names and order as they are" {
+  let (fake, db) = make_marked_chats_db(3)
+  let memo = MarksMemo::new()
+  let names = fn(t : MarksTopology) -> String {
+    let out : Array[String] = []
+    for w in t.rows {
+      out.push(w.id + "=" + w.name)
+      for s in w.stations { out.push(s.address + "=" + s.name) }
+    }
+    out.join(";")
+  }
+  let first = match memo.marks_topology(db) { sql::SqlResult::Ok(t) => t; sql::SqlResult::Err(e) => panic(e.message) }
+  let was_ws = match memo.topology_parsed.workspaces.get("ws-main") { Some(w) => w; None => panic("workspace not kept") }
+  let was_st = match memo.topology_parsed.stations.get("ws-main/st-1") { Some(s) => s; None => panic("station not kept") }
+  // (its stations' generation moved, nothing they say: each read kept as it was)
+  memo.topology = None
+  let again = match memo.marks_topology(db) { sql::SqlResult::Ok(t) => t; sql::SqlResult::Err(e) => panic(e.message) }
+  msp_must(names(again) == names(first), "same topology")
+  msp_must(match memo.topology_parsed.workspaces.get("ws-main") { Some(w) => physical_equal(w.1, was_ws.1); None => false }, "workspace read again")
+  msp_must(match memo.topology_parsed.stations.get("ws-main/st-1") { Some(s) => physical_equal(s.1, was_st.1); None => false }, "station read again")
+  // (a station renamed, one named by its id alone, a workspace renamed: said at once)
+  fake.stations[0] = ("ws-main/st-1", "overview", "{\"id\":\"st-1\",\"name\":\"Renamed\",\"opened\":[1,2,3]}")
+  fake.stations[1] = ("ws-other/st-2", "overview", "{\"id\":\"st-2b\",\"name\":\"\"}")
+  fake.workspaces[0] = ("ws-main", "{\"id\":\"ws-main\",\"name\":\"Main Two\",\"emoji\":\"x\"}")
+  memo.topology = None
+  let moved = match memo.marks_topology(db) { sql::SqlResult::Ok(t) => t; sql::SqlResult::Err(e) => panic(e.message) }
+  let fresh = match MarksMemo::new().marks_topology(db) { sql::SqlResult::Ok(t) => t; sql::SqlResult::Err(e) => panic(e.message) }
+  msp_must(names(moved) == names(fresh), "moved: " + names(moved) + " fresh " + names(fresh))
+  msp_must(names(moved).contains("ws-main/st-1=Renamed") && names(moved).contains("ws-other/st-2=st-2b") && names(moved).contains("ws-main=Main Two"), names(moved))
+  msp_must(moved.rows[0].emoji == Some("x") && moved.rows[0].emoji == fresh.rows[0].emoji, "emoji")
+  // (a station gone from the topology is let go of)
+  let mut named = 0
+  for w in fresh.rows { named += w.stations.length() }
+  msp_must(memo.topology_parsed.stations.length() == named, "kept only what it names")
+  memo.clear()
+  msp_must(memo.topology_parsed.stations.length() == 0 && memo.topology_parsed.workspaces.length() == 0, "cleared")
+}

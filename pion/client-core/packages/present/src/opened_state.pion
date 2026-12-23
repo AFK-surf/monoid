@@ -7,6 +7,7 @@
 
 import "base_codec"
 import "i18n"
+import "session_state"
 import "views"
 
 /// How many characters of an opened chat's last message its row is given, past them cut short with `…`
@@ -120,14 +121,6 @@ fn op_dismissed(card : base_codec::Json) -> Bool {
   hw_flag(card, "dismissed")
 }
 
-/// `pending`: the card waiting, not let go.
-fn op_pending(row : base_codec::Json) -> Option[base_codec::Json] {
-  match op_of_row(row) {
-    Some(c) => if op_dismissed(c) { None } else { Some(c) }
-    None => None
-  }
-}
-
 /// `asked`: its card, else what its agent needs a person with (`need` with a `seq` and a `message`).
 fn op_asked(row : base_codec::Json) -> Option[base_codec::Json] {
   match op_of_row(row) {
@@ -149,19 +142,33 @@ fn op_let_go(row : base_codec::Json) -> Bool {
   }
 }
 
+/// `pending(row)` and `letGo(row)` together, its card read once: the card waiting, and whether what it asks was let go.
+fn op_asks(row : base_codec::Json) -> (Option[base_codec::Json], Bool) {
+  match op_of_row(row) {
+    Some(c) => if op_dismissed(c) { (None, true) } else { (Some(c), false) }
+    None => {
+      let need = hw_at(row, "need")
+      (None, op_has_seq(need) && op_obj(hw_at(need, "message")) && op_dismissed(need))
+    }
+  }
+}
+
 /// `tone(row)` for no viewer in particular: a card waiting waits for whoever looks.
 fn op_tone(row : base_codec::Json) -> Option[String] {
-  let state = hw_str(row, "state")
+  op_row_tone(op_asks(row), hw_str(row, "state"), hw_is(row, "unread", true))
+}
+
+fn op_row_tone(asks : (Option[base_codec::Json], Bool), state : Option[String], unread : Bool) -> Option[String] {
   if state == Some("failed") {
     return Some("alert")
   }
-  if op_pending(row).is_some() || (state == Some("block") && !op_let_go(row)) {
+  if asks.0.is_some() || (state == Some("block") && !asks.1) {
     return Some("wait")
   }
   if state == Some("run") {
     return Some("busy")
   }
-  if hw_is(row, "unread", true) { Some("done") } else { None }
+  if unread { Some("done") } else { None }
 }
 
 /// `presentRow(row)` for no viewer, as `rowStateLine` and `tone` read it: its card shown as a list shows it (`shown`:
@@ -169,7 +176,7 @@ fn op_tone(row : base_codec::Json) -> Option[String] {
 fn op_present_row(row : base_codec::Json, lang : String) -> base_codec::Json {
   let card = op_of_row(row)
   let mut out = op_without(op_without(row, "card"), "decision")
-  if hw_str(out, "state") == Some("block") && op_let_go(row) {
+  if hw_str(out, "state") == Some("block") && op_asks(row).1 {
     out = op_without(out, "state")
   }
   match card {
@@ -193,16 +200,17 @@ fn op_present_row(row : base_codec::Json, lang : String) -> base_codec::Json {
 // ── `present.ts` ──
 
 /// `agentStated`: an agent with its state in words and what leads them, as a list's row's line reads it.
-pub fn agent_stated(s : base_codec::Json, lang : String) -> base_codec::Json {
+pub fn agent_stated(raw : session_state::RawSession, lang : String) -> session_state::RawSession {
+  let s = raw.as_json()
   if !op_obj(s) {
-    return s
+    return raw
   }
-  let (text, lead, rest) = views::agent_status(s, lang)
+  let (text, lead, rest) = views::agent_status(raw, lang)
   let out = op_with(s, "statusText", base_codec::json_str(text))
-  match lead {
+  session_state::raw_session(match lead {
     Some(l) => op_with(op_with(out, "statusLead", base_codec::json_str(l)), "statusRest", base_codec::json_str(rest))
     None => out
-  }
+  })
 }
 
 /// `listedAgent`: an agent as a chat list's row holds it (`RowAgent`, with the `key` and `model` the core reads).
@@ -245,35 +253,78 @@ fn op_lead_of(a : base_codec::Json) -> Option[OpLead] {
   }
 }
 
+/// Where an agent stands, read once for all a row's line asks of it: its shown status (`shownStatus`) and whether it
+/// waits on work it started (`is_session_waiting`).
+struct OpStood {
+  status : String
+  waiting : Bool
+}
+
+fn op_stood(agents : Array[session_state::RawSession]) -> Array[OpStood] {
+  let out : Array[OpStood] = Array::with_capacity(agents.length())
+  for a in agents {
+    out.push(OpStood::{ status: session_state::shown_status(a), waiting: session_state::is_session_waiting(a) })
+  }
+  out
+}
+
+/// `RawSession::at_work` of where it stands.
+fn op_at_work(s : OpStood) -> Bool {
+  s.status == "queued" || (s.status == "running" && !s.waiting)
+}
+
+/// `session_state::row_state` of where each stands.
+fn op_row_state(stood : Array[OpStood]) -> Option[String] {
+  let mut has_block = false
+  let mut has_run = false
+  let mut has_failed = false
+  for s in stood {
+    match session_state::badge_of_status(s.status) {
+      Some("block") => { has_block = true }
+      Some("run") => { has_run = true }
+      Some("failed") => { has_failed = true }
+      _ => ()
+    }
+  }
+  if has_block { Some("block") } else if has_run { Some("run") } else if has_failed { Some("failed") } else { None }
+}
+
 /// `ended(row) && unread !== true`: each of its agents ended all_done, no card waits, and it is read.
-fn op_settled(row : base_codec::Json) -> Bool {
-  let agents = hw_arr(row, "agents")
-  if agents.length() == 0 || op_pending(row).is_some() || hw_is(row, "unread", true) {
+fn op_settled(row : base_codec::Json, pending : Option[base_codec::Json], stood : Array[OpStood], opened : Bool) -> Bool {
+  if stood.length() == 0 || pending.is_some() || (!opened && hw_is(row, "unread", true)) {
     return false
   }
-  for i in 0..<agents.length() {
-    if views::shown_status(agents[i]) != "final" {
+  for s in stood {
+    if s.status != "final" {
       return false
     }
   }
   true
 }
 
-/// `rowStateLine(row)`: where a chat stands in words and what leads them (the message it is about not read here).
+/// `rowStateLine(row)`: where a chat stands in words and what leads them (the message it is about not read here), of
+/// its record and its agents (`row.agents`, made `RawSession`s once by the caller, `stood` where each stands, `asks`
+/// what its card asks: `op_asks(row)`).
 fn op_row_state_line(
   row : base_codec::Json,
+  agents : Array[session_state::RawSession],
+  stood : Array[OpStood],
+  asks : (Option[base_codec::Json], Bool),
   lang : String,
   keep_card : Bool = true,
-  hide_failure : (base_codec::Json) -> Bool = fn(_) { false },
+  opened : Bool = false,
+  ctx : Option[OpenedItemCtx] = None,
+  hide_failure : (session_state::RawSession) -> Bool = fn(_) { false },
 ) -> Option[(String, Option[OpLead])] {
-  let p = if keep_card { op_pending(row) } else { None }
-  let word = i18n::tr(lang, "core-logic.decisions.line.empty")
+  let (pending, let_go) = asks
+  let p = if keep_card { pending } else { None }
   let card : Option[(String, Option[OpLead])] = match p {
     Some(c) => {
       let line = match hw_str(c, "text") {
         Some(g) => g
         None => views::decision_line(hw_s(hw_at(c, "message"), "text"), lang)
       }
+      let word = match ctx { Some(x) => x.decision_empty_word; None => i18n::tr(lang, "core-logic.decisions.line.empty") }
       let lead = if line.starts_with(word) {
         Some(OpLead::{ kind: "decision", text: Some(word), rest: line.slice(word.length(), line.length()) })
       } else {
@@ -283,27 +334,33 @@ fn op_row_state_line(
     }
     None => None
   }
-  let agents = hw_arr(row, "agents")
-  let said = fn(a : base_codec::Json) -> Option[(String, Option[OpLead])] {
+  let said = fn(raw : session_state::RawSession) -> Option[(String, Option[OpLead])] {
+    let a = raw.as_json()
+    if opened && op_obj(a) {
+      let (text, lead, rest) = views::agent_status(raw, lang)
+      return Some((text, match lead {
+        Some(k) => Some(OpLead::{ kind: k, text: None, rest })
+        None => op_lead_of(a)
+      }))
+    }
     match hw_str(a, "statusText") {
       Some(t) => Some((t, op_lead_of(a)))
       None => None
     }
   }
   let mut at_work = false
-  for i in 0..<agents.length() {
-    let st = views::shown_status(agents[i])
-    if st == "queued" || (st == "running" && !views::session_waiting(agents[i])) {
+  for s in stood {
+    if op_at_work(s) {
       at_work = true
       break
     }
   }
   if !at_work {
     // (what it asks let go by the viewer: its agent asking says nothing on their row)
-    if !op_let_go(row) {
+    if !let_go {
       for i in 0..<agents.length() {
-        if views::shown_status(agents[i]) == "block" {
-          let need = op_turn_said(agents[i], "need").is_some()
+        if stood[i].status == "block" {
+          let need = op_turn_said(agents[i].as_json(), "need").is_some()
           if card.is_some() && !need {
             return card
           }
@@ -312,7 +369,7 @@ fn op_row_state_line(
       }
     }
     for i in 0..<agents.length() {
-      let st = views::shown_status(agents[i])
+      let st = stood[i].status
       if (st == "failed" || st == "unexpected" || st == "aborted") && !hide_failure(agents[i]) {
         return said(agents[i])
       }
@@ -325,47 +382,45 @@ fn op_row_state_line(
     return None
   }
   for i in 0..<agents.length() {
-    if views::session_waiting(agents[i]) {
+    if stood[i].waiting {
       return said(agents[i])
     }
   }
-  if !op_settled(row) {
+  if !op_settled(row, pending, stood, opened) {
     return None
   }
-  let mut done : Option[base_codec::Json] = None
+  let done_label = match ctx { Some(c) => c.done_label; None => i18n::tr(lang, "core-views.present.done") }
   for i in 0..<agents.length() {
-    if op_turn_said(agents[i], "need").is_some() {
-      done = Some(agents[i])
-      break
+    let a = agents[i].as_json()
+    match op_turn_said(a, "need") {
+      // (each ended all_done, none waiting: `agent_status` says what it did, led by `done`)
+      Some(done) if opened => return Some((i18n::tr(lang, "core-views.present.done_with", args=[("done", done)]), Some(OpLead::{ kind: "done", text: None, rest: done })))
+      Some(_) => return match said(agents[i]) {
+        Some((text, detail)) => Some((text, Some(detail.unwrap_or(OpLead::{ kind: "done", text: None, rest: "" }))))
+        None => Some((done_label, Some(OpLead::{ kind: "done", text: None, rest: "" })))
+      }
+      None => ()
     }
   }
-  let text = match done {
-    Some(d) =>
-    match hw_str(d, "statusText") {
-      Some(t) => t
-      None => i18n::tr(lang, "core-views.present.done")
-    }
-    None => i18n::tr(lang, "core-views.present.done")
-  }
-  let lead = match done {
-    Some(d) =>
-    match op_lead_of(d) {
-      Some(l) => l
-      None => OpLead::{ kind: "done", text: None, rest: "" }
-    }
-    None => OpLead::{ kind: "done", text: None, rest: "" }
-  }
-  Some((text, Some(lead)))
+  Some((done_label, Some(OpLead::{ kind: "done", text: None, rest: "" })))
 }
 
 /// Where the chat stands after the last message, using the same state line as its row.
-pub fn chat_end_state(view : base_codec::Json, row : base_codec::Json, lang : String) -> base_codec::Json {
+/// `sending`: whether what is on its way answers what the row asks (`views::outbox_answers`), where it asks one: words
+/// sent before it came leave it said.
+pub fn chat_end_state(view : base_codec::Json, row : base_codec::Json, lang : String, sending~ : Option[Bool] = None) -> base_codec::Json {
   // The chat projection gives an open need its footer and viewer-specific ask.
   if hw_str(view, "stateLead").is_some() { return view }
   let messages = hw_arr(view, "messages")
   let mut sent_at = 0L
-  for item in hw_arr(view, "outbox") {
-    if hw_s(item, "state") != "failed" { return view }
+  match sending {
+    Some(true) => return view
+    Some(false) => ()
+    None => {
+      for item in hw_arr(view, "outbox") {
+        if hw_s(item, "state") != "failed" { return view }
+      }
+    }
   }
   for m in messages {
     if hw_str(m, "outgoing").is_some() {
@@ -374,23 +429,23 @@ pub fn chat_end_state(view : base_codec::Json, row : base_codec::Json, lang : St
     }
   }
 
-  let agents : Array[base_codec::Json] = []
-  let shown_agents = hw_arr(view, "agents")
-  for row_agent in hw_arr(row, "agents") {
-    let mut current = row_agent
+  let agents : Array[session_state::RawSession] = []
+  let shown_agents = views::shown_chat_agents_of_view(view)
+  let raw_agents = session_state::raw_sessions_of_row(row)
+  let mut any_working = false
+  for row_agent in raw_agents {
+    let key = row_agent.key()
     for a in shown_agents {
-      let session = hw_at(a, "session")
-      if hw_s(session, "key") != hw_s(row_agent, "key") { continue }
-      let status = views::shown_status(session)
-      if status == "queued" || (status == "running" && !views::session_waiting(session)) { current = session }
+      if a.key() != key { continue }
+      if a.at_work() { any_working = true }
       break
     }
-    agents.push(agent_stated(current, lang))
+    agents.push(agent_stated(row_agent, lang))
   }
   if sent_at > 0L {
     let mut heard = false
     for a in agents {
-      let turn = hw_at(a, "lastTurn")
+      let turn = hw_at(a.as_json(), "lastTurn")
       if op_u64(turn, "startedAt").unwrap_or(0L) >= sent_at || op_u64(turn, "endedAt").unwrap_or(0L) >= sent_at {
         heard = true
         break
@@ -401,8 +456,18 @@ pub fn chat_end_state(view : base_codec::Json, row : base_codec::Json, lang : St
 
   if op_let_go(row) {
     for a in agents {
-      if views::shown_status(a) == "block" {
-        match op_turn_said(a, "need") {
+      if any_working {
+        let key = a.key()
+        let mut working = false
+        for sa in shown_agents {
+          if sa.key() != key { continue }
+          working = sa.at_work()
+          break
+        }
+        if working { continue }
+      }
+      if session_state::shown_status(a) == "block" {
+        match op_turn_said(a.as_json(), "need") {
           Some(text) => return op_with(
             op_with(op_with(view, "stateText", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.dismissedNeed", [("text", text)]))),
               "stateLead", base_codec::json_str("dismissed")),
@@ -413,11 +478,13 @@ pub fn chat_end_state(view : base_codec::Json, row : base_codec::Json, lang : St
       }
     }
   }
-  let seen = op_with(op_with(row, "agents", base_codec::json_arr(agents)), "unread", base_codec::json_bool(false))
+  if any_working { return view }
+  // (its agents stated as a row's line reads them, handed beside it: `row.agents` is not read again)
+  let seen = op_with(row, "unread", base_codec::json_bool(false))
   let thread = hw_at(hw_at(view, "thread"), "id")
-  let line = op_row_state_line(seen, lang, keep_card=false, hide_failure=fn(a) {
-    if views::shown_status(a) == "aborted" { return true }
-    let about = hw_at(hw_at(a, "lastTurn"), "about")
+  let line = op_row_state_line(seen, agents, op_stood(agents), op_asks(seen), lang, keep_card=false, hide_failure=fn(a) {
+    if session_state::shown_status(a) == "aborted" { return true }
+    let about = hw_at(hw_at(a.as_json(), "lastTurn"), "about")
     let seq = op_u64(about, "seq").unwrap_or(0L)
     if seq == 0L || !base_codec::json_eq(hw_at(about, "thread"), thread) { return false }
     for m in messages {
@@ -448,19 +515,23 @@ pub fn chat_end_state(view : base_codec::Json, row : base_codec::Json, lang : St
 /// its mark, its tone (for no viewer in particular), its row's second line and what leads it, its last line cut to
 /// `OPENED_LAST_MOST` characters and its agents (`listedAgent`). Read as its leader reads it: not unread.
 pub fn opened_state(row : base_codec::Json, lang : String) -> OpenedState {
+  op_state(row, lang, false)
+}
+
+fn op_state(row : base_codec::Json, lang : String, shaped : Bool, ctx : Option[OpenedItemCtx] = None) -> OpenedState {
   let agents = hw_arr(row, "agents")
-  let state = views::row_state(agents)
-  let stated_agents : Array[base_codec::Json] = []
-  for i in 0..<agents.length() {
-    stated_agents.push(agent_stated(agents[i], lang))
-  }
-  let mut stated = op_with(row, "unread", base_codec::json_bool(false))
-  stated = op_with(stated, "state", match state { Some(s) => base_codec::json_str(s); None => base_codec::Json::Null })
-  stated = op_with(stated, "agents", base_codec::json_arr(stated_agents))
+  let raw_agents = session_state::raw_sessions(agents)
+  let stood = op_stood(raw_agents)
+  let state = op_row_state(stood)
   let carded = base_codec::json_get(row, "card").is_some() || base_codec::json_get(row, "decision").is_some()
-  let shown = if carded { op_present_row(stated, lang) } else { stated }
-  let line = op_row_state_line(shown, lang)
-  let tone = if carded { hw_str(shown, "tone") } else { op_tone(shown) }
+  let (line, tone) = if carded {
+    let read = op_with(row, "unread", base_codec::json_bool(false))
+    let shown = op_present_row(op_with(read, "state", match state { Some(s) => base_codec::json_str(s); None => base_codec::Json::Null }), lang)
+    (op_row_state_line(shown, raw_agents, stood, op_asks(shown), lang, opened=true, ctx=ctx), hw_str(shown, "tone"))
+  } else {
+    let asks = op_asks(row)
+    (op_row_state_line(row, raw_agents, stood, asks, lang, opened=true, ctx=ctx), op_row_tone(asks, state, false))
+  }
   let last = match base_codec::json_get(row, "last") {
     Some(raw) if op_obj(raw) => {
       let text = views::plain_text_preview(hw_s(raw, "text"), lang=lang)
@@ -470,14 +541,14 @@ pub fn opened_state(row : base_codec::Json, lang : String) -> OpenedState {
         Some(seq) => fields.push(("seq", seq))
         None => ()
       }
-      fields.push(("preview", base_codec::json_str(if cut.length() == 0 { i18n::tr(lang, "core-views.file") } else { cut })))
+      fields.push(("preview", base_codec::json_str(if cut.length() == 0 { match ctx { Some(c) => c.file_label; None => i18n::tr(lang, "core-views.file") } } else { cut })))
       Some(base_codec::json_obj(fields))
     }
     _ => None
   }
   let listed : Array[base_codec::Json] = []
   for i in 0..<agents.length() {
-    listed.push(listed_agent(agents[i], lang))
+    listed.push(if shaped { op_shaped_agent_in(agents[i], lang, ctx) } else { listed_agent(agents[i], lang) })
   }
   let (text, lead) = match line {
     Some((t, l)) => (Some(t), l)
@@ -535,8 +606,140 @@ pub struct OpenedPlace {
   pub several : Bool
 }
 
+let SH_KIND_I64 : Int = 4
+
+fn op_badge(word : String) -> Bool {
+  match word {
+    "run" | "block" | "failed" => true
+    _ => false
+  }
+}
+
+fn op_state_lead(word : String) -> Bool {
+  match word {
+    "need" | "done" | "wait" | "watch" | "decision" | "dismissed" => true
+    _ => false
+  }
+}
+
+fn op_runtime_kind(word : String) -> Bool {
+  match word {
+    "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" | "fx" | "vibe" | "acp" | "mar" => true
+    _ => false
+  }
+}
+
+fn op_shaped_agent(a : base_codec::Json, lang : String) -> base_codec::Json {
+  let runtime = match hw_str(a, "runtime") {
+    Some(r) if op_runtime_kind(r) => r
+    _ => return base_codec::Json::Null
+  }
+  let model = hw_str(a, "model")
+  let fields : Array[(String, base_codec::Json)] = [
+    ("runtime", base_codec::json_str(runtime)),
+    ("agentText", base_codec::json_str(agent_label(model, hw_str(a, "effort"), lang))),
+  ]
+  match model {
+    Some(id) if id.length() > 0 => match views::maker_of_model(id, lang=lang) {
+      Some((mid, _)) => fields.push(("maker", base_codec::json_obj([("id", base_codec::json_str(mid))])))
+      None => ()
+    }
+    _ => ()
+  }
+  base_codec::json_obj(fields)
+}
+
+/// `op_shaped_agent`, made once a `(runtime, model, effort)` for all of a list's rows where `ctx` holds them (the value
+/// is never changed after: every row shares it).
+fn op_shaped_agent_in(a : base_codec::Json, lang : String, ctx : Option[OpenedItemCtx]) -> base_codec::Json {
+  let c = match ctx { Some(c) if c.lang == lang => c; _ => return op_shaped_agent(a, lang) }
+  let runtime = match hw_str(a, "runtime") {
+    Some(r) if op_runtime_kind(r) => r
+    _ => return base_codec::Json::Null
+  }
+  // (each part said with its length first: no model or effort, whatever it holds, reads as another's)
+  let part = fn(v : Option[String]) -> String { match v { Some(x) => x.length().to_string() + ":" + x; None => "-" } }
+  let k = runtime + "|" + part(hw_str(a, "model")) + "|" + part(hw_str(a, "effort"))
+  match c.shaped_agents.get(k) {
+    Some(v) => v
+    None => {
+      let v = op_shaped_agent(a, lang)
+      c.shaped_agents.set(k, v)
+      v
+    }
+  }
+}
+
 /// One entry of a row's `opened` (`#openedEntries`' item): where it is now (`at`), its session, its entry as the
 /// row gives it (`o`), what was found of it and its station's place; with its thread for the caller.
+/// What an opened chat is named, of its row, its kept record and what its opener said; none where no one named it.
+pub fn opened_item_title_opt(o : base_codec::Json, found : Option[OpenedFound]) -> Option[String] {
+  let title = match found {
+    Some(f) => match f.row { Some(r) => views::chat_title_candidate(hw_str(r, "title")); None => None }
+    None => None
+  }
+  op_title(o, found, title)
+}
+
+fn op_title(o : base_codec::Json, found : Option[OpenedFound], title : Option[String]) -> Option[String] {
+  if title.is_some() { return title }
+  if found is Some(f) {
+    if views::chat_title_candidate(f.title) is Some(t) { return Some(t) }
+  }
+  views::chat_title_candidate(hw_str(o, "title"))
+}
+
+pub struct OpenedItemCtx {
+  pub lang : String
+  untitled : String
+  archived_note : String
+  file_label : String
+  done_label : String
+  decision_empty_word : String
+  // (`op_shaped_agent` of each `(runtime, model, effort)`, in `lang`: the same for every row)
+  shaped_agents : Map[String, base_codec::Json]
+}
+
+pub fn OpenedItemCtx::of(lang : String) -> OpenedItemCtx {
+  OpenedItemCtx::{
+    lang,
+    untitled: views::chat_untitled(lang),
+    archived_note: i18n::tr(lang, "core-views.search.archived"),
+    file_label: i18n::tr(lang, "core-views.file"),
+    done_label: i18n::tr(lang, "core-views.present.done"),
+    decision_empty_word: i18n::tr(lang, "core-logic.decisions.line.empty"),
+    shaped_agents: Map::new(),
+  }
+}
+
+/// Only fields derived from the slim record. The opener, place and columns can change independently.
+pub struct OpenedRowView {
+  state : OpenedState
+  since : Option[Double]
+  row_title : Option[String]
+  valid_shaped : Bool
+}
+
+pub fn opened_row_view(row : base_codec::Json, ctx : OpenedItemCtx) -> OpenedRowView {
+  op_view(row, ctx.lang, true, Some(ctx))
+}
+
+fn op_view(row : base_codec::Json, lang : String, shaped : Bool, ctx : Option[OpenedItemCtx]) -> OpenedRowView {
+  let state = op_state(row, lang, shaped, ctx=ctx)
+  let since = opened_since(row)
+  let valid_shaped = if shaped {
+    let mut valid = match state.mark { Some(m) => op_badge(m); None => true }
+    match state.lead { Some(l) => if !op_state_lead(l) { valid = false }; None => () }
+    match state.last { Some(l) => if !sh_kind_fits(hw_at(l, "seq"), SH_KIND_I64) { valid = false }; None => () }
+    match since { Some(t) => if !sh_kind_fits(base_codec::json_num(t), SH_KIND_I64) { valid = false }; None => () }
+    for a in state.agents {
+      if !op_obj(a) { valid = false }
+    }
+    valid
+  } else { false }
+  OpenedRowView::{ state, since, row_title: views::chat_title_candidate(hw_str(row, "title")), valid_shaped }
+}
+
 pub fn opened_item(
   o : base_codec::Json,
   at : String,
@@ -545,27 +748,49 @@ pub fn opened_item(
   place : Option[OpenedPlace],
   lang : String,
 ) -> base_codec::Json {
+  op_item(o, at, session, found, place, lang, false, None, None).0
+}
+
+pub fn opened_item_shaped(
+  o : base_codec::Json,
+  at : String,
+  session : String,
+  found : Option[OpenedFound],
+  place : Option[OpenedPlace],
+  lang : String,
+) -> (base_codec::Json, Int) {
+  op_item(o, at, session, found, place, lang, true, None, None)
+}
+
+pub fn opened_item_shaped_ctx(
+  o : base_codec::Json, at : String, session : String, found : Option[OpenedFound],
+  place : Option[OpenedPlace], ctx : OpenedItemCtx, cached : Option[OpenedRowView],
+) -> (base_codec::Json, Int) {
+  op_item(o, at, session, found, place, ctx.lang, true, Some(ctx), cached)
+}
+
+fn op_item(
+  o : base_codec::Json,
+  at : String,
+  session : String,
+  found : Option[OpenedFound],
+  place : Option[OpenedPlace],
+  lang : String,
+  shaped : Bool,
+  ctx : Option[OpenedItemCtx],
+  cached : Option[OpenedRowView],
+) -> (base_codec::Json, Int) {
   let row = match found {
     Some(f) => f.row
     None => None
   }
-  let non_empty = fn(v : Option[String]) -> Option[String] {
-    match v {
-      Some(s) if s.length() > 0 => Some(s)
-      _ => None
-    }
+  let projected = match row {
+    Some(r) if op_obj(r) => match cached { Some(_) => cached; None => Some(op_view(r, lang, shaped, ctx)) }
+    _ => None
   }
-  let title = match non_empty(match row { Some(r) => hw_str(r, "title"); None => None }) {
+  let title = match op_title(o, found, match projected { Some(v) => v.row_title; None => None }) {
     Some(t) => t
-    None =>
-    match non_empty(match found { Some(f) => f.title; None => None }) {
-      Some(t) => t
-      None =>
-      match non_empty(hw_str(o, "title")) {
-        Some(t) => t
-        None => i18n::tr(lang, "core-views.new_chat")
-      }
-    }
+    None => match ctx { Some(c) => c.untitled; None => views::chat_untitled(lang) }
   }
   let out : Array[(String, base_codec::Json)] = [
     ("station", base_codec::json_str(at)),
@@ -586,9 +811,20 @@ pub fn opened_item(
     }
     None => ()
   }
-  match row {
-    Some(r) if op_obj(r) => {
-      let state = opened_state(r, lang)
+  let mut since : Option[Double] = None
+  let mut rank = 3
+  match projected {
+    Some(view) => {
+      let state = view.state
+      since = view.since
+      if shaped {
+        let valid = view.valid_shaped
+        if !valid { return opened_shaped(opened_item(o, at, session, found, place, lang)) }
+        rank = op_rank(state.mark, state.lead)
+        if state.agents.length() > 0 {
+          out.push(("agents", base_codec::json_arr(state.agents)))
+        }
+      }
       match state.mark {
         Some(m) => out.push(("mark", base_codec::json_str(m)))
         None => ()
@@ -621,28 +857,34 @@ pub fn opened_item(
         Some(l) => out.push(("last", l))
         None => ()
       }
-      if state.agents.length() > 0 {
+      if !shaped && state.agents.length() > 0 {
         out.push(("agents", base_codec::json_arr(state.agents)))
       }
       // (for its leader to oversee it: since when its turn under way runs)
-      match opened_since(r) {
-        Some(t) => out.push(("since", base_codec::json_num(t)))
-        None => ()
+      match since {
+        Some(t) if !shaped => out.push(("since", base_codec::json_num(t)))
+        _ => ()
       }
     }
     _ => ()
   }
-  match found {
-    Some(f) if f.archived => {
-      out.push(("archived", base_codec::json_bool(true)))
-      out.push(("note", base_codec::json_str(i18n::tr(lang, "core-views.search.archived"))))
-    }
-    _ => ()
+  let is_archived = match found {
+    Some(f) => f.archived
+    None => hw_is(o, "archived", true)
+  }
+  if is_archived {
+    rank = 4
+    out.push(("archived", base_codec::json_bool(true)))
+    out.push(("note", base_codec::json_str(match ctx { Some(c) => c.archived_note; None => i18n::tr(lang, "core-views.search.archived") })))
   }
   if hw_is(o, "led", true) {
     out.push(("led", base_codec::json_bool(true)))
   }
-  base_codec::json_obj(out)
+  match since {
+    Some(t) if shaped => out.push(("since", base_codec::json_num(t)))
+    _ => ()
+  }
+  (base_codec::json_obj(out), rank)
 }
 
 /// `#openedRank`: failed, then need/decision/block, then at work or waiting on its own work, then ended, then archived.
@@ -650,8 +892,10 @@ pub fn opened_rank(item : base_codec::Json) -> Int {
   if hw_is(item, "archived", true) {
     return 4
   }
-  let mark = hw_str(item, "mark")
-  let lead = hw_str(item, "stateLead")
+  op_rank(hw_str(item, "mark"), hw_str(item, "stateLead"))
+}
+
+fn op_rank(mark : Option[String], lead : Option[String]) -> Int {
   if mark == Some("failed") {
     return 0
   }
@@ -760,4 +1004,41 @@ pub fn opened_since(row : base_codec::Json) -> Option[Double] {
     }
   }
   since
+}
+
+/// The tone of a listed child in its leader's opened summary, without shaping a display item.
+/// Keep this in sync with op_row_state_line, op_row_tone and opened_item_tone.
+pub fn opened_row_summary_tone(row : base_codec::Json) -> Option[String] {
+  if !op_obj(row) { return Some("") }
+  let agents = hw_arr(row, "agents")
+  for a in agents {
+    match hw_str(a, "runtime") { Some(r) if op_runtime_kind(r) => (); _ => return None }
+  }
+  if base_codec::json_get(row, "last") is Some(last) && op_obj(last) &&
+  !sh_kind_fits(hw_at(last, "seq"), SH_KIND_I64) { return None }
+  if opened_since(row) is Some(t) && !sh_kind_fits(base_codec::json_num(t), SH_KIND_I64) { return None }
+  let raw = session_state::raw_sessions(agents)
+  let stood = op_stood(raw)
+  let state = op_row_state(stood)
+  if state == Some("failed") { return Some("fail") }
+  if state == Some("block") || op_asks(row).0.is_some() { return Some("need") }
+  if state == Some("run") {
+    for s in stood { if op_at_work(s) { return Some("run") } }
+    for i in 0..<stood.length() {
+      let s = stood[i]
+      if s.status == "failed" || s.status == "unexpected" || s.status == "aborted" {
+        return Some(if hw_str(agents[i], "statusLead") == Some("wait") { "waiting" } else { "run" })
+      }
+    }
+    for i in 0..<stood.length() {
+      if stood[i].waiting { return Some(if session_state::is_session_watching(raw[i]) { "run" } else { "waiting" }) }
+    }
+    return Some("run")
+  }
+  for i in 0..<stood.length() {
+    if stood[i].status == "aborted" {
+      return Some(if hw_str(agents[i], "statusLead") == Some("need") { "need" } else { "" })
+    }
+  }
+  Some("")
 }

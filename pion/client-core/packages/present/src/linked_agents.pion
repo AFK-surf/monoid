@@ -1,0 +1,40 @@
+// The agents of a chat a message links to, as its mention leads with their makers' marks (`LinkedChat.agents`): made
+// only of its record as the sync read it (slim, `store::chat_opened_slim_json`), each maker once in the order its
+// agents come, as a chat list's row groups them (`agentGroups`).
+
+import "base_codec"
+import "views"
+
+/// The agents of the chat whose record is `raw_json` (none: archived, or its record not read), one of each maker
+/// (`{runtime, maker?}`: a runtime's alone where its model names no maker, keyed by that runtime), every one kept so a
+/// mention can say how many it does not show.
+pub fn linked_chat_agents(raw_json : Option[String], lang : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let raw = match raw_json { Some(r) => r; None => return out }
+  let record = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => return out
+  }
+  let seen : Map[String, Bool] = Map::new()
+  for a in hw_arr(record, "agents") {
+    let runtime = hw_str(a, "runtime").unwrap_or("")
+    if runtime == "" {
+      continue
+    }
+    let maker = match hw_str(a, "model") {
+      Some(m) if m != "" => match views::maker_of_model(m, lang=lang) { Some((id, _)) => id; None => "" }
+      _ => ""
+    }
+    let key = if maker != "" { maker } else { runtime }
+    if seen.contains(key) {
+      continue
+    }
+    seen.set(key, true)
+    let fields : Array[(String, base_codec::Json)] = [("runtime", base_codec::json_str(runtime))]
+    if maker != "" {
+      fields.push(("maker", base_codec::json_str(maker)))
+    }
+    out.push(base_codec::json_obj(fields))
+  }
+  out
+}

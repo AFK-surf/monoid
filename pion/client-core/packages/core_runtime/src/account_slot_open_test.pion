@@ -1,0 +1,212 @@
+// Another account's slot opened on its own database staged first (`account_slots.pion` `open_account_slot_k`,
+// `slot_on_staged`): no `:memory:` database made for it, at start or on demand; its account, viewer, prefs, cloud and
+// peers as a mount leaves them; and a staging that fails, is signed out or signed in again meanwhile, or finds its
+// account mounted on another slot, lets go of its hold, makes no slot, closes nothing of the pool's and tells everyone
+// waiting, each opening staged once whoever waits for it.
+
+import "base_codec"
+import "i18n"
+import "sql"
+import "store"
+
+fn aso_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+/// How many stagings hold `sub`'s database now (-1: none held).
+fn aso_staged(sess : RuntimeSession, sub : String) -> Int {
+  match sess.pool.slot(sub) {
+    Some(s) => s.staged
+    None => -1
+  }
+}
+
+/// The account signed in here as `a` with another session (a sign-in of it again).
+fn aso_signed_in_again(sess : RuntimeSession, a : AccountInfo) -> Unit {
+  let kept : Array[AccountInfo] = []
+  for x in sess.accounts {
+    if x.sub == a.sub {
+      kept.push(AccountInfo::{ ..x, session: x.session + "-again" })
+    } else {
+      kept.push(x)
+    }
+  }
+  sess.accounts.clear()
+  for x in kept {
+    sess.accounts.push(x)
+  }
+}
+
+test "slot open: the other accounts opened after the first chats and one asked for on demand open no :memory: database" {
+  let h = Harness::new()
+  let sess = rsd_session(h, ["u-b", "u-c"])
+  let mem = h.opened_count(":memory:")
+  rsd_chats(h, sess, 83)
+  rsd_yield(h, sess, "u-b")
+  aso_must(rsd_running(sess, "u-b"), "u-b opened after the first chats: " + h.db_log.join(" "))
+  // (u-c asked for before its turn: opened at once)
+  let told : Array[Bool] = []
+  open_account_slot_k(sess, "u-c", fn(s : Option[RuntimeSession]) -> Unit { told.push(s.is_some()) })
+  sl_stage(h, "u-c")
+  aso_must(told == [true] && rsd_running(sess, "u-c"), "u-c opened on demand: " + h.db_log.join(" "))
+  aso_must(h.opened_count(":memory:") == mem && h.closed_count(":memory:") == 0, "no :memory: database made for either: " + h.db_log.join(" "))
+  aso_must(rsd_opened(h, "u-b") == 1 && rsd_opened(h, "u-c") == 1, "each account's opened once: " + h.db_log.join(" "))
+  aso_must(aso_staged(sess, "u-b") == 0 && aso_staged(sess, "u-c") == 0, "no staging left held")
+}
+
+test "slot open: the slot made on the staged database is mounted as before: account, viewer, database, prefs, cloud and peers" {
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let sess = sl_session(h, p, [p, c])
+  // (the account's own copy of the prefs says another language than the device's)
+  let c_docs : Map[String, String] = Map::new()
+  c_docs.set("prefs", "{\"lang\":\"ja\"}")
+  h.own_docs.set(encode_account_db_name(c.sub), c_docs)
+  sess.prefs.set("lang", base_codec::json_str("en"))
+  let mem = h.opened_count(":memory:")
+  let slot = sl_open(h, sess, c.sub)
+  aso_must(h.opened_count(":memory:") == mem, "no :memory: database made: " + h.db_log.join(" "))
+  aso_must(slot.core.db_account_sub == Some(c.sub) && slot.core.events.viewer_email == c.email, "its account and viewer")
+  let held = match sess.pool.slot(c.sub) {
+    Some(s) => s
+    None => panic("its database not held")
+  }
+  aso_must(slot.db.id == held.db.id && slot.core.db.id == held.db.id && !held.db.temporary && !held.db.is_closed(), "mounted on the pool's own handle")
+  aso_must(held.staged == 0, "the staging let go of once mounted")
+  aso_must(slot.core.lang == "en", "the device's language, never the account's copy: " + slot.core.lang)
+  aso_must(slot.cloud.is_some() && slot.core.membership.account_sub == c.sub, "its cloud bound and membership its own")
+  aso_must(slots_contain(all_slots(sess), slot) && slot_cores_in_order(slot).length() == 2, "every account's peers told of it")
+  aso_must(!sess.slots.opening.contains(c.sub) && !sess.slots.failed.contains(c.sub), "opened, not failed")
+  // (the device's prefs naming no language: none taken of the account's copy, as a signed-out slot's)
+  let h2 = Harness::new()
+  let s2 = sl_session(h2, p, [p, c])
+  let c2_docs : Map[String, String] = Map::new()
+  c2_docs.set("prefs", "{\"lang\":\"ja\"}")
+  h2.own_docs.set(encode_account_db_name(c.sub), c2_docs)
+  let slot2 = sl_open(h2, s2, c.sub)
+  aso_must(slot2.core.lang == i18n::normalize_lang(""), "no language of the account's own copy: " + slot2.core.lang)
+}
+
+test "slot open: an account signed out or signed in again while its database is staged makes no slot, lets go of the staging and tells every one waiting" {
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let sess = sl_session(h, p, [p, c])
+  let mem = h.opened_count(":memory:")
+  let told : Array[Bool] = []
+  open_account_slot_k(sess, c.sub, fn(s : Option[RuntimeSession]) -> Unit { told.push(s.is_some()) })
+  open_account_slot_k(sess, c.sub, fn(s : Option[RuntimeSession]) -> Unit { told.push(s.is_some()) })
+  let _ = h.rt.run_ready()
+  aso_must(aso_staged(sess, c.sub) == 1 && sess.slots.opening.contains(c.sub) && slots_multi(sess), "staged once, opening")
+  aso_signed_in_again(sess, c)
+  sl_stage(h, c.sub)
+  aso_must(told == [false, false], "both told none")
+  aso_must(slot_of(sess, c.sub).is_none() && sess.slots.others.length() == 0, "no slot left")
+  aso_must(sess.slots.failed.contains(c.sub) && !sess.slots.opening.contains(c.sub), "failed, tried again by the next to ask")
+  aso_must(aso_staged(sess, c.sub) == 0 && h.closed_count(encode_account_db_name(c.sub)) == 0, "the staging let go of, the database still held open")
+  aso_must(h.opened_count(":memory:") == mem, "no :memory: database made: " + h.db_log.join(" "))
+  // asked again: opened on the database held
+  let again = sl_open(h, sess, c.sub)
+  aso_must(again.core.db_account_sub == Some(c.sub) && !sess.slots.failed.contains(c.sub), "opened when asked again")
+  aso_must(rsd_opened(h, c.sub) == 1, "its database opened once: " + h.db_log.join(" "))
+}
+
+test "slot open: an account mounted on another slot while its database is staged makes no second slot and is not failed" {
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let sess = sl_session(h, p, [p, c])
+  let told : Array[Option[RuntimeSession]] = []
+  open_account_slot_k(sess, c.sub, fn(s : Option[RuntimeSession]) -> Unit { told.push(s) })
+  let _ = h.rt.run_ready()
+  aso_must(aso_staged(sess, c.sub) == 1, "staged")
+  // (another slot of the account came meanwhile: the one it runs in from now)
+  let other = match new_slot_session(sess) {
+    Ok(s) => s
+    Err(e) => panic("slot not made: " + e)
+  }
+  other.core.db_account_sub = Some(c.sub)
+  sess.slots.others.push(other)
+  let opened = h.opened_count(":memory:")
+  sl_stage(h, c.sub)
+  aso_must(told.length() == 1 && told[0].is_none(), "told none")
+  let kept = match slot_of(sess, c.sub) {
+    Some(s) => physical_equal(s, other)
+    None => false
+  }
+  aso_must(sess.slots.others.length() == 1 && kept, "the one running kept alone")
+  aso_must(!sess.slots.failed.contains(c.sub) && !sess.slots.opening.contains(c.sub), "not failed")
+  aso_must(aso_staged(sess, c.sub) == 0 && h.closed_count(encode_account_db_name(c.sub)) == 0, "the staging let go of, the database still held open")
+  aso_must(h.opened_count(":memory:") == opened, "nothing made for it: " + h.db_log.join(" "))
+}
+
+test "slot open: a database that cannot be opened fails the slot, every one waiting told none, nothing made" {
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  h.fail_open.push(encode_account_db_name(c.sub))
+  let sess = sl_session(h, p, [p, c])
+  let mem = h.opened_count(":memory:")
+  let told : Array[Bool] = []
+  open_account_slot_k(sess, c.sub, fn(s : Option[RuntimeSession]) -> Unit { told.push(s.is_some()) })
+  open_account_slot_k(sess, c.sub, fn(s : Option[RuntimeSession]) -> Unit { told.push(s.is_some()) })
+  let _ = h.rt.run_ready()
+  aso_must(told == [false, false], "both told none")
+  aso_must(sess.slots.failed.contains(c.sub) && !sess.slots.opening.contains(c.sub) && slot_of(sess, c.sub).is_none(), "failed")
+  aso_must(sess.slots.others.length() == 0 && sess.pool.slot(c.sub).is_none(), "no slot, nothing held")
+  aso_must(h.opened_count(":memory:") == mem && h.closed_count(":memory:") == 0, "no :memory: database made: " + h.db_log.join(" "))
+}
+
+test "slot open: several asking for one slot at once stage it once and are all told the same slot" {
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let sess = sl_session(h, p, [p, c])
+  let told : Array[Option[RuntimeSession]] = []
+  for _i in 0..<3 {
+    open_account_slot_k(sess, c.sub, fn(s : Option[RuntimeSession]) -> Unit { told.push(s) })
+  }
+  let _ = h.rt.run_ready()
+  aso_must(aso_staged(sess, c.sub) == 1, "staged once")
+  sl_stage(h, c.sub)
+  let slot = match slot_of(sess, c.sub) {
+    Some(s) => s
+    None => panic("no slot")
+  }
+  aso_must(told.length() == 3, "all told")
+  for t in told {
+    let same = match t {
+      Some(s) => physical_equal(s, slot)
+      None => false
+    }
+    aso_must(same, "the same slot")
+  }
+  aso_must(sess.slots.others.length() == 1 && rsd_opened(h, c.sub) == 1 && aso_staged(sess, c.sub) == 0, "one slot, one database, no staging left")
+}
+
+test "slot open: an account's own database begins in the device's language, never its copy's first" {
+  for case in [("en", "en"), ("", i18n::normalize_lang(""))] {
+    let h = Harness::new()
+    let p = sl_account("personal")
+    let c = sl_account("company")
+    let sess = sl_session(h, p, [p, c])
+    if case.0.length() > 0 { sess.prefs.set("lang", base_codec::json_str(case.0)) } else { sess.prefs.remove("lang") }
+    let db = match open_and_migrate_account_db(sess.sh, "aso-lang-" + case.0) {
+      Ok(d) => d
+      Err(e) => panic(e)
+    }
+    match store::put_account_doc(db, "prefs", "{\"lang\":\"ja\"}") {
+      sql::SqlResult::Err(e) => panic(e.message)
+      _ => ()
+    }
+    let slot = match new_slot_session(sess, account_db=Some(db)) {
+      Ok(s) => s
+      Err(e) => panic(e)
+    }
+    // (begun in it: the rows never worded in Japanese to be worded again as it is mounted)
+    aso_must(slot.core.lang == case.1, "begun in " + case.1 + ", not the copy's: " + slot.core.lang)
+  }
+}

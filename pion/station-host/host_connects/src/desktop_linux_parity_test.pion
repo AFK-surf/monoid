@@ -221,3 +221,46 @@ test "parity(x11-h264): H.264 avcC config description, keyframe request packet, 
   debug_assert(emitted[0].0 == true && emitted[0].1 == true, "first FLV frame is IDR with avcC")
   debug_assert(emitted[1].0 == false && emitted[1].1 == true, "second FLV frame is delta P-frame")
 }
+
+test "parity(linux-native): status codecs discovery intersects [h265, h264, jpeg] and defaults to [h264, jpeg]" {
+  let missing_doc = base_codec::json_obj([("ok", base_codec::json_bool(true))])
+  let def = linux_native_codecs(missing_doc)
+  debug_assert(def.length() == 2 && def[0] == "h264" && def[1] == "jpeg", "missing codecs defaults to [h264, jpeg]")
+
+  let empty_doc = base_codec::json_obj([("codecs", base_codec::json_arr([]))])
+  let emp = linux_native_codecs(empty_doc)
+  debug_assert(emp.length() == 2 && emp[0] == "h264" && emp[1] == "jpeg", "empty codecs defaults to [h264, jpeg]")
+
+  let gpu_doc = base_codec::json_obj([
+    ("codecs", base_codec::json_arr([base_codec::json_str("h265"), base_codec::json_str("h264"), base_codec::json_str("jpeg")])),
+  ])
+  let gpu = linux_native_codecs(gpu_doc)
+  debug_assert(gpu.length() == 3 && gpu[0] == "h265" && gpu[1] == "h264" && gpu[2] == "jpeg", "GPU status advertises h265 first")
+
+  let mixed_doc = base_codec::json_obj([
+    ("codecs", base_codec::json_arr([base_codec::json_str("jpeg"), base_codec::json_str("vp9"), base_codec::json_str("h265")])),
+  ])
+  let mixed = linux_native_codecs(mixed_doc)
+  debug_assert(mixed.length() == 2 && mixed[0] == "h265" && mixed[1] == "jpeg", "unknown codecs filtered out in preference order")
+
+  let only_h265 = desktop_video_options(base_codec::json_obj([
+    ("maxWidth", base_codec::json_int(1920)),
+    ("maxHeight", base_codec::json_int(1080)),
+    ("codecs", base_codec::json_arr([base_codec::json_str("h265")])),
+  ]))
+  debug_assert(only_h265.choose(def) is Err(_), "CPU-only status rejects h265-only viewer")
+  debug_assert(only_h265.choose(gpu) is Ok("h265"), "GPU status negotiates h265")
+
+  // Default interactive stream omits overlayCursor; peek: true and agent_view: true forward overlayCursor: true.
+  let normal_ask = base_codec::json_stringify(linux_native_ask(only_h265, "jpeg"))
+  debug_assert(!normal_ask.contains("\"overlayCursor\""), "interactive ask omits overlayCursor")
+  let peek_opts = desktop_video_options(base_codec::json_obj([
+    ("maxWidth", base_codec::json_int(640)),
+    ("maxHeight", base_codec::json_int(360)),
+    ("peek", base_codec::json_bool(true)),
+  ]))
+  let peek_ask = base_codec::json_stringify(linux_native_ask(peek_opts, "jpeg"))
+  debug_assert(peek_ask.contains("\"overlayCursor\":true"), "peek ask forwards overlayCursor: true")
+  let agent_ask = base_codec::json_stringify(linux_native_ask(only_h265, "jpeg", true))
+  debug_assert(agent_ask.contains("\"overlayCursor\":true"), "agent_view ask forwards overlayCursor: true")
+}

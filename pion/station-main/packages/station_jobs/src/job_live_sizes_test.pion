@@ -1,0 +1,29 @@
+import "station_sys"
+
+// `JobManager::live_sizes` says what `stillfail heap` counts of it: the jobs kept in memory and those it runs.
+
+fn ls_is(jm : JobManager, kept : Int, running : Int) -> Bool {
+  let (k, r) = jm.live_sizes()
+  k == kept && r == running
+}
+
+test "jobs: live sizes follow a start, its exit and the job let go" {
+  let (backend, _, _, _) = make_test_backend()
+  let jm = activity_manager(MemFs::new(1000L), backend)
+  expect(ls_is(jm, 0, 0), "none at first")
+  let req = JobStartRequest::{
+    session: "local", id: Some("one"), name: "task", command: "true", cwd: "/",
+    port: None, watch: false, queued: false, screen: false, small: false, pipe_stdio: false,
+  }
+  let event = jm.next_event_id
+  let job = match jm.start(req, 1000L) { Ok(j) => j; Err(e) => panic(e) }
+  expect(ls_is(jm, 1, 1), "kept and running")
+  let _ = match jm.start(JobStartRequest::{ ..req, id: Some("two") }, 1001L) { Ok(j) => j; Err(e) => panic(e) }
+  expect(ls_is(jm, 2, 2), "two kept and running")
+  let status = station_sys::ExitStatus::{ code: 0, signal: 0, signal_name: "" }
+  expect(jm.handle_sys_event(event, station_sys::SysEvent::ProcExit(status), 2000L), "exit")
+  expect(job.state is Exited, "ended")
+  expect(ls_is(jm, 2, 1), "ended but kept")
+  expect(jm.forget_ended(2000L + JOB_ENDED_KEPT_MS + 1L) == ["one"], "let go")
+  expect(ls_is(jm, 1, 1), "the running one alone")
+}

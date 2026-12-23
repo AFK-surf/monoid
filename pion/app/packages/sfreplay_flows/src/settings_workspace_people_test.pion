@@ -9,11 +9,17 @@ import "ui"
 test "88-workspace-people" {
   sfreplay::orders(fn(seed) {
     let f = sfreplay::Flow::start(sfreplay::trace("settings-workspace-people"), seed=seed, loc="src/sfreplay/flows/settings_workspace_people_test.mbt:7:13-7:87@stillfail")
+    f.see("端到端测试")
+    // Let Home release the stations it read ahead before the settings ask for them.
+    f.run_for(ui::move_most_ms)
     f.tap("icon:settings", loc="src/sfreplay/flows/settings_workspace_people_test.mbt:8:5-8:27@stillfail")
     f.run_to(ui::nav_rest, loc="src/sfreplay/flows/settings_workspace_people_test.mbt:9:5-9:27@stillfail")
     f.tap("=Dev", loc="src/sfreplay/flows/settings_workspace_people_test.mbt:10:5-10:18@stillfail")
     f.run_to(ui::nav_rest, loc="src/sfreplay/flows/settings_workspace_people_test.mbt:11:5-11:27@stillfail")
     f.see("alice@example.test", loc="src/sfreplay/flows/settings_workspace_people_test.mbt:12:5-12:32@stillfail")
+    // (the settings' list lets its stations go in the frame its slide ends, and ＋'s sheet reads them: pressed in that
+    // same frame, which of the two came first was the run's luck)
+    f.run_for(ui::move_most_ms)
     f.tap("icon:user-plus", loc="src/sfreplay/flows/settings_workspace_people_test.mbt:13:5-13:28@stillfail")
     f.run_to(sf::presented_rest, loc="src/sfreplay/flows/settings_workspace_people_test.mbt:14:5-14:33@stillfail")
     f.see("添加成员", loc="src/sfreplay/flows/settings_workspace_people_test.mbt:15:5-15:18@stillfail")

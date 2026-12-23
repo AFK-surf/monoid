@@ -2,7 +2,7 @@ import "collections"
 import "signals"
 
 // What the app keeps that changes from outside the hand (a call's answer, the host's, a timer) and what shows it
-// follows, as it follows the core's topics (mbui/signals): a value is a signal of its own (@signals.Signal); a table or
+// follows, as it follows the core's topics (Invar's signals): a value is a signal of its own (@signals.Signal); a table or
 // a list kept in place is one of these, a Map's or an Array's ways over what it holds and a signal of its changes
 // beside them. Each read of it is followed (a part kept as it was drawn, a computed: built or worked out again once it
 // changed), each change of it tells them; what is read as it is not (a copy, `peek`) is followed by nothing.

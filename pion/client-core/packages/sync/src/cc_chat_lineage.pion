@@ -4,6 +4,7 @@ import "i18n"
 import "present"
 import "sql"
 import "store"
+import "views"
 
 fn parse_lineage_json(text : String) -> base_codec::Json {
   match base_codec::json_parse(text) {
@@ -52,20 +53,24 @@ fn ClientCore::lineage_find(
   station : String,
   session : String,
   records : Bool,
-  prior : Map[String, Option[store::ChatNamed]],
-  seen_reads : Map[String, Option[store::ChatNamed]],
+  prior : NamedFacts,
+  seen_reads : NamedFacts,
 ) -> Option[store::ChatNamed] {
   if !self.can_read_station_key(station, "chats:" + station) { return None }
   let key = station + "\u{1}" + session
   let found = match prior.get(key) {
     Some(None) => None
     Some(Some(hit)) if !records || hit.json.is_some() => Some(hit)
-    _ => match store::chat_named_many(self.db, [(station, session)], records, columns_only=!records) {
+    _ if records => match store::chat_lineage_one(self.db, station, session) {
+      sql::SqlResult::Ok(hit) => hit
+      sql::SqlResult::Err(_) => return None
+    }
+    _ => match store::chat_named_many(self.db, [(station, session)], false, columns_only=true, opened_meta=Some(self.opened_meta)) {
       sql::SqlResult::Ok(hits) => hits.get(key)
       sql::SqlResult::Err(_) => return None
     }
   }
-  seen_reads.set(key, found)
+  seen_reads.set(self.drawn_named_seq, key, found)
   found
 }
 
@@ -76,8 +81,7 @@ fn shown_opener(
   found : Option[store::ChatNamed],
   lang : String,
 ) -> base_codec::Json {
-  let from_row = match found { Some(rec) => rec.title.unwrap_or(""); None => "" }
-  let title = if from_row != "" { from_row } else { present::cj_text(source, "title").unwrap_or(i18n::tr(lang, "core-views.new_chat")) }
+  let title = views::chat_title_first([match found { Some(rec) => rec.title; None => None }, present::cj_text(source, "title")], lang)
   let fields : Array[(String, base_codec::Json)] = [
     ("station", base_codec::json_str(station)),
     ("session", base_codec::json_str(session)),
@@ -111,10 +115,7 @@ fn ClientCore::chat_list_openers(self : ClientCore, rows : Array[base_codec::Jso
     }
   }
   if positions.length() == 0 { return rows }
-  let names = match store::chat_named_many(self.db, targets, false, columns_only=true) {
-    sql::SqlResult::Ok(values) => values
-    sql::SqlResult::Err(_) => Map::new()
-  }
+  let names = self.chat_find_by_ids(targets, columns_only=true)
   for i in positions.keys() {
     match positions.get(i) {
       Some((station, session, opener)) => {
@@ -128,8 +129,8 @@ fn ClientCore::chat_list_openers(self : ClientCore, rows : Array[base_codec::Jso
 }
 
 fn ClientCore::with_chat_lineage(self : ClientCore, value : base_codec::Json, station : String, row : base_codec::Json, lang : String, draw : Option[DrawReads]) -> base_codec::Json {
-  let prior = match draw { Some(d) => d.lineage; None => Map::new() }
-  let reads : Map[String, Option[store::ChatNamed]] = Map::new()
+  let prior = match draw { Some(d) => d.lineage; None => NamedFacts::new() }
+  let reads = NamedFacts::new()
   match draw { Some(d) => d.lineage = reads; None => () }
   let opener = present::cj_at(row, "opener")
   let (first_station, first_session) = match lineage_target(station, opener) {

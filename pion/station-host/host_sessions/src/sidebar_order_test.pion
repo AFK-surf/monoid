@@ -1,0 +1,26 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+test "sidebar order: one primary-key lookup as the station triples" {
+  for size in [100, 300] {
+    let db = match sql_db::Db::create(":memory:", wait_ms=0) {
+      Ok(d) => d
+      Err(e) => panic(e.message)
+    }
+    if db.exec(station_store::SIDEBAR_ORDERS_DDL).is_err() { panic("schema") }
+    for i in 0..<size {
+      let n = i.to_string()
+      if db.exec("INSERT INTO sidebar_orders VALUES ('w','u" + n + "','{}'),('w" + n + "','u1','{}')").is_err() { panic("seed") }
+    }
+    let query = personal_record_query("sidebar_orders", "orders")
+    for sub in ["u1", "none"] {
+      let keys = [base_codec::json_str("w"), base_codec::json_str(sub)]
+      let rows = db.all(query, keys).unwrap_or([])
+      if rows.length() != (if sub == "u1" { 1 } else { 0 }) { panic("wrong member") }
+      let plan = db.all("EXPLAIN QUERY PLAN " + query, keys).unwrap_or([])
+      if plan.length() != 1 || !text_column(plan[0], "detail").contains("(ws=? AND sub=?)") { panic("unbounded lookup") }
+    }
+    db.close()
+  }
+}

@@ -1,0 +1,113 @@
+import "base_codec"
+import "store"
+
+fn cfp_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic(what) }
+}
+
+fn cfp_full(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(d) => d
+    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+  }
+}
+
+fn cfp_made_eq(a : store::ChatFindMade, b : store::ChatFindMade) -> Bool {
+  a.station == b.station && a.id == b.id && a.thread == b.thread && a.last_active == b.last_active &&
+  a.flags == b.flags && a.session == b.session && a.agents == b.agents && a.shared == b.shared &&
+  a.title == b.title && a.rest == b.rest
+}
+
+// What every reader of a chat's record for search makes of `raw` is the same whether it was parsed whole or of
+// `CHAT_FIND_JSON_KEYS` alone.
+fn cfp_same(raw : String, what : String) -> Unit {
+  let full = cfp_full(raw)
+  let part = parse_chat_find_doc(raw)
+  for lang in ["zh", "en"] {
+    let a = listed_search_find("ws/a", "c1", Some(7), 42L, full, lang)
+    let b = listed_search_find("ws/a", "c1", Some(7), 42L, part, lang)
+    cfp_must(cfp_made_eq(a, b), what + ": made " + lang + " " + a.title + "|" + a.rest + " vs " + b.title + "|" + b.rest)
+    for words in [[], ["deploy"], ["设计"], ["slack"], ["tag2"], ["proj"], ["nothing"]] {
+      cfp_must(
+        listed_search_rank(full, "Station", words, lang) == listed_search_rank(part, "Station", words, lang),
+        what + ": rank",
+      )
+    }
+  }
+  cfp_must(is_led_chat_doc_ssv(full) == is_led_chat_doc_ssv(part), what + ": led")
+  for ex in ["", "c1", "s9", "k1", "k2", "nope"] {
+    cfp_must(chat_hit_excluded_ssv("c1", full, ex) == chat_hit_excluded_ssv("c1", part, ex), what + ": excluded " + ex)
+  }
+  let places = listed_search_opened_places([("ws/a", "k2"), ("ws/a", "s9"), ("ws/a", "c1")])
+  cfp_must(opened_rank_ssv(places, 3, "ws/a", "c1", full) == opened_rank_ssv(places, 3, "ws/a", "c1", part), what + ": opened")
+}
+
+// An `opened` of `n` entries of about 260 bytes each, with decoy keys of the record's own names inside it.
+fn cfp_opened(n : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("[")
+  for i in 0..<n {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("{\"station\":\"ws/b\",\"key\":\"k")
+    sb.write_string(i.to_string())
+    sb.write_string("\",\"title\":\"decoy title\",\"pending\":true,\"hidden\":true,\"opener\":{\"led\":true},")
+    sb.write_string("\"at\":1797460518337,\"n\":-1.5e3,\"note\":\"\\u00e9\\ud83d\\ude00 \\\"q\\\" \\\\ \\n tab\\t\",")
+    sb.write_string("\"tags\":[\"x\",\"y\",null,false,0.25],\"agents\":[{\"key\":\"decoy\"}],\"xshare\":{\"to\":[\"ws9\"]}}")
+  }
+  sb.write_string("]")
+  sb.to_string()
+}
+
+fn cfp_doc(opened : String, tail : String) -> String {
+  "{\"title\":\"  Deploy the 设计 board  \",\"named\":{\"thread\":{\"title\":\"\"},\"firstText\":\"hi\"}," +
+  "\"autoTitle\":\"auto\",\"originKind\":\"slack\",\"originText\":\"Slack · #ops\",\"connect\":\"c\"," +
+  "\"origin\":{\"surface\":\"slack\",\"channel\":\"C1\",\"channelName\":\"ops\",\"teamName\":\"Team\"}," +
+  "\"opened\":" + opened + "," +
+  "\"last\":{\"text\":\"we deploy now\",\"author\":\"lin\"},\"agents\":[{\"key\":\"k1\",\"kind\":\"claude\"},{\"key\":\"k2\"}]," +
+  "\"project\":\"Proj\",\"tags\":[\"tag1\",\"tag2\",3],\"xshare\":{\"to\":[\"ws2\",\"ws3\"]},\"pending\":false," +
+  "\"opener\":{\"led\":false},\"hidden\":false,\"outside\":\"\",\"session\":\"s9\"" + tail + "}"
+}
+
+test "a chat's record read of its search keys alone finds it as the whole record does" {
+  let big = cfp_opened(1500)
+  cfp_must(big.length() > 380000, "opened of about 400 KB: " + big.length().to_string())
+  cfp_same(cfp_doc(big, ""), "whole")
+  cfp_same(cfp_doc("[]", ""), "small")
+  // (a key given twice: the last one stands, in the first one's place)
+  cfp_same(cfp_doc(big, ",\"title\":\"second\",\"pending\":1,\"opener\":{\"led\":true},\"hidden\":true"), "twice")
+  cfp_same("{\"pending\":true,\"title\":\"a\",\"pending\":false,\"title\":\"b\"}", "twice first")
+  // (keys spelled with escapes are the same keys)
+  cfp_same("{\"\\u0074itle\":\"escaped\",\"sess\\u0069on\":\"s2\",\"o\\u0070ened\":[1,2]}", "escaped keys")
+  cfp_same("{\"title\":\"\\ud83d\\ude00 emoji 😀 é\",\"tags\":[\"\\u00e9t\\u00e9\"]}", "surrogates")
+  cfp_same("{\"title\":\"\\ud800 lone\"}", "lone surrogate")
+  // (nested look-alikes of the record's keys stay nested)
+  cfp_same("{\"x\":{\"title\":\"nested\",\"pending\":true},\"opened\":[{\"hidden\":true}],\"last\":{\"title\":\"t\"}}", "decoys")
+  cfp_same("{}", "empty")
+  cfp_same("  {\"title\" : \"spaced\" , \"session\" :\"s\"}  \n", "white space")
+  // (not an object, not JSON: what is read of it is nothing, both ways)
+  for raw in ["[1,2]", "\"title\"", "null", "3", "true", "", " ", "{", "{\"title\":\"a\"", "{\"title\":\"a\",}",
+    "{\"title\":\"a\"} x", "{\"title\":\"a\"}{}", "{\"opened\":[1,2,}", "{\"opened\":[01]}", "{\"opened\":[1.]}",
+    "{\"opened\":[-]}", "{\"opened\":[1e]}", "{\"opened\":\"\\x\"}", "{\"opened\":\"\\u12\"}", "{\"opened\":\"a\nb\"}",
+    "{\"opened\":tru}", "{\"opened\":nul}", "{\"opened\":{\"a\" 1}}", "{\"opened\":{1:2}}", "{title:\"a\"}",
+    "{\"title\":\"a\" \"b\":1}", "{\"opened\":[" + big + "}", cfp_doc(big, "").slice(0, 200000)] {
+    cfp_same(raw, "malformed " + raw.length().to_string())
+    cfp_must(parse_chat_find_doc(raw) is base_codec::Json::Null || cfp_full(raw) is base_codec::Json::Obj(_), "null " + raw)
+  }
+  // (nested past the parser's depth inside a skipped value: refused both ways)
+  let deep = StringBuilder::new()
+  for _ in 0..<600 { deep.write_string("[") }
+  for _ in 0..<600 { deep.write_string("]") }
+  cfp_same("{\"title\":\"deep\",\"opened\":" + deep.to_string() + "}", "deep")
+  cfp_must(parse_chat_find_doc("{\"title\":\"deep\",\"opened\":" + deep.to_string() + "}") is base_codec::Json::Null, "deep refused")
+}
+
+test "what a chat's record is read for search keeps only its search keys" {
+  let doc = parse_chat_find_doc(cfp_doc(cfp_opened(3), ",\"extra\":1"))
+  match doc {
+    base_codec::Json::Obj(fields) => {
+      cfp_must(fields.length() == CHAT_FIND_JSON_KEYS.length(), "every key kept once: " + fields.length().to_string())
+      for f in fields { cfp_must(CHAT_FIND_JSON_KEYS.contains(f.0), "kept " + f.0) }
+    }
+    _ => panic("an object")
+  }
+}

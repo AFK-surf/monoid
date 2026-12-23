@@ -4,7 +4,7 @@
 // directory up and, below it, when its Read tool opens a file there; Antigravity CLI reads AGENTS.md (never CLAUDE.md)
 // only when its file tools open one; Codex never below where it started. A station session works in its workspace, its
 // clones and worktrees below it, and often through the shell, so it read a repository's rules only now and then (25 of
-// 55 subagents on mbui, 2026-11-08).
+// 55 subagents on the MoonBit app, 2026-11-08).
 // Antigravity CLI's PostToolUse takes only `{}` and injects context in PostInvocation (`injectSteps`), so PostToolUse
 // queues the rules touched and the PostInvocation right after it tells them.
 // After a compaction (Claude Code's SessionStart of "compact", Codex's PostCompact) it forgets what the session was

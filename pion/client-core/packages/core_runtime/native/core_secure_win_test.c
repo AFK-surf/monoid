@@ -1,5 +1,5 @@
 // core_secure_win.c's own test on Windows (MSVC ABI: `clang --target=x86_64-pc-windows-msvc`, run in pion-ui.yml's
-// pion-app-host-windows), the file included whole:
+// pion-app-host-windows-arm64), the file included whole:
 //   1. secure.set → get (the same bytes, DPAPI-sealed in <data>\secure) → getMany ({sizes:[n,-1]}) → delete → get
 //      ({none}); no data directory, keys with line breaks, and a call made before a close all refused or dropped;
 //   2. still.fail's desktop app's sealed file beside the data directory (Electron's safeStorage on Windows: "SFS1",
@@ -9,7 +9,9 @@
 //   3. a sealed file there that does not open (no sealed file at all, cut short, changed, its outer `user` byte
 //      changed, a directory, its key not had from `Local State`) fails the call, never none; one kept with the other
 //      `user` is none.
-// clang -O2 -Wall -Wextra -Werror -I apps/mbui/src/host -I pion/base/packages/shell/native core_secure_win_test.c
+//   4. a person asked with none of this process's windows in front: no prompt where Windows says Hello is surely not
+//      set up (DPAPI alone), not_in_front where it is or Windows could not be asked.
+// clang -O2 -Wall -Wextra -Werror -I host -I pion/base/packages/shell/native core_secure_win_test.c
 //   -lcrypt32 -lbcrypt -lshell32 -lole32 -loleaut32 -luser32 -lruntimeobject
 static void (*before_write_back)(void);
 #define CORE_SECURE_BEFORE_WRITE_BACK(sdir, key, user) \
@@ -18,6 +20,12 @@ static void (*before_write_back)(void);
     before_write_back = NULL;                          \
     if (f) f();                                        \
   } while (0)
+// (person_ask with no window of this process in front, Hello surely absent or not: `front_none`, `absent_said`, -1
+// what Windows says)
+static int front_none;
+static int absent_said = -1;
+#define CORE_SECURE_FRONT_WINDOW() (front_none ? NULL : own_window())
+#define CORE_SECURE_HELLO_ABSENT() (absent_said >= 0 ? absent_said : win_hello_definitely_no_lock())
 #include "core_secure_win.c"
 
 #include <shellapi.h>
@@ -336,6 +344,24 @@ int main(void) {
   op.pFrom = from;
   op.fFlags = FOF_NO_UI;
   SHFileOperationA(&op);
+#ifdef CORE_SECURE_HELLO
+  // 4. none of this process's windows in front: Hello surely not set up, DPAPI alone, nothing to ask (never
+  //    not_in_front); set up, or Windows not to be asked (both 0), not_in_front, never a prompt over another's window
+  front_none = 1;
+  absent_said = 1;
+  CHECK(person_ask("test") == NULL, "no Hello set up, no window in front: not refused");
+  absent_said = 0;
+  const char *away = person_ask("test");
+  CHECK(away && strcmp(away, "not_in_front") == 0, "Hello set up or not known, no window in front: %s", away ? away : "(none)");
+  // (the runner's own answer: an absent Hello asks nothing; any other is not_in_front)
+  absent_said = -1;
+  const char *own = person_ask("test");
+  CHECK(win_hello_definitely_no_lock() ? own == NULL : (own && strcmp(own, "not_in_front") == 0), "as Windows says: %s", own ? own : "(none)");
+  front_none = 0;
+#else
+  (void)front_none;
+  (void)absent_said;
+#endif
   printf("core_secure_win_test: %s\n", bad ? "FAILED" : "ok");
   return bad;
 }

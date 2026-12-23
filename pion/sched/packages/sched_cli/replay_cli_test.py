@@ -124,7 +124,15 @@ def cases(exe, tmp):
     check(rep["byTarget"] == targets and list(rep["byTarget"]) == list(targets), "byTarget")
     lat = rep["latencyUs"]
     check(lat["count"] == n and 0 < lat["p50"] <= lat["p95"] <= lat["p99"] <= lat["max"], "latency %r" % lat)
-    check(rep["verdict"] == {"readyForEnforce": True, "blockers": []}, "verdict %r" % rep["verdict"])
+    # Some vectors deliberately bind a missing scheduler. They must block strict replay even on fallback.
+    missing = [o for o in outs if o.get("pluginFaults")]
+    check(len(missing) == 3 * times and all([f["kind"] for f in o["pluginFaults"]] == ["missing_plugin"] for o in missing),
+          "the three missing scheduler cases each report one fault")
+    faults = "%d plugin fault(s)" % len(missing)
+    check(rep["pluginFaults"] == len(missing) and rep["verdict"] == {"readyForEnforce": False, "blockers": [faults]}, "verdict %r" % rep["verdict"])
+    clean = [line for line, o in zip(lines, outs) if not o.get("pluginFaults")]
+    clean_log = write(tmp, "clean.ndjson", clean)
+    clean_acts = counts_of([o for o in outs if not o.get("pluginFaults")])[0]
     print("replay of %d lines: latencyUs %s" % (n, json.dumps(lat)))
 
     # 2. Stdin reads as the file does (all but the clock), CRLF and a last line with no newline too.
@@ -202,10 +210,13 @@ def cases(exe, tmp):
     if acts["reject"]:
         want.append("rejectRate %d/%d is over 0" % (acts["reject"], n))
     want.append("p99 %d us is over 0 us" % rejects["latencyUs"]["p99"])
+    want.append(faults)
     check(rejects["verdict"]["blockers"] == want, "gates %r != %r" % (rejects["verdict"]["blockers"], want))
     code, _, _ = run(exe, ["replay", log, "--max-p99-us", "0", "--strict"])
     check(code == 1, "--strict on latency exits 1")
     code, _, _ = run(exe, ["replay", log, "--strict", "--max-p99-us", "2147483647"])
+    check(code == 1, "--strict blocks missing schedulers")
+    code, _, _ = run(exe, ["replay", clean_log, "--strict", "--max-p99-us", "2147483647"])
     check(code == 0, "--strict passing exits 0")
 
     # 7. Plugins: as `decide --plugin`, faults counted and blocking.
@@ -219,8 +230,8 @@ def cases(exe, tmp):
     check(code == 0 and rep["pluginFaults"] == want_faults and want_faults > 0, "plugin faults %r != %d" % (rep and rep["pluginFaults"], want_faults))
     check(("%d plugin fault(s)" % want_faults) in rep["verdict"]["blockers"], "plugin gate %r" % rep["verdict"])
     keep = ["--plugin", PLUGIN + "keep_all.manifest.json", PLUGIN + "keep_all.wasm"]
-    code, rep, _ = run(exe, ["replay", log, "--max-p99-us", "2147483647", "--strict"] + keep)
-    check(code == 0 and rep["pluginFaults"] == 0 and rep["actions"] == acts and rep["verdict"]["readyForEnforce"], "a plugin that keeps all: %r" % (rep and rep["verdict"]))
+    code, rep, _ = run(exe, ["replay", clean_log, "--max-p99-us", "2147483647", "--strict"] + keep)
+    check(code == 0 and rep["pluginFaults"] == 0 and rep["actions"] == clean_acts and rep["verdict"]["readyForEnforce"], "a plugin that keeps all: %r" % (rep and rep["verdict"]))
     code, rep, _ = run(exe, ["replay", log, "--plugin", PLUGIN + "missing.json", PLUGIN + "loop.wasm"])
     check(code == 1 and rep["ok"] is False, "a plugin that cannot load")
 

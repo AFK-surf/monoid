@@ -29,11 +29,12 @@ import { chatTools } from "../src/tools/chat.ts";
 import { McpEndpoint } from "../src/tools/mcp.ts";
 import { FakeDriver, Rig, message, reply, settle } from "./hub-fakes.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+import { readerSkip } from "./prereq.ts";
 
 const PION = pionBinary();
 // (a run given a Pion reader that is not there fails rather than skips: pion-pinned.ts)
 if (PION === null && pinnedPion() !== undefined) throw new Error(`STILLFAIL_PION_READER=${pinnedPion()} given, but no stillfail-pion is there`);
-const skip = PION === null ? "no stillfail-pion was given (native.ts run pion-reader sets STILLFAIL_PION_READER)" : false;
+const skip = readerSkip(PION, "no stillfail-pion was given (native.ts run pion-reader sets STILLFAIL_PION_READER)");
 const BINARY = PION === null ? null : realpathSync(PION);
 
 // The fake runtimes (test/fake) are found on PATH by the real drivers, for this file's tests alone.

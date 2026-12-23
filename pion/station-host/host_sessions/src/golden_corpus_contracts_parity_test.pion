@@ -84,7 +84,8 @@ fn gcc_assert_str_set(got : Array[String], want : Array[String], label : String)
   }
 }
 
-test "parity(golden-corpus): agy-open-meta _meta.antigravity.systemPrompt.append and session/set_model initial + retune" {
+test "parity(golden-corpus): agy-open-meta _meta.antigravity.systemPrompt.append and session/set_model initial + retune" (w : World) {
+  host_shim::set_world(w)
   let cases = gc_load_jsonl("station/test/golden-corpus/agy-acp.jsonl")
   let mut ran = 0
   for c in cases {
@@ -312,12 +313,12 @@ test "parity(golden-corpus): pi-setup launch arguments and non-OpenAI gateway su
       Ok(s) => s
       Err(e) => panic(id + ": build_pi_launch failed: " + e)
     }
-    debug_assert(gcc_has_arg(spec.args, "--offline") == gc_jbool(exp, "hasOfflineFlag"), id + ": --offline")
-    debug_assert(gcc_has_arg(spec.args, "--no-approve") == gc_jbool(exp, "hasNoApproveFlag"), id + ": --no-approve")
-    debug_assert(gcc_arg_after(spec.args, "--model") == gc_jstr(exp, "modelArg"), id + ": --model arg")
-    debug_assert(gcc_arg_after(spec.args, "--thinking") == gc_jstr(exp, "thinkingArg"), id + ": --thinking arg")
+    debug_assert(gcc_has_arg(spec.args.to_array(), "--offline") == gc_jbool(exp, "hasOfflineFlag"), id + ": --offline")
+    debug_assert(gcc_has_arg(spec.args.to_array(), "--no-approve") == gc_jbool(exp, "hasNoApproveFlag"), id + ": --no-approve")
+    debug_assert(gcc_arg_after(spec.args.to_array(), "--model") == gc_jstr(exp, "modelArg"), id + ": --model arg")
+    debug_assert(gcc_arg_after(spec.args.to_array(), "--thinking") == gc_jstr(exp, "thinkingArg"), id + ": --thinking arg")
 
-    let setup_json = gcc_parse_bc(gcc_env_get(spec.env, "STILLFAIL_PI_SETUP"))
+    let setup_json = gcc_parse_bc(gcc_env_get(spec.env.to_array(), "STILLFAIL_PI_SETUP"))
     let compat = prop(prop(setup_json, "provider"), "compat")
     let supports_dev = match prop(compat, "supportsDeveloperRole") {
       Bool(b) => b
@@ -327,11 +328,20 @@ test "parity(golden-corpus): pi-setup launch arguments and non-OpenAI gateway su
       supports_dev == gc_jbool(exp, "supportsDeveloperRole"),
       id + ": provider.compat.supportsDeveloperRole mismatch",
     )
+    let supports_store = match prop(compat, "supportsStore") {
+      Bool(b) => b
+      _ => true
+    }
+    debug_assert(
+      supports_store == gc_jbool(exp, "supportsStore"),
+      id + ": provider.compat.supportsStore mismatch",
+    )
   }
   debug_assert(ran == 1, "expected 1 pi-setup case in pi.jsonl")
 }
 
-test "parity(golden-corpus): claude-tui hookKeys composition via build_claude_launch and rewrite_claude_tui_args" {
+test "parity(golden-corpus): claude-tui hookKeys composition via build_claude_launch and rewrite_claude_tui_args" (w : World) {
+  host_shim::set_world(w)
   let cases = gc_load_jsonl("station/test/golden-corpus/claude.jsonl")
   let mut ran = 0
   for c in cases {
@@ -361,7 +371,7 @@ test "parity(golden-corpus): claude-tui hookKeys composition via build_claude_la
       Ok(s) => s
       Err(e) => panic(id + ": build_claude_launch failed: " + e)
     }
-    let rewritten = match station_hooks_tui::rewrite_claude_tui_args("/tmp/claude-tui.mjs", "/usr/bin/node", claude_spec.args) {
+    let rewritten = match station_hooks_tui::rewrite_claude_tui_args("/tmp/claude-tui.mjs", "/usr/bin/node", claude_spec.args.to_array()) {
       Ok(a) => a
       Err(e) => panic(id + ": rewrite_claude_tui_args(launch) failed: " + e)
     }
@@ -422,7 +432,8 @@ test "parity(golden-corpus): claude-tui hookKeys composition via build_claude_la
   debug_assert(ran == 1, "expected 1 claude-tui-lifecycle case in claude.jsonl")
 }
 
-test "parity(golden-corpus): dirsync linkInside, submoduleUrl, IGNORED directory walk, and git blobId" {
+test "parity(golden-corpus): dirsync linkInside, submoduleUrl, IGNORED directory walk, and git blobId" (w : World) {
+  host_shim::set_world(w)
   let cases = gc_load_jsonl("station/test/golden-corpus/dirsync.jsonl")
   let mut ran = 0
   for c in cases {
@@ -552,7 +563,7 @@ test "parity(golden-corpus): steer-unread chat_post hold, unread clear, and send
     let owner = wt_test_owner("/tmp/gc-steer-unread")
     let steer_box_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
     let steer_box = match steer_box_r { Ok(m) => m; Err(e) => panic(e) }
-    let slack_run = Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: ["synthetic-prof"], profile: "synthetic-prof", prompt: initial_text, steerable: true, input: steer_box, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "turn-slack-1", thread_id: stid, trigger_ts: "1700000000.000001", opening: false }
+    let slack_run = Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: ["synthetic-prof"], profile: "synthetic-prof", prompt: initial_text, steerable: true, input: steer_box, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "turn-slack-1", thread_id: stid, trigger_ts: "1700000000.000001", opening: false, direct_ack: 0, compact: false }
     slack_run.mark_unread_deliveries([InputMark::{ letter: false, thread: sql_db::int64_to_json(stid), n: base_codec::json_int(2) }])
     owner.active.set(slack_key, slack_run)
 
@@ -633,7 +644,9 @@ test "parity(golden-corpus): steer-unread chat_post hold, unread clear, and send
     debug_assert(field(connect_dispatched[0], "text") == post_text, id + ": slack dispatched text mismatch")
     debug_assert(field(connect_dispatched[0], "kind") == settled_state, id + ": slack dispatched kind mismatch")
     debug_assert(field(connect_dispatched[0], "done") == done_text, id + ": slack dispatched done mismatch")
-    debug_assert(slack_run.held.length() == 0, id + ": slack held post must be cleared after dispatch")
+    debug_assert(slack_run.held.contains("held-1"), id + ": slack held post must remain until async commit")
+    clear_held_post_for_turn(owner, slack_key, slack_run.turn, "held-1")
+    debug_assert(slack_run.held.length() == 0, id + ": slack held post must be cleared after commit callback")
 
     // Part B (P1-2 + P2-1): Hold with all_done on station `chat` thread via `dispatch_chat_post_with` -> release with ONLY {to, send} -> posted, turn NOT all_done
     let chat_key = "chat:gc-steer-p12"
@@ -645,7 +658,7 @@ test "parity(golden-corpus): steer-unread chat_post hold, unread clear, and send
     debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('turn-chat-p12',?1,'message',1700000000000)", [base_codec::json_str(chat_key)]).is_ok(), "insert chat turn")
     let chat_box_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
     let chat_box = match chat_box_r { Ok(m) => m; Err(e) => panic(e) }
-    let chat_run = Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: ["synthetic-prof"], profile: "synthetic-prof", prompt: initial_text, steerable: true, input: chat_box, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "turn-chat-p12", thread_id: ctid, trigger_ts: thread_ts, opening: false }
+    let chat_run = Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: ["synthetic-prof"], profile: "synthetic-prof", prompt: initial_text, steerable: true, input: chat_box, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn: "turn-chat-p12", thread_id: ctid, trigger_ts: thread_ts, opening: false, direct_ack: 0, compact: false }
     chat_run.mark_unread_deliveries([InputMark::{ letter: false, thread: sql_db::int64_to_json(ctid), n: base_codec::json_int(2) }])
     owner.active.set(chat_key, chat_run)
 

@@ -1,0 +1,151 @@
+// When 待处理 lists a chat (`marks_at.pion`): a card posted or edited, a turn ended asking, a failure or a message that
+// did not go after the chat's last activity lists it at that time, above chats quieter since; a chat asking nothing
+// is listed at its last activity alone.
+
+import "base_codec"
+import "session_state"
+import "sql"
+
+fn mat_json(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("bad json: " + s)
+  }
+}
+
+fn mat_me() -> base_codec::Json {
+  mat_json("{\"id\":\"u-alice\",\"sub\":\"u-alice\",\"email\":\"alice@example.com\"}")
+}
+
+/// A card for alice at `seq` 5, its post said at `created` and edited at `edited` (none where 0).
+fn mat_card(created : Int64, edited : Int64) -> String {
+  let ed = if edited > 0L { ",\"editedAt\":" + edited.to_string() } else { "" }
+  "{\"seq\":5,\"card\":{\"type\":\"text\",\"assignee\":\"alice@example.com\"},\"message\":{\"seq\":5,\"text\":\"key?\",\"createdAt\":" +
+  created.to_string() + ed + "}}"
+}
+
+/// An agent whose last turn ended at `ended`, failed or as `ending`.
+fn mat_agent(ending : String, ended : Int64) -> String {
+  if ending == "failed" {
+    "{\"key\":\"a\",\"process\":\"cold\",\"lastTurn\":{\"startedAt\":1,\"endedAt\":" + ended.to_string() + ",\"outcome\":\"failed\"}}"
+  } else {
+    "{\"key\":\"a\",\"process\":\"cold\",\"lastTurn\":{\"startedAt\":1,\"endedAt\":" + ended.to_string() + ",\"outcome\":\"ok\",\"ending\":\"" + ending + "\"}}"
+  }
+}
+
+fn mat_chat(fake : ViewsFakeDb, station : String, id : String, thread : Int, at : Int64, rest : String, unread : Bool = false) -> Unit {
+  let text = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + thread.to_string() + ",\"title\":\"" + id +
+  "\",\"mine\":true,\"unread\":" + (if unread { "true" } else { "false" }) + ",\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":" +
+  at.to_string() + ",\"last\":{\"seq\":10}" + rest + "}"
+  fake.chats.push(FakeChatEntry::{
+    station, archived: 0, id, ord: -at.to_double(), thread: Some(thread), session: Some(id), pinned_at: None, last_active: at,
+    unread: Some(if unread { 1 } else { 0 }), mine: 1, hidden: 0, led: 0, watched: 0, json: base_codec::json_stringify(mat_json(text)),
+  })
+}
+
+fn mat_items(db : sql::Sql) -> Array[base_codec::Json] {
+  let m = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="en", memo=Some(MarksMemo::new())) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let ws = base_codec::json_get(base_codec::json_get(m, "workspaces").unwrap_or(base_codec::Json::Null), "ws").unwrap_or(base_codec::Json::Null)
+  j_arr(ws, "items")
+}
+
+fn mat_at_of(items : Array[base_codec::Json], session : String) -> Int64 {
+  for it in items {
+    if j_str(it, "session") == session { return j_opt_int64(it, "at").unwrap_or(-1L) }
+  }
+  panic("no item " + session)
+}
+
+fn mat_db() -> (ViewsFakeDb, sql::Sql) {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  fake.workspaces.push(("ws", "{\"id\":\"ws\",\"name\":\"Alpha\"}"))
+  fake.stations.push(("ws/st-1", "overview", "{\"id\":\"st-1\",\"name\":\"One\"}"))
+  (fake, db)
+}
+
+test "marks_at: a card's post said or edited, a turn ended asking and a failure are when they were told" {
+  let agents = fn(s : String) -> Array[session_state::RawSession] { session_state::raw_sessions_of_row(mat_json("{\"agents\":[" + s + "]}")) }
+  let card = mat_json(mat_card(100L, 700L))
+  assert_eq(wait_at_of([], Some(card)), 700L)
+  assert_eq(wait_at_of([], Some(mat_json(mat_card(100L, 0L)))), 100L)
+  assert_eq(wait_at_of([], Some(mat_json("{\"message\":{\"createdAt\":300,\"editedAt\":900}}"))), 900L)
+  assert_eq(wait_at_of(agents(mat_agent("need_help", 1234L)), None), 1234L)
+  // (a turn ended without asking says nothing of when they were asked)
+  assert_eq(wait_at_of(agents(mat_agent("final", 1234L)), None), 0L)
+  assert_eq(failure_at_of(agents(mat_agent("failed", 4321L))), 4321L)
+  assert_eq(failure_at_of(agents(mat_agent("final", 4321L))), 0L)
+  // (a failure key names the same time it is listed at)
+  let failed_row = mat_json("{\"id\":\"c\",\"agents\":[" + mat_agent("failed", 4321L) + "]}")
+  assert_eq(failure_key_of("ws/st-1", failed_row), "ws/st-1/c@4321")
+  assert_eq(outbox_item_at(500L, mat_json("{\"createdAt\":800}")), 800L)
+  assert_eq(outbox_item_at(900L, mat_json("{\"createdAt\":800}")), 900L)
+  assert_eq(outbox_item_at(900L, mat_json("{}")), 900L)
+}
+
+test "marks_row_effective_at: later only for what waits on the viewer or their failure, never a quiet chat's turn" {
+  let me = mat_me()
+  let base = "\"mine\":true,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":1000"
+  assert_eq(marks_row_effective_at(mat_json("{" + base + ",\"card\":" + mat_card(500L, 5000L) + "}"), 0L, me), 5000L)
+  assert_eq(marks_row_effective_at(mat_json("{" + base + ",\"agents\":[" + mat_agent("failed", 7000L) + "]}"), 0L, me), 7000L)
+  // (a card another decides, a turn ended quietly, a time before its last activity: its last activity)
+  let others = "{\"seq\":5,\"card\":{\"type\":\"text\",\"assignee\":\"ana@example.com\"},\"message\":{\"seq\":5,\"createdAt\":9000}}"
+  assert_eq(marks_row_effective_at(mat_json("{" + base + ",\"card\":" + others + "}"), 0L, me), 1000L)
+  assert_eq(marks_row_effective_at(mat_json("{" + base + ",\"agents\":[" + mat_agent("final", 9000L) + "]}"), 0L, me), 1000L)
+  assert_eq(marks_row_effective_at(mat_json("{" + base + ",\"card\":" + mat_card(200L, 0L) + "}"), 0L, me), 1000L)
+  // (no last activity in the record: the column's)
+  assert_eq(marks_row_effective_at(mat_json("{\"mine\":true}"), 42L, me), 42L)
+}
+
+test "workspaceMarks: a card edited after a chat's last activity lists it then, above a chat quieter since" {
+  let (fake, db) = mat_db()
+  let now = 1795460000000L
+  let seven_h = 25200000L
+  // (asked long ago, its card edited now; another of theirs unread since an hour ago)
+  mat_chat(fake, "ws/st-1", "c-card", 1, now - seven_h, ",\"card\":" + mat_card(now - seven_h, now))
+  mat_chat(fake, "ws/st-1", "c-card2", 2, now - 2L * seven_h, ",\"card\":" + mat_card(now - 2L * seven_h, 0L))
+  mat_chat(fake, "ws/st-1", "c-unread", 3, now - 3600000L, "", unread=true)
+  let items = mat_items(db)
+  assert_eq(mat_at_of(items, "c-card"), now)
+  assert_eq(mat_at_of(items, "c-card2"), now - 2L * seven_h)
+  assert_eq(mat_at_of(items, "c-unread"), now - 3600000L)
+  assert(mat_at_of(items, "c-card") > mat_at_of(items, "c-unread"))
+}
+
+test "workspaceMarks: a turn ended asking, and a failure, after its last activity list the chat when they were" {
+  let (fake, db) = mat_db()
+  let now = 1795460000000L
+  // (its card posted before, its agent's turn asking ended now: cold started, no notice heard)
+  mat_chat(fake, "ws/st-1", "c-block", 1, now - 86400000L, ",\"card\":" + mat_card(now - 86400000L, 0L) + ",\"agents\":[" + mat_agent("need_help", now) + "]")
+  // (failed now with no message of its own)
+  mat_chat(fake, "ws/st-1", "c-fail", 2, now - 86400000L, ",\"agents\":[" + mat_agent("failed", now + 5L) + "]")
+  mat_chat(fake, "ws/st-1", "c-unread", 3, now - 3600000L, "", unread=true)
+  let items = mat_items(db)
+  assert_eq(mat_at_of(items, "c-block"), now)
+  assert_eq(mat_at_of(items, "c-fail"), now + 5L)
+  assert_eq(j_str(items[0], "session"), "c-fail")
+}
+
+test "workspaceMarks: a message that did not go lists its chat when it was written, a marked chat's and another's" {
+  let (fake, db) = mat_db()
+  let now = 1795460000000L
+  // (a chat of theirs unread days ago; another asking nothing; each with a message written now that did not go)
+  mat_chat(fake, "ws/st-1", "c-marked", 1, now - 3L * 86400000L, "", unread=true)
+  mat_chat(fake, "ws/st-1", "c-quiet", 2, now - 3L * 86400000L, "")
+  fake.quiet.set("ws/st-1\u{1}c-quiet", true)
+  for th in [1, 2] {
+    fake.outbox.set(
+      "ws/st-1:" + th.to_string(),
+      "[{\"state\":\"failed\",\"text\":\"hello\",\"createdAt\":" + (now + th.to_int64()).to_string() + "}]",
+    )
+  }
+  let items = mat_items(db)
+  assert_eq(mat_at_of(items, "c-marked"), now + 1L)
+  assert_eq(mat_at_of(items, "c-quiet"), now + 2L)
+}

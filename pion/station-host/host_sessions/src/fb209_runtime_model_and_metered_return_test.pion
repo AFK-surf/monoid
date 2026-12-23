@@ -1,0 +1,215 @@
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+fn fb209_cfg(prepaid_enabled : Bool, with_second_metered : Bool) -> base_codec::Json {
+  let profs : Array[base_codec::Json] = [
+    base_codec::json_obj([
+      ("id", base_codec::json_str("prepaid-a")),
+      ("name", base_codec::json_str("Prepaid A")),
+      ("runtime", base_codec::json_str("claude")),
+      ("home", base_codec::json_str("homes/prepaid-a")),
+      ("enabled", base_codec::json_bool(prepaid_enabled)),
+      ("models", base_codec::json_arr([base_codec::json_str("opus"), base_codec::json_str("sonnet")])),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+    ]),
+    base_codec::json_obj([
+      ("id", base_codec::json_str("metered-b")),
+      ("name", base_codec::json_str("Metered B")),
+      ("runtime", base_codec::json_str("claude")),
+      ("home", base_codec::json_str("homes/metered-b")),
+      ("enabled", base_codec::json_bool(true)),
+      ("models", base_codec::json_arr([base_codec::json_str("opus"), base_codec::json_str("sonnet")])),
+      ("access", base_codec::json_obj([
+        ("kind", base_codec::json_str("api-provider")),
+        ("provider", base_codec::json_str("openrouter")),
+        ("key", base_codec::json_str("sk-test-b")),
+      ])),
+    ]),
+  ]
+  if with_second_metered {
+    profs.push(base_codec::json_obj([
+      ("id", base_codec::json_str("metered-c")),
+      ("name", base_codec::json_str("Metered C")),
+      ("runtime", base_codec::json_str("claude")),
+      ("home", base_codec::json_str("homes/metered-c")),
+      ("enabled", base_codec::json_bool(true)),
+      ("models", base_codec::json_arr([base_codec::json_str("opus"), base_codec::json_str("sonnet")])),
+      ("access", base_codec::json_obj([
+        ("kind", base_codec::json_str("api-provider")),
+        ("provider", base_codec::json_str("openrouter")),
+        ("key", base_codec::json_str("sk-test-c")),
+      ])),
+    ]))
+  }
+  base_codec::json_obj([("profiles", base_codec::json_arr(profs))])
+}
+
+fn fb209_row(db : sql_db::Db, key : String) -> Map[String, base_codec::Json] {
+  match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => panic("missing session " + key)
+  }
+}
+
+test "fb209: configure runtime switch without model clears old model and drops unsupported effort" {
+  let db = configure_store()
+  debug_assert(
+    db.run(
+      "UPDATE sessions SET runtime='agy', profile='p-agy', model='gemini-4-neon', effort=NULL WHERE key='me'",
+      [],
+    ).is_ok(),
+    "seed agy session",
+  )
+  let seen : Array[String] = []
+  let pick = Picker::{
+    run: fn(rt : String, m : Option[String], named : String, _speed : String) -> Result[station_drivers::Profile, sql_db::SqlError] {
+      seen.push(rt + ":" + m.unwrap_or("<none>") + ":" + named)
+      match m {
+        Some(bad) if rt == "claude" && bad.starts_with("gemini") => return Err(reject("unsupported model " + bad))
+        _ => ()
+      }
+      Ok(station_drivers::Profile::default("p-" + rt, station_drivers::runtime_kind_from_str(rt), "/h"))
+    },
+    repick_in: fn(_rt : String, _m : Option[String], _pool : Array[String], _speed : String) -> Result[station_drivers::Profile, sql_db::SqlError] { Err(reject("fallback")) },
+    runtimes: fn(_m : String) -> Array[String] { ["claude"] },
+    check_runtime_models: fn(_rt : String, _m : Option[String]) -> Result[Unit, sql_db::SqlError] { Ok(()) },
+  }
+
+  // agy -> claude omitting model must clear stale gemini model before picking profile.
+  match apply_session_change(db, "me", test_args("{\"runtime\":\"claude\"}"), 2000L, pick) {
+    Ok(_) => ()
+    Err(e) => panic("agy -> claude failed: " + e.message)
+  }
+  debug_assert(seen.length() == 1 && seen[0] == "claude:<none>:", "picker saw cleared model: " + seen.join(","))
+  let r1 = fb209_row(db, "me")
+  debug_assert(text_column(r1, "runtime") == "claude" && text_column(r1, "profile") == "p-claude", "switched to claude")
+  debug_assert(matches_null(sql_db::row_val(r1, "model")), "stale agy model cleared")
+
+  // claude (opus, high) -> codex omitting model/effort clears model and keeps codex-compatible effort 'high'.
+  debug_assert(db.run("UPDATE sessions SET model='opus', effort='high' WHERE key='me'", []).is_ok(), "seed claude model+effort")
+  match apply_session_change(db, "me", test_args("{\"runtime\":\"codex\"}"), 2100L, pick) {
+    Ok(_) => ()
+    Err(e) => panic("claude -> codex failed: " + e.message)
+  }
+  let r2 = fb209_row(db, "me")
+  debug_assert(text_column(r2, "runtime") == "codex" && matches_null(sql_db::row_val(r2, "model")), "claude model cleared on codex switch")
+  debug_assert(text_column(r2, "effort") == "high", "compatible effort kept on codex")
+
+  // codex (gpt-6, xhigh) -> mar omitting model/effort clears both model and unsupported 'xhigh' effort.
+  debug_assert(db.run("UPDATE sessions SET model='gpt-6', effort='xhigh' WHERE key='me'", []).is_ok(), "seed codex xhigh")
+  match apply_session_change(db, "me", test_args("{\"runtime\":\"mar\"}"), 2200L, pick) {
+    Ok(_) => ()
+    Err(e) => panic("codex -> mar failed: " + e.message)
+  }
+  let r3 = fb209_row(db, "me")
+  debug_assert(text_column(r3, "runtime") == "mar" && matches_null(sql_db::row_val(r3, "model")), "codex model cleared on mar switch")
+  debug_assert(matches_null(sql_db::row_val(r3, "effort")), "unsupported xhigh effort cleared on mar")
+
+  // claude (opus, high) -> agy omitting model/effort clears both model and effort (agy has no efforts).
+  debug_assert(db.run("UPDATE sessions SET runtime='claude', profile='p-claude', model='opus', effort='high' WHERE key='me'", []).is_ok(), "seed claude high")
+  match apply_session_change(db, "me", test_args("{\"runtime\":\"agy\"}"), 2300L, pick) {
+    Ok(_) => ()
+    Err(e) => panic("claude -> agy failed: " + e.message)
+  }
+  let r4 = fb209_row(db, "me")
+  debug_assert(text_column(r4, "runtime") == "agy" && matches_null(sql_db::row_val(r4, "model")), "model cleared on agy")
+  debug_assert(matches_null(sql_db::row_val(r4, "effort")), "effort cleared on agy")
+
+  db.close()
+}
+
+test "fb209: maybe_return_to_pool upgrades unpinned metered sessions to subscription without hopping between metered profiles" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb209-metered-return")
+  let st = jno_open_mem()
+  let db = st.db
+  let owner = wt_test_owner(dir)
+  let now = 1700000000000L
+
+  let ok_chk = "{\"state\":\"ok\",\"checkedAt\":100}"
+  let q0 = "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":0}],\"checkedAt\":100}"
+  for p in ["prepaid-a", "metered-b", "metered-c"] { fo_set_status(db, p, ok_chk, q0) }
+
+  jno_must_run(
+    db,
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, profile_pinned, profiles, model, runtime_session_id, workspace, token, created_at, last_active_at) VALUES('s-empty','ember','thread','claude','metered-b',0,NULL,'opus','ctx-1','/w','tok-1',1,1),('s-listed','ember','thread','claude','metered-b',0,'[\"prepaid-a\",\"metered-b\"]','opus','ctx-2','/w','tok-2',1,1),('s-pinned','ember','thread','claude','metered-b',1,NULL,'opus','ctx-3','/w','tok-3',1,1)",
+    [],
+  )
+
+  let cfg_healthy = fb209_cfg(true, true)
+
+  // 1) listed == [] with existing runtime_session_id upgrades metered-b -> prepaid-a.
+  let r_empty = fb209_row(db, "s-empty")
+  let got_empty = maybe_return_to_pool(None, db, owner, cfg_healthy, None, now, r_empty, "s-empty", "claude", "metered-b", Some("opus"), [], None)
+  debug_assert(got_empty == Some("prepaid-a"), "listed=[] should upgrade to prepaid-a")
+  debug_assert(text_column(fb209_row(db, "s-empty"), "profile") == "prepaid-a", "db updated to prepaid-a")
+
+  // 2) listed == [prepaid-a, metered-b] with existing runtime_session_id upgrades metered-b -> prepaid-a.
+  let r_listed = fb209_row(db, "s-listed")
+  let got_listed = maybe_return_to_pool(None, db, owner, cfg_healthy, None, now + 10L, r_listed, "s-listed", "claude", "metered-b", Some("opus"), ["prepaid-a", "metered-b"], None)
+  debug_assert(got_listed == Some("prepaid-a"), "listed=[prepaid,metered] should upgrade to prepaid-a")
+  let r_listed_after = fb209_row(db, "s-listed")
+  debug_assert(text_column(r_listed_after, "profile") == "prepaid-a" && parse_session_profiles(r_listed_after) == ["prepaid-a", "metered-b"], "db updated keeping profiles list")
+
+  // 3) Pinned metered session must never be switched even when prepaid-a is healthy.
+  let r_pinned = fb209_row(db, "s-pinned")
+  let got_pinned = maybe_return_to_pool(None, db, owner, cfg_healthy, None, now + 20L, r_pinned, "s-pinned", "claude", "metered-b", Some("opus"), [], None)
+  debug_assert(got_pinned.is_none(), "pinned metered session must stay put")
+  debug_assert(text_column(fb209_row(db, "s-pinned"), "profile") == "metered-b", "pinned profile unchanged")
+
+  // 4) When prepaid-a is disabled and another metered profile exists, must NOT hop between metered profiles.
+  jno_must_run(db, "UPDATE sessions SET profile='metered-b' WHERE key='s-empty'", [])
+  let cfg_metered_only = fb209_cfg(false, true)
+  let r_hop_empty = fb209_row(db, "s-empty")
+  let got_hop_empty = maybe_return_to_pool(None, db, owner, cfg_metered_only, None, now + 30L, r_hop_empty, "s-empty", "claude", "metered-b", Some("opus"), [], None)
+  debug_assert(got_hop_empty.is_none(), "must not hop metered-b -> metered-c when listed=[]")
+  let got_hop_listed = maybe_return_to_pool(None, db, owner, cfg_metered_only, None, now + 40L, r_hop_empty, "s-empty", "claude", "metered-b", Some("opus"), ["metered-b", "metered-c"], None)
+  debug_assert(got_hop_listed.is_none(), "must not hop metered-b -> metered-c when listed=[metered-b,metered-c]")
+  debug_assert(text_column(fb209_row(db, "s-empty"), "profile") == "metered-b", "profile stays metered-b")
+
+  st.close()
+  jno_rm_dir(dir)
+}
+
+test "fb209: station_move arrival returns unpinned metered sessions to target subscription while keeping pinned and archived intact" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb209-move-return")
+  let st = jno_open_mem()
+  let db = st.db
+  let owner = wt_test_owner(dir)
+  let now = 1700000000000L
+
+  let ok_chk = "{\"state\":\"ok\",\"checkedAt\":100}"
+  let q0 = "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":0}],\"checkedAt\":100}"
+  for p in ["prepaid-a", "metered-b"] { fo_set_status(db, p, ok_chk, q0) }
+
+  jno_must_run(
+    db,
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, profile_pinned, profiles, model, runtime_session_id, workspace, token, created_at, last_active_at, archived_at) VALUES('m-empty','ember','thread','claude','metered-b',0,NULL,'opus','move-ctx-1','/w','mtok-1',1,1,NULL),('m-listed','ember','thread','claude','metered-b',0,'[\"prepaid-a\",\"metered-b\"]','opus','move-ctx-2','/w','mtok-2',1,1,NULL),('m-pinned','ember','thread','claude','metered-b',1,'[\"metered-b\"]','opus','move-ctx-3','/w','mtok-3',1,1,NULL),('m-archived','ember','thread','claude','metered-b',0,NULL,'opus','move-ctx-4','/w','mtok-4',1,1,500),('m-acp','ember','thread','acp','metered-b',0,NULL,'opus','move-ctx-5','/w','mtok-5',1,1,NULL)",
+    [],
+  )
+
+  let cfg = fb209_cfg(true, false)
+  let switched = return_moved_sessions_to_pool(
+    None,
+    db,
+    owner,
+    now,
+    "m-empty\nm-listed\nm-pinned\nm-archived\nm-acp",
+    cfg_override=Some(cfg),
+  )
+
+  debug_assert(switched.length() == 2, "expected 2 unpinned active sessions switched, got " + switched.length().to_string())
+  debug_assert(text_column(fb209_row(db, "m-empty"), "profile") == "prepaid-a", "m-empty upgraded to prepaid-a on arrival")
+  debug_assert(text_column(fb209_row(db, "m-listed"), "profile") == "prepaid-a", "m-listed upgraded to prepaid-a on arrival")
+  debug_assert(parse_session_profiles(fb209_row(db, "m-listed")) == ["prepaid-a", "metered-b"], "m-listed keeps profiles list")
+  debug_assert(text_column(fb209_row(db, "m-pinned"), "profile") == "metered-b", "m-pinned kept intact")
+  debug_assert(text_column(fb209_row(db, "m-archived"), "profile") == "metered-b", "m-archived kept intact")
+  debug_assert(text_column(fb209_row(db, "m-acp"), "profile") == "metered-b", "m-acp kept intact")
+
+  st.close()
+  jno_rm_dir(dir)
+}

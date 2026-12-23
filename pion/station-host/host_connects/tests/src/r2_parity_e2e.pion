@@ -143,11 +143,13 @@ fn test_cold_shutdown_live_actor_e2e(w : World, base : String) -> Result[Unit, S
     let fail_release : Channel[Bool] = Channel::new(1)
     spawn(s, fn() -> Unit {
       let maint = host_sessions::session_maintenance_for_box(w, data, req_box)
-      let _ = (maint.with_idle)("chat:cs2", 100L, fn() -> Result[Unit, String] {
+      let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+      let _ = (maint.with_idle)(db, "chat:cs2", 100L, fn() -> Result[Unit, String] {
         let _ = fail_started.send(true)
         let _ = fail_release.recv_timeout(5000L)
         Err("archive failed")
       })
+      db.close()
     })
     if fail_started.recv_timeout(5000L) != Ok(Some(true)) {
       err_msg = Some("failing archive did not start"); host_runtime::cancel(stop); return
@@ -171,13 +173,15 @@ fn test_cold_shutdown_live_actor_e2e(w : World, base : String) -> Result[Unit, S
     let arch_done : Channel[Bool] = Channel::new(1)
     spawn(s, fn() -> Unit {
       let maint = host_sessions::session_maintenance_for_box(w, data, req_box)
-      let _ = (maint.with_idle)("chat:cs3", 100L, fn() -> Result[Unit, String] {
+      let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+      let _ = (maint.with_idle)(db, "chat:cs3", 100L, fn() -> Result[Unit, String] {
         let _ = arch_started.send(true)
         let _ = arch_release.recv_timeout(5000L)
         let _ = station_sys::write_file_mode(ws3 + "/shutdown-archive", "archive".to_bytes(), 384, false)
         let _ = arch_done.send(true)
         Ok(())
       })
+      db.close()
     })
     if arch_started.recv_timeout(5000L) != Ok(Some(true)) {
       err_msg = Some("shutdown archive did not start"); host_runtime::cancel(stop); return
@@ -476,7 +480,7 @@ fn test_adb_grants_live_e2e(w : World, base : String) -> Result[Unit, String] {
       Err(e) => { err_msg = Some(e); tcp_close(w, ph_c1); tcp_close(w, ph_c2); tcp_close(w, ph_ln); db.close(); dev_svc.stop(); host_runtime::cancel(stop); return }
     }
     let rows_after_ambig = db.all("SELECT id FROM adb_requests WHERE session='chat:ag1' AND status='pending'", []).unwrap_or([])
-    if !r_ambig.body.contains("\"isError\":true") || !r_ambig.body.contains("Multiple devices") || rows_after_ambig.length() != 2 {
+    if !r_ambig.body.contains("\"isError\":true") || !r_ambig.body.contains("2 devices are named Pixel 9") || rows_after_ambig.length() != 2 {
       err_msg = Some("ambiguous same-name device_use done must refuse and keep 2 pending, got pending=" + rows_after_ambig.length().to_string() + " body=" + r_ambig.body)
       tcp_close(w, ph_c1); tcp_close(w, ph_c2); tcp_close(w, ph_ln); db.close(); dev_svc.stop(); host_runtime::cancel(stop); return
     }
@@ -564,16 +568,34 @@ fn test_adb_grants_live_e2e(w : World, base : String) -> Result[Unit, String] {
       Err(e) => { err_msg = Some("decide ag2 failed: " + e); db.close(); dev_svc.stop(); host_runtime::cancel(stop); return }
     }
     let _ = ev_q.drain()
+    // Wait for the phone-grant wake turn on chat:ag2 to settle atomically in SQLite, then lease at its updated last_active_at.
+    let mut ag2_active_at = 0L
+    for _ in 0..<100 {
+      match db.first("SELECT s.last_active_at FROM sessions s JOIN turns t ON t.session_key = s.key WHERE s.key='chat:ag2' AND COALESCE(s.running,0)=0 AND t.ended_at IS NOT NULL LIMIT 1", []) {
+        Ok(Some(row)) => {
+          let at = match sql_db::row_val(row, "last_active_at") { Num(d, _) => d.to_int64(); _ => 0L }
+          if at > 100L { ag2_active_at = at; break }
+        }
+        _ => ()
+      }
+      let rx : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())
+      match rx { Ok(r) => { let _ = r.wait(w, 20); r.close(w) }; Err(_) => () }
+    }
+    if ag2_active_at <= 100L {
+      err_msg = Some("decide_phone_grant did not wake chat:ag2 via device notice")
+      db.close(); dev_svc.stop(); host_runtime::cancel(stop); return
+    }
+    let _ = ev_q.drain()
     // Hold an active archive lease on chat:ag2, then send REAL member `DELETE /sessions/chat%3Aag2`:
     // must wait for Release (NEVER return 409), return 200 {"ok":true}, AND deliver original workspace 'ws-orig' to DevicesService!
     let ag2_lease : Channel[Bool] = Channel::new(1)
-    let _ = req_box.try_send(host_sessions::Request::Lease("chat:ag2", 100L, false, ag2_lease))
+    let _ = req_box.try_send(host_sessions::Request::Lease("chat:ag2", ag2_active_at, false, ag2_lease))
     host_sessions::wake()
     if ag2_lease.recv_timeout(5000L) != Ok(Some(true)) {
       err_msg = Some("ag2 lease failed")
       db.close(); dev_svc.stop(); host_runtime::cancel(stop); return
     }
-    let viewer = host_mesh::Viewer::{ sub: "u1", email: "pat@example.com", name: "Pat", role: "owner", workspace: "ws-orig", device: "d1", home: true, lock_base: None, lock_proof: None }
+    let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "pat@example.com", name: "Pat", role: "owner", workspace: "ws-orig", device: "d1", home: true, lock_base: None, lock_proof: None }
     let del_ask = host_mesh::MemberAsk::new(viewer, "DELETE", "/sessions/chat%3Aag2", "{\"stillfail-lang\":\"en\"}", "", 701L, plane)
     let _ = mq.put(host_mesh::MemberNote::Asked(del_ask))
     w7b_wake_mesh(mq_wid)
@@ -659,12 +681,12 @@ fn test_browser_security_boundaries_live_e2e(w : World, base : String) -> Result
     let pub_box = match pub_res { Ok(b) => b; Err(e) => { err_msg = Some(e); tcp_close(w, listener); return } }
     let http_ready : Channel[Bool] = Channel::new(1)
     let http_stop = host_runtime::CancelToken::new()
-    let routes = host_http::Routes::new()
-    host_connects::register_browser_door(routes, data, connects)
 
     scope(w, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit {
-        let _ = host_http::serve_routes(w, None, http_stop, listener, host_http::Door::Agents, pub_box, fn() -> String { "{}" }, http_ready, move routes)
+        let routes = host_http::Routes::new()
+        host_connects::register_browser_door(routes, data, connects)
+        let _ = host_http::serve_routes(w, None, http_stop, listener, host_http::Door::Agents, pub_box, fn() -> String { "{}" }, http_ready, routes)
       })
       let _ = http_ready.recv_timeout(5000L)
 

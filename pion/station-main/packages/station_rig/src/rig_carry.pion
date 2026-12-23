@@ -4,7 +4,7 @@
 ///| due at once. Nothing waiting, nothing is armed. The daemon's tick runs what is `due`.
 
 /// The waits between tries after a failure: then a minute apart.
-pub let carry_retry_ms : Array[Int64] = [5000L, 10000L, 20000L, 40000L, 60000L]
+pub let carry_retry_ms : ImmArray[Int64] = [5000L, 10000L, 20000L, 40000L, 60000L]
 /// How long failures are tried again before what waits is left to the rig's next word (`rig.hello`) or a chat asking.
 pub let carry_for_ms : Int64 = 3600000L
 

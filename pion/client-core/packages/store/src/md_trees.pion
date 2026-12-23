@@ -7,6 +7,10 @@
 // its database switched or the account goes,
 // and as a station's cache is cleared or a workspace dropped. A tree here is shared by whatever shows it and never written (the root
 // `AGENTS.md`'s "What is shared is never written"): `md_of` hands out the one it holds.
+//
+// A chat page going to the app typed takes a text's kept JSON unread (`put_raw_with_units`, `get_raw`): its tree is read
+// of that JSON only as `get` or `peek` first asks for one, and the one `Json::Str` standing for the JSON on the page is
+// known by identity alone (`raw_if_same`).
 
 import "base_codec"
 
@@ -17,7 +21,11 @@ import "base_codec"
 pub let MD_TREES_KEPT_CHARS : Int = 2000000
 
 struct MdTreeKept {
-  tree : base_codec::Json
+  // (none where only its kept JSON was taken, for the typed bus: read of `raw` as `get` or `peek` first asks for it)
+  mut tree : Option[base_codec::Json]
+  raw : Option[String]
+  // (`raw` as one `Json::Str`, the one a typed page's `md` holds in its tree's place: `raw_if_same` knows it by identity)
+  mut raw_marker : Option[base_codec::Json]
   cost : Int
   mut used : Int64
 }
@@ -27,23 +35,23 @@ pub struct MdTrees {
   kept : Map[String, MdTreeKept]
   // (each tree by when it was last taken: `used`, never the same twice)
   by_use : Map[Int64, String]
+  // The current-reading lookup immediately preceding a successful parse in md_of_kept.
+  mut pending_key : Option[(String, String)]
+  mut pending_raw : Option[(String, String)]
   mut chars : Int
   mut tick : Int64
 }
 
 pub fn MdTrees::new() -> MdTrees {
-  MdTrees::{ kept: Map::new(), by_use: Map::new(), chars: 0, tick: 0L }
+  MdTrees::{ kept: Map::new(), by_use: Map::new(), chars: 0, tick: 0L, pending_key: None, pending_raw: None }
 }
 
 /// `text`'s tree, where kept (taken now: the last to go).
 pub fn MdTrees::get(self : MdTrees, text : String) -> Option[base_codec::Json] {
   match self.kept.get(text) {
     Some(k) => {
-      self.by_use.remove(k.used)
-      self.tick += 1L
-      k.used = self.tick
-      self.by_use.set(k.used, text)
-      Some(k.tree)
+      self.touch(text, k)
+      k.tree_now()
     }
     None => None
   }
@@ -52,8 +60,89 @@ pub fn MdTrees::get(self : MdTrees, text : String) -> Option[base_codec::Json] {
 /// `text`'s tree, where kept, taken as it is (`kept.get`: its place among the kept not moved).
 pub fn MdTrees::peek(self : MdTrees, text : String) -> Option[base_codec::Json] {
   match self.kept.get(text) {
-    Some(k) => Some(k.tree)
+    Some(k) => k.tree_now()
     None => None
+  }
+}
+
+fn MdTrees::touch(self : MdTrees, text : String, k : MdTreeKept) -> Unit {
+  self.by_use.remove(k.used)
+  self.tick += 1L
+  k.used = self.tick
+  self.by_use.set(k.used, text)
+}
+
+/// Its tree, read of its kept JSON the first time one is asked where only that was taken (and kept with it after).
+fn MdTreeKept::tree_now(self : MdTreeKept) -> Option[base_codec::Json] {
+  match (self.tree, self.raw) {
+    (Some(t), _) => Some(t)
+    (None, Some(r)) =>
+    match base_codec::json_parse(r) {
+      base_codec::JsonParseResult::Ok(j) => {
+        self.tree = Some(j)
+        Some(j)
+      }
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// What a typed page puts in `text`'s tree's place, where kept (taken now): its kept JSON as the one `Json::Str` that
+/// stands for it (`raw_if_same`), else its tree (one read afresh, whose JSON is not kept yet).
+pub fn MdTrees::get_raw(self : MdTrees, text : String) -> Option[base_codec::Json] {
+  match self.kept.get(text) {
+    Some(k) => {
+      self.touch(text, k)
+      match (k.raw_marker, k.raw) {
+        (Some(m), _) => Some(m)
+        (None, Some(r)) => {
+          let m = base_codec::Json::Str(r)
+          k.raw_marker = Some(m)
+          Some(m)
+        }
+        _ => k.tree
+      }
+    }
+    None => None
+  }
+}
+
+/// Keep `text`'s kept JSON `raw` alone, not read (`json_parse`) till a tree is asked of it (`get`, `peek`), costing
+/// what its tree would; the `Json::Str` that stands for it on a typed page (`marker`, where one already does) handed
+/// back.
+pub fn MdTrees::put_raw_with_units(
+  self : MdTrees,
+  text : String,
+  raw : String,
+  text_units : Int,
+  json_units : Int,
+  marker : Option[base_codec::Json] = None,
+) -> base_codec::Json {
+  let m = match marker {
+    Some(x) => x
+    None => base_codec::Json::Str(raw)
+  }
+  self.put_inner(text, None, text_units, json_units, Some(raw), marker=Some(m))
+  m
+}
+
+/// `marker` (a typed page's `md`, `raw` as `Json::Str`, drawn before) known again for `text`: where `text`'s JSON is
+/// kept as `raw`, the one standing for it (taken now), else `raw` kept again with `marker` standing for it.
+pub fn MdTrees::hold_raw(self : MdTrees, text : String, marker : base_codec::Json, json_units : Int) -> base_codec::Json {
+  guard marker is base_codec::Json::Str(raw) else { return marker }
+  match self.kept.get(text) {
+    Some(k) if (match k.raw { Some(r) => physical_equal(r, raw) || r == raw; None => false }) => {
+      self.touch(text, k)
+      match k.raw_marker {
+        Some(m) => m
+        None => {
+          k.raw_marker = Some(marker)
+          marker
+        }
+      }
+    }
+    _ => self.put_raw_with_units(text, raw, utf16_len(text), json_units, marker=Some(marker))
   }
 }
 
@@ -65,6 +154,74 @@ pub fn MdTrees::has(self : MdTrees, text : String) -> Bool {
 /// Keep `text`'s tree, its JSON `json_units` UTF-16 units long (`remember`), letting the least recently taken go past
 /// the bound (down to three quarters of it at once, so a full memory sorts its trees once in many puts, not each put).
 pub fn MdTrees::put(self : MdTrees, text : String, tree : base_codec::Json, json_units : Int) -> Unit {
+  self.put_with_units(text, tree, utf16_len(text), json_units)
+}
+
+/// As in put, keep the raw JSON for the typed bus. The key already counted the text.
+pub fn MdTrees::put_with_units(self : MdTrees, text : String, tree : base_codec::Json, text_units : Int, json_units : Int) -> Unit {
+  let raw = match self.pending_raw { Some((t, value)) if t == text => Some(value); _ => None }
+  self.put_inner(text, Some(tree), text_units, json_units, raw)
+}
+
+pub fn MdTrees::put_sized(self : MdTrees, text : String, tree : base_codec::Json, text_units : Int, json_units : Int) -> Unit {
+  self.put_inner(text, Some(tree), text_units, json_units, None)
+}
+
+fn MdTrees::note_pending_key(self : MdTrees, text : String, key : String) -> Unit {
+  self.pending_key = Some((text, key))
+  self.pending_raw = None
+}
+
+fn MdTrees::note_pending_raw(self : MdTrees, key : String, raw : Option[String]) -> Unit {
+  self.pending_raw = match (self.pending_key, raw) {
+    (Some((text, k)), Some(value)) if k == key => Some((text, value))
+    _ => None
+  }
+  self.pending_key = None
+}
+
+/// Only the exact tree read from this text's kept JSON, never one rewritten for another origin, or the one `Json::Str`
+/// standing for that JSON (`get_raw`): known by identity, so no other string is ever taken for it.
+pub fn MdTrees::raw_if_same(self : MdTrees, text : String, tree : base_codec::Json) -> Option[String] {
+  match self.kept.get(text) {
+    Some(k) if (match k.tree { Some(t) if t is base_codec::Json::Arr(_) => physical_equal(t, tree); _ => false }) ||
+    (match k.raw_marker { Some(m) => physical_equal(m, tree); None => false }) => k.raw
+    _ => None
+  }
+}
+
+/// Whether `text`'s tree is read (not its kept JSON alone), its place among the kept not moved.
+pub fn MdTrees::has_tree(self : MdTrees, text : String) -> Bool {
+  match self.kept.get(text) {
+    Some(k) => k.tree.is_some()
+    None => false
+  }
+}
+
+/// `raw_if_same`, or, where `text`'s JSON was let go of since a typed page drew it, the JSON a `Json::Str` `md` stands
+/// for: a whole JSON array (`json_array_valid`), as no Markdown's tree is a string.
+pub fn MdTrees::raw_of(self : MdTrees, text : String, md : base_codec::Json) -> Option[String] {
+  match self.raw_if_same(text, md) {
+    Some(s) => Some(s)
+    None =>
+    match md {
+      base_codec::Json::Str(s) if json_array_valid(s) => Some(s)
+      _ => None
+    }
+  }
+}
+
+fn MdTrees::put_inner(
+  self : MdTrees,
+  text : String,
+  tree : Option[base_codec::Json],
+  text_units : Int,
+  json_units : Int,
+  raw : Option[String],
+  marker : Option[base_codec::Json] = None,
+) -> Unit {
+  self.pending_key = None
+  self.pending_raw = None
   match self.kept.get(text) {
     Some(old) => {
       self.by_use.remove(old.used)
@@ -73,9 +230,9 @@ pub fn MdTrees::put(self : MdTrees, text : String, tree : base_codec::Json, json
     }
     None => ()
   }
-  let cost = utf16_len(text) + json_units
+  let cost = text_units + json_units
   self.tick += 1L
-  self.kept.set(text, MdTreeKept::{ tree, cost, used: self.tick })
+  self.kept.set(text, MdTreeKept::{ tree, raw, raw_marker: marker, cost, used: self.tick })
   self.by_use.set(self.tick, text)
   self.chars += cost
   if self.chars <= MD_TREES_KEPT_CHARS || self.kept.length() <= 1 {
@@ -107,7 +264,170 @@ pub fn MdTrees::length(self : MdTrees) -> Int {
 
 /// Let every tree go.
 pub fn MdTrees::clear(self : MdTrees) -> Unit {
+  self.pending_key = None
+  self.pending_raw = None
   self.kept.clear()
   self.by_use.clear()
   self.chars = 0
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Whether kept JSON is a whole array, read once with nothing made (no `Json`, no string): RFC 8259's grammar as
+// `base_codec::json_parse` reads it, no stricter where it reads one (lone surrogate escapes, depth up to
+// `base_codec::JSON_PARSE_MAX_DEPTH`) and refusing what it may refuse (any number with an exponent or of over 300 digits, never written in a
+// Markdown tree's JSON), so all it takes `json_parse` reads alike.
+
+struct JsonCheck {
+  s : String
+  n : Int
+  mut pos : Int
+  mut depth : Int
+}
+
+/// Whether `s` is one JSON array alone (white space around it), as `base_codec::json_parse` would read it.
+pub fn json_array_valid(s : String) -> Bool {
+  let c = JsonCheck::{ s, n: s.length(), pos: 0, depth: 0 }
+  c.ws()
+  if c.at() != 91 || !c.value() { return false }
+  c.ws()
+  c.pos == c.n
+}
+
+fn JsonCheck::at(self : JsonCheck) -> Int {
+  if self.pos < self.n { self.s.code_unit_at(self.pos) } else { -1 }
+}
+
+fn JsonCheck::ws(self : JsonCheck) -> Unit {
+  while self.pos < self.n {
+    let c = self.s.code_unit_at(self.pos)
+    if c == 32 || c == 9 || c == 10 || c == 13 { self.pos += 1 } else { break }
+  }
+}
+
+fn JsonCheck::word(self : JsonCheck, w : String) -> Bool {
+  let k = w.length()
+  if self.pos + k > self.n { return false }
+  for i in 0..<k {
+    if self.s.code_unit_at(self.pos + i) != w.code_unit_at(i) { return false }
+  }
+  self.pos += k
+  true
+}
+
+fn JsonCheck::hex4(self : JsonCheck) -> Bool {
+  if self.pos + 4 > self.n { return false }
+  for i in 0..<4 {
+    let c = self.s.code_unit_at(self.pos + i)
+    if !((c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)) { return false }
+  }
+  self.pos += 4
+  true
+}
+
+fn JsonCheck::string(self : JsonCheck) -> Bool {
+  self.pos += 1
+  while self.pos < self.n {
+    let c = self.s.code_unit_at(self.pos)
+    self.pos += 1
+    if c == 34 { return true }
+    if c < 0x20 { return false }
+    if c == 92 {
+      if self.pos >= self.n { return false }
+      let e = self.s.code_unit_at(self.pos)
+      self.pos += 1
+      if e == 117 {
+        if !self.hex4() { return false }
+      } else if e != 34 && e != 92 && e != 47 && e != 98 && e != 102 && e != 110 && e != 114 && e != 116 {
+        return false
+      }
+    }
+  }
+  false
+}
+
+fn JsonCheck::digits(self : JsonCheck) -> Int {
+  let from = self.pos
+  while self.pos < self.n {
+    let c = self.s.code_unit_at(self.pos)
+    if c < 48 || c > 57 { break }
+    self.pos += 1
+  }
+  self.pos - from
+}
+
+fn JsonCheck::number(self : JsonCheck) -> Bool {
+  if self.at() == 45 { self.pos += 1 }
+  let c0 = self.at()
+  if c0 == 48 {
+    self.pos += 1
+  } else if c0 >= 49 && c0 <= 57 {
+    // (one too long for a double refused, as `json_parse` may refuse it)
+    if self.digits() > 300 { return false }
+  } else {
+    return false
+  }
+  if self.at() == 46 {
+    self.pos += 1
+    if self.digits() == 0 { return false }
+  }
+  let e = self.at()
+  e != 101 && e != 69
+}
+
+fn JsonCheck::value(self : JsonCheck) -> Bool {
+  self.ws()
+  let c = self.at()
+  if c == 34 { return self.string() }
+  if c == 110 { return self.word("null") }
+  if c == 116 { return self.word("true") }
+  if c == 102 { return self.word("false") }
+  if c == 91 || c == 123 {
+    if self.depth >= base_codec::JSON_PARSE_MAX_DEPTH { return false }
+    self.depth += 1
+    let ok = if c == 91 { self.array() } else { self.object() }
+    self.depth -= 1
+    return ok
+  }
+  self.number()
+}
+
+fn JsonCheck::array(self : JsonCheck) -> Bool {
+  self.pos += 1
+  self.ws()
+  if self.at() == 93 {
+    self.pos += 1
+    return true
+  }
+  while true {
+    if !self.value() { return false }
+    self.ws()
+    let sep = self.at()
+    self.pos += 1
+    if sep == 93 { return true }
+    if sep != 44 { return false }
+  }
+  false
+}
+
+fn JsonCheck::object(self : JsonCheck) -> Bool {
+  self.pos += 1
+  self.ws()
+  if self.at() == 125 {
+    self.pos += 1
+    return true
+  }
+  while true {
+    self.ws()
+    if self.at() != 34 || !self.string() { return false }
+    self.ws()
+    if self.at() != 58 { return false }
+    self.pos += 1
+    if !self.value() { return false }
+    self.ws()
+    let sep = self.at()
+    self.pos += 1
+    if sep == 125 { return true }
+    if sep != 44 { return false }
+  }
+  false
 }

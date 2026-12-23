@@ -1,0 +1,214 @@
+// Post-call scope and the full refresh that can cover it.
+import "base_codec"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "sync"
+
+test "call refresh: a yielded page and a different account never cover the call" {
+  let h = Harness::new()
+  let (sess, st) = rsl2_scene(h)
+  for sub in sess.runtime_subs.named("chat") { sub.unseen_change = true }
+  let whole : Array[String] = []
+  refresh_later(sess, "chat")
+  let rest = run_frame_refresh(sess, sess.refreshes.waiting[0], Some(whole), may_yield=Some(fn() { true }))
+  must_hold(rest.is_some() && whole.length() == 0, "partial refresh")
+  let mut unseen = 0
+  for sub in sess.runtime_subs.named("chat") { if sub.unseen_change { unseen += 1 } }
+  must_hold(unseen == 3, "keep the other hidden pages marked")
+  sess.refreshes.let_go()
+  let call = match chat_call_refresh(sess, pfn_call("chat.send", rh_json("{\"session\":\"new:1\"}"))) {
+    Some(c) => c
+    None => panic("chat")
+  }
+  must_hold(!call.single, "pending session")
+  let _ = sess.core.drain_frame()
+  must_hold(call.current(sess), "same account")
+  sess.core.account_epoch += 1L
+  must_hold(!call.current(sess), "account changed")
+  for name in ["chat.archive", "chat.rename", "chat.create"] {
+    must_hold(sess.core.call_chat_target(name, sync::CoreEvent::OverlayApplied(st, "c-42", name)).is_none(), "opener readers " + name)
+  }
+}
+
+fn refresh_scene_with_ran(online : Bool) -> (RuntimeSession, Array[String]) {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  sqlite.seed_empty_account("account-u-a")
+  let h = Harness::{ ..base, sh: sqlite.sh, ran: sqlite.ran }
+  let db = match open_checked_account_db(h.sh, "account-u-a") {
+    Ok((db, false)) => db
+    _ => panic("writable account")
+  }
+  let sess = signed_in_db(h, db, false)
+  set_current_session(Some(sess))
+  sess.live_sync_enabled = true
+  let core = sess.core
+  let me = match sync::parse_cloud_me_strict(rh_json(me_json("u-a", [IT_WS1]))) { Ok(v) => v; Err(e) => panic(e) }
+  let ws = match sync::parse_cloud_workspace_strict(rh_json(workspace_json(IT_WS1, [IT_ST1, IT_ST2])), IT_WS1) { Ok(v) => v; Err(e) => panic(e) }
+  rctt_must(core.commit_cloud_me(me, req_seq=core.membership.next_cloud_seq()) is Ok(true), "account")
+  rctt_must(core.commit_cloud_workspace(ws, req_seq=core.membership.next_cloud_seq()) is Ok(true), "workspace")
+  let st = IT_WS1 + "/" + IT_ST1
+  core.local_outbox.set_online(online)
+  for at in [st, IT_WS1 + "/" + IT_ST2] {
+    core.attach_station_transport(at, rlh_station().transport(), workspace=IT_WS1)
+    if online { core.note_station_link(at, sync::ConnectionState::Connected) }
+    sess.station_online.set(at, true)
+    let ev = match core.station_events(at) { Some(e) => e; None => panic("station") }
+    let row = rh_json("{\"id\":\"c-42\",\"session\":\"chat:c-42\",\"thread\":42,\"title\":\"T\",\"unread\":1,\"agents\":[{\"key\":\"chat:c-42\"},{\"key\":\"alias\"}]}")
+    must_hold(ev.apply_snapshot(base_codec::json_arr([row])) is sql::SqlResult::Ok(_), "snapshot")
+    must_hold(ev.put_thread_one(rh_json("{\"id\":42,\"surface\":\"ember\",\"title\":\"T\",\"home\":\"chat:c-42\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-42\"},{\"session\":\"alias\"}]}")), "thread")
+  }
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  pf_send(visit_call(IT_WS1, st, "chat:c-42", 42))
+  fsl_wakes(sess)
+  (sess, sqlite.ran)
+}
+
+fn refresh_scene(online : Bool) -> RuntimeSession {
+  refresh_scene_with_ran(online).0
+}
+
+fn refresh_open(id : Int, name : String, station : String, params : String) -> Unit {
+  pf_send("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"" + name + "\",\"station\":\"" + station + "\"," + params + "}}")
+}
+
+test "call refresh: moved source and destination, session aliases and unresolved readers" {
+  let sess = refresh_scene(true)
+  let st = IT_WS1 + "/" + IT_ST1
+  let dest = IT_WS1 + "/" + IT_ST2
+  let loc = store::MovedTo::{ station: dest, thread: Some(42), there: Some(42), at: None, came: false }
+  must_hold(store::put_moved(sess.db, st, "chat:c-42", Some(loc)) is sql::SqlResult::Ok(_), "move")
+  refresh_open(10, "chat", st, "\"session\":\"chat:c-42\",\"compact\":true")
+  refresh_open(11, "chat", dest, "\"thread\":42")
+  refresh_open(12, "chat", dest, "\"session\":\"alias\",\"compact\":true")
+  refresh_open(13, "chat", dest, "\"session\":\"new:unknown\"")
+  for id in [10L, 11L, 12L] {
+    must_hold(sess.core.chat_sub_resolved_target(id) == Some((dest, Some(42))), "resolved " + id.to_string())
+  }
+  let threads : Map[String, Bool] = Map::new()
+  threads.set(sync::chat_thread_key(dest, 42), true)
+  if sess.core.chat_frame_candidates(threads, None) is Some(ids) {
+    for id in [10L,11L,12L,13L] { must_hold(ids.contains(id), "page " + id.to_string()) }
+  }
+  let mut id = 20
+  for name in ["chatRow", "chatWatch"] {
+    for pair in [(st, "chat:c-42"), (dest, "chat:c-42"), (dest, "alias"), (dest, "new:unknown")] {
+      let (at, key) = pair
+      refresh_open(id, name, at, "\"session\":\"" + key + "\"")
+      id += 1
+      let topic = tr_topic(name, [("station", base_codec::json_str(at)), ("session", base_codec::json_str(key))])
+      must_hold(sess.core.row_may_read_thread(topic, dest, 42), "target " + key)
+      if key == "new:unknown" || key == "chat:c-42" {
+        must_hold(sess.core.row_may_read_thread(topic, dest, 43) == (key == "new:unknown"), "scope " + name + key)
+      }
+    }
+  }
+  pion_rt_test_emitted_clear()
+  pf_send("{\"id\":90,\"call\":\"chat.send\",\"params\":{\"station\":\"" + dest + "\",\"session\":\"chat:c-42\",\"text\":\"reply\"}}")
+  fsl_wakes(sess)
+  must_hold(emitted_text().contains("\"ok\""), "sent")
+  pion_rt_test_emitted_clear()
+  for name in ["chat","chatRow","chatWatch","workspaceMarks"] { emit_topic_refresh(sess, name) }
+  must_hold(emitted_text() == "", "full refresh after send " + emitted_text())
+  set_current_session(None)
+}
+
+test "call refresh: bad parameters leave pages alone, offline reads park and overlays roll back" {
+  let sess = refresh_scene(false)
+  let st = IT_WS1 + "/" + IT_ST1
+  refresh_open(10, "chat", st, "\"thread\":42")
+  refresh_open(11, "chatRow", st, "\"session\":\"chat:c-42\"")
+  let prefix = "\",\"params\":{\"station\":\"" + st + "\""
+  pf_send("{\"id\":99,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}")
+  fsl_wakes(sess)
+  for sub in sess.runtime_subs.named("chat") { sub.unseen_change = false }
+  pion_rt_test_emitted_clear()
+  pf_send("{\"id\":91,\"call\":\"chat.read" + prefix + "}}")
+  must_hold(emitted_text().contains("bad_params"), "missing thread " + emitted_text())
+  must_hold(sess.runtime_subs.get(10L) is Some(sub) && !sub.unseen_change, "no refresh")
+  pf_send(visit_call(IT_WS1, st, "chat:c-42", 42))
+  for pair in [("chat.read", ",\"thread\":42,\"seq\":1"), ("chat.rename", ",\"session\":\"chat:c-42\",\"title\":\"Edited\""), ("chat.pin", ",\"session\":\"chat:c-42\",\"pinned\":true")] {
+    pion_rt_test_emitted_clear()
+    pf_send("{\"id\":92,\"call\":\"" + pair.0 + prefix + pair.1 + "}}")
+    fsl_wakes(sess)
+    must_hold(emitted_text().contains("offline"), pair.0 + emitted_text())
+    if pair.0 == "chat.read" {
+      must_hold(sess.core.read_recovery.parked.length() == 1, "parked")
+    } else {
+      must_hold(fus_lines(11L).length() >= 2, "applied and rolled back " + emitted_text())
+    }
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "chatRow")
+    emit_topic_refresh(sess, "chat")
+    must_hold(emitted_text() == "", "stale page " + emitted_text())
+  }
+  set_current_session(None)
+}
+
+test "call refresh: ordinary chat.send reuses chats list body with 0 SQL while decision.answer rebuilds card badge" {
+  let (sess, ran) = refresh_scene_with_ran(true)
+  let st = IT_WS1 + "/" + IT_ST1
+  let ev = match sess.core.station_events(st) { Some(e) => e; None => panic("station") }
+  let row_plain = rh_json("{\"id\":\"c-42\",\"session\":\"chat:c-42\",\"thread\":42,\"title\":\"T\",\"unread\":1,\"agents\":[{\"key\":\"chat:c-42\"}]}")
+  let row_card = rh_json("{\"id\":\"c-43\",\"session\":\"chat:c-43\",\"thread\":43,\"title\":\"Card\",\"unread\":1,\"agents\":[{\"key\":\"chat:c-43\"}],\"card\":{\"seq\":1,\"card\":{\"type\":\"options\",\"question\":\"Go?\",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"}]},\"message\":{\"text\":\"Go?\",\"authorName\":\"agent\",\"ts\":\"10\"}}}")
+  must_hold(ev.apply_snapshot(base_codec::json_arr([row_plain, row_card])) is sql::SqlResult::Ok(_), "snapshot with plain and card")
+  must_hold(ev.put_thread_one(rh_json("{\"id\":43,\"surface\":\"ember\",\"title\":\"Card\",\"home\":\"chat:c-43\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-43\"}]}")), "thread 43")
+  let _ = sess.sh.rt.run_ready()
+  let _ = drain_and_emit(sess)
+
+  pion_rt_test_emitted_clear()
+  pf_send("{\"id\":30,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  fsl_wakes(sess)
+  let init_chats = emitted_text()
+  must_hold(init_chats.contains("\"c-42\"") && init_chats.contains("\"c-43\""), "initial chats subscribed: " + init_chats)
+
+  // Ordinary chat.send on thread 42 (no card): refresh:chats reuses cached body via body_again with 0 chat-list SQL reads
+  ran.clear()
+  pion_rt_test_emitted_clear()
+  pf_send("{\"id\":31,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st + "\",\"thread\":42,\"text\":\"plain note\",\"clientKey\":\"ck-plain-1\"}}")
+  fsl_wakes(sess)
+  must_hold(emitted_text().contains("\"ok\""), "chat.send ok")
+  let mut list_sql = 0
+  let seen_list : Array[String] = []
+  for q in ran {
+    if q.contains("FROM chat_row") || q.contains("FROM chat INDEXED BY chat_recent") || q.contains("FROM chat_counts") || q.contains("FROM pending") || q.contains("FROM changing") {
+      list_sql += 1
+      seen_list.push(q)
+    }
+  }
+  must_hold(list_sql == 0, "ordinary chat.send must reuse chats body with 0 list SQL, got " + list_sql.to_string() + ": " + seen_list.join(" | "))
+
+  // Compare with forced full rebuild: byte-identical chats payload (no emission)
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "chats")
+  must_hold(emitted_text() == "", "cached chats matches full rebuild byte-for-byte: " + emitted_text())
+
+  // decision.answer on thread 43: asks_hold becomes false, so chats rebuilds and clears the card badge
+  pion_rt_test_emitted_clear()
+  pf_send("{\"id\":32,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + st + "\",\"thread\":43,\"seq\":1,\"option\":\"OK\",\"idem\":\"ck-ans-43\"}}")
+  fsl_wakes(sess)
+  let ans_out = emitted_text()
+  must_hold(ans_out.contains("\"ok\""), "decision.answer ok: " + ans_out)
+  must_hold(ans_out.contains("\"id\":30"), "decision.answer updates chats subscriber to clear card badge: " + ans_out)
+  set_current_session(None)
+}
+
+test "call refresh: synchronous workspaceMarks follower drops queued unfiltered duplicate" {
+  let sess = refresh_scene(true)
+  sess.refreshes.let_go()
+  sess.refreshes.epoch = sess.core.account_epoch
+  refresh_later(sess, "workspaceMarks")
+  refresh_later(sess, "chat", only=Some(fn(_t) { true }))
+  must_hold(sess.refreshes.left() == 2, "two queued refreshes")
+  drop_queued_whole_refresh(sess, "workspaceMarks")
+  must_hold(sess.refreshes.left() == 1, "unfiltered workspaceMarks dropped, filtered chat kept")
+  must_hold(sess.refreshes.waiting[sess.refreshes.head].name == "chat", "remaining item is chat")
+  // Filtered workspaceMarks must NOT be dropped
+  refresh_later(sess, "workspaceMarks", only=Some(fn(_t) { true }))
+  drop_queued_whole_refresh(sess, "workspaceMarks")
+  must_hold(sess.refreshes.left() == 2, "filtered workspaceMarks preserved")
+  sess.refreshes.let_go()
+  set_current_session(None)
+}

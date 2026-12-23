@@ -73,7 +73,7 @@ struct HostMove {
 }
 
 // agents/runtime.ts RUNTIME_KINDS: a profile handed over runs one of these, or none (a service's).
-let RUNTIMES : Array[String] = ["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro","fx"]
+let RUNTIMES : Array[String] = ["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro","fx","vibe"]
 
 // The files a profile's login is in, under its home (index.ts `signInFiles`): a subscription's by its runtime, a
 // service's (Colab's), an OpenCode Go profile signed in to the OpenCode Console, a Kimi Code one signed in to Kimi; a
@@ -96,12 +96,13 @@ fn sign_in_files(p : base_codec::Json) -> Array[String] {
         "devin" => { out.push("devin/data/devin/credentials.toml"); out.push("devin/account.json") }
         "agy" => { out.push("agy/.gemini/antigravity-cli/antigravity-oauth-token"); out.push("agy/account.json") }
         "kiro" => { out.push("kiro/data/kiro-cli/data.sqlite3"); out.push("kiro/account.json") }
+        "vibe" => { out.push("vibe/home/oidc_tokens.json"); out.push("vibe/home/auth_mechanism.json") }
         _ => ()
       }
     }
   }
   if kind == "opencode-go" && jtrue(access,"login") { out.push("opencode-console.json") }
-  if kind == "api-provider" && jstr(access,"provider") == "kimi-code" && jtrue(access,"login") { out.push("kimi-code.json"); out.push("kimi-code.token") }
+  if kind == "api-provider" && (jstr(access,"provider") == "kimi-code" || jstr(access,"provider") == "kimi-code-global") && jtrue(access,"login") { out.push("kimi-code.json"); out.push("kimi-code.token") }
   out
 }
 
@@ -117,7 +118,7 @@ fn own_file(home : String, name : String) -> Option[String] {
 fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : String, ws : String, reply : Channel[Result[(String,String),String]], restore_id : String, policy_checked~ : Bool = false) -> Unit {
   let fail = fn(e : String) -> Unit { let _ = reply.send(Err(e)) }
   let check_policy = fn() {
-    let request = base_codec::json_obj([("method",base_codec::json_str("describe")),("workspace",base_codec::json_str(ws)),("caps",MODEL_POLICY_CAPS)])
+    let request = base_codec::json_obj([("method",base_codec::json_str("describe")),("workspace",base_codec::json_str(ws)),("caps",model_policy_caps())])
     self.ask(to,Some(ws),request,TakePolicyDescribed(profile,to,ws,reply,restore_id))
   }
   // (one under way already: asked again as it was, to that station alone)
@@ -155,7 +156,7 @@ fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : 
     let path = match own_file(home,name) { Some(path) => path; None => continue }
     match sh_read(w,path) { Ok(t) => { files.push(name); credentials.push((name,base_codec::json_str(base_codec::base64_encode(t.to_bytes())))) }; Err(e) => { fail("the account's sign-in could not be read: " + e); return } }
   }
-  let email = if subscription(p) { email_of(w,self.data,p).unwrap_or("") } else { "" }
+  let email = if subscription(p) { email_of(w, self.data, p, cache=Some(self.slots.email_cache)).unwrap_or("") } else { "" }
   let share = jget(p,"share")
   // (one shared by a selector is handed over with it, only to a station the selector lends it to (the new host is one
   // that may use it, as every other) and that reads selectors: one that does not would keep its `allow` and lend it
@@ -169,7 +170,7 @@ fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : 
   let given = obj_fields(portable_moving(p))
   base_codec::json_obj_set(given,"access",jget(p,"access"))
   let send_pid = if restore_id != "" { restore_id } else { profile }
-  let request : Array[(String,base_codec::Json)] = [("method",base_codec::json_str(if jstr(p,"modelPolicy") == "allowlist" { if selector is Null { "share.takeModelPolicy" } else { "share.takeSelectorModelPolicy" } } else if selector is Null { "share.take" } else { TAKE_SELECTOR })),("profileId",base_codec::json_str(send_pid)),("profile",base_codec::json_obj(given)),("served",station_common::json_str_arr(served)),("lang",base_codec::json_str(said_lang(w,self.data,"zh","en"))),("email",if email == "" { base_codec::json_null() } else { base_codec::json_str(email) }),("credentials",base_codec::json_obj(credentials))]
+  let request : Array[(String,base_codec::Json)] = [("method",base_codec::json_str(if jstr(p,"modelPolicy") == "allowlist" { if selector is Null { "share.takeModelPolicy" } else { "share.takeSelectorModelPolicy" } } else if selector is Null { "share.take" } else { TAKE_SELECTOR })),("profileId",base_codec::json_str(send_pid)),("profile",base_codec::json_obj(given)),("served",station_common::json_str_arr(served)),("lang",base_codec::json_str(if said_lang(w,self.data) is station_ops::Lang::En { "en" } else { "zh" })),("email",if email == "" { base_codec::json_null() } else { base_codec::json_str(email) }),("credentials",base_codec::json_obj(credentials))]
   let moving = fn(share : String, made : Bool, allow : base_codec::Json, auto : Bool) -> HostMove {
     HostMove::{to:to,profile:profile,share:share,made:made,allow:allow,auto:auto,credentials:files,name:name,email:email,ws:ws,served:served,home:home,reply:reply}
   }
@@ -390,6 +391,25 @@ fn same_account(p : base_codec::Json, given : base_codec::Json) -> Bool {
   base_codec::json_stringify(jget(p,"access")) == base_codec::json_stringify(jget(given,"access")) && jstr(p,"runtime") == jstr(given,"runtime") && base_codec::json_stringify(sorted_obj(jget(p,"env"))) == base_codec::json_stringify(sorted_obj(jget(portable_moving(given),"env")))
 }
 
+// A profile of this station's of the Codex account hand-over `given` brings (index.ts `sameAccountHere`): only where both
+// logins say the same ChatGPT workspace and user. One address signs in to several workspaces (a personal plan, a team),
+// and one taken as another's would lose its login on the station it came from.
+fn same_codex_account(w : Option[World], data : String, list : Array[base_codec::Json], given : base_codec::Json, credentials : base_codec::Json) -> Option[String] {
+  if jstr(given,"runtime") != "codex" || jstr(jget(given,"access"),"kind") != "subscription" { return None }
+  let came = match base_codec::json_obj_get(obj_fields(credentials),"auth.json") {
+    Some(Str(t)) => match base_codec::base64_decode(t) { Some(b) => station_drivers::codex_account_identity_from_json(b.to_string()); None => None }
+    _ => None
+  }
+  let came = match came { Some(c) => c; None => return None }
+  for p in list {
+    if jtrue(p,"machine") || borrowed_profile(p) || jstr(p,"runtime") != "codex" || jstr(jget(p,"access"),"kind") != jstr(jget(given,"access"),"kind") { continue }
+    let home = home_of(data,p)
+    let here = match own_file(home,"auth.json") { Some(path) => match sh_read(w,path) { Ok(t) => station_drivers::codex_account_identity_from_json(t); Err(_) => None }; None => None }
+    if here == Some(came) { return Some(jstr(p,"id")) }
+  }
+  None
+}
+
 // The login files handed over with profile `given`, checked whole before anything is written: each one its runtime
 // signs in with, readable; one it does not is refused (a login taken without all of it would be let go of there).
 fn sign_ins_of(given : base_codec::Json, credentials : base_codec::Json) -> Result[Array[(String,Bytes)],String] {
@@ -463,16 +483,23 @@ fn Sharing::take(self : Sharing, w : Option[World], peer : String, request : bas
     let before = jstr(base_codec::json_obj(taken),asked)
     // (answered taken only where the profile it made is here as that account with its sign-in files: one whose files
     // are not all here is written again; its id holding another account refuses it)
-    match if before != "" { profile_by_id_disk(self.data,before) } else { None } {
+    let half_taken = match if before != "" { profile_by_id_disk(self.data,before) } else { None } {
       Some(p) if same_account(p,given) => match signed_in_here(w,home_of(self.data,p),jget(request,"credentials")) {
         AllHere => return Ok(base_codec::json_obj([("taken",base_codec::json_bool(true)),("id",base_codec::json_str(before))]))
         // (one renewed here since: never put back as it was, nor answered as taken)
         Other(name) => return Err("this station's copy of the account's sign-in " + name + " changed since it took it: not taken again, nothing here written over")
         Unread(name,e) => return Err("this station's copy of the account's sign-in " + name + " cannot be read (" + e + "): not taken again, nothing here written over")
-        Missing => ()
+        Missing => true
       }
       Some(_) => return Err("this station has another account under the id it took this one as: not taken again")
-      None => ()
+      None => false
+    }
+    // (one of the same account this station has already: that one, which the other station then lets go of)
+    if !half_taken {
+      match same_codex_account(w,self.data,list,given,jget(request,"credentials")) {
+        Some(id) => return Ok(base_codec::json_obj([("taken",base_codec::json_bool(true)),("id",base_codec::json_str(id)),("had",base_codec::json_bool(true))]))
+        None => ()
+      }
     }
     // (its id here kept as taken first, so that one asked again after a stop between is the same one, not a second)
     let local = if before != "" { before } else { id_for(list,jstr(request,"profileId"),"moved-" + new_share_id()?.slice(3,11)) }

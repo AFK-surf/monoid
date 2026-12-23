@@ -74,6 +74,7 @@ fn plugin_named(x : String) -> String {
     "message_card" => "web-pages.plugins.ask.slot.message_card"
     "sidebar_applet" => "web-pages.plugins.ask.slot.sidebar_applet"
     "settings_panel" => "web-pages.plugins.ask.slot.settings_panel"
+    "main_page" => "web-pages.plugins.ask.slot.main_page"
     "chat.created" => "web-pages.plugins.ask.event.chat.created"
     "chat.state_changed" => "web-pages.plugins.ask.event.chat.state_changed"
     "turn.started" => "web-pages.plugins.ask.event.turn.started"
@@ -130,6 +131,8 @@ pub fn plugin_grant_words(key : String, params : Array[String]) -> String {
     "sched.hooks" => fill("web-pages.plugins.ask.perm.schedHooks", [("hooks", plugin_list(params))])
     "ui.view" if at(1) != "" => fill("web-pages.plugins.ask.perm.viewNamed", [("title", at(1)), ("slot", plugin_named(at(0)))])
     "ui.view" => fill("web-pages.plugins.ask.perm.view", [("slot", plugin_named(at(0)))])
+    "ui.service" => fill("web-pages.plugins.ask.perm.uiService", [("station", at(0)), ("job", at(1))])
+    "ui.file" => fill("web-pages.plugins.ask.perm.uiFile", [("station", at(0)), ("root", at(1)), ("path", at(2))])
     "tool" => fill("web-pages.plugins.ask.perm.tool", [("name", at(0))])
     "hooks.events" => fill("web-pages.plugins.ask.perm.events", [("events", plugin_list(params))])
     "provider" => fill("web-pages.plugins.ask.perm.provider", [("kind", plugin_named(at(0)))])

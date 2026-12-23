@@ -55,7 +55,7 @@ pub fn ClientCore::agy_file_input(self : ClientCore, ws : String) -> Bool {
 }
 
 fn ClientCore::ws_settings_write(self : ClientCore, ws : String, held : views::WorkspaceSettingsHeld) -> Unit {
-  let _ = store::put_workspace_pref(self.db, ws, WS_SETTINGS_PREF, base_codec::json_stringify(views::workspace_settings_held_json(held)))
+  let _ = self.put_workspace_pref_soon_staged(ws, WS_SETTINGS_PREF, base_codec::json_stringify(views::workspace_settings_held_json(held)))
 }
 
 /// `#mark`: station `id` of `ws` put in or taken out of `owed` or `met`, where it changed.
@@ -105,22 +105,11 @@ fn ClientCore::ws_settings_take(self : ClientCore, ws : String, given : views::W
   self.ws_settings_seq += 1
   // (the workspace's ways page says whether its Antigravity messages go as files)
   self.ways.touched = true
-  self.ws_settings_write(ws, views::WorkspaceSettingsHeld::{ sub: held.sub, settings: Some(given), owed: held.owed, met: held.met })
-  if !self.ws_settings_manager(ws) {
-    return
-  }
-  let stations = self.stars_stations(ws)
-  for i in 0..<stations.length() {
-    let (address, id) = stations[i]
-    if besides == Some(address) {
-      continue
-    }
-    if !self.stars_reached(address) {
-      self.ws_settings_mark(ws, true, id, true)
-    } else {
-      self.carry_workspace_settings(address)
-    }
-  }
+  let reached : Array[String] = []
+  let owed = held.owed.copy()
+  if self.ws_settings_manager(ws) { self.carry_stations(ws, besides, owed, reached) }
+  self.ws_settings_write(ws, views::WorkspaceSettingsHeld::{ sub: held.sub, settings: Some(given), owed, met: held.met })
+  for address in reached { self.carry_workspace_settings(address) }
 }
 
 /// `owedTo`: whether station `address` is owed a carry, or was never read here.
@@ -242,7 +231,7 @@ fn ClientCore::ws_settings_set(self : ClientCore, ws : String, params : base_cod
     Some(h) => h
     None => return Err(invalid_params(i18n::tr(self.lang, "core-misc.presets.signedOut")))
   }
-  if self.membership.has_pending_auth_confirm(ws) {
+  if self.workspace_cloud_confirm_pending(ws) {
     return Err(ClientCore::pending_confirm_err())
   }
   if !self.ws_settings_manager(ws) {

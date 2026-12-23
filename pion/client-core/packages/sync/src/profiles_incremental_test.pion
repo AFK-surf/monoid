@@ -1,0 +1,111 @@
+// The accounts' lists made again as one station's account moves (`profile_rows_cached` of `profiles` and of
+// `profilesOverview`, `present::WorkspaceProfilesMemo`, the overview's pools), on real SQLite: every other station's part
+// is the very value it was, every account the moved station is no copy of is the very item it was, the pools read the
+// moved accounts' rows alone again, and all is said as a core that kept nothing says it.
+
+import "base_codec"
+import "effect"
+import "present"
+
+fn pit_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("profiles incremental: " + what)
+  }
+}
+
+fn pit_rows(core : ClientCore, overview_only : Bool) -> ProfileRowsKept {
+  let infos = match core.page_stations(21L, OPS_WS) { Ok(xs) => xs; Err(_) => panic("profiles incremental: no stations") }
+  let cache = if overview_only { core.profiles_overview_rows_memo } else { core.profile_rows_memo }
+  match core.profile_rows_cached(cache, OPS_WS, infos, overview_only) {
+    Ok(k) => k
+    Err(e) => panic("profiles incremental: rows: " + e)
+  }
+}
+
+/// How many of `now`'s items are the very items `was` had by their keys.
+fn pit_same(was : base_codec::Json, now : base_codec::Json) -> Int {
+  let by : Map[String, base_codec::Json] = Map::new()
+  for it in present::cj_arr(was, "items") {
+    by.set(present::cj_string(it, "key").unwrap_or(""), it)
+  }
+  let mut same = 0
+  for it in present::cj_arr(now, "items") {
+    match by.get(present::cj_string(it, "key").unwrap_or("")) {
+      Some(w) => if physical_equal(w, it) { same += 1 }
+      None => ()
+    }
+  }
+  same
+}
+
+test "one station's account moved among 40 stations of 25: the rest kept as they were, all said as made whole" {
+  let n = 40
+  let per = 25
+  let rt = effect::Runtime::new()
+  let (core, _) = pow_open(rt, n, per)
+  let _ = pow_shown(core)
+  let full0 = pit_rows(core, false)
+  let light0 = pit_rows(core, true)
+  let items = present::cj_arr(full0.listed, "items").length()
+  // (a third of each station's profiles are one account signed in on every station: `pow_profile`)
+  let shared = (per + 2) / 3
+  pit_must(items == n * (per - shared) + shared, "accounts: " + items.to_string())
+  let (_, _, read0, _) = pow_work(core)
+  // (station 2's account `p2-1`, its own alone, its week spent)
+  pow_write(core, 2, pow_overview(2, per, 0, k=1, used=75))
+  let overview = pow_value(core)
+  let (_, _, read1, _) = pow_work(core)
+  let full1 = pit_rows(core, false)
+  let light1 = pit_rows(core, true)
+  // (that account's item alone made again: the accounts station 2 shares with every station are of its rows kept as
+  // they were, the very values)
+  let moved = 1
+  pit_must(pit_same(full0.listed, full1.listed) == items - moved, "the list's kept: " + pit_same(full0.listed, full1.listed).to_string() + " of " + items.to_string())
+  pit_must(pit_same(light0.listed, light1.listed) == items - moved, "the overview's kept: " + pit_same(light0.listed, light1.listed).to_string())
+  pit_must(read1 - read0 <= moved, "the pools read " + (read1 - read0).to_string() + " accounts again, the moved " + moved.to_string() + " at most")
+  // (every other station's part the very value it was made of)
+  let mut parts_kept = 0
+  for i in 0..<full1.stations.length() {
+    if physical_equal(full1.stations[i].overview, full0.stations[i].overview) { parts_kept += 1 }
+  }
+  pit_must(parts_kept == n - 1, "stations' parts kept: " + parts_kept.to_string())
+  // (as a core that kept nothing says each)
+  let full_said = base_codec::json_stringify(full1.listed)
+  let light_said = base_codec::json_stringify(light1.listed)
+  let overview_said = base_codec::json_stringify(overview)
+  pit_must(base_codec::json_stringify(pow_fresh(core)) == overview_said, "the overview as made whole")
+  pit_must(base_codec::json_stringify(pit_rows(core, false).listed) == full_said, "the list as made whole")
+  pit_must(base_codec::json_stringify(pit_rows(core, true).listed) == light_said, "the overview's items as made whole")
+  core.stop()
+}
+
+test "accounts moved one after another, a station's checks, its processes: each said as made whole" {
+  let n = 6
+  let per = 7
+  let rt = effect::Runtime::new()
+  // (a core made again of what it kept each time, and one beside it that keeps nothing)
+  let (core, _) = pow_open(rt, n, per)
+  let (whole, _) = pow_open(rt, n, per)
+  let _ = pow_shown(core)
+  let _ = pit_rows(core, false)
+  let writes : Array[(Int, String)] = [
+    (2, pow_overview(2, per, 0, k=1, used=75)),
+    (2, pow_overview(2, per, 0, k=1, used=76)),
+    (3, pow_overview(3, per, 0, k=0, used=90)),
+    (4, pow_overview(4, per, 5)),
+    (5, pow_overview(5, per, 0, checked=61000L)),
+    (2, pow_overview(2, per - 1, 0)),
+    (2, pow_overview(2, per, 0)),
+  ]
+  for w in writes {
+    let (i, overview) = w
+    pow_write(core, i, overview)
+    pow_write(whole, i, overview)
+    let said = base_codec::json_stringify(pow_value(core))
+    let full = base_codec::json_stringify(pit_rows(core, false).listed)
+    pit_must(base_codec::json_stringify(pow_fresh(whole)) == said, "station " + i.to_string() + ": the overview as made whole")
+    pit_must(base_codec::json_stringify(pit_rows(whole, false).listed) == full, "station " + i.to_string() + ": the list as made whole")
+  }
+  core.stop()
+  whole.stop()
+}

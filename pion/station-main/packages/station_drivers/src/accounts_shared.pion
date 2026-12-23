@@ -2,6 +2,7 @@
 // (`station/src/accounts/machine.ts` `codexAccountIdentity` and `station/src/sessions/accounts.ts` `accountKey`).
 
 import "base_codec"
+import "crypto"
 import "station_common"
 
 fn base64url_decode(s : String) -> Option[Bytes] {
@@ -17,7 +18,8 @@ fn base64url_decode(s : String) -> Option[Bytes] {
   base_codec::base64_decode(std)
 }
 
-fn codex_jwt_sub(id_token : String) -> Option[String] {
+// What a Codex login's id token says of it (its payload, unverified: the login's own file).
+fn codex_jwt_claims(id_token : String) -> Option[base_codec::Json] {
   let parts = id_token.split(".")
   if parts.length() < 2 {
     return None
@@ -26,9 +28,16 @@ fn codex_jwt_sub(id_token : String) -> Option[String] {
     Some(b) => b
     None => return None
   }
-  let doc = match base_codec::json_parse(payload_bytes.to_string()) {
-    Ok(v) => v
-    Err(_) => return None
+  match base_codec::json_parse(payload_bytes.to_string()) {
+    Ok(v) => Some(v)
+    Err(_) => None
+  }
+}
+
+fn codex_jwt_sub(id_token : String) -> Option[String] {
+  let doc = match codex_jwt_claims(id_token) {
+    Some(v) => v
+    None => return None
   }
   match station_common::json_str_field(doc, "sub") {
     Some(sub) if sub.trim().length() > 0 => Some(sub)
@@ -38,11 +47,15 @@ fn codex_jwt_sub(id_token : String) -> Option[String] {
 
 /// Canonical Codex subscription account identity from `auth.json` text (`tokens.account_id` + JWT `id_token.sub`),
 /// matching `station/src/accounts/machine.ts` `codexAccountIdentity`. Returns `None` for unreadable/incomplete JSON.
-fn codex_account_identity_from_json(raw : String) -> Option[String] {
-  let doc = match base_codec::json_parse(raw) {
-    Ok(v) => v
-    Err(_) => return None
+pub fn codex_account_identity_from_json(raw : String) -> Option[String] {
+  match base_codec::json_parse(raw) {
+    Ok(doc) => codex_account_identity_of(doc)
+    Err(_) => None
   }
+}
+
+/// `codex_account_identity_from_json` of an `auth.json` already parsed.
+pub fn codex_account_identity_of(doc : base_codec::Json) -> Option[String] {
   let tokens = match base_codec::json_get(doc, "tokens") {
     Some(t) => t
     None => return None
@@ -63,6 +76,60 @@ fn codex_account_identity_from_json(raw : String) -> Option[String] {
     base_codec::json_str(account_id),
     base_codec::json_str(sub),
   ])))
+}
+
+/// The address a Mistral Vibe OIDC login's `oidc_tokens.json` is signed in as (accounts/index.ts `accountEmailSoon`
+/// of `vibe`): parses FileTokenStore's `entries["cli-oidc:v1:tokens"]` JSON string (or top-level `id_token`) and
+/// reads its JWT `email` claim.
+pub fn vibe_oidc_email_of(doc : base_codec::Json) -> Option[String] {
+  let entry = match base_codec::json_get(doc, "entries") {
+    Some(entries) => match base_codec::json_get(entries, "cli-oidc:v1:tokens") {
+      Some(Str(s)) => match base_codec::json_parse(s) { Ok(parsed) => parsed; Err(_) => doc }
+      Some(Obj(fs)) => base_codec::json_obj(fs)
+      _ => doc
+    }
+    None => doc
+  }
+  let token = station_common::json_str_field(entry, "id_token").unwrap_or("")
+  let claims = match codex_jwt_claims(token) {
+    Some(c) => c
+    None => return None
+  }
+  match station_common::json_str_field(claims, "email") {
+    Some(e) if e != "" => Some(e)
+    _ => None
+  }
+}
+
+/// The address a Codex login's `auth.json` is signed in as (accounts/index.ts `accountEmailSoon` of `codex`,
+/// host_upkeep `codex_auth_email_plan`): its id token's `email`, else its OpenAI profile's.
+pub fn codex_auth_email_of(doc : base_codec::Json) -> Option[String] {
+  let token = match base_codec::json_get(doc, "tokens") {
+    Some(t) => station_common::json_str_field(t, "id_token").unwrap_or("")
+    None => return None
+  }
+  let claims = match codex_jwt_claims(token) {
+    Some(c) => c
+    None => return None
+  }
+  match station_common::json_str_field(claims, "email") {
+    Some(e) if e != "" => return Some(e)
+    _ => ()
+  }
+  match base_codec::json_get(claims, "https://api.openai.com/profile") {
+    Some(prof) => match station_common::json_str_field(prof, "email") {
+      Some(e) if e != "" => Some(e)
+      _ => None
+    }
+    None => None
+  }
+}
+
+/// What the overview says of the account a Codex login is signed in to (`profileAccountMark`, accounts/index.ts): a
+/// digest of its identity, the same on every station signed in to it, telling apart two ChatGPT workspaces or plans of
+/// one address without saying either's id.
+pub fn codex_account_mark(identity : String) -> String {
+  crypto::sha256_hex(("codex:" + identity).to_bytes()).slice(0, 16)
 }
 
 /// Canonical account identity for a profile given its `auth.json` reader: Codex subscription profiles derive it
@@ -89,6 +156,23 @@ fn account_key_of(profile_id : String, account : Option[String]) -> String {
   }
 }
 
+// Each signal is demanded independently. Only a reader confined to one synchronous pick
+// may retain results: callers reusing PoolSignals across picks need live values.
+fn pick_signal[T](snapshot : Bool, read : (String) -> T) -> (String) -> T {
+  if !snapshot { return read }
+  let saved : Map[String, T] = Map::new()
+  fn(key : String) -> T {
+    match saved.get(key) {
+      Some(v) => v
+      None => {
+        let v = read(key)
+        saved.set(key, v)
+        v
+      }
+    }
+  }
+}
+
 /// Wrap `PoolSignals` so profiles sharing an underlying account key aggregate active load,
 /// `last_picked`, `spent` cooldown, and newest successful (`state == "ok"`) quota reading,
 /// while keeping each profile's own `check` (e.g. revoked `"login"`) and `host_unreachable` specific.
@@ -96,6 +180,7 @@ pub fn share_account_signals(
   candidates : Array[Profile],
   account_fn : (String) -> Option[String],
   base : PoolSignals,
+  snapshot~ : Bool = false,
 ) -> PoolSignals {
   let key_by_id : Map[String, String] = Map::new()
   let ids_by_key : Map[String, Array[String]] = Map::new()
@@ -108,86 +193,76 @@ pub fn share_account_signals(
       None => ids_by_key.set(k, [id])
     }
   }
-  let peers_of = fn(id : String) -> Array[String] {
-    let k = match key_by_id.get(id) {
+  let key_of = fn(id : String) -> String {
+    match key_by_id.get(id) {
       Some(v) => v
       None => account_key_of(id, account_fn(id))
     }
-    match ids_by_key.get(k) {
-      Some(arr) => arr
-      None => [id]
+  }
+  let total = fn(read : (String) -> Int) -> (String) -> Int {
+    let sum = pick_signal(snapshot, fn(key : String) -> Int {
+      let mut n = 0
+      for id in ids_by_key.get(key).unwrap_or([]) { n = n + read(id) }
+      n
+    })
+    fn(id : String) -> Int {
+      let key = key_of(id)
+      if ids_by_key.get(key).is_some() { sum(key) } else { read(id) }
     }
   }
+  let last = pick_signal(snapshot, fn(key : String) -> Int64 {
+    let mut latest = 0L
+    for id in ids_by_key.get(key).unwrap_or([]) {
+      let lp = (base.last_picked_fn)(id)
+      if lp > latest { latest = lp }
+    }
+    latest
+  })
+  let health = pick_signal(snapshot, base.health_fn)
+  let summaries : Map[String, (Bool, Option[ProfileQuota])] = Map::new()
   PoolSignals::{
     now_ms: base.now_ms,
     health_fn: fn(id : String) -> ProfileHealth {
-      let own = (base.health_fn)(id)
-      let peers = peers_of(id)
-      let mut any_spent = own.spent
-      let mut best_ok : Option[ProfileQuota] = match own.quota {
-        Some(q) if q.state == "ok" => Some(q)
-        _ => None
-      }
-      for i in 0..<peers.length() {
-        let pid = peers[i]
-        if pid == id { continue }
-        let ph = (base.health_fn)(pid)
-        if ph.spent {
-          any_spent = true
-        }
-        match ph.quota {
-          Some(pq) if pq.state == "ok" => {
-            match best_ok {
-              Some(cur) => if pq.checked_at > cur.checked_at { best_ok = Some(pq) }
-              None => best_ok = Some(pq)
+      // Reading may clear a cooldown. Read the requested profile first, but fold in
+      // candidate order so that a tied peer wins only if it was the first success.
+      let own = health(id)
+      let key = key_of(id)
+      let (spent, best) = match summaries.get(key) {
+        Some(pair) => pair
+        None => {
+          let mut any_spent = false
+          let mut newest : Option[ProfileQuota] = None
+          for pid in ids_by_key.get(key).unwrap_or([]) {
+            let h = if pid == id { own } else { health(pid) }
+            if h.spent { any_spent = true }
+            match h.quota {
+              Some(q) if q.state == "ok" => match newest {
+                Some(cur) if cur.checked_at >= q.checked_at => ()
+                _ => newest = Some(q)
+              }
+              _ => ()
             }
           }
-          _ => ()
+          let pair = (any_spent, newest)
+          if snapshot { summaries.set(key, pair) }
+          pair
         }
       }
-      let merged_quota = match best_ok {
-        Some(q) => Some(q)
-        None => own.quota
+      let quota = match (own.quota, best) {
+        (Some(q), Some(other)) if q.state == "ok" && q.checked_at >= other.checked_at => own.quota
+        (_, Some(q)) => Some(q)
+        _ => own.quota
       }
-      ProfileHealth::{
-        check: own.check,
-        quota: merged_quota,
-        spent: any_spent,
-        host_unreachable: own.host_unreachable,
-      }
+      ProfileHealth::{ ..own, quota, spent: own.spent || spent }
     },
-    load_fn: fn(id : String) -> Int {
-      let peers = peers_of(id)
-      let mut total = 0
-      for i in 0..<peers.length() {
-        total = total + (base.load_fn)(peers[i])
-      }
-      total
-    },
-    local_active_fn: fn(id : String) -> Int {
-      let peers = peers_of(id)
-      let mut total = 0
-      for i in 0..<peers.length() {
-        total = total + (base.local_active_fn)(peers[i])
-      }
-      total
-    },
-    remote_active_fn: fn(id : String) -> Int {
-      let peers = peers_of(id)
-      let mut total = 0
-      for i in 0..<peers.length() {
-        total = total + (base.remote_active_fn)(peers[i])
-      }
-      total
-    },
+    load_fn: total(base.load_fn),
+    local_active_fn: total(base.local_active_fn),
+    remote_active_fn: total(base.remote_active_fn),
     last_picked_fn: fn(id : String) -> Int64 {
-      let peers = peers_of(id)
-      let mut latest = 0L
-      for i in 0..<peers.length() {
-        let lp = (base.last_picked_fn)(peers[i])
-        if lp > latest { latest = lp }
-      }
-      latest
+      let key = key_of(id)
+      if ids_by_key.get(key).is_some() { return last(key) }
+      let lp = (base.last_picked_fn)(id)
+      if lp > 0L { lp } else { 0L }
     },
     max_sessions_fn: base.max_sessions_fn,
   }
@@ -210,8 +285,9 @@ fn profile_can_run_now(h : ProfileHealth, model : Option[String], now_ms : Int64
   quota_used_max(eff_quota, now_ms) < 100
 }
 
-/// When profile `id`, unable to run `model` now, is expected to refill (`accounts.ts` `refillOf`).
-fn refill_of_profile(h : ProfileHealth, model : Option[String], now_ms : Int64, since_ms : Int64) -> Int64 {
+/// When profile `id`, unable to run `model` now, is expected to refill (`accounts.ts` `refillOf`): the last refill of its
+/// used-up windows, or, none known, when the cooldown a limit set on it ends (`spent_until`), else `since_ms` and a while.
+fn refill_of_profile(h : ProfileHealth, model : Option[String], now_ms : Int64, since_ms : Int64, spent_until : Option[Int64]) -> Int64 {
   let eff_quota = quota_for_model(h.quota, model)
   let mut latest_reset : Option[Int64] = None
   match eff_quota {
@@ -232,9 +308,10 @@ fn refill_of_profile(h : ProfileHealth, model : Option[String], now_ms : Int64, 
     }
     None => ()
   }
-  match latest_reset {
-    Some(ra) => ra
-    None => {
+  match (latest_reset, spent_until) {
+    (Some(ra), _) => ra
+    (None, Some(until)) if until > now_ms => until
+    _ => {
       let base = if since_ms > 0L { since_ms } else { now_ms }
       base + SPENT_FOR_MS
     }
@@ -243,7 +320,8 @@ fn refill_of_profile(h : ProfileHealth, model : Option[String], now_ms : Int64, 
 
 /// Eligibility-aware `refillsAt` (`accounts.ts:1148`): computes earliest refill time across `own`,
 /// same-runtime `same`, and cross-runtime `across` candidates while skipping session-capped,
-/// disabled-runtime, and `tools_out` profiles so it never returns `now_ms` and triggers a 0ms spin.
+/// disabled-runtime, `tools_out` and spent profiles so it never returns `now_ms` and triggers a 0ms spin.
+/// `spent_until_of`: when the cooldown a limit set on a profile ends, while it lasts (`own_spent_until` the own one's).
 pub fn refills_at_for_candidates(
   own_health : ProfileHealth,
   own_runtime : String,
@@ -256,8 +334,11 @@ pub fn refills_at_for_candidates(
   disabled_runtimes : Array[String],
   tools_out : (String, String) -> Bool,
   runtimes_of : (Profile) -> Array[String],
+  on_capped~ : Option[(String) -> Unit] = None,
+  own_spent_until~ : Option[Int64] = None,
+  spent_until_of~ : (String) -> Option[Int64] = fn(_ : String) -> Option[Int64] { None },
 ) -> Int64 {
-  let mut best = refill_of_profile(own_health, model, now_ms, since_ms)
+  let mut best = refill_of_profile(own_health, model, now_ms, since_ms, own_spent_until)
   let is_disabled = fn(rt : String) -> Bool {
     for d in disabled_runtimes {
       if d == rt { return true }
@@ -274,8 +355,12 @@ pub fn refills_at_for_candidates(
   for p in same {
     let h = (signals.health_fn)(p.id)
     if !profile_signs_in(h) { continue }
-    let can_now = !is_disabled(own_runtime) && profile_can_run_now(h, model, now_ms) && !tools_out(p.id, own_runtime) && !is_capped(p) && roomy(p, h)
-    let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms) }
+    let can_now = !is_disabled(own_runtime) && !h.spent && profile_can_run_now(h, model, now_ms) && !tools_out(p.id, own_runtime) && roomy(p, h)
+    if can_now && is_capped(p) {
+      if let Some(note) = on_capped { note(p.id) }
+      continue
+    }
+    let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms, spent_until_of(p.id)) }
     if cand < best { best = cand }
   }
   for p in across {
@@ -288,8 +373,12 @@ pub fn refills_at_for_candidates(
         break
       }
     }
-    let can_now = profile_can_run_now(h, model, now_ms) && has_rt && !is_capped(p) && roomy(p, h)
-    let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms) }
+    let can_now = !h.spent && profile_can_run_now(h, model, now_ms) && has_rt && roomy(p, h)
+    if can_now && is_capped(p) {
+      if let Some(note) = on_capped { note(p.id) }
+      continue
+    }
+    let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms, spent_until_of(p.id)) }
     if cand < best { best = cand }
   }
   best

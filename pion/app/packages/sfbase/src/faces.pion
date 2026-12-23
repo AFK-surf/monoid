@@ -1,12 +1,13 @@
 import "codec"
 import "collections"
+import "crypto"
 import "dmath"
+import "flate"
 import "hostapi"
 import "settings"
 import "sf"
 import "ui"
 import "utf16"
-import "zip"
 
 // The faces the app is set in, as this device chose them (sf/faces.mbt; the Android app's ui/Fonts.kt rememberFonts
 // and FaceFiles): the prefs' `faces` say each place's (ui, text, code); one still.fail keeps is had from the core, which
@@ -122,6 +123,22 @@ fn default_code_face() -> Bytes {
     Some(b) => b
     Option::None => sf::code_face()
   }
+}
+
+///|
+/// Whether catalog face `id` is the Inter face already bundled with the app
+/// (`inter_face()`, with oversized 1.366em enclosed glyphs unmapped from cmap —
+/// avoid downgrading to or fetching the unpatched catalog build).
+fn is_bundled_ui_face(id : String) -> Bool {
+  id == "inter"
+}
+
+///|
+/// Whether catalog face `id` is the JetBrains Mono face already bundled with the app
+/// (`sf::code_face()`, official v2.305 with full geometric-shape/symbol coverage — avoid
+/// downgrading to or fetching the older Google Fonts catalog build).
+fn is_bundled_code_face(id : String) -> Bool {
+  id == "jetbrains-mono"
 }
 
 ///|
@@ -357,11 +374,20 @@ fn sync_cjk_slot(src : Source, host_face : Int, id : String, list : Array[codec:
 /// The places' faces as the prefs say them, given to the host as each is here (call each frame, before the pages):
 /// with none chosen for the app's words, the desktop app's in the wide frame (`wide`).
 pub fn faces(src : Source, wide : Bool) -> Unit {
-  if ui::env("MBUI_FACES") != "" {
+  if ui::env("INVAR_FACES") != "" {
     return
   }
   let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
   guard prefs is Some(_) else { return }
+  // (every face given, given up or set here forgets what was shaped once, as the batch ends: a start that sets the
+  // three places, their CJK companions and the files of each weight redraws the window once, not at each; a frame
+  // that changes nothing forgets nothing)
+  ui::faces_batch(fn() { faces_set(src, wide, prefs) })
+}
+
+///|
+/// What faces does once the prefs are here, inside one ui::faces_batch.
+fn faces_set(src : Source, wide : Bool, prefs : Option[codec::Json]) -> Unit {
   own_ui_wide.set(wide)
   vector_cjk_had(src, prefs)
   // Windows' text tuning follows the switch the frame it changes (off on every other system: win_text_polish)
@@ -446,6 +472,13 @@ pub fn faces(src : Source, wide : Bool) -> Unit {
       if host_face == hostapi::face_ui && wide { desktop_face } else { "" }
     } else if id.starts_with(local_face) {
       id
+    } else if is_bundled_ui_face(id) {
+      match inter_face() {
+        Some(_) => id
+        Option::None => ""
+      }
+    } else if is_bundled_code_face(id) {
+      if default_code_face().length() > 0 { id } else { "" }
     } else {
       match face_had(src, id, files) {
         Some(_) => id
@@ -483,14 +516,18 @@ pub fn faces(src : Source, wide : Bool) -> Unit {
     }
     ui::face_clear(host_face)
     let mut loaded = now
-    if now == desktop_face {
+    if now == desktop_face || is_bundled_ui_face(now) {
       match inter_face() {
-        Some(b) => ignore(ui::face_add_bytes(host_face, b))
+        Some(b) => if !ui::face_add_bytes(host_face, b) { loaded = "" }
         Option::None => loaded = ""
       }
     } else if now == "" {
       if host_face == hostapi::face_code {
         ignore(ui::face_add_bytes(host_face, default_code_face()))
+      }
+    } else if is_bundled_code_face(now) {
+      if !ui::face_add_bytes(host_face, default_code_face()) {
+        loaded = ""
       }
     } else if now.starts_with(local_face) {
       // the machine's family; none of that name here (another machine's choice): the app's own
@@ -541,9 +578,8 @@ pub fn faces(src : Source, wide : Bool) -> Unit {
   }
   // Sync CJK companion slots 4..6 (textCjk reusing slot 4 when following uiCjk)
   let cjk_paths = settings::field(shown, "cjkPaths")
-  // (with none chosen and winTextPolish on, 思源黑体: ui_cjk_shown. Its files are had through the core's `fonts.file`
-  // as any face's whose paths the prefs do not say (`cjkPaths` covers only faces chosen): the core reads the copy it
-  // keeps, fetching only where it has none, so a later start reads the disk and asks nothing of the network)
+  // cjkPaths also covers the default 思源黑体 when winTextPolish is on and no UI companion was chosen.
+  // Missing paths still go through fonts.file.
   let ui_cjk = ui_cjk_shown(prefs)
   let raw_text_cjk = settings::text(chosen, "textCjk")
   let own_text_cjk = if raw_text_cjk != "" && raw_text_cjk != "none" { raw_text_cjk } else { "" }
@@ -583,6 +619,8 @@ pub fn faces(src : Source, wide : Bool) -> Unit {
   } else {
     ui::face_set_cjk_none(hostapi::face_code)
   }
+  // a code face that is not the app's own falls back to it for what it lacks (○ ● ■ □ and the like)
+  sync_code_face_fallback()
   // Keep own_code_face, local_try_face, and mono preview slots in sync with codeLigatures
   if ui::face_given(own_code_face) {
     ui::face_set_ligatures(own_code_face, code_ligatures)
@@ -669,9 +707,9 @@ fn face_files(src : Source, id : String, files : Array[codec::Json], at : Int, g
           got.push((FaceFile::Held(bytes), weight))
           face_files(src, id, files, at + 1, got, false, had)
         } else {
-          let whole = if zipped { zip::gunzip(bytes) } else { Some(bytes) }
+          let whole = if zipped { flate::gzip_decompress(bytes) } else { Ok(bytes) }
           match whole {
-            Some(b) if zip::sha256(b) == sha => {
+            Ok(b) if crypto::sha256_hex(b) == sha => {
               // kept unzipped from now on
               if zipped {
                 (src.call_bytes)("fonts.keep", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("sha256", codec::to_json(sha))]; collections::ordered_map_from_array(pairs) })), b, answer_unread)
@@ -731,6 +769,7 @@ fn face_preview(src : Source, id : String, index : Int, variable : Bool) -> Int 
             if collections::ordered_map_contains_mapkey(mono_face_ids, id) {
               preview_mono_slots.set(host_face, true)
               ui::face_set_ligatures(host_face, code_ligatures_on.v)
+              sync_code_fallback_slot(host_face, true)
             }
             host_face
           } else {
@@ -759,12 +798,14 @@ pub fn share_face_given() -> Int {
     let files = share_files()
     share_face_asked.v = collections::arr_iter(files).all(fn(f) { f.0.length() > 0 })
     if share_face_asked.v {
-      for file in files {
-        match zip::gunzip(file.0) {
-          Some(b) => ignore(ui::face_add_bytes(share_face, b, weight=file.1))
-          Option::None => ()
+      ui::faces_batch(fn() {
+        for file in files {
+          match flate::gzip_decompress(file.0) {
+            Ok(b) => ignore(ui::face_add_bytes(share_face, b, weight=file.1))
+            Err(_) => ()
+          }
         }
-      }
+      })
     }
   }
   share_face
@@ -805,18 +846,21 @@ pub fn share_face_whole(src : Source, drawing : Int) -> Unit {
   for f in files {
     let (file, weight) = f
     looks_file(src, file, fn(gz) {
-      match zip::gunzip(gz) {
-        Some(b) => {
+      match flate::gzip_decompress(gz) {
+        Ok(b) => {
           got.set(weight, b)
           if got.length() == files.length() && share_face_whole_asked.v != drawing {
             share_face_whole_asked.v = drawing
-            ui::face_clear(share_face)
-            for w in files {
-              ignore(ui::face_add_bytes(share_face, collections::opt_unwrap(collections::ordered_map_get_mapkey(got, w.1)), weight=w.1))
-            }
+            // (given over as one: the share face's words forgotten once, not at each weight)
+            ui::faces_batch(fn() {
+              ui::face_clear(share_face)
+              for w in files {
+                ignore(ui::face_add_bytes(share_face, collections::opt_unwrap(collections::ordered_map_get_mapkey(got, w.1)), weight=w.1))
+              }
+            })
           }
         }
-        Option::None => ()
+        Err(_) => ()
       }
     })
     |> ignore
@@ -824,13 +868,69 @@ pub fn share_face_whole(src : Source, drawing : Int) -> Unit {
 }
 
 ///|
+/// Give the app's carried default code face to `face_code` when no custom code face is loaded yet
+/// (e.g. deferred `jetbrains_mono.ttf` arriving on the web before `prefs` or with no custom code font).
+/// Come later than a custom code face or a mono preview, it is what those fall back to from then on.
+pub fn give_default_code_face_if_unset() -> Unit {
+  ui::faces_batch(fn() {
+    if default_code_face().length() == 0 {
+      return
+    }
+    if faces_in[hostapi::face_code] == "" && !ui::face_given(hostapi::face_code) {
+      ignore(ui::face_add_bytes(hostapi::face_code, default_code_face()))
+      ui::face_set_ligatures(hostapi::face_code, code_ligatures_on.v)
+      ui::face_set_fallback(hostapi::face_code, 0)
+    }
+    sync_code_face_fallback()
+  })
+}
+
+///|
+/// The app's own code face given to `own_code_face` once: that face, or 0 while its file is not here (a browser's
+/// before `jetbrains_mono.ttf` comes).
+fn ensure_own_code_face() -> Int {
+  if ui::face_given(own_code_face) {
+    return own_code_face
+  }
+  let bytes = default_code_face()
+  if bytes.length() == 0 {
+    return 0
+  }
+  if ui::face_add_bytes(own_code_face, bytes) {
+    ui::face_set_ligatures(own_code_face, code_ligatures_on.v)
+    own_code_face
+  } else {
+    0
+  }
+}
+
+///|
 /// The host face the fonts page's 默认 for code is in: the app's own code face, given to one of its own once.
 fn own_code_preview() -> Int {
-  if !ui::face_given(own_code_face) {
-    ignore(ui::face_add_bytes(own_code_face, sf::code_face()))
-    ui::face_set_ligatures(own_code_face, code_ligatures_on.v)
-  }
+  ignore(ensure_own_code_face())
   own_code_face
+}
+
+///|
+/// Slot `slot`, a code face given (`active`), falls back to the app's own code face for a character it has no glyph
+/// for; otherwise (not given, not a code face, or the app's own already) to nothing. Setting what is set changes nothing.
+pub fn sync_code_fallback_slot(slot : Int, active : Bool) -> Unit {
+  if active && ui::face_given(slot) {
+    ui::face_set_fallback(slot, ensure_own_code_face())
+  } else {
+    ui::face_set_fallback(slot, 0)
+  }
+}
+
+///|
+/// The code place's face and the fonts page's mono previews falling back to the app's own code face: the code place
+/// only while a face that is not the app's own is in it.
+fn sync_code_face_fallback() -> Unit {
+  let code_id = faces_in[hostapi::face_code]
+  sync_code_fallback_slot(hostapi::face_code, code_id != "" && !is_bundled_code_face(code_id))
+  { let it = collections::ordered_map_iter_lazy(preview_mono_slots); while true { match (it.next)() { Some((slot, _)) => {
+    sync_code_fallback_slot(slot, true)
+  }, None => break } } }
 }
 
 ///|

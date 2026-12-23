@@ -13,6 +13,7 @@ import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { PackAborted, PackedProgram, runPackedOnce } from "../src/sessions/packed-mb.ts";
 import { seekTable } from "./reference/packed.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+import { missing } from "./prereq.ts";
 
 const tempDirs: string[] = [];
 after(() => {
@@ -157,7 +158,7 @@ test("stillfail-pion E2E: ops against the TS seek table, >16 MiB lines, and real
   if (explicitEnv) {
     assert.ok(realPion !== null, `STILLFAIL_PION_READER is set (${explicitEnv}) but resolved to null`);
   } else if (realPion === null) {
-    t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
+    missing(t, "STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return;
   }
   const dir = freshDir("packed-real-pion-");

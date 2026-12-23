@@ -1,0 +1,442 @@
+// A moved chain held gives way to the cloud's linear one only where the root's owner said `succeed` from the one to
+// the other in their log (`read_lock_moved_return_k`, `lock::moved_return_ok`): held in its place with no pairing
+// again, by a read or by a `/v1/events` lock alone, by the owner's log the cloud carries where the one held is older,
+// or later as a body comes; a forged return, one no owner said, or a log cut short to hide an `off` changes nothing
+// (1:1 with client/core-ts/test/lock-moved-return.test.ts).
+
+import "base_codec"
+import "form"
+import "lock"
+
+fn mr_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn mr_succeed(from : String, to : String, prev : Option[String]) -> form::Json {
+  form::Json::Obj([
+    ("ws", lw_s(LW_WS)),
+    ("kind", lw_s("succeed")),
+    ("from", lw_s(from)),
+    ("successor", lw_s(to)),
+    ("prev", match prev { Some(p) => lw_s(p); None => form::Json::Null }),
+    ("salt", lw_s("63636363636363636363636363636363")),
+  ])
+}
+
+/// The cloud's chain of `g` with what it keeps of its return (`movedReturn {from, body?, log?}`).
+fn mr_cloud(g : form::Json, from : String, body : Option[form::Json], log : Option[Array[form::Json]]) -> base_codec::Json {
+  let mr : Array[(String, base_codec::Json)] = [("from", base_codec::json_str(from))]
+  match body {
+    Some(b) => mr.push(("body", form_to_codec(b)))
+    None => ()
+  }
+  match log {
+    Some(l) => mr.push(("log", lw_codec(l)))
+    None => ()
+  }
+  base_codec::json_obj([
+    ("head", base_codec::json_obj([("seq", base_codec::json_int(0)), ("hash", base_codec::json_str(lw_hash(g))), ("genesis", base_codec::json_str(lw_hash(g)))])),
+    ("entries", lw_codec([g])),
+    ("movedReturn", base_codec::json_obj(mr)),
+  ])
+}
+
+/// Alice's root log: its genesis, its `ws` committing to `open`, and each of `more` committed after (in order).
+fn mr_log(fx : MvFixture, more : Array[form::Json]) -> Array[form::Json] {
+  let c = native_lock_crypto()
+  let k = lw_keys()
+  let out = [fx.root_log[0], fx.root_log[1]]
+  for b in more {
+    out.push(lw_entry(k.a1_sign, "person:u-alice", out.length(), Some(lw_hash(out[out.length() - 1])), out.length().to_double(), "ws", form::Json::Obj([("t", lw_s(lock::ws_tag(LW_WS, fx.root, c))), ("h", lw_s(mv_body_hash(b)))])))
+  }
+  out
+}
+
+struct MrCase {
+  w : RdWorld
+  fx : MvFixture
+  g2 : form::Json
+  from : String
+  to : String
+  sb : form::Json
+}
+
+/// The moved chain held with alice's log as `held_more` says (after her `open`) and `kept` bodies beside it; the
+/// stations unreachable; `sb` her succession to the other root (its `prev` her `open`).
+fn mr_case(name : String, held_more : (form::Json) -> Array[form::Json], kept : (form::Json) -> Array[form::Json]) -> MrCase {
+  let k = lw_keys()
+  let fx0 = mv_fixture(k, [mv_st()])
+  let g2 = r7_other_root()
+  let from = lw_hash(fx0.chain[0])
+  let to = lw_hash(g2)
+  let sb = mr_succeed(from, to, Some(mv_body_hash(fx0.open)))
+  let fx = MvFixture::{ chain: fx0.chain, root_log: mr_log(fx0, held_more(sb)), open: fx0.open, root: fx0.root }
+  let bodies = [fx0.open]
+  for b in kept(sb) {
+    bodies.push(b)
+  }
+  let w = rd_world_of(name, fx, bodies)
+  w.st1.routes.set("GET /lock?after=1", (503, "{}"))
+  w.st2.routes.set("GET /lock?after=1", (503, "{}"))
+  MrCase::{ w, fx: fx0, g2, from, to, sb }
+}
+
+/// A read of the lock, the cloud answering both its asks (`?after=` and the whole chain) with `answer`.
+fn mr_read(x : MrCase, answer : base_codec::Json) -> String {
+  x.w.core.read_lock_k(LW_WS, fn(_o : LockReadOut) -> Unit { () })
+  let _ = x.w.rt.run_ready()
+  mr_must(x.w.asked("GET") >= 1, "the cloud read")
+  x.w.cloud.reply(200, answer)
+  if x.w.cloud.held.length() > x.w.cloud.next {
+    x.w.cloud.reply(200, answer)
+  }
+  // (what else it asked the cloud, this person's own lock read again: none kept there)
+  while x.w.cloud.held.length() > x.w.cloud.next {
+    x.w.cloud.reply(404, base_codec::json_obj([("error", base_codec::json_str("not_found"))]))
+  }
+  mr_held(x)
+}
+
+fn mr_held(x : MrCase) -> String {
+  match x.w.core.held_genesis_of(LW_WS) {
+    Some(g) => g
+    None => ""
+  }
+}
+
+test "the root's owner said succeed: the cloud's linear chain held in place of the moved one" {
+  let x = mr_case("mr-ok", fn(sb : form::Json) -> Array[form::Json] { [sb] }, fn(_sb : form::Json) -> Array[form::Json] { [] })
+  mr_must(mr_read(x, mr_cloud(x.g2, x.from, Some(x.sb), None)) == x.to, "the new chain held")
+}
+
+test "a forged return no log commits to, or another chain than the one said, changes nothing" {
+  let x = mr_case("mr-forged", fn(_sb : form::Json) -> Array[form::Json] { [] }, fn(_sb : form::Json) -> Array[form::Json] { [] })
+  mr_must(mr_read(x, mr_cloud(x.g2, x.from, Some(x.sb), None)) == x.from, "the moved chain still held")
+  let y = mr_case("mr-other", fn(sb : form::Json) -> Array[form::Json] { [sb] }, fn(_sb : form::Json) -> Array[form::Json] { [] })
+  let other = mr_succeed(y.from, "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", Some(mv_body_hash(y.fx.open)))
+  mr_must(mr_read(y, mr_cloud(y.g2, y.from, Some(other), None)) == y.from, "another successor said: the moved chain still held")
+}
+
+test "the owner's log the cloud carries proves it where the one held is older; one cut short to hide an off proves nothing" {
+  let x = mr_case("mr-log", fn(_sb : form::Json) -> Array[form::Json] { [] }, fn(_sb : form::Json) -> Array[form::Json] { [] })
+  mr_must(mr_read(x, mr_cloud(x.g2, x.from, Some(x.sb), Some(mr_log(x.fx, [x.sb])))) == x.to, "taken by the log carried")
+  let off = form::Json::Obj([("ws", lw_s(LW_WS)), ("kind", lw_s("off")), ("prev", lw_s(mv_body_hash(mv_open_body()))), ("salt", lw_s("64646464646464646464646464646464"))])
+  let y = mr_case("mr-cut", fn(sb : form::Json) -> Array[form::Json] { [sb, off] }, fn(_sb : form::Json) -> Array[form::Json] { [off] })
+  mr_must(mr_read(y, mr_cloud(y.g2, y.from, Some(y.sb), Some(mr_log(y.fx, [y.sb])))) == y.from, "a log cut short: the moved chain still held")
+}
+
+test "evidence late: the body no one gave yet, then kept from a station, takes it with no event of the cloud's again" {
+  let x = mr_case("mr-late", fn(sb : form::Json) -> Array[form::Json] { [sb] }, fn(_sb : form::Json) -> Array[form::Json] { [] })
+  mr_must(mr_read(x, mr_cloud(x.g2, x.from, None, None)) == x.from, "waiting for the body")
+  match x.w.core.keep_moved_bodies(LW_WS, [form_to_codec(x.sb)]) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let _ = x.w.rt.run_ready()
+  mr_must(mr_held(x) == x.to, "taken as the body was kept")
+}
+
+fn mr_told(head : form::Json, seq : Int) -> CloudEvent {
+  CloudEvent::WorkspaceChanged(LW_WS, base_codec::json_obj([
+    ("lock", base_codec::json_obj([
+      ("head", base_codec::json_obj([("seq", base_codec::json_int(seq)), ("hash", base_codec::json_str(lw_hash(head))), ("genesis", base_codec::json_str(lw_hash(r7_other_root())))])),
+    ])),
+  ]))
+}
+
+test "a /v1/events lock alone, its stations unreachable, reads the return of the cloud; a newer head told meanwhile is read after it" {
+  let x = mr_case("mr-event", fn(sb : form::Json) -> Array[form::Json] { [sb] }, fn(_sb : form::Json) -> Array[form::Json] { [] })
+  let k = lw_keys()
+  let e1 = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(x.g2)), 6.0, "member", form::Json::Obj([("sub", lw_s("u-carol")), ("email", lw_s("carol@example.com")), ("role", lw_s("member"))]))
+  let sub = x.w.core.membership.effective_sub()
+  x.w.core.on_cloud_event(sub, mr_told(x.g2, 0))
+  let _ = x.w.rt.run_ready()
+  let asked = x.w.cloud.held.length() - x.w.cloud.next
+  mr_must(asked >= 1, "the cloud asked")
+  // (H1 told while H0's read waits: read after it)
+  x.w.core.on_cloud_event(sub, mr_told(e1, 1))
+  let _ = x.w.rt.run_ready()
+  x.w.cloud.reply(200, mr_cloud(x.g2, x.from, Some(x.sb), None))
+  mr_must(mr_held(x) == x.to, "the new chain held")
+  let mut n = 0
+  while x.w.cloud.held.length() > x.w.cloud.next && n < 4 {
+    x.w.cloud.reply(200, base_codec::json_obj([
+      ("head", base_codec::json_obj([("seq", base_codec::json_int(1)), ("hash", base_codec::json_str(lw_hash(e1))), ("genesis", base_codec::json_str(x.to))])),
+      ("entries", lw_codec([x.g2, e1])),
+    ]))
+    n += 1
+  }
+  match x.w.core.held_lock_of(LW_WS) {
+    Some((g, h, _, _)) => mr_must(g == x.to && h == lw_hash(e1), "on to H1: " + h)
+    None => panic("nothing held")
+  }
+}
+
+test "the statement before a succession is named prev, never the succession" {
+  let x = mr_case("mr-prev", fn(sb : form::Json) -> Array[form::Json] { [sb] }, fn(_sb : form::Json) -> Array[form::Json] { [] })
+  let by : Map[String, form::Json] = Map::new()
+  by.set(mv_body_hash(x.fx.open), x.fx.open)
+  by.set(mv_body_hash(x.sb), x.sb)
+  let kept = KeptBodies::{ order: [mv_body_hash(x.fx.open), mv_body_hash(x.sb)], by: by }
+  mr_must(statement_prev_of(LW_WS, mr_log(x.fx, [x.sb]), kept) == Some(mv_body_hash(x.fx.open)), "the open named")
+}
+
+/// The cloud's asks from `from` on that are not yet answered (`done`), each answered as it is asked: a lock of `ws`
+/// with `lock`, any other (this person's own lock) none kept there; answered in the order asked, until none is left.
+fn mr_settle(cloud : LwCloud, done : Map[Int, Bool], from : Int, ws : String, lock : base_codec::Json) -> Unit {
+  let mut i = from
+  while i < cloud.held.length() {
+    mr_settle_one(cloud, done, i, ws, lock)
+    i += 1
+  }
+}
+
+fn mr_settle_one(cloud : LwCloud, done : Map[Int, Bool], i : Int, ws : String, lock : base_codec::Json) -> Unit {
+  if done.get(i).is_some() {
+    return
+  }
+  done.set(i, true)
+  let (_, _, path, _) = cloud.asked[i]
+  let answer = if path.contains("/workspaces/" + ws + "/lock") {
+    (200, lock)
+  } else {
+    (404, base_codec::json_obj([("error", base_codec::json_str("not_found"))]))
+  }
+  (cloud.held[i])(Ok(CloudReply::{ status: answer.0, body: answer.1, retry_after_ms: None }))
+  let _ = cloud.rt.run_ready()
+}
+
+/// The cloud's chain `chain` (its genesis the other root) with the return it keeps from `from`, no body with it.
+fn mr_cloud_chain(chain : Array[form::Json], from : String) -> base_codec::Json {
+  let head = chain[chain.length() - 1]
+  base_codec::json_obj([
+    ("head", base_codec::json_obj([("seq", base_codec::json_int(chain.length() - 1)), ("hash", base_codec::json_str(lw_hash(head))), ("genesis", base_codec::json_str(lw_hash(chain[0])))])),
+    ("entries", lw_codec(chain)),
+    ("movedReturn", base_codec::json_obj([("from", base_codec::json_str(from))])),
+  ])
+}
+
+test "an answer come late never puts its return over one of a read begun after it: the newer held once its body comes, the cloud gone" {
+  let x = mr_case("mr-late-answer", fn(sb : form::Json) -> Array[form::Json] { [sb] }, fn(_sb : form::Json) -> Array[form::Json] { [] })
+  let k = lw_keys()
+  let e1 = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(x.g2)), 6.0, "member", form::Json::Obj([("sub", lw_s("u-carol")), ("email", lw_s("carol@example.com")), ("role", lw_s("member"))]))
+  // (H0's answer as long as H1's, another head: a cloud that answered the older read with a fork of its own)
+  let e0 = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(x.g2)), 6.0, "member", form::Json::Obj([("sub", lw_s("u-dave")), ("email", lw_s("dave@example.com")), ("role", lw_s("member"))]))
+  let done : Map[Int, Bool] = Map::new()
+  // H0's read: every ask of it left waiting.
+  let h0 = x.w.cloud.held.length()
+  x.w.core.read_lock_k(LW_WS, fn(_o : LockReadOut) -> Unit { () })
+  let _ = x.w.rt.run_ready()
+  let h1 = x.w.cloud.held.length()
+  mr_must(h1 > h0, "H0 asked")
+  for i in h0..<h1 {
+    done.set(i, true)
+  }
+  // H1 told and read whole: the body its return names nowhere yet, so it waits.
+  x.w.core.on_cloud_event(x.w.core.membership.effective_sub(), mr_told(e1, 1))
+  let _ = x.w.rt.run_ready()
+  mr_settle(x.w.cloud, done, h1, LW_WS, mr_cloud_chain([x.g2, e1], x.from))
+  mr_must(mr_held(x) == x.from, "H1 waiting for the body")
+  // H0's answers, late: what they say waits no more than H1's.
+  for i in h0..<h1 {
+    done.remove(i)
+  }
+  mr_settle(x.w.cloud, done, h0, LW_WS, mr_cloud_chain([x.g2, e0], x.from))
+  mr_must(mr_held(x) == x.from, "still waiting for the body")
+  // The cloud gone (nothing it is asked is answered any more); the body kept from a station.
+  match x.w.core.keep_moved_bodies(LW_WS, [form_to_codec(x.sb)]) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let _ = x.w.rt.run_ready()
+  match x.w.core.held_lock_of(LW_WS) {
+    Some((g, h, _, _)) => mr_must(g == x.to && h == lw_hash(e1), "H1 held, not H0: " + h)
+    None => panic("nothing held")
+  }
+}
+
+test "a workspace not in view: a /v1/events lock reads its return of the cloud, the newer head told meanwhile read after it" {
+  let x = mr_case("mr-background", fn(sb : form::Json) -> Array[form::Json] { [sb] }, fn(_sb : form::Json) -> Array[form::Json] { [] })
+  let k = lw_keys()
+  let e1 = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(x.g2)), 6.0, "member", form::Json::Obj([("sub", lw_s("u-carol")), ("email", lw_s("carol@example.com")), ("role", lw_s("member"))]))
+  // (another core of the same account, another workspace in view: the moved one read from the disk)
+  let st = MhStation::new(x.w.rt)
+  st.routes.set("GET /lock?after=1", (503, "{}"))
+  let core = mh_core(x.w.rt, x.w.db, k, MhStation::new(x.w.rt), "01BX5ZZKBKACTAV9WEVGEMMVZZ", [])
+  core.membership.set_role(LW_WS, "owner")
+  core.attach_station_transport(LW_WS + "/" + mv_st(), st.transport())
+  mr_must(core.workspace != LW_WS, "not in view")
+  mr_must(core.held_genesis_of(LW_WS) == Some(x.from), "the moved chain held")
+  let cloud = LwCloud::new(x.w.rt)
+  cloud.wire(core)
+  let done : Map[Int, Bool] = Map::new()
+  let sub = core.membership.effective_sub()
+  // H0 told: its asks left waiting while H1 is told.
+  core.on_cloud_event(sub, mr_told(x.g2, 0))
+  let _ = x.w.rt.run_ready()
+  mr_must(cloud.held.length() > 0, "the cloud asked of the workspace not in view")
+  // (H1 told while H0's read waits: read after it)
+  core.on_cloud_event(sub, mr_told(e1, 1))
+  let _ = x.w.rt.run_ready()
+  // H0's asks answered, the return with its body, until it is held; what is read after, H1's linear chain on from it.
+  let h0_answer = mr_cloud(x.g2, x.from, Some(x.sb), None)
+  let mut i = 0
+  while i < cloud.held.length() && core.held_genesis_of(LW_WS) != Some(x.to) {
+    mr_settle_one(cloud, done, i, LW_WS, h0_answer)
+    i += 1
+  }
+  mr_must(core.held_genesis_of(LW_WS) == Some(x.to), "the new chain held")
+  mr_settle(cloud, done, i, LW_WS, base_codec::json_obj([
+    ("head", base_codec::json_obj([("seq", base_codec::json_int(1)), ("hash", base_codec::json_str(lw_hash(e1))), ("genesis", base_codec::json_str(x.to))])),
+    ("entries", lw_codec([x.g2, e1])),
+  ]))
+  match core.held_lock_of(LW_WS) {
+    Some((g, h, _, _)) => mr_must(g == x.to && h == lw_hash(e1), "on to H1: " + h)
+    None => panic("nothing held")
+  }
+}
+
+/// The cloud's chain `chain` with its return from `from` and its body `sb` (all a device needs to take it).
+fn mr_cloud_full(chain : Array[form::Json], from : String, sb : form::Json) -> base_codec::Json {
+  let head = chain[chain.length() - 1]
+  base_codec::json_obj([
+    ("head", base_codec::json_obj([("seq", base_codec::json_int(chain.length() - 1)), ("hash", base_codec::json_str(lw_hash(head))), ("genesis", base_codec::json_str(lw_hash(chain[0])))])),
+    ("entries", lw_codec(chain)),
+    ("movedReturn", base_codec::json_obj([("from", base_codec::json_str(from)), ("body", form_to_codec(sb))])),
+  ])
+}
+
+/// The cloud's asks not yet answered: those of what follows (`?after=`) answered with `lock`, any not of the lock none
+/// kept there, until only whole reads of the lock are left; their numbers, each held till a test lets it go.
+fn mr_hold_wholes(cloud : LwCloud, done : Map[Int, Bool], lock : base_codec::Json) -> Array[Int] {
+  let mut i = 0
+  while i < cloud.held.length() {
+    if done.get(i).is_none() {
+      let (_, _, path, _) = cloud.asked[i]
+      if !path.ends_with("/workspaces/" + LW_WS + "/lock") {
+        mr_settle_one(cloud, done, i, LW_WS, lock)
+      }
+    }
+    i += 1
+  }
+  let out : Array[Int] = []
+  for j in 0..<cloud.held.length() {
+    if done.get(j).is_none() {
+      out.push(j)
+    }
+  }
+  out
+}
+
+/// A read (H0, the successor's genesis alone) and a `/v1/events` lock (H1, one entry on from it) both reading the return
+/// whole with all it needs, their answers let go of in `h1_first`'s order, the cloud gone after: H1 held either way.
+fn mr_overlap(name : String, h1_first : Bool) -> Unit {
+  let x = mr_case(name, fn(sb : form::Json) -> Array[form::Json] { [sb] }, fn(_sb : form::Json) -> Array[form::Json] { [] })
+  let k = lw_keys()
+  let e1 = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(x.g2)), 6.0, "member", form::Json::Obj([("sub", lw_s("u-carol")), ("email", lw_s("carol@example.com")), ("role", lw_s("member"))]))
+  let h0 = mr_cloud_full([x.g2], x.from, x.sb)
+  let h1 = mr_cloud_full([x.g2, e1], x.from, x.sb)
+  let done : Map[Int, Bool] = Map::new()
+  x.w.core.read_lock_k(LW_WS, fn(_o : LockReadOut) -> Unit { () })
+  let _ = x.w.rt.run_ready()
+  let a = mr_hold_wholes(x.w.cloud, done, h0)
+  mr_must(a.length() >= 1, "H0's whole read held")
+  for i in a {
+    done.set(i, true)
+  }
+  x.w.core.on_cloud_event(x.w.core.membership.effective_sub(), mr_told(e1, 1))
+  let _ = x.w.rt.run_ready()
+  let b = mr_hold_wholes(x.w.cloud, done, h1)
+  mr_must(b.length() >= 1, "H1's whole read held")
+  for i in a {
+    done.remove(i)
+  }
+  // (the cloud gone: what either read asks after is never answered)
+  let first = if h1_first { b } else { a }
+  let then = if h1_first { a } else { b }
+  for i in first {
+    mr_settle_one(x.w.cloud, done, i, LW_WS, if h1_first { h1 } else { h0 })
+  }
+  mr_must(mr_held(x) == x.to, "the successor held")
+  for i in then {
+    mr_settle_one(x.w.cloud, done, i, LW_WS, if h1_first { h0 } else { h1 })
+  }
+  match x.w.core.held_lock_of(LW_WS) {
+    Some((g, h, _, _)) => mr_must(g == x.to && h == lw_hash(e1), "H1 held: " + h)
+    None => panic("nothing held")
+  }
+}
+
+test "a read and a /v1/events lock overlapping with all they need, H0's answer first: on to H1, the cloud gone" {
+  mr_overlap("mr-overlap-h0", false)
+}
+
+test "a read and a /v1/events lock overlapping with all they need, H1's answer first: H1 kept, the cloud gone" {
+  mr_overlap("mr-overlap-h1", true)
+}
+
+test "moved_return_ok in cc_lock_read_cloud caches old moved chain in lock_writes.verified and reuses on retry" {
+  // Cloud read fallback (`cc_lock_read_cloud::try_moved_return`): clear the cache before `mr_read`. Only
+  // `lock::moved_return_ok` verifies the old moved chain `x.fx.chain` (`read_lock_moved_return_k` checks only the
+  // incoming linear chain `x.g2`), so folding `x.fx.chain` through `verified_lock_crypto()` right after must perform
+  // zero additional signature checks, and retrying once the body arrives must also perform zero additional checks.
+  let x = mr_case("mr-verified-cache", fn(sb : form::Json) -> Array[form::Json] { [sb] }, fn(_sb : form::Json) -> Array[form::Json] { [] })
+  x.w.core.lock_writes.verified.forget_here()
+  mr_must(mr_read(x, mr_cloud(x.g2, x.from, None, None)) == x.from, "waiting for the body")
+  let before_old = x.w.core.lock_writes.verified.count
+  match lock::fold(x.fx.chain, None, x.w.core.verified_lock_crypto()) {
+    Ok(_) => ()
+    Err(_) => panic("old moved chain fold failed")
+  }
+  mr_must(x.w.core.lock_writes.verified.count == before_old, "try_moved_return cached old moved chain in lock_writes.verified")
+  match x.w.core.keep_moved_bodies(LW_WS, [form_to_codec(x.sb)]) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let _ = x.w.rt.run_ready()
+  mr_must(mr_held(x) == x.to, "taken as the body was kept")
+  mr_must(x.w.core.lock_writes.verified.count == before_old, "retry and apply hit lock_writes.verified with zero extra verifications")
+}
+
+test "moved_return_ok in cc_lock_return_linear caches new linear chain in lock_writes.verified before replaceMoved" {
+  // Owner-driven return (`cc_lock_return_linear`): clear the cache right before `POST /v1/me/personal-lock` resolves
+  // (after the pre-ask `verified_workspace_chain` on `[first, bind]`, before `lock::moved_return_ok` runs). Then only
+  // `lock::moved_return_ok` verifies the new linear chain before `replaceMoved` is posted, so folding the posted
+  // `entries` through `verified_lock_crypto()` inside the `replaceMoved` handler must perform zero extra checks.
+  let w = rl_world("rl-verified-cache", true)
+  let _ = w.call(1, "lock.returnToLinear", "")
+  let mut checked_swap = false
+  let mut n = 0
+  while w.cloud.waiting() > 0 && n < 40 {
+    n += 1
+    let (_, m, p, body) = w.cloud.asked[w.cloud.next]
+    if p == PERSONAL_LOCK_PATH && m == "POST" {
+      w.core.lock_writes.verified.forget_here()
+      w.cloud.reply(200, base_codec::json_obj([]))
+    } else if p == PERSONAL_LOCK_PATH {
+      w.cloud.reply(404, base_codec::json_obj([("error", base_codec::json_str("not_found"))]))
+    } else if m == "POST" && body.contains("\"replaceMoved\"") {
+      let parsed = match base_codec::json_parse(body) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(e) => panic(e)
+      }
+      let entries = rl_entries_of(parsed)
+      mr_must(entries.length() == 2, "replaceMoved carries [genesis, person]")
+      let before_new = w.core.lock_writes.verified.count
+      match lock::fold(entries, None, w.core.verified_lock_crypto()) {
+        Ok(_) => ()
+        Err(_) => panic("new linear chain fold failed")
+      }
+      mr_must(w.core.lock_writes.verified.count == before_new, "returnToLinear moved_return_ok cached new chain in lock_writes.verified")
+      checked_swap = true
+      w.cloud.reply(200, base_codec::json_obj([]))
+    } else {
+      w.cloud.reply(503, base_codec::json_obj([("error", base_codec::json_str("unavailable"))]))
+    }
+    let _ = w.rt.run_ready()
+  }
+  mr_must(checked_swap, "replaceMoved was checked before reply")
+  mr_must(lw_ok(w.frame(1)), "returnToLinear answered ok: " + lw_err(w.frame(1)))
+}

@@ -4,9 +4,10 @@ import "grant_proto"
 import "rig_proto"
 import "rig_signed_proto"
 import "rig_use_proto"
+import "station_sys"
 
 fn test_db_path(tag : String) -> String {
-  "/tmp/host_devices_unit_" + os_self_pid().to_string() + "_" + tag + ".db"
+  station_sys::tmpdir() + "/host_devices_unit_" + os_self_pid().to_string() + "_" + tag + ".db"
 }
 
 test "1. sqlite grant read error strictly fails closed and never falls back to empty list" {
@@ -286,7 +287,7 @@ test "5. Node rig_requests DB JSON with chain, RigDialer target parsing, and adb
 }
 
 test "6a. Legacy bare rig_grant_usage migration: unique owner migrates, unowned never leaks" {
-  let db_path = "/tmp/host_devices_mig_test_" + os_self_pid().to_string() + ".db"
+  let db_path = station_sys::tmpdir() + "/host_devices_mig_test_" + os_self_pid().to_string() + ".db"
   let st0 = match DevicesStore::open(db_path, "ws-a") {
     Ok(s) => s
     Err(e) => { debug_assert(false, e); return }

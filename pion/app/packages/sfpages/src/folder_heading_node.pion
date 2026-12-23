@@ -1,0 +1,477 @@
+import "collections"
+import "motion"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// A list grouped by folder's headings (Linear's and Arc's sidebars): each folder a line of its own, its mark at its
+// start (a closed folder's, an open one's while it is open), its name, and what a mouse pointing at it offers (+ a chat in it,
+// ··· the rest; a finger's its long press's menu); its count only while it is closed; the unclassified's a quiet
+// section under a rule, with + for a new chat and 一键整理 beside it in the full list; a folder with no chat saying
+// what to do with it, quietly.
+
+///|
+/// How big a project group header's chevron is.
+// moved to 00_init_order.pion: group_chevron
+
+///|
+/// Find the group entry with key `gk` in `ds`.
+fn find_chat_day(ds : Array[sfbase::ChatDay], gk : String) -> Option[sfbase::ChatDay] {
+  for let mut i = 0; i < ds.length(); i = i + 1 {
+    if ds[i].key == gk {
+      return Some(ds[i])
+    }
+  }
+  None
+}
+
+///|
+/// Render either a plain time-mode day heading (`@sf.list_heading_node`) or an interactive collapsible project group header.
+/// The header is a pressable row over its chats, so it lines up with them, not with a time heading (20 in on both sides
+/// across the whole screen): its name as far in as their titles (`@sf.list_row_in`), its chevron centred in the column
+/// their last marks stand in (`@sf.list_end_column`).
+fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : String, gkey : () -> String, days : () -> Array[sfbase::ChatDay], grouped : () -> Bool, at : sf::ListAt, tips : sf::TipLayer, on_toggle_collapse : (String) -> Unit, order_from? : () -> (String) -> Unit, organizes~ : Bool = false, new_chat~ : Bool = false, compact~ : () -> Bool = fn() { false }, row_width~ : () -> Double = fn() { 0.0 }, drags? : (view::View, () -> String, () -> Double) -> Unit) -> Unit {
+  // (its group as the list has it, or as it last had it while it leaves: what it shows kept as it goes)
+  let day_now = signals::computed(fn(was : Option[Option[sfbase::ChatDay]]) {
+    let gk = gkey()
+    match find_chat_day(days(), gk) {
+      Some(d) => Some(d)
+      None =>
+      match was {
+        Some(Some(d)) if d.key == gk => Some(d)
+        _ => None
+      }
+    }
+  }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+  let day_of = fn() { day_now.get() }
+  line.switch_by(fn() { if !grouped() { 0 } else if gkey() == "unclassified" { 1 } else { 2 } }, fn(p, kind) {
+    if kind == 0 {
+      sf::list_heading_node(p, fn() { collections::opt_map_or(day_of(), gkey(), fn(d) { d.label }) }, at, loc="src/sfpages/folder_heading_node.pion@stillfail")
+    } else {
+      let label = fn() { collections::opt_map_or(day_of(), gkey(), fn(d) { d.label }) }
+      let count_text = fn() { collections::opt_map_or(day_of(), "0", fn(d) { d.chat_count.to_string() }) }
+      let folder = fn() {
+        let gk = gkey()
+        if gk.starts_with("folder:") { utf16::exact_view(gk, start=7) } else { "" }
+      }
+      let loose = fn() { kind == 1 }
+      let loose_can_collapse = fn() { loose() && (label() != "" || days().length() > 1) }
+      let collapsed = fn() { if loose() && !loose_can_collapse() { false } else { sfbase::group_collapsed(src, ws, gkey()) } }
+      let loose_name = fn() { if label() != "" { label() } else { sf::t("web-main.projects.unclassified") } }
+      let finger = fn() { ui::pointing() is .Finger }
+      // (a chat held over the unclassified, lit by its list: its rule hidden under the lit's edge, its heading saying
+      // its name where it says nothing else)
+      let loose_lit = fn() { loose() && !finger() && fdrag_lit_target(ws, "unclassified") }
+      // (what its end holds by what the list is (its size and place stay as a drag hides its keys), and what it shows now)
+      let loose_has_offers = fn() { organizes && loose() && folder_has_top(days()) && folders_writable(src, ws) }
+      let loose_has_plus = fn() { new_chat && loose() && !finger() && (label() != "" || days().length() > 1) }
+      let loose_has_end = fn() { loose_has_plus() || loose_has_offers() }
+      let loose_offers = fn() { loose_has_offers() && !fdrag_actions_hidden() }
+      let loose_plus = fn() { loose_has_plus() && !fdrag_actions_hidden() }
+      let loose_end = fn() { loose_plus() || loose_offers() }
+      let action_size = if signals::untracked(finger) { folder_head_touch_least } else { folder_act_btn }
+      // When unclassified sits under folders/pins with no title of its own (personal Arc's `label == ""`), draw the
+      // hairline inline beside its trailing chevron and actions when open, and show its title + count when collapsed.
+      let loose_inline_rule = fn() { loose() && days().length() > 1 && label() == "" }
+      // (the unclassified under the folders: a hairline over its heading, where a folder is above it; none while it is
+      // stacked at the list's top or foot, whose own hairline that is, nor when drawn inline beside its actions)
+      p.show(fn() { loose() && days().length() > 1 && !loose_inline_rule() }, fn(rw) {
+        let bare = fn() { label() == "" && !loose_has_end() }
+        sf::style_node(rw, fn() { sf::list_row_in(at).then(if at == .Whole { if bare() { folder_rule_whole_even } else { folder_rule_whole } } else if bare() { folder_rule_side_even } else { folder_rule_side }) }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+        rw.box(fn(rule) {
+          // (where a drop into the unclassified lights it from: this hairline's own line, its blue edge laid on it)
+          fdrag_note_loose_rule(line, rule)
+          rule.height(.Is(Some(1.0)), loc="src/sfpages/folder_heading_node.pion@stillfail").ground(.By(fn() { if loose_lit() { 0L } else { sf::alpha(sf::theme().p.text, 0.08) } }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+      // (its end column's width: a key's where its end holds keys (a mouse's, where folders may be changed), its chevron's
+      // otherwise; what stands last at its end (a key, its chevron) as wide, its middle in the rows' end column)
+      let touch = signals::untracked(finger)
+      let mark = if touch { 18.0 } else { folder_mark }
+      let dot_side = if touch { 8.0 } else { 6.0 }
+      let comma_dot_side = if touch { 14.0 } else { 12.0 }
+      let ring = if touch { 1.5 } else { proj_mark_ring }
+      let end_col = fn(row : view::View) { if compact() { sf::list_end_column_compact(row, at) } else { sf::list_end_column(at) } }
+      let end_in = fn(row : view::View, mark : Double) { if compact() { sf::list_end_column_compact_in(row, mark, at) } else { sf::list_end_column_in(mark, at) } }
+      let end_w = fn() { if !finger() && (loose_can_collapse() || (folder() != "" && folders_writable(src, ws))) { folder_act_btn } else if touch { 14.0 } else { group_chevron } }
+      let contents = fn(row : view::View) {
+        let actions = fn() { !finger() && folder() != "" && folders_writable(src, ws) }
+        let offers = fn() { !fdrag_actions_hidden() && sf::lit_in_node(row) }
+        // (its chevron centred in the rows' end column, where their last marks stand)
+        // (a line of its own as Linear's sidebar has it: its folder's mark at its start, open or closed as it is, then its
+        // name; its end quiet but for what a pointer is offered, or a closed folder's count)
+        // (a folder's lit as the heading what is held would go into: under its mark and words, over the row's whole box
+        // (never the room under it), its corners the rows' (square across a narrow window's whole width); the
+        // unclassified's lit whole by its list instead: fdrag_unclassified_zone_node)
+        let drop_lit = fn() { !loose() && !finger() && fdrag_lit_target(ws, gkey()) }
+        row.show(at_once=true, drop_lit, fn(lit) {
+          lit
+          .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail")
+          .points(.Is(false))
+          .presses(.Is(false))
+          .radius(.By(fn() { if at != .Whole { compact_outer_corner() } else { 0.0 } }), loc="src/sfpages/folder_heading_node.pion@stillfail")
+          .ground(.By(fn() { sf::alpha(sf::theme().p.accent, 0.08) }), loc="src/sfpages/folder_heading_node.pion@stillfail")
+          .edge(.By(fn() { (1.0, sf::alpha(sf::theme().p.accent, 0.55)) }), loc="src/sfpages/folder_heading_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+        sf::style_node(row, fn() {
+          (if finger() && (loose_has_offers() || loose_inline_rule()) { ui::css("row w=Full align=ACenter") } else if loose_inline_rule() { folder_loose_inline_side } else if at == .Whole && (finger() || (loose() && !loose_has_end())) { folder_head_whole } else { folder_head_side })
+          .then(sf::list_row_in(at))
+          // (its keys' column where its end holds them (a mouse's, where folders may be changed): their marks' middle in
+          // the rows' end column, as the folders' section's + is)
+          .then(end_in(row, end_w()))
+          .then(if at != .Whole && (!loose() || loose_can_collapse()) { compact_side_corners() } else if loose() { folder_loose_head_at } else { ui::style() })
+          .then(if at != .Whole && (!loose() || loose_can_collapse()) { compact_row_apart } else { ui::style() })
+        }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+        let row_hover = fn() { at != .Whole && !fdrag_actions_hidden() && !finger() && sf::lit_in_node(row) }
+        // (an expanded bare unclassified row shows a hairline divider instead of a full-row hover pill)
+        let row_lit = fn() { row_hover() && (folder() != "" || (loose_can_collapse() && (!loose_inline_rule() || collapsed()))) }
+        row
+        .row(.Is(true), loc="src/sfpages/folder_heading_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_heading_node.pion@stillfail")
+        .gap(.By(fn() { compact_mark_gap(touch) }), loc="src/sfpages/folder_heading_node.pion@stillfail")
+        .min_height(.By(fn() {
+          if loose_inline_rule() {
+            Some(if finger() { folder_head_touch_least } else { sf::dmax(folder_head_least, 4.0 + sf::node_sp(row, ui::style_words(folder_loose_words).line)) })
+          } else if !loose() || loose_can_collapse() {
+            Some(if finger() { folder_head_touch_least } else { folder_head_least })
+          } else if loose_has_end() {
+            Some(folder_head_least)
+          } else {
+            None
+          }
+        }), loc="src/sfpages/folder_heading_node.pion@stillfail")
+        // (a folder's or collapsible unclassified line pointed at on a desktop lit as a chat's is, its corners the
+        // list's rows' (Arc's); none while a chat is held over it, which draws its own)
+        .ground(.By(fn() { if row_lit() { sf::theme().p.hover } else { 0L } }), loc="src/sfpages/folder_heading_node.pion@stillfail")
+        |> ignore
+        // (its folder's mark, open while it is: the closed one and the open one put over each other, the one going as the
+        // other comes, a little smaller as it goes; put at once on reuse, another group, a wake, an answer or reduced
+        // motion)
+        let open_of = fn(col : Bool) -> Double { if col { 0.0 } else { 1.0 } }
+        let open_t = motion::NodeWay::new(open_of(signals::untracked(collapsed)))
+        let last_gk = signals::ref_new(signals::untracked(gkey))
+        let snap = fn() {
+          last_gk.v = signals::untracked(gkey)
+          open_t.put(open_of(signals::untracked(collapsed)), loc="src/sfpages/folder_heading_node.pion@stillfail")
+        }
+        row.on_reused(snap)
+        row.on_rest(fn() { () }, wake=snap) |> ignore
+        row.reacts(fn() { (gkey(), collapsed()) }, fn(st) {
+          let (gk, col) = st
+          let target = open_of(col)
+          if gk != last_gk.v || view::answering_now() || signals::untracked(ui::reduced_motion) {
+            last_gk.v = gk
+            open_t.put(target, loc="src/sfpages/folder_heading_node.pion@stillfail")
+          } else {
+            open_t.go(row, target, motion::moved(), loc="src/sfpages/folder_heading_node.pion@stillfail")
+          }
+        }, at_start=false)
+        // (its own mark where it has one (an icon, its colour as picked; an emoji), at the folder's mark's place)
+        let own_mark = fn() { collections::opt_map_or(day_of(), "", fn(d) { d.group_icon }) }
+        row.show(at_once=true, fn() { folder() != "" && own_mark() != "" }, fn(fi) {
+          fi.width(.Is(Some(mark)), loc="src/sfpages/folder_heading_node.pion@stillfail").height(.Is(Some(mark)), loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_heading_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+          sf::station_mark_node(fi, fn() { if own_mark().starts_with("glyph:") { "" } else { own_mark() } }, fn() { if own_mark().starts_with("glyph:") { own_mark() } else { "" } }, mark, fn() { sf::alpha(sf::theme().p.text, 0.56) }, fn() { 0 }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+        }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+        row.show(at_once=true, fn() { folder() != "" && own_mark() == "" }, fn(fi) {
+          fi.width(.Is(Some(mark)), loc="src/sfpages/folder_heading_node.pion@stillfail").height(.Is(Some(mark)), loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+          let ink = fn() { if sf::lit_in_node(row) { sf::theme().p.muted } else { sf::alpha(sf::theme().p.text, 0.56) } }
+          for which in [("folder", false), ("folder-open", true)] {
+            fi.box(fn(k) {
+              k.over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+              let shown = fn() {
+                let t = open_t.shown(k)
+                if which.1 { t } else { 1.0 - t }
+              }
+              k.sets_together(shown, fn(t) {
+                k.alpha(.Is(t), loc="src/sfpages/folder_heading_node.pion@stillfail").scale(.Is(0.96 + 0.04 * t), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+              }) |> ignore
+              sf::icon_node(k, which.0, mark, .By(ink), weighed=true, loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+            |> ignore
+          }
+        }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+        // (a folder's name, as large as its chats' and a little heavier; the unclassified's a quiet section's)
+        let make_words = fn(target : view::View) {
+          sf::words_node(target, fn() { if label() == "" { sf::t("web-main.projects.unclassified") } else { label() } }, fn() {
+            if loose_lit() { folder_loose_words.then(ui::text_style(color=.Exact(sf::alpha(sf::theme().p.accent, 0.72)))) } else if loose() { folder_loose_words } else { folder_heading_words }
+          }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+          .words_optical_ink(.Is(true))
+          .shrink(.Is(1.0), loc="src/sfpages/folder_heading_node.pion@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail")
+          .cuts(.Is(true), loc="src/sfpages/folder_heading_node.pion@stillfail")
+          .allow_ellipsis(.Is(true), loc="src/sfpages/folder_heading_node.pion@stillfail")
+          |> ignore
+        }
+        let fade_in = fn(mark : view::View) {
+          mark.alpha(.By(fn() { 1.0 - open_t.shown(mark) }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+        }
+        // Collapsed status marks matching chat_mark_node: busy = yellow spokes (a breathing yellow ring while every one at
+        // work waits: sfbase's day_waits), alert = red dot, wait = blue dot, only unread = blue ring.
+        let add_marks = fn(target : view::View, instant : Bool, own_fade : Bool, quiet_end : () -> Bool) {
+          target.show(fn() { quiet_end() && collections::opt_map_or(day_of(), false, fn(d) { d.running_count > 0 }) }, at_once=instant, along_row=!instant, fn(dot) {
+            if own_fade && instant { fade_in(dot) }
+            dot.shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+            dot.pick(at_once=true, fn() { collections::opt_map_or(day_of(), false, sfbase::day_waits) }, fn(k, waits) {
+              if waits {
+                task_status_or_legacy(k, "waiting", comma_dot_side, fn(w) { waiting_ring_node(w, dot_side, ring) })
+              } else {
+                task_busy_mark_node(k, comma_dot_side, if touch { 13.0 } else { 10.0 }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+              }
+            }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+            sf::tip_node(tips, dot, fn() { collections::opt_map_or(day_of(), "", fn(d) { d.running_count.to_string() }) }, within=true) |> ignore
+          }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+          target.show(fn() { quiet_end() && collections::opt_map_or(day_of(), false, fn(d) { d.alert_count > 0 }) }, at_once=instant, along_row=!instant, fn(dot) {
+            if own_fade && instant { fade_in(dot) }
+            dot.shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+            task_status_or_legacy(dot, "alert", comma_dot_side, fn(k) {
+              k.width(.Is(Some(dot_side)), loc="src/sfpages/folder_heading_node.pion@stillfail").height(.Is(Some(dot_side)), loc="src/sfpages/folder_heading_node.pion@stillfail").radius(.Is(dot_side / 2.0), loc="src/sfpages/folder_heading_node.pion@stillfail").ground(.By(fn() { ui::tree_theme().color(sf::mark_red) }), loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+            })
+            sf::tip_node(tips, dot, fn() { collections::opt_map_or(day_of(), "", fn(d) { d.alert_count.to_string() }) }, within=true) |> ignore
+          }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+          target.show(fn() { quiet_end() && collections::opt_map_or(day_of(), false, fn(d) { d.asking_count > 0 || d.unread_count > 0 }) }, at_once=instant, along_row=!instant, fn(dot) {
+            if own_fade && instant { fade_in(dot) }
+            let asking = fn() { collections::opt_map_or(day_of(), false, fn(d) { d.asking_count > 0 }) }
+            dot.shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+            dot.pick(at_once=true, fn() { (sf::comma_look(), asking()) }, fn(k, st) {
+              let (is_comma, is_asking) = st
+              if is_comma {
+                sf::comma_task_status_node(k, if is_asking { "wait" } else { "done" }, comma_dot_side)
+              } else {
+                k.width(.Is(Some(dot_side)), loc="src/sfpages/folder_heading_node.pion@stillfail").height(.Is(Some(dot_side)), loc="src/sfpages/folder_heading_node.pion@stillfail").radius(.Is(dot_side / 2.0), loc="src/sfpages/folder_heading_node.pion@stillfail").ground(.By(fn() { if is_asking { ui::tree_theme().color(sf::mark_blue) } else { 0L } }), loc="src/sfpages/folder_heading_node.pion@stillfail").edge(.By(fn() { if is_asking { (0.0, 0L) } else { (ring, ui::tree_theme().color(sf::mark_blue)) } }), loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+              }
+            }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+          }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+          // Keep the count beside the closed folder's marks.
+          target.show(at_once=true, fn() { quiet_end() && collections::opt_map_or(day_of(), false, fn(d) { d.chat_count > 0 }) }, fn(cb) {
+            if own_fade { fade_in(cb) }
+            cb.row(.Is(true), loc="src/sfpages/folder_heading_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/folder_heading_node.pion@stillfail").min_width(.Is(Some(folder_count_w)), loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+            sf::words_node(cb, count_text, fn() { folder_count_quiet }, loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+            // (a chat gone into it while it is closed: its count lit a moment)
+            flip_pulse_node(cb, gkey)
+          }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+        }
+        let add_spacer = fn(target : view::View) {
+          target.box(fn(gap) {
+            gap.grow(.Is(1.0), loc="src/sfpages/folder_heading_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+          |> ignore
+        }
+        // A fixed slot keeps the title and status marks in place as the pointer enters and leaves.
+        let both = signals::computed(fn(_) {
+          if finger() || folder() == "" { return true }
+          let marks = if collapsed() {
+            let is_comma = sf::comma_look()
+            let busy_w = if is_comma { comma_dot_side } else { 10.0 }
+            let dot_w = if is_comma { comma_dot_side } else { 6.0 }
+            collections::opt_map_or(day_of(), 0.0, fn(d) {
+              (if d.running_count > 0 { (if !is_comma && sfbase::day_waits(d) { dot_side } else { busy_w }) + folder_head_gap } else { 0.0 }) +
+              (if d.alert_count > 0 { dot_w + folder_head_gap } else { 0.0 }) +
+              (if d.asking_count > 0 || d.unread_count > 0 { dot_w + folder_head_gap } else { 0.0 }) +
+              (if d.chat_count > 0 { folder_count_w + folder_head_gap } else { 0.0 })
+            })
+          } else {
+            0.0
+          }
+          folder_plus_fits(row, at, row_width(), label(), marks, compact())
+        }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+        row.owns(fn() { both.dispose() }) |> ignore
+        let plus = fn() { both.get() }
+        let actions_width = fn() { if plus() { folder_act_btn * 2.0 + 2.0 } else { folder_act_btn } }
+        // Include the chevron, the gap and the full width of the keys in the drag exclusion.
+        match drags {
+          Some(f) => f(row, folder, fn() { end_col(row) + end_w() / 2.0 + folder_head_gap + actions_width() })
+          Option::None => ()
+        }
+        if loose() {
+          // Crossfade the inline hairline and the collapsed title + count inside a fixed-width slot so
+          // expanding and collapsing bare unclassified produces zero horizontal layout shift.
+          row.pick(at_once=true, loose_inline_rule, fn(mid, inline_rule) {
+            mid.grow(.Is(1.0), loc="src/sfpages/folder_heading_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail").row(.Is(true), loc="src/sfpages/folder_heading_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_heading_node.pion@stillfail").gap(.Is(compact_mark_gap(touch)), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+            if inline_rule {
+              mid.height(.By(fn() { Some(if finger() { folder_head_touch_least } else { sf::dmax(folder_acts_h, sf::node_sp(mid, ui::style_words(folder_loose_words).line)) }) }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+              mid.show(at_once=true, fn() { !loose_lit() && (!collapsed() || open_t.shown(mid) > 0.0) }, fn(hl) {
+                hl
+                .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail")
+                .row(.Is(true), loc="src/sfpages/folder_heading_node.pion@stillfail")
+                .lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_heading_node.pion@stillfail")
+                .padding(.Is((0.0, 0.0, sf::dmax(0.0, 8.0 - compact_mark_gap(touch)), 0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail")
+                .points(.Is(false))
+                .presses(.Is(false))
+                .alpha(.By(fn() { open_t.shown(hl) }), loc="src/sfpages/folder_heading_node.pion@stillfail")
+                |> ignore
+                hl.box(fn(rule) {
+                  rule.grow(.Is(1.0), loc="src/sfpages/folder_heading_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail").height(.Is(Some(1.0)), loc="src/sfpages/folder_heading_node.pion@stillfail").ground(.By(fn() { sf::alpha(sf::theme().p.text, if row_hover() && loose_can_collapse() && !collapsed() { 0.16 } else { 0.08 }) }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+                }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+                |> ignore
+              }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+              mid.show(at_once=true, fn() { loose_lit() || collapsed() || open_t.shown(mid) < 1.0 }, fn(cl) {
+                cl
+                .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail")
+                .row(.Is(true), loc="src/sfpages/folder_heading_node.pion@stillfail")
+                .lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_heading_node.pion@stillfail")
+                .gap(.Is(compact_mark_gap(touch)), loc="src/sfpages/folder_heading_node.pion@stillfail")
+                .points(.By(fn() { collapsed() }))
+                .presses(.Is(false))
+                .alpha(.By(fn() { if loose_lit() { 1.0 } else { 1.0 - open_t.shown(cl) } }), loc="src/sfpages/folder_heading_node.pion@stillfail")
+                |> ignore
+                make_words(cl)
+                if touch { add_spacer(cl) }
+                add_marks(cl, true, false, fn() { collapsed() || (!loose_lit() && open_t.shown(cl) < 1.0) })
+              }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+            } else {
+              make_words(mid)
+              if touch { add_spacer(mid) }
+              add_marks(mid, touch, true, collapsed)
+              if !touch { add_spacer(mid) }
+            }
+          }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+        } else {
+          make_words(row)
+          if touch { add_spacer(row) }
+          add_marks(row, touch, true, collapsed)
+          if !touch { add_spacer(row) }
+        }
+        row.show(at_once=true, fn() { actions() && !offers() }, fn(space) {
+          space.width(.By(fn() { Some(actions_width()) }), loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+        row.show(at_once=true, fn() { actions() && offers() }, fn(acts) {
+          // (as tall as the heading's words, its keys reaching past: shown or not, the heading as tall)
+          acts.row(.Is(true), loc="src/sfpages/folder_heading_node.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail").height(.Is(Some(folder_acts_h)), loc="src/sfpages/folder_heading_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+          acts.show(at_once=true, plus, fn(slot) {
+            sf::icon_button_node(slot, "plus", fn() { sf::t("web-main.folders.new_chat_in") }, fn() {
+              folder_new_chat(ws, signals::untracked(folder))
+            }, tips=tips, radius=compact_inner_corner, size=folder_act_btn, icon_size=13.0, loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+          let more_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+          let more = sf::icon_button_node(acts, "more", fn() { sf::t("web-main.folders.more") }, fn() {
+            match more_at.v {
+              Some(n) => {
+                let (x, y, w, h) = n.placed_window_now()
+                folder_menu(src, ws, signals::untracked(folder), order_from?=order_from, from=sf::Beside::At(x, y, w, h), at=.Node(n))
+              }
+              Option::None => ()
+            }
+          }, tips=tips, radius=compact_inner_corner, size=folder_act_btn, icon_size=13.0, loc="src/sfpages/folder_heading_node.pion@stillfail")
+          more_at.v = Some(more)
+        }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+        row.show(at_once=true, loose_end, fn(acts) {
+          acts.row(.Is(true), loc="src/sfpages/folder_heading_node.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail").height(.Is(Some(if finger() { action_size } else { folder_acts_h })), loc="src/sfpages/folder_heading_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+          acts.show(at_once=true, loose_offers, fn(org) { organize_entry_node(org, src, ws, tips, radius?=if finger() || at == .Whole { Option::None } else { Some(compact_inner_corner) }) }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+          acts.show(at_once=true, loose_plus, fn(add) {
+            sf::icon_button_node(add, "plus", fn() { sf::t("web-main.folders.new_chat") }, fn() { loose_new_chat(ws) }, tips=tips, radius=compact_inner_corner, size=folder_act_btn, icon_size=13.0, loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+        }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+        // Arc keeps the chevron in the end column.
+        row.show(at_once=true, fn() { folder() != "" || loose_can_collapse() }, fn(cv) {
+          cv.width(.By(fn() { Some(end_w()) }), loc="src/sfpages/folder_heading_node.pion@stillfail").height(.Is(Some(folder_acts_h)), loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_heading_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+          cv.box(fn(k) {
+            // A rotated right chevron does not rasterize exactly like the native down glyph at rest.
+            let down = fn() { open_t.shown(k) >= 1.0 }
+            let arrow = sf::icon_node(k, "chevron-right", if touch { 14.0 } else { folder_chevron }, .By(fn() { sf::alpha(sf::theme().p.text, folder_chevron_ink) }), name_now=fn() { if down() { "chevron-down" } else { "chevron-right" } }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+            arrow.turn(.By(fn() { if down() { 0.0 } else { open_t.shown(k) * (3.141592653589793 / 2.0) } }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+      }
+      if loose() {
+        // (the unclassified's heading a line only where it can collapse or holds keys: hidden when bare and alone)
+        p.show(at_once=true, fn() { loose_can_collapse() || loose_has_end() }, fn(h) {
+          let btn = sf::action_box_node(h, fn() { loose_name() + " " + count_text() }, fn(_) { on_toggle_collapse(signals::untracked(gkey)) }, expanded=fn() { !collapsed() }, contents, loc="src/sfpages/folder_heading_node.pion@stillfail")
+          btn.read_from() |> ignore
+        }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+        return
+      }
+      let btn = sf::action_box_node(p, fn() { label() + " " + count_text() }, fn(_) { on_toggle_collapse(signals::untracked(gkey)) }, expanded=fn() { !collapsed() }, contents, loc="src/sfpages/folder_heading_node.pion@stillfail")
+      btn.read_from() |> ignore
+      btn.on_menu(fn(m) {
+        match signals::untracked(day_of) {
+          Some(d) if d.group_kind == "folder" =>
+          match d.group_folder {
+            Some(pname) if pname != "" =>
+            if signals::untracked(fn() { folders_writable(src, ws) }) {
+              folder_menu(src, ws, pname, order_from?=order_from, from=sf::at_point(m.wx, m.wy), at=.Unanchored)
+            }
+            _ => ()
+          }
+          _ => ()
+        }
+      })
+      |> ignore
+    }
+  }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+}
+
+///|
+/// The heading and its empty row must agree about the shortcut to create a chat.
+fn folder_plus_fits(row : view::View, at : sf::ListAt, w : Double, title : String, marks : Double, compact : Bool) -> Bool {
+  if w <= 0.0 { return true }
+  let size = sf::node_sp(row, ui::tree_theme().text_size(.Ui).0)
+  let end = (if compact { sf::list_end_column_compact(row, at) } else { sf::list_end_column(at) }) + folder_act_btn / 2.0
+  let fixed = sf::list_row_start(at) + folder_mark + 4.0 * folder_head_gap + 2.0 * folder_act_btn + 2.0 + end
+  ui::text_advance(title, size=size, weight=500) <= w - fixed - marks
+}
+
+///|
+/// What a folder with no chat says in its place, open (`fempty/`): where chats come from, quietly.
+fn folder_none_node(line : view::View, at : sf::ListAt, src : sfbase::Source, ws : String, days : () -> Array[sfbase::ChatDay], row_width : () -> Double, gkey : String) -> Unit {
+  let fid = if gkey.starts_with("folder:") { utf16::exact_view(gkey, start=7) } else { "" }
+  if fid != "" {
+    let touch = ui::pointing() is .Finger
+    // Look up the display label from `days()` so width matches the heading instead of the folder ID.
+    let label_now = signals::computed(fn(was : Option[String]) {
+      match find_chat_day(days(), gkey) {
+        Some(d) => d.label
+        None => was.unwrap_or(gkey)
+      }
+    }, same=fn(a, b) { a == b }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+    line.owns(fn() { label_now.dispose() }) |> ignore
+    line.pick(fn() { folders_writable(src, ws) && (touch || !folder_plus_fits(line, at, row_width(), label_now.get(), 0.0, sfbase::list_compact(src))) }, fn(slot, create) {
+      if !create {
+        folder_hint_node(slot, at)
+      } else {
+        sf::action_box_node(slot, fn() { sf::t("web-main.folders.new_chat") }, fn(_) { folder_new_chat(ws, fid) }, fn(h) {
+          sf::style_node(h, fn() { sf::list_row_in(at).then(ui::style(row=true, w=.Full, h=.Fixed(if touch { folder_head_touch_least } else { folder_head_least }), align=.ACenter, gap=sf::room_of(compact_mark_gap(touch)), pl=sf::room_of(sf::list_row_start(at) + folder_row_in))) }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+          sf::icon_node(h, "plus", compact_mark_w_of(touch), .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+          sf::words_node(h, fn() { sf::t("web-main.folders.new_chat") }, fn() { ui::text_style(size=.Ui, leading=.Exact(22.0), color=.Muted, wrap=false) }, loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+          h.ground(.By(fn() { if h.pressed() { sf::theme().p.hover } else { 0L } }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+    return
+  }
+  folder_hint_node(line, at)
+}
+
+///|
+fn folder_hint_node(line : view::View, at : sf::ListAt) -> Unit {
+  line.box(fn(h) {
+    // (where the folder's name is: past its chevron and its mark)
+    sf::style_node(h, fn() { (if at == .Whole { folder_none_whole } else { folder_none_side }).then(sf::list_row_in(at)).then(ui::style(pl=sf::room_of(sf::list_row_start(at) + folder_title_in()))) }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+    sf::words_node(h, fn() { sf::t(if ui::pointing() is .Finger { "web-main.folders.empty_hint_touch" } else { "web-main.folders.empty_hint" }) }, fn() { folder_empty_words }, loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+fn folder_title_in() -> Double {
+  let touch = ui::pointing() is .Finger
+  compact_mark_w_of(touch) + compact_mark_gap(touch)
+}
+
+///|
+fn organize_entry_node(acts : view::View, src : sfbase::Source, ws : String, tips : sf::TipLayer, radius? : () -> Double) -> Unit {
+  let pending = fn() { organize_shown(ws) && og().stage.get() is .Asking }
+  let at = signals::ref_new(acts)
+  let finger = signals::untracked(ui::pointing) is .Finger
+  at.v = sf::icon_button_node(acts, "sparks", fn() { if pending() { sf::t("web-main.folders.cancel") } else { sf::t("web-main.folders.organize") } }, fn() { organize_press(src, ws, at.v) }, tips=tips, radius?=radius, size=if finger { 44.0 } else { folder_act_btn }, icon_size=if finger { 18.0 } else { 13.0 }, icon_now=fn() { if pending() { "close" } else { "sparks" } }, disabled=fn() { organize_shown(ws) && !pending() && (og().panel.v != 0 || og().stage.get() is .Applying) }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+  at.v.show(at_once=true, pending, fn(ring) {
+    ring.over(.Is(true), loc="src/sfpages/folder_heading_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_heading_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/folder_heading_node.pion@stillfail").presses(.Is(false)) |> ignore
+    sf::spinner_node(ring, size=if finger { 26.0 } else { 20.0 }, stroke=1.5, loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+}

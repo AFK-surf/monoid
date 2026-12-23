@@ -213,7 +213,7 @@ test "virtualized attention panel exposes visible rows to a11y and navigates on 
       }
     }
   }
-  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, env=[("MBUI_REDUCE_MOTION", "1")], loc="src/sfapp/attention_told_wbtest.mbt:215:11-221:4@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, env=[("INVAR_REDUCE_MOTION", "1")], loc="src/sfapp/attention_told_wbtest.mbt:215:11-221:4@stillfail")
   t.set_a11y(true)
   t.run_for(squeeze_opening)
   t.frame()

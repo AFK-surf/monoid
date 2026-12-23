@@ -64,7 +64,7 @@ pub fn ShellClient::holding(held : HeldEvents) -> ShellClient {
   ShellClient::{ queue: LineQueue::new(), routed: None, next_id: HELD_CALL_IDS_FROM, tmp_seq: 0, held: Some(held) }
 }
 
-/// Whether calls go to this process's own shell (no `routed` stand-in), so a file read may skip it.
+/// Whether calls go to this process's own shell (no `routed` stand-in).
 pub fn ShellClient::is_local(self : ShellClient) -> Bool {
   match self.routed {
     Some(_) => false
@@ -126,6 +126,12 @@ pub fn ShellClient::shell_call_wait(
   match self.routed {
     Some(call) => return decode_completion(call(op,sql_db::stringify_json(args),payload)?)
     None => ()
+  }
+  // The sessions actor owns the queue. An ordinary worker cannot drain
+  // events on its behalf. Standalone stdin clients and held loops still can.
+  // (the station's own ops, answered in this process, go by a private completion: never through the queue)
+  if host_shim::is_local_op(op) || (self.held.is_none() && host_shim::shared_queue()) {
+    return decode_completion(host_shim::shell_call_blocking(op, sql_db::stringify_json(args), payload))
   }
   self.next_id = self.next_id + 1.to_int64()
   let call_id = self.next_id

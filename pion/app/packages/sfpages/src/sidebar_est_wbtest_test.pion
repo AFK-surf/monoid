@@ -1,0 +1,391 @@
+import "settings"
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// The chats' list's lines counted as tall as they come out never measured (sidebar_est, View::scrolls_window's
+// `est_of`), and a day under a project put back for another (`sub/`, reused) saying that one's words.
+
+///|
+/// Each kind's node as the list makes it, at `at`, in a tester of `platform` `w` wide at `scale`: how tall each comes
+/// out against how tall sidebar_est counts it, at the system's size of words 1 and 1.3.
+fn est_matches(platform : Int, w : Double, scale : Double, at : sf::ListAt) -> Unit {
+  sf::set_words(sfbase::fill)
+  let src = proj_test_source(fn(_, _) { Option::None })
+  let day : sfbase::ChatDay = sfbase::ChatDay::{
+    key: "folder:monoid",
+    label: "monoid",
+    group_kind: "folder",
+    group_folder: Some("monoid"),
+    group_icon: "",
+    chat_count: 12,
+    running_count: 0,
+    alert_count: 0,
+    asking_count: 0,
+    unread_count: 0,
+    collapsed: false,
+    day_breaks: [(0, "今天")],
+    items: [],
+  }
+  let row_start = signals::ref_new(0.0)
+  let lines : Array[(String, view::View)] = []
+  let est : signals::Ref[Option[(SidebarEst, SidebarEst)]] = signals::ref_new(Option::None)
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Option::None })
+    let line = fn(kind : String, make : (view::View) -> Unit) {
+      root.box(fn(l) {
+        sf::style_node(l, fn() { sf::list_line(at) }, loc="src/sfpages/sidebar_est_wbtest_test.pion@stillfail")
+        make(l)
+        lines.push((kind, l))
+      }, loc="src/sfpages/sidebar_est_wbtest_test.pion@stillfail")
+      |> ignore
+    }
+    line("sub", fn(l) { list_group_day_sub_heading_node(l, fn() { "今天" }, at) })
+    line("head", fn(l) { sf::list_heading_node(l, fn() { "今天" }, at) })
+    line("group", fn(l) { list_day_or_group_heading_node(l, src, "ws-est", fn() { "folder:monoid" }, fn() { [day] }, fn() { true }, at, tips, fn(_) { () }) })
+    line("more", fn(l) { list_group_more_node(l, fn() { sf::t("web-main.projects.group_more", args=[("n", "9")]) }, fn() { () }) })
+    root.reacts(fn() { sf::list_line_in(at) + sf::list_row_start(at) }, fn(x) { row_start.v = x })
+    root.reacts(fn() { (sidebar_est(false, root.words_scale(), at), sidebar_est(true, root.words_scale(), at)) }, fn(e) { est.v = Some(e) })
+  }, w=w, h=600.0, platform=platform, scale=scale, loc="src/sfpages/sidebar_est_wbtest_test.pion:1@stillfail")
+  for words in [1.0, 1.3] {
+    t.set_font_scale(words)
+    t.run_for(ui::move_most_ms)
+    let (flat, grouped) = match est.v {
+      Some(e) => e
+      Option::None => panic("no est")
+    }
+    for kl in lines {
+      let (kind, l) = kl
+      if kind == "group" && platform == 2 && at == .Side {
+        let title = collections::opt_unwrap(t.rect_of("monoid"))
+        let start = l.rect().0 + row_start.v
+        if (title.0 - start - 22.0).abs() > 0.5 { panic("touch folder title at \{title.0}, start \{start}") }
+      }
+      let h = l.rect().3
+      let want = match kind {
+        "sub" => sidebar_sub_tall(grouped, "今天")
+        "head" => flat.head
+        "group" => grouped.head
+        _ => grouped.more
+      }
+      if h != want {
+        panic("\{kind} at \{platform} \{w}x\{scale} words \{words}: comes out \{h}, counted \{want}")
+      }
+    }
+    // (a day under a project counted as it is, not as a chat's row: what laid the whole pane out again as each came)
+    if !(sidebar_sub_tall(grouped, "今天") < 40.0 && flat.sub == grouped.sub) {
+      panic("a day under a project counted \{sidebar_sub_tall(grouped, "今天")}")
+    }
+  }
+}
+
+///|
+test "the chats' list counts a heading, a day under a project and 还有 N 个对话 as tall as each comes out" {
+  sfbase::reset()
+  est_matches(1, 351.0, 3.25, .Whole)
+  est_matches(0, 320.0, 2.0, .Side)
+  est_matches(2, 320.0, 2.0, .Side)
+  // (by key: a chat's row and the rest as est_by counts them)
+  let e = SidebarEst::{ head: 1.0, sub: 2.0, more: 3.0, sub_pad: 8.0, scale: 1.0, redone: 0 }
+  let sub_of = fn(label : String) { if label == "今天" { 2.5 } else { 0.0 } }
+  if !(sidebar_est_of(e, "h/folder:a", sub_of) == Some(1.0) &&
+    sidebar_est_of(e, "sub/folder:a\u{1}今天", sub_of) == Some(2.5) &&
+    sidebar_est_of(e, "sub/folder:a\u{1}今天\u{1}st1/c9", sub_of) == Some(2.5) &&
+    sidebar_est_of(e, "gmore/folder:a", sub_of) == Some(3.0) &&
+    sidebar_est_of(e, "r/st1/c1", sub_of) is Option::None &&
+    sidebar_est_of(e, "top", sub_of) is Option::None &&
+    sidebar_est_of(e, "foot", sub_of) is Option::None) {
+    panic("sidebar_est_of by key")
+  }
+  if sub_heading_label("sub/folder:a\u{1}昨天") != "昨天" || sub_heading_label("sub/folder:a\u{1}昨天\u{1}st1/c9") != "昨天" {
+    panic("sub_heading_label")
+  }
+  sfbase::reset()
+}
+
+///|
+test "the chats' list counts anew what it never measured as the tree measures words anew, keeping so many days measured" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let kept : signals::Ref[Option[(SidebarEstKept, view::View)]] = signals::ref_new(Option::None)
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    kept.v = Some((sidebar_est_kept(root, fn() { true }, .Whole), root))
+  }, w=351.0, h=600.0, platform=1, scale=3.25, loc="src/sfpages/sidebar_est_wbtest_test.pion:3@stillfail")
+  t.run_for(ui::move_most_ms)
+  let (k, root) = match kept.v {
+    Some(x) => x
+    Option::None => panic("no est kept")
+  }
+  let v0 = k.version()
+  let h0 = k.of("sub/folder:a\u{1}今天")
+  if !(h0 is Some(_)) || k.sub_tall.length() != 1 || k.sub_tall_at.v != v0 { panic("a day measured once at \{v0}") }
+  // (the tree's words measured anew (a face, a tuning): its number told on, what it measured let go and measured again)
+  root.tree.words_again()
+  t.run_for(ui::move_most_ms)
+  let v1 = k.version()
+  if v1 != v0 + 1 { panic("words measured anew: number \{v0} → \{v1}") }
+  if k.of("sub/folder:a\u{1}昨天") is Option::None || k.sub_tall.length() != 1 || k.sub_tall_at.v != v1 || k.sub_tall.get("今天") is Some(_) {
+    panic("what was measured before let go: \{k.sub_tall.length()} kept at \{k.sub_tall_at.v}")
+  }
+  if k.of("sub/folder:a\u{1}昨天") != k.of("sub/folder:b\u{1}昨天") { panic("one day's words one height") }
+  // (no more than sub_tall_most kept)
+  for i in 0..<(sub_tall_most * 2 + 5) {
+    k.of("sub/folder:a\u{1}day \{i}") |> ignore
+    if k.sub_tall.length() > sub_tall_most { panic("\{k.sub_tall.length()} days kept") }
+  }
+  // (nothing changed: the number stays)
+  t.run_for(ui::move_most_ms)
+  if k.version() != v1 { panic("number moved with nothing changed") }
+  sfbase::reset()
+}
+
+///|
+/// Group `g` of the reuse test: `n` chats, a day under it every 4 of them, each day's words its own (`G<g>·<day>`).
+fn reuse_group(g : Int, n : Int) -> codec::Json {
+  let items : Array[codec::Json] = []
+  for i in 0..<n {
+    items.push(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c-\{g}-\{i}")), ("session", codec::Json::String("c-\{g}-\{i}")), ("title", codec::Json::String("G\{g} Chat \{i}")), ("station", codec::Json::String("ws/s1")), ("stationName", codec::Json::String("S1")), ("folder", codec::Json::String("p\{g}"))])))
+  }
+  let breaks : Array[codec::Json] = []
+  for d in 0..<((n + 3) / 4) {
+    breaks.push(codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number((d * 4).to_double(), Option::None)), ("label", codec::Json::String("G\{g}·\{d}"))])))
+  }
+  let zero = codec::Json::Number(0.0, Option::None)
+  codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("folder:p\{g}")), ("kind", codec::Json::String("folder")), ("label", codec::Json::String("p\{g}")), ("folder", codec::Json::String("p\{g}")), ("chatCount", codec::Json::Number(n.to_double(), Option::None)), ("runningCount", zero), ("alertCount", zero), ("askingCount", zero), ("unreadCount", zero), ("dayBreaks", codec::Json::Array(breaks)), ("items", codec::Json::Array(items))]))
+}
+
+///|
+test "a grouped list scrolled both ways says each day under a project as its key does, its lines put back for others" {
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let ws = "ws-sub-reuse"
+  let groups : Array[codec::Json] = []
+  for g in 0..<6 {
+    groups.push(reuse_group(g, 10))
+  }
+  let grouped = codec::Json::Object(collections::ordered_map_from_array([("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s1")), ("state", codec::Json::String("online"))]))])), ("leading", codec::Json::String("agents")), ("folders", codec::Json::True), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([])), ("groups", codec::Json::Array(groups))]))
+  let src = proj_test_source(fn(name, params) {
+    if name == "prefs" {
+      Some(codec::Json::Object(collections::ordered_map_from_array([])))
+    } else if name == "chats" {
+      if collections::ordered_map_get_mapkey(params, "groupBy") == Some(codec::Json::String("arc")) {
+        Some(grouped)
+      } else {
+        Some(codec::Json::Object(collections::ordered_map_from_array([("folders", codec::Json::True), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([]))])))
+      }
+    } else {
+      Option::None
+    }
+  })
+  let ws_obj : sfbase::Workspace = sfbase::Workspace::{ id: ws, name: "Reuse WS", emoji: "", icon: "", email: "" }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Option::None })
+    let frame : ListsNodeFrame = ListsNodeFrame::{
+      top: fn() { 0.0 },
+      under: fn() { 0.0 },
+      foot: fn() { 0.0 },
+      ground: fn() { sf::theme().p.bg },
+      before: fn(_, _) { [] },
+      after: fn(_, _) { [] },
+      others: [],
+      shown: fn() { 0 },
+      at: .Whole,
+      watched: fn() { true },
+    }
+    root.box(fn(o) {
+      o.grow(.Is(1.0), loc="src/sfpages/sidebar_est_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_est_wbtest_test.pion@stillfail") |> ignore
+      chats_lists_node(o, src, fn() { Some(ws_obj) }, frame, tips, fn() { 0 })
+    }, loc="src/sfpages/sidebar_est_wbtest_test.pion@stillfail")
+    |> ignore
+  }, w=351.0, h=805.0, platform=0, scale=2.0, loc="src/sfpages/sidebar_est_wbtest_test.pion:2@stillfail")
+  t.run_for(ui::move_most_ms)
+  if t.find("G0 Chat 0") is Option::None { panic("the grouped list shows its first chat") }
+  // (every chat shown under the day its group says of it, the nearest day's words over it its group's and its four's)
+  let subs_seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let check = fn(step : String) {
+    let ws_now = t.words()
+    let sorted = collections::arr_filter(ws_now, fn(w) { w.5 > 0.0 })
+    collections::arr_sort_by(sorted, fn(a, b) { a.2.compare(b.2) })
+    let mut day = ""
+    let mut rows = 0
+    for w in sorted {
+      let s = w.0
+      if s.starts_with("G") && utf16::find(s, "·") is Some(_) {
+        day = s
+        subs_seen.set(s, true)
+      } else if s.starts_with("G") && utf16::find(s, " Chat ") is Some(at) {
+        let g = utf16::exact_view(s, start=1, end=at)
+        let i = match utf16::parse_int(utf16::exact_view(s, start=at + 6)) {
+          Ok(n) => n
+          Err(_) => panic("row \{s}")
+        }
+        let want = "G\{g}·\{i / 4}"
+        // (a row whose day's line is above the window says none over it here)
+        if day != "" && day != want && day.starts_with("G\{g}·") {
+          panic("\{step}: \{s} under \{day}, its day \{want}")
+        }
+        if day != "" && !day.starts_with("G\{g}·") && i % 4 != 0 {
+          panic("\{step}: \{s} under another group's day \{day}")
+        }
+        rows += 1
+      }
+    }
+    if rows == 0 { panic("\{step}: no chat shown") }
+  }
+  check("first")
+  for k in 0..<12 {
+    t.wheel(175.0, 400.0, 240.0)
+    t.run_for(ui::move_most_ms)
+    check("down \{k}")
+  }
+  for k in 0..<12 {
+    t.wheel(175.0, 400.0, -240.0)
+    t.run_for(ui::move_most_ms)
+    check("up \{k}")
+  }
+  // (the days of groups far down shown too: their lines are ones put by for those above, or there would be none to see)
+  if !(subs_seen.length() >= 12) { panic("only \{subs_seen.length()} days shown") }
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+}
+
+///|
+test "the unclassified under the folders on a phone stays a 44pt collapsible inline row in filtered and full lists" {
+  sf::set_words(sfbase::fill)
+  let src = proj_test_source(fn(_, _) { Option::None })
+  let folder = sfbase::ChatDay::{ ..hover_group("folder:alpha", 1), label: "alpha" }
+  let unfiled = sfbase::ChatDay::{ ..hover_group("unclassified", 2), label: "", group_kind: "unclassified", group_folder: None }
+  for organizes in [false, true] {
+    let held : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let tips = sf::TipLayer::new(fn() { Option::None })
+      root.box(fn(line) {
+        held.v = Some(line)
+        list_day_or_group_heading_node(line, src, "ws-est", fn() { "unclassified" }, fn() { [folder, unfiled] }, fn() { true }, .Whole, tips, fn(_) { () }, organizes=organizes, new_chat=true)
+      }) |> ignore
+    }, w=390.0, h=200.0, platform=2)
+    t.run_for(ui::move_most_ms)
+    let tall = match held.v { Some(l) => l.rect().3; None => 0.0 }
+    if (tall - 44.0).abs() > 0.5 { panic("organizes=\{organizes}: expected 44pt touch row, got \{tall}") }
+    if t.query(.Button, has="未归类") is None { panic("organizes=\{organizes}: missing collapsible button") }
+  }
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+}
+
+///|
+test "bare unclassified heading puts the hairline inline with its actions, toggles cleanly without height jump, and hides when alone" {
+  sf::set_words(sfbase::fill)
+  let src = proj_test_source(fn(_, _) { Option::None })
+  let folder = sfbase::ChatDay::{ ..hover_group("folder:alpha", 1), label: "alpha" }
+  let unfiled = sfbase::ChatDay::{ ..hover_group("unclassified", 2), label: "", group_kind: "unclassified", group_folder: None }
+  let run_case = fn(days : Array[sfbase::ChatDay], platform : Int, w : Double, at : sf::ListAt, organizes : Bool, want_h : Double) {
+    sfbase::projects_reset()
+    let held : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let tips = sf::TipLayer::new(fn() { Option::None })
+      root.box(fn(line) {
+        held.v = Some(line)
+        list_day_or_group_heading_node(line, src, "ws-est", fn() { "unclassified" }, fn() { days }, fn() { true }, at, tips, fn(gk) { sfbase::toggle_group_collapsed(src, "ws-est", gk) }, organizes=organizes, new_chat=true)
+      }) |> ignore
+    }, w=w, h=200.0, platform=platform, loc="src/sfpages/sidebar_est_wbtest_test.pion:305@stillfail")
+    t.run_for(ui::move_most_ms)
+    let tall = match held.v { Some(l) => l.rect().3; None => 0.0 }
+    if (tall - want_h).abs() > 0.5 {
+      panic("platform=\{platform} organizes=\{organizes} days=\{days.length()}: height \{tall}, want \{want_h}")
+    }
+    if want_h > 0.0 {
+      let ink = sf::alpha(sf::theme().p.text, 0.08)
+      let rules = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == ink && r.3 <= 1.01 && r.2 > 40.0 })
+      if rules.length() != 1 { panic("platform=\{platform} organizes=\{organizes}: expected 1 inline rule, got \{rules.length()}") }
+      let rule = rules[0]
+      let rule_cy = rule.1 + rule.3 / 2.0
+      if platform == 0 || organizes {
+        let primary = if platform == 2 { t.get(.Button, label="一键整理").rect } else { t.get(.Button, label="新建对话").rect }
+        let btn_cy = primary.1 + primary.3 / 2.0
+        if (rule_cy - btn_cy).abs() > 1.0 {
+          panic("platform=\{platform} organizes=\{organizes}: rule cy \{rule_cy} vs btn cy \{btn_cy}")
+        }
+        let left_btn_x = if organizes && platform == 0 {
+          let org = t.get(.Button, label="一键整理").rect
+          if (rule_cy - (org.1 + org.3 / 2.0)).abs() > 1.0 { panic("org cy mismatch") }
+          sf::dmin(primary.0, org.0)
+        } else {
+          primary.0
+        }
+        if left_btn_x - (rule.0 + rule.2) < 6.0 {
+          panic("platform=\{platform} organizes=\{organizes}: gap \{left_btn_x - (rule.0 + rule.2)} < 6.0")
+        }
+      }
+      // Hovering on desktop keeps the hairline divider with no full-row hover pill and no label swap.
+      if platform == 0 && at == .Side {
+        let btn_r = t.get(.Button, has="未归类").rect
+        t.move_to(btn_r.0 + 36.0, btn_r.1 + 14.0)
+        t.draw()
+        let hover_bg = sf::theme().p.hover
+        let pills = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == hover_bg && r.2 > 100.0 && (r.1 - btn_r.1).abs() < 1.0 })
+        if !pills.is_empty() { panic("platform=0 organizes=\{organizes}: expanded hairline row must not draw a full-row hover pill") }
+        let hover_ink = sf::alpha(sf::theme().p.text, 0.16)
+        let hover_rules = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == hover_ink && r.3 <= 1.01 && r.2 > 40.0 })
+        if hover_rules.length() != 1 { panic("platform=0 organizes=\{organizes}: expected 1 hovered hairline, got \{hover_rules.length()}") }
+        if t.find("未归类") is Some(_) { panic("platform=0 organizes=\{organizes}: hovered expanded hairline must keep divider, not show 未归类") }
+        if t.find("2") is Some(_) { panic("platform=0 organizes=\{organizes}: hovered expanded hairline must not show count") }
+        t.move_to(0.0, 190.0)
+        t.draw()
+      }
+      // Collapsing swaps the inline hairline for title + count with zero vertical jump.
+      t.click(.Button, has="未归类")
+      t.run_for(ui::move_most_ms)
+      let tall_closed = match held.v { Some(l) => l.rect().3; None => 0.0 }
+      if (tall_closed - want_h).abs() > 0.5 {
+        panic("platform=\{platform} organizes=\{organizes}: collapsed height \{tall_closed} != \{want_h}")
+      }
+      if t.find("未归类") is None || t.find("2") is None {
+        panic("platform=\{platform} organizes=\{organizes}: collapsed heading missing title or count")
+      }
+      let closed_rules = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == ink && r.3 <= 1.01 && r.2 > 40.0 })
+      if !closed_rules.is_empty() {
+        panic("platform=\{platform} organizes=\{organizes}: inline rule remained while collapsed")
+      }
+    }
+    t.dispose()
+  }
+  run_case([folder, unfiled], 0, 280.0, .Side, false, 30.0)
+  run_case([folder, unfiled], 0, 280.0, .Side, true, 30.0)
+  run_case([folder, unfiled], 2, 390.0, .Whole, false, 44.0)
+  run_case([folder, unfiled], 2, 390.0, .Whole, true, 44.0)
+  run_case([unfiled], 0, 280.0, .Side, true, 0.0)
+  run_case([unfiled], 2, 390.0, .Whole, true, 0.0)
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+}

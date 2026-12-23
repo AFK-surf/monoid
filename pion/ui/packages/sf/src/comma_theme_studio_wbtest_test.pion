@@ -1,0 +1,155 @@
+import "signals"
+import "view"
+import "comma_ui"
+import "ui"
+
+test "Comma Studio's sample goes to invar-comma's studio and back as it was" {
+  for scheme in [CommaScheme::System, CommaScheme::Light, CommaScheme::Dark] {
+    let st = CommaStudio::{ hue: 90.0, lightness: 0.5, chroma: 0.04, scheme }
+    if studio_of_ui(studio_to_ui(st)) != st { panic("round trip") }
+    if studio_to_ui(st).scheme.id() != scheme.pref_id() { panic("scheme id") }
+  }
+}
+
+test "Comma Studio samples and native controls share a palette and keep brand blue" {
+  set_comma_look(true)
+  let st = comma_studio_default
+  for item in theme_choices {
+    let choice = item
+    if comma_theme_choice_of(choice.pref_id()) != Some(choice) { panic("theme id") }
+    let dark = comma_theme_is_dark(choice, st, false)
+    set_dark(Some(dark))
+    set_comma_theme(Some(comma_theme_sample_of(choice, st)))
+    if theme().p.bg != comma_ui::colors().bg_primary || theme().p.line != comma_ui::colors().border_primary { panic("palette mismatch") }
+  }
+  for dark in [true, false] {
+    set_dark(Some(dark))
+    for h in [0.0, 48.0, 145.0, 263.0, 359.0] {
+      for c in [0.0, comma_ui::theme_studio_preset_chroma, 0.16] {
+        for l in [0.36, 0.5, 0.64] {
+          set_comma_theme(Some(CommaStudio::{ ..st, hue: h, chroma: c, lightness: l }.theme()))
+          let p = theme().p
+          if p.accent != (if dark { 0x3B7CFFFFL } else { 0x205BFFFFL }) || p.card != palette_of(dark).card || p.text != comma_ui::colors().text_primary { panic("sample") }
+          if ui::contrast_ratio(p.bg, p.text) < 4.5 { panic("text contrast") }
+          if dark {
+            for g in [p.list, p.raised, p.card, p.card2, p.canvas] {
+              if ui::contrast_ratio(g, over(g, p.hover)) < hover_floor || ui::contrast_ratio(g, p.selected) < chosen_floor { panic("dark grounds") }
+            }
+          }
+          if themes_made.length() > 64 { panic("unbounded cache") }
+        }
+      }
+    }
+  }
+  set_comma_theme(None)
+  set_comma_look(false)
+  set_dark(None)
+}
+
+fn studio_test_words(key : String, args : Array[(String, String)]) -> String {
+  match key {
+    "web-pages.appearance.commaTheme.select" => "Select theme"
+    "web-pages.appearance.commaTheme.default" => "Default"
+    "web-pages.appearance.commaTheme.custom" => "Custom"
+    "web-pages.appearance.commaTheme.back" => "Back to themes"
+    "web-pages.appearance.commaTheme.canvas" => "Pad"
+    "web-pages.appearance.commaTheme.swatch" => args[0].1
+    "web-pages.appearance.commaTheme.swatches" => "Presets"
+    "web-pages.appearance.commaTheme.lightness" => "Lightness"
+    "web-pages.appearance.commaTheme.chroma" => "Chroma"
+    "web-pages.appearance.commaTheme.hue" => "Hue"
+    "web-pages.appearance.commaTheme.system" => "Auto"
+    "web-pages.appearance.commaTheme.reset" => "Reset"
+    "web-pages.appearance.commaTheme.light" => "Light"
+    "web-pages.appearance.commaTheme.dark" => "Dark"
+    "web-pages.appearance.commaTheme.softLight" => "Soft Light"
+    "web-pages.appearance.commaTheme.signalLight" => "Signal Light"
+    "web-pages.appearance.commaTheme.signalDark" => "Signal Dark"
+    "web-pages.appearance.commaTheme.studio_description" => "Drag any indicator to move the color. The other two follow on their own planes."
+    _ => key
+  }
+}
+
+test "Comma Studio picker: choose, adjust and go back across desktop and phone widths" {
+  for width in [1280.0, 320.0, 390.0] {
+    for dark in [false, true] {
+      presenters_reset()
+      let choice = signals::signal(CommaThemeChoice::Default)
+      let st = signals::signal(comma_studio_default)
+      let calls = signals::ref_new(0)
+      let draft : signals::Ref[Option[CommaStudio]] = signals::ref_new(None)
+      let serial = signals::ref_new(0)
+      // (a phone at the largest words may have a card a line: all of them in the window)
+      let t = ui::Tester::new(fn(_) { }, w=width, h=if width < 500.0 { 1200.0 } else { 844.0 }, platform=if width < 500.0 { 2 } else { 0 }, dark=dark, tree=fn(root) {
+        set_words(studio_test_words)
+        set_comma_look(true)
+        set_dark(Some(dark))
+        ui::set_tree_theme(ui_theme_now)
+        root.box(fn(r) {
+          r.padding(.Is((16.0, 60.0, 16.0, 0.0))).lines_up(.Is(Some(.Middle))) |> ignore
+          comma_theme_gallery_node(r, fn() { choice.get() }, fn() { st.get() }, fn(k) { choice.set(k) }, fn(v) { draft.v = v }, fn(v) {
+            st.set(v)
+            calls.v += 1
+            set_dark(Some(comma_theme_is_dark(.Custom, v, dark)))
+            set_comma_theme(Some(v.theme()))
+          }, serial)
+        }) |> ignore
+        presented_nodes(root)
+      }, loc="src/comma_theme_studio_wbtest_test.pion:112@ui")
+      t.set_font_scale(1.3)
+      let settle = fn() {
+        t.run_for(ui::move_most_ms)
+        let faults = t.audit()
+        if !faults.is_empty() { panic(faults.join("\n")) }
+      }
+      t.draw()
+      settle()
+      if t.all(.Radio).length() != 6 { panic("expected six themes") }
+      t.click(.Radio, label="Soft Light")
+      settle()
+      if choice.get() != .Light || presented_drawn() { panic("a card pressed is chosen, nothing opened") }
+      t.click(.Radio, label="Custom")
+      settle()
+      if choice.get() != .Custom || t.all(.Slider).length() != 3 { panic("missing Studio sliders") }
+      for hue in comma_ui::theme_studio_presets() {
+        t.click(.Button, label=hue.to_int().to_string())
+        settle()
+        if st.get().hue != hue || st.get().chroma != comma_ui::theme_studio_preset_chroma { panic("wrong preset") }
+      }
+      for opt in [("Dark", CommaScheme::Dark), ("Light", CommaScheme::Light), ("Auto", CommaScheme::System)] {
+        t.click(.Button, label=opt.0)
+        settle()
+        if st.get().scheme != opt.1 { panic(opt.0) }
+      }
+      let (x, y, w, h) = t.get(.Group, label="Pad").rect
+      if x < 0.0 || x + w > width || h != 256.0 { panic("pad outside window") }
+      let n = calls.v
+      t.press_at(x + 0.5 * w, y + 0.8 * h)
+      t.move_to(x + 0.6 * w, y + 0.3 * h)
+      t.frame()
+      if draft.v is None || calls.v != n { panic("drag must only preview") }
+      t.release(x + 0.6 * w, y + 0.3 * h)
+      settle()
+      if draft.v.is_some() || calls.v != n + 1 { panic("one release commit") }
+      t.click(.Button, label="Back to themes")
+      settle()
+      if presented_drawn() { panic("back leaves the cards alone") }
+      // (the arrows go from card to card; Enter chooses)
+      t.click(.Radio, label="Default")
+      settle()
+      t.key(ui::key_code_right)
+      t.key(ui::key_code_enter)
+      settle()
+      if choice.get() != .Light { panic("the next card by its arrow") }
+      t.click(.Radio, label="Custom")
+      settle()
+      if t.query(.Group, label="Pad") is None { panic("Custom should open Studio directly") }
+      close_presented_of(serial.v)
+      settle()
+      set_words(default_words)
+      set_comma_theme(None)
+      set_dark(None)
+      set_comma_look(false)
+    }
+  }
+}

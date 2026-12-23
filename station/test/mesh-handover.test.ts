@@ -9,7 +9,7 @@ import { MeshLive } from "../src/mesh/mesh.ts";
 import { PeerBus } from "../src/mesh/bus.ts";
 import { StationKey } from "../src/cloud/key.ts";
 import { Net } from "../src/jobs/load.ts";
-import { AdminApi, ControlPlane, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../src/services.ts";
+import { AdminApi, ControlPlane, DarkWake, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../src/services.ts";
 import type { Endpoint, Mesh } from "../src/mesh/native.ts";
 import { ALPN } from "../src/mesh/serve.ts";
 import { hearLines, type Line } from "../src/ops/log.ts";
@@ -18,7 +18,7 @@ import { StationParts } from "../src/parts.ts";
 import { Store as DbStore } from "../src/store/store.ts";
 import { given, settle, testClock } from "./hub-fakes.ts";
 
-function startup(t: TestContext, bindAddr: string | undefined, congestion?: "cubic" | "bbr", scenario: { front?: boolean; failures?: number; ended?: number; store?: DbStore; clock?: Clock.Clock; peers?: PeerBus } = {}) {
+function startup(t: TestContext, bindAddr: string | undefined, congestion?: "cubic" | "bbr", scenario: { front?: boolean; failures?: number; ended?: number; store?: DbStore; clock?: Clock.Clock; peers?: PeerBus; beforePeersClose?: () => Promise<void> } = {}) {
   const original = process.env.STILLFAIL_MESH_BIND_ADDR;
   const originalFront = process.env.STILLFAIL_MESH_FRONT;
   if (bindAddr === undefined) delete process.env.STILLFAIL_MESH_BIND_ADDR;
@@ -43,14 +43,14 @@ function startup(t: TestContext, bindAddr: string | undefined, congestion?: "cub
   let boundCongestion: string | undefined;
   // The cloud's state as the mesh reads it once bound: a workspace, no relays, no other stations.
   // (`data`: where it keeps what the mesh keeps of the locks, mesh/person-chains.ts)
-  const cloud = { state: { workspace_name: "ws" }, data: mkdtempSync(join(tmpdir(), "mesh-handover-")), relays: () => [], memberships: () => [], fullMemberships: () => [], rigIn: () => null, peersCurrent: false, listen: () => () => {}, toolCalls: null, removed: () => false };
+  const cloud = { state: { workspace_name: "ws" }, data: mkdtempSync(join(tmpdir(), "mesh-handover-")), relays: () => [], memberships: () => [], fullMemberships: () => [], rigIn: () => null, peersCurrent: false, listen: () => () => {}, toolCalls: null, removed: () => false, isRigOnly: () => false };
   // The mesh it is bound on: what a test binds there too reaches it.
   const mesh = memoryMesh();
   const store = scenario.store ?? DbStore.open(":memory:");
   if (!scenario.store) t.after(() => store.close());
   let station: Endpoint | null = null;
   const inputs = Layer.mergeAll(
-    Layer.succeed(MeshSide)({ net: new Net(), peers: { route: null }, outside: null, forwarded: () => false, runtimes: () => [], device: null }),
+    Layer.succeed(MeshSide)({ beforePeersClose: scenario.beforePeersClose, net: new Net(), peers: { route: null }, outside: null, forwarded: () => false, runtimes: () => [], device: null }),
     Layer.succeed(Previous)({ pid: scenario.front ? 123 : null, gone: previous.promise, exited: exited.promise, mark: `{"pid":${process.pid}}\n` }),
     Layer.succeed(Own)({ paths: () => [] } as never),
     Layer.succeed(Peers)(scenario.peers ?? ({ attach: () => {}, detach: () => {}, close: () => {} } as never)),
@@ -84,7 +84,7 @@ function startup(t: TestContext, bindAddr: string | undefined, congestion?: "cub
       return endpoint;
     } } as unknown as Mesh),
     Layer.succeed(Store)(store), Layer.succeed(AdminApi)(null!), Layer.succeed(Events)({ tell: () => {} } as never),
-    Layer.succeed(Up)(Effect.runSync(SubscriptionRef.make(true))), Layer.succeed(ScreenRegistry)(null!),
+    DarkWake.layer, Layer.succeed(Up)(Effect.runSync(SubscriptionRef.make(true))), Layer.succeed(ScreenRegistry)(null!),
     RigSide.layer,
   );
   const run = Effect.scoped(Effect.gen(function* () {
@@ -309,6 +309,30 @@ for (const bindAddr of [undefined, "0.0.0.0:0", "[::]:0"]) {
   });
 }
 
+test("MeshLive waits for the final copy while PeerBus is attached", async (t) => {
+  const peers = new PeerBus({ sleep: async () => {} });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const seen: boolean[] = [];
+  const s = startup(t, undefined, undefined, { peers, beforePeersClose: async () => {
+    seen.push(peers.isAttached());
+    entered.resolve();
+    await release.promise;
+    seen.push(peers.isAttached());
+  } });
+  await given(s.accepting.promise, "mesh accepts connections");
+  const stopping = Effect.runPromise(Fiber.interrupt(s.running));
+  try {
+    await Promise.race([entered.promise, stopping]);
+    assert.deepEqual(seen, [true]);
+  } finally {
+    release.resolve();
+    await stopping;
+  }
+  assert.deepEqual(seen, [true, true]);
+  assert.equal(peers.isAttached(), false);
+});
+
 test("MeshLive shutdown closes PeerBus so post-shutdown asks fail immediately instead of waiting waitMs", async (t) => {
   let sleeps = 0;
   const peers = new PeerBus({ waitMs: 5_000, sleep: () => { sleeps++; return new Promise<void>(() => {}); } });
@@ -328,7 +352,8 @@ test("MeshLive shutdown closes PeerBus so post-shutdown asks fail immediately in
 test("transient mesh restart detaches PeerBus without closing it so asks wait for the next bind", async (t) => {
   const time = testClock();
   const peers = new PeerBus({ waitMs: 5_000, sleep: () => new Promise<void>(() => {}) });
-  const s = startup(t, undefined, undefined, { peers, clock: time.clock, ended: 1 });
+  let stops = 0;
+  const s = startup(t, undefined, undefined, { peers, clock: time.clock, ended: 1, beforePeersClose: async () => { stops++; } });
   try {
     await given(s.built.promise, "mesh layer built");
     await settle();
@@ -340,7 +365,9 @@ test("transient mesh restart detaches PeerBus without closing it so asks wait fo
     await settle();
     assert.equal(s.calls(), 2);
     assert.equal(peers.isAttached(), true, "re-attached after keptRunning retry");
+    assert.equal(stops, 0);
   } finally {
     await Effect.runPromise(Fiber.interrupt(s.running));
   }
+  assert.equal(stops, 1);
 });

@@ -86,3 +86,48 @@ pub fn codex_usage_of(body : base_codec::Json, words : host_upkeep::Words, now :
   if plan != "" { fs.push(("plan", base_codec::json_str(plan))) }
   base_codec::json_obj(fs)
 }
+
+/// Parses Codex app-server `account/rateLimits/read` result (`quota.ts` `codexQuota` + `codexWindows` + `withCodexCredits`).
+pub fn codex_rate_limits_of(result : base_codec::Json, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  let limits = match prop(result, "rateLimits") { Obj(fs) => base_codec::json_obj(fs); _ => result }
+  let windows : Array[base_codec::Json] = []
+  let specs : Array[(String, String, String, Int)] = [
+    // non-ui: wire quota window label
+    ("primary", "5 小时", "rolling", 300),
+    // non-ui: wire quota window label
+    ("secondary", "每周", "weekly", WEEK_MINUTES),
+  ]
+  for sp in specs {
+    match prop(limits, sp.0) {
+      Obj(wf) => {
+        let w = base_codec::json_obj(wf)
+        let mins = match prop(w, "windowDurationMins") { Num(m, _) if m > 0.0 => m.to_int(); _ => sp.3 }
+        windows.push(make_window(quota_window_label(Some(mins), sp.1), quota_window_kind(Some(mins), sp.2), "", quota_percent(prop(w, "usedPercent")), quota_at(prop(w, "resetsAt")), Some(mins), ""))
+      }
+      _ => ()
+    }
+  }
+  let state = if windows.length() == 0 { "unavailable" } else { "ok" }
+  let detail = if windows.length() == 0 { Some(words.tr("station.quota.chatgptNoWindows", [])) } else { None }
+  let fs = make_quota(state, windows, detail, now)
+  let c = prop(limits, "credits")
+  if c is Obj(_) {
+    let raw_has = (prop(c, "hasCredits") is Bool(true)) || (prop(c, "has_credits") is Bool(true))
+    let blocked_c = (prop(c, "overage_limit_reached") is Bool(true))
+    || (prop(c, "overageLimitReached") is Bool(true))
+    || (prop(limits, "spendControlReached") is Bool(true))
+    || (prop(limits, "spend_control_reached") is Bool(true))
+    || (prop(prop(limits, "spend_control"), "reached") is Bool(true))
+    || field(limits, "rateLimitReachedType").trim() != ""
+    || field(limits, "rate_limit_reached_type").trim() != ""
+    let bal = match prop(c, "balance") { Str(s) => base_codec::json_str(s); Num(n, _) => base_codec::json_str(n.to_string()); _ => base_codec::json_null() }
+    fs.push(("credits", base_codec::json_obj([("hasCredits", base_codec::json_bool(raw_has && !blocked_c)), ("unlimited", base_codec::json_bool(prop(c, "unlimited") is Bool(true))), ("balance", bal)])))
+    base_codec::json_obj_set(fs, "state", base_codec::json_str("ok"))
+    base_codec::json_obj_set(fs, "detail", base_codec::json_null())
+  }
+  let resets = match prop(result, "rateLimitResetCredits") { Null => prop(result, "rate_limit_reset_credits"); v => v }
+  codex_reset_credits_into(fs, resets)
+  let plan = field(limits, "planType").trim()
+  if plan != "" { fs.push(("plan", base_codec::json_str(plan))) }
+  base_codec::json_obj(fs)
+}

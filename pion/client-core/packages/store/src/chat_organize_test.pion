@@ -1,0 +1,72 @@
+import "sql"
+
+fn chat_org_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("chat_organize: " + msg) }
+}
+
+test "chat organize SQL builders use chat_recent multi-station scan and project c.json" {
+  let personal = sql_chat_organize_personal()
+  chat_org_must(personal.contains("INDEXED BY chat_recent"), "personal uses chat_recent")
+  chat_org_must(personal.contains("c.pinned_at IS NULL") && personal.contains("c.pin_folder IS NULL"), "personal predicates")
+  chat_org_must(personal.contains("c.json"), "personal selects c.json")
+  chat_org_must(
+    personal.contains("ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?2"),
+    "personal chat_recent order without temp b-tree",
+  )
+
+  let unlocked = sql_chat_unlocked()
+  chat_org_must(unlocked.contains("INDEXED BY chat_recent"), "unlocked uses chat_recent")
+  chat_org_must(unlocked.contains("instr(?1, char(1) || c.station || char(1)) > 0"), "unlocked multi-station filter")
+  chat_org_must(unlocked.contains("c.json"), "unlocked selects c.json")
+  chat_org_must(
+    unlocked.contains("ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?2"),
+    "unlocked chat_recent order without temp b-tree",
+  )
+
+  let tie_personal = sql_chat_organize_tie(true, false)
+  chat_org_must(tie_personal.contains("INDEXED BY chat_recent"), "tie personal uses chat_recent")
+  chat_org_must(tie_personal.contains("c.pinned_at IS NULL AND c.last_active = ?2"), "tie personal key")
+  chat_org_must(tie_personal.contains("LIMIT ?3"), "tie personal bounded limit")
+
+  let tie_pinned = sql_chat_organize_tie(false, true)
+  chat_org_must(tie_pinned.contains("INDEXED BY chat_recent"), "tie pinned uses chat_recent")
+  chat_org_must(tie_pinned.contains("c.pinned_at = ?2 AND c.last_active = ?3"), "tie pinned key")
+  chat_org_must(tie_pinned.contains("LIMIT ?4"), "tie pinned bounded limit")
+
+  chat_org_must(organize_tie_cap(-5) == 512, "tie cap negative")
+  chat_org_must(organize_tie_cap(0) == 512, "tie cap zero")
+  chat_org_must(organize_tie_cap(3) == 512, "tie cap small")
+  chat_org_must(organize_tie_cap(80) == 512, "tie cap 80")
+  chat_org_must(organize_tie_cap(128) == 512, "tie cap 128")
+  chat_org_must(organize_tie_cap(129) == 516, "tie cap 129")
+  chat_org_must(organize_tie_cap(500) == 2000, "tie cap 500")
+  chat_org_must(organize_tie_cap(1024) == 4096, "tie cap 1024")
+  chat_org_must(organize_tie_cap(2147483647) == 4096, "tie cap int max")
+}
+
+test "chat organize empty stations or non-positive limit leave the database alone" {
+  let fake = FakeDb::new()
+  let db = match open_account_db(fake.shell, "acct-chat-organize-empty") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let before = fake.ran.length()
+  for personal in [false, true] {
+    for include in [false, true] {
+      match query_chat_organize_rows(db, [], include, 80, personal~) {
+        sql::SqlResult::Ok(rows) => chat_org_must(rows.length() == 0, "empty stations rows")
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+      match query_chat_organize_rows(db, ["ws/st1"], include, 0, personal~) {
+        sql::SqlResult::Ok(rows) => chat_org_must(rows.length() == 0, "zero limit")
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+      match query_chat_organize_rows(db, ["ws/st1"], include, -5, personal~) {
+        sql::SqlResult::Ok(rows) => chat_org_must(rows.length() == 0, "negative limit")
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+    }
+  }
+  chat_org_must(fake.ran.length() == before, "no SQL executed for empty/zero inputs")
+  db.close()
+}

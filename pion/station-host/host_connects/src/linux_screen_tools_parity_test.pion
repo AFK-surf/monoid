@@ -4,7 +4,8 @@
 
 import "station_sys"
 
-test "parity(linux-screen-tools): executable resolution, pair layout, LD_LIBRARY_PATH, and x11grab probe" {
+test "parity(linux-screen-tools): executable resolution, pair layout, LD_LIBRARY_PATH, and x11grab probe" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() != "linux" { return }
   let root = make_temp_dir("linux-tools-unit")
   let bin = root + "/usr/bin"
@@ -88,7 +89,8 @@ test "parity(linux-screen-tools): executable resolution, pair layout, LD_LIBRARY
   let _ = linux_rm_tree_under(root, "usr")
 }
 
-test "parity(linux-screen-tools): no-follow stage cleanup removes directory symlinks without touching outside sentinel" {
+test "parity(linux-screen-tools): no-follow stage cleanup removes directory symlinks without touching outside sentinel" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() != "linux" { return }
   let base = make_temp_dir("linux-tools-nofollow")
   let outside = base + "/outside"

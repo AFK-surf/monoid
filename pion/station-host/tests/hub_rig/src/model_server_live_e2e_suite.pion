@@ -72,7 +72,7 @@ fn suite_model_server_live_e2e(w : World) -> Unit {
 
   let suffix = station_sys::random_hex(4).unwrap_or("0000")
   // Keep data path short (< 40 bytes) so runner Unix socket paths stay < 60 bytes on macOS/Linux.
-  let root = "/tmp/ms-rig-" + suffix
+  let root = station_sys::tmpdir() + "/ms-rig-" + suffix
   let bin_dir = root + "/bin"
   let data = root + "/d"
   rig_assert(station_sys::mkdir_p(bin_dir) && station_sys::mkdir_p(data + "/homes/lc") && station_sys::mkdir_p(data + "/run") && station_sys::mkdir_p(data + "/mesh"), "mkdir temp dirs")

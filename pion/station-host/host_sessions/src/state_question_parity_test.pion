@@ -8,6 +8,7 @@ import "sql_db"
 import "station_jobs"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn sq_open_mem() -> sql_db::Db {
   let db = match sql_db::Db::create(":memory:") {
@@ -88,6 +89,42 @@ test "parity(state-question-reader): missing entries_cards or entries_options tr
   }
 }
 
+test "parity(card-posts-builder): scan_limit validates bounds and batches unindexed fallback" {
+  let db = sq_open_mem()
+  debug_assert(builders_core::card_posts_step(db, 1L, limit=128, scan_limit=-1).is_err(), "negative scan_limit rejected")
+  debug_assert(builders_core::card_posts_step(db, 1L, limit=128, scan_limit=64).is_err(), "scan_limit below limit rejected")
+  debug_assert(builders_core::card_posts_step(db, 1L, limit=128, scan_limit=2049).is_err(), "scan_limit above 2048 rejected")
+  debug_assert(
+    db.exec(
+      "BEGIN IMMEDIATE;" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','scan',1);" +
+      "WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x < 2500) " +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,options,at) " +
+      "SELECT 1, x, 'message', '1.'||x, 'agent', 'w', 'm', " +
+      "CASE WHEN x IN (1, 129, 2048, 2500) THEN '{\"type\":\"options\",\"options\":[{\"label\":\"y\"}]}' ELSE NULL END, " +
+      "CASE WHEN x = 2049 THEN '[{\"label\":\"y\"}]' ELSE NULL END, x FROM seq;" +
+      "DELETE FROM card_post_scopes WHERE thread=1;" +
+      "DROP INDEX IF EXISTS entries_options; DROP INDEX IF EXISTS entries_cards;" +
+      "COMMIT;",
+    ).is_ok(),
+    "seed 2500-row unindexed thread",
+  )
+  debug_assert(builders_core::card_posts_step(db, 1L, limit=128, scan_limit=2048) is Ok(false), "step 1 switches to phase 3")
+  let p1 = match db.first("SELECT phase, last_n FROM card_post_scopes WHERE thread=1", []) { Ok(Some(r)) => r; _ => panic("scope 1") }
+  debug_assert(base_codec::json_eq(sql_db::row_val(p1, "phase"), base_codec::json_num(3.0)), "phase 3")
+  debug_assert(builders_core::card_posts_step(db, 1L, limit=128, scan_limit=2048) is Ok(false), "step 2 scans 1..=2048")
+  let p2 = match db.first("SELECT phase, last_n FROM card_post_scopes WHERE thread=1", []) { Ok(Some(r)) => r; _ => panic("scope 2") }
+  debug_assert(base_codec::json_eq(sql_db::row_val(p2, "last_n"), base_codec::json_num(2048.0)), "last_n 2048")
+  debug_assert(builders_core::card_posts_step(db, 1L, limit=128, scan_limit=2048) is Ok(true), "step 3 finishes 2049..=2500")
+  let got = match db.all("SELECT n FROM card_posts WHERE thread=1 ORDER BY n", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  let want = [1.0, 129.0, 2048.0, 2049.0, 2500.0]
+  debug_assert(got.length() == want.length(), "card_posts count: " + got.length().to_string())
+  for i in 0..<want.length() {
+    debug_assert(base_codec::json_eq(sql_db::row_val(got[i], "n"), base_codec::json_num(want[i])), "card_post[" + i.to_string() + "]")
+  }
+  db.close()
+}
+
 test "parity(state-question-reader): visibility, blank-edit, person-reply, superseded/withdrawn card, and proposal rules" {
   let db = sq_open_mem()
   debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','t1',1)").is_ok(), "thread")
@@ -153,7 +190,8 @@ test "parity(state-question-reader): visibility, blank-edit, person-reply, super
   db.close()
 }
 
-test "parity(card-posts-builder): multi-thread card_posts_step and single-snapshot isolation" {
+test "parity(card-posts-builder): multi-thread card_posts_step and single-snapshot isolation" (w : World) {
+  host_shim::set_world(w)
   let dir = station_sys::tmpdir() + "/sq-cpb-" + host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_mode(dir, 448) is Ok, "mkdir")
   let path = dir + "/stillfail.db"
@@ -262,7 +300,8 @@ test "parity(card-posts-builder): multi-thread card_posts_step and single-snapsh
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(kept-viewer-bounded): conv_read chats uses covering index on kept_chats with bounded vm_steps across 500 vs 5000 rows" {
+test "parity(kept-viewer-bounded): conv_read chats uses covering index on kept_chats with bounded vm_steps across 500 vs 5000 rows" (w : World) {
+  host_shim::set_world(w)
   let vm_mine : Array[Int] = []
   let vm_absent : Array[Int] = []
   for other_count in [500, 5000] {
@@ -363,7 +402,8 @@ fn sq_res_err(r : base_codec::Json) -> Bool {
   prop(r, "isError") is Bool(true)
 }
 
-test "parity(state-question-reader): top-level post_state_at enforces answered, superseded, withdrawn, omit-about, ended-turn, cross-conn reply, and dropped-edit-index guard" {
+test "parity(state-question-reader): top-level post_state_at enforces answered, superseded, withdrawn, omit-about, ended-turn, cross-conn reply, and dropped-edit-index guard" (w : World) {
+  host_shim::set_world(w)
   let dir = station_sys::tmpdir() + "/sq-post-state-" + host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_mode(dir, 448) is Ok, "mkdir")
   let path = dir + "/stillfail.db"
@@ -458,7 +498,8 @@ test "parity(state-question-reader): top-level post_state_at enforces answered, 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(state-question-reader): opening fold edit with explicit about enforces answered-during-edit and preserves edit without hanging turn" {
+test "parity(state-question-reader): opening fold edit with explicit about enforces answered-during-edit and preserves edit without hanging turn" (w : World) {
+  host_shim::set_world(w)
   let dir = station_sys::tmpdir() + "/sq-fold-edit-" + host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_mode(dir, 448) is Ok, "mkdir")
   let path = dir + "/stillfail.db"
@@ -501,6 +542,7 @@ test "parity(state-question-reader): opening fold edit with explicit about enfor
       is_comma: false,
       is_group: false,
       is_weixin: false,
+      is_telegram: false,
       is_plugin: false,
       session_workspace: dir,
       channel: "C123",
@@ -519,6 +561,7 @@ test "parity(state-question-reader): opening fold edit with explicit about enfor
       why: "permission",
       about: about,
       turn_id: turn_id,
+      held_id: "",
       identity: "{}",
       is_progress: false,
       args_str: "{}",
@@ -584,6 +627,8 @@ test "parity(state-question-reader): PostProgress turn_id guard preserves newer 
     progress_post: true, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-2", thread_id: 1L, trigger_ts: "", opening: false,
+    direct_ack: 0,
+    compact: false,
   }
   owner.active.set("s-prog", run_t2)
   // Stale PostProgress from turn-1 must NOT clear turn-2's progress_post.
@@ -596,7 +641,8 @@ test "parity(state-question-reader): PostProgress turn_id guard preserves newer 
   debug_assert(cleared, "matching turn-2 PostProgress updates progress_post")
 }
 
-test "parity(state-question-reader): deferred opening-fold claim survives invalid post and destination re-check blocks left/archived threads" {
+test "parity(state-question-reader): deferred opening-fold claim survives invalid post and destination re-check blocks left/archived threads" (w : World) {
+  host_shim::set_world(w)
   let dir = station_sys::tmpdir() + "/sq-dest-fold-" + host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_mode(dir, 448) is Ok, "mkdir")
   let path = dir + "/stillfail.db"
@@ -625,11 +671,11 @@ test "parity(state-question-reader): deferred opening-fold claim survives invali
     stop: host_runtime::CancelToken::new(), plane: None, stands: None, drive_state: None, data: dir, box: dummy_box,
     comma_bridge: host_connects::CommaBridge::new(), group_bridge: host_connects::GroupBridge::new(),
     session: key, connect_id: "slack:1", want_ws: "", home_ws: "",
-    is_slack: true, is_comma: false, is_group: false, is_weixin: false, is_plugin: false,
+    is_slack: true, is_comma: false, is_group: false, is_weixin: false, is_telegram: false, is_plugin: false,
     session_workspace: dir, channel: "C123", reply_ts_opt: Some("1700.1"), explicit_reply_to: None, edit_ts_opt: None,
     can_fold_opening: true, existing_tid: 1L, to: to, text: "bad", files: empty_files.to_imm(),
     card_raw: None, slack_card_raw: None, kind: "need_human", state: "block", why: "perm", about: Some("missing"),
-    turn_id: "turn-df1", identity: "{}", is_progress: false, args_str: "{}", signin: None,
+    turn_id: "turn-df1", held_id: "", identity: "{}", is_progress: false, args_str: "{}", signin: None,
     rid: "1", done: host_http::Pending::waiting(dummy_ch),
   }
   debug_assert(connect_post_check_about_off_actor(bad_job).is_err(), "invalid about refused off-actor")
@@ -660,8 +706,9 @@ test "parity(state-question-reader): deferred opening-fold claim survives invali
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(state-question-reader): expired waiting timer does not clobber committed all_done and late waiting callback does not re-arm" {
-  let dir = "/tmp/sq-timer-race-" + clock_monotonic_us().to_string()
+test "parity(state-question-reader): expired waiting timer does not clobber committed all_done and late waiting callback does not re-arm" (w : World) {
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/sq-timer-race-" + clock_monotonic_us().to_string()
   let _ = (station_jobs::sys_fs().mkdir_p)(dir)
   let db_path = dir + "/stillfail.db"
   let store = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic(e.message) }
@@ -680,6 +727,8 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
     progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-race", thread_id: 1L, trigger_ts: "", opening: false,
+    direct_ack: 0,
+    compact: false,
   })
 
   // 1. Consecutive waiting(5s) -> waiting(600s) on the same turn across two WAL connections:
@@ -707,6 +756,9 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
     _ => panic("expected 600s steer")
   }
   debug_assert(!(steer.try_recv() is Ok(Some(_))), "only one steer for 600s wait")
+  // Complete the runner's Written+Read receipts for the 600s direct reminder before re-declaring the next wait.
+  debug_assert(handle_turn_written(db, owner, key, "turn-race", 608001L).is_ok(), "ack 600s direct written")
+  let _ = handle_turn_read(db, owner, key, "turn-race")
 
   // 2. Timer expiry under external BEGIN IMMEDIATE write lock with production 5000ms busy_timeout:
   //    try_now_db returns immediately (<1s, never blocking 5s), backs off 50ms, and steers once after COMMIT.
@@ -721,6 +773,8 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
   debug_assert(!(steer.try_recv() is Ok(Some(_))), "no steer at +49ms")
   debug_assert(poll_mid_turn_waits(db, owner, 706050L) == 1, "preserved timer fires once at exact +50ms after lock release")
   debug_assert(steer.try_recv() is Ok(Some(_)), "steer delivered after lock release")
+  debug_assert(handle_turn_written(db, owner, key, "turn-race", 706051L).is_ok(), "ack 5s retry direct written")
+  let _ = handle_turn_read(db, owner, key, "turn-race")
   let decl_cleared = match db.first("SELECT COALESCE(declared,'') AS d FROM turns WHERE id='turn-race'", []) { Ok(Some(r)) => text_column(r, "d"); _ => "err" }
   debug_assert(decl_cleared == "", "declared cleared after retry expiry: " + decl_cleared)
 
@@ -734,6 +788,7 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
     data: dir,
     session: key,
     turn_id: "turn-race",
+    held_id: "",
     post: false,
     args_str: base_codec::json_stringify(base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("retried"))])),
     rid: "99",
@@ -741,13 +796,13 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
     done: host_http::Pending::waiting(reply_ch),
     busy_wait_ms: 1,
     deadline_ms: 5000L,
-    on_busy: Some(fn() -> Unit {
-      if busy_hits.fetch_add(1) == 0 {
-        let _ = db2.exec("COMMIT")
-      }
-    }),
+    unposted_text: false,
   }
-  retry_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L })
+  retry_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L }, on_busy=fn() -> Unit {
+    if busy_hits.fetch_add(1) == 0 {
+      let _ = db2.exec("COMMIT")
+    }
+  })
   debug_assert(busy_hits.load() == 1, "attempt 1 hit SQLITE_BUSY, attempt 2 succeeded")
   // Reply is withheld until the actor processes StateWriteDone (causal ordering before MID_TURN_WAITS / progress_post).
   debug_assert(!(reply_ch.try_recv() is Ok(Some(_))), "retry reply must wait for actor StateWriteDone")
@@ -755,7 +810,7 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
   debug_assert(poll_mid_turn_waits(db, owner, 806000L) == 0, "expired waiting timer must not steer after all_done committed")
   // Drain the actor mailbox entry as actor.pion::run does: apply post-commit then deliver reply.
   match owner.box.receive() {
-    Some(Request::StateWriteDone(k, tid, kd, ws, iw, sp, dseq, pseq, Some((done, rep_out)))) => {
+    Some(Request::StateWriteDone(k, tid, kd, ws, iw, sp, _posted, dseq, pseq, _held_id, Some((done, rep_out)))) => {
       apply_state_write_post_commit(owner, k, tid, kd, ws, iw, 806000L, sp, kd == "", decl_seq=dseq, progress_seq=pseq, db=Some(db))
       let _ = done.send(rep_out)
     }
@@ -794,8 +849,9 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto-migrate across post, retry, connect, and waiting restore" {
-  let dir = "/tmp/sq-legacy-v13-tseq-" + clock_monotonic_us().to_string()
+test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto-migrate across post, retry, connect, and waiting restore" (w : World) {
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/sq-legacy-v13-tseq-" + clock_monotonic_us().to_string()
   let _ = (station_jobs::sys_fs().mkdir_p)(dir)
   let db_path = dir + "/stillfail.db"
   let store = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic(e.message) }
@@ -828,6 +884,8 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
     progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-legacy-wait", thread_id: 1L, trigger_ts: "", opening: false,
+    direct_ack: 0,
+    compact: false,
   })
 
   // 1. restore_mid_turn_waits on legacy turns (missing state_seq) must NOT silently drop the timer.
@@ -857,6 +915,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
     data: dir,
     session: key,
     turn_id: "turn-legacy-retry",
+    held_id: "",
     post: true,
     args_str: base_codec::json_stringify(post_done_args),
     rid: "42",
@@ -864,12 +923,12 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
     done: host_http::Pending::waiting(reply_ch),
     busy_wait_ms: 5000,
     deadline_ms: 5000L,
-    on_busy: None,
+    unposted_text: false,
   }
   retry_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L })
   debug_assert(!(reply_ch.try_recv() is Ok(Some(_))), "legacy retry reply waits for actor StateWriteDone")
   match owner.box.receive() {
-    Some(Request::StateWriteDone(k, tid, kd, ws, iw, sp, dseq, pseq, Some((done, rep_out)))) => {
+    Some(Request::StateWriteDone(k, tid, kd, ws, iw, sp, _posted, dseq, pseq, _held_id, Some((done, rep_out)))) => {
       apply_state_write_post_commit(owner, k, tid, kd, ws, iw, 20000L, sp, kd == "", decl_seq=dseq, progress_seq=pseq, db=Some(db))
       let _ = done.send(rep_out)
     }
@@ -890,7 +949,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
   //     (ii) stopped mailbox (box.send == false) falls back to direct done.send immediately.
   {
     let stop_ch1 : Channel[host_http::Reply] = Channel::new(1)
-    let queued = Request::StateWriteDone(key, "turn-legacy-retry", "all_done", 0L, false, true, 1L, 1L, Some((host_http::Pending::waiting(stop_ch1), reply(200, "{\"ok\":1}"))))
+    let queued = Request::StateWriteDone(key, "turn-legacy-retry", "all_done", 0L, false, true, true, 1L, 1L, "", Some((host_http::Pending::waiting(stop_ch1), reply(200, "{\"ok\":1}"))))
     refuse_stopping(queued)
     let r1 = match stop_ch1.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("refuse_stopping must deliver queued StateWriteDone reply") }
     debug_assert(r1.status == 200 && r1.body == "{\"ok\":1}", "refuse_stopping preserved committed reply: " + r1.body)
@@ -904,6 +963,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
       data: dir,
       session: key,
       turn_id: "turn-legacy-retry",
+      held_id: "",
       post: false,
       args_str: base_codec::json_stringify(base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("fallback"))])),
       rid: "43",
@@ -911,7 +971,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
       done: host_http::Pending::waiting(stop_ch2),
       busy_wait_ms: 5000,
       deadline_ms: 5000L,
-      on_busy: None,
+      unposted_text: false,
     }
     stopped_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L })
     let r2 = match stop_ch2.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("stopped mailbox must fall back to direct reply") }
@@ -947,6 +1007,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
     is_comma: false,
     is_group: false,
     is_weixin: false,
+    is_telegram: false,
     is_plugin: false,
     session_workspace: dir,
     channel: "C123",
@@ -965,6 +1026,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
     why: "ext done",
     about: None,
     turn_id: "turn-legacy-ext",
+    held_id: "",
     identity: "{}",
     is_progress: false,
     args_str: "{}",
@@ -993,6 +1055,8 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
       progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
       input: ext_steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
       stop: host_runtime::CancelToken::new(), turn: "turn-ext-wait", thread_id: 2L, trigger_ts: "", opening: false,
+      direct_ack: 0,
+      compact: false,
     })
     let ext_wait_ch : Channel[host_http::Reply] = Channel::new(1)
     let ext_wait_job = ConnectPostJob::{
@@ -1008,13 +1072,14 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
       state_recorded: true,
       decl_seq: 1L,
       progress_seq: 1L,
+      tid: 0L,
     }
     let ext_rep = reply(200, "{\"ok\":\"ext-wait\"}")
     notify_connect_post_committed(ext_wait_job, ext_wait_committed, done_rep=Some((ext_wait_job.done, ext_rep)))
     // While actor has not yet drained `StateWriteDone`, HTTP 200 must stay withheld.
     debug_assert(!(ext_wait_ch.try_recv() is Ok(Some(_))), "external chat_post(waiting) must withhold HTTP 200 until actor processes StateWriteDone")
     match owner.box.receive() {
-      Some(Request::StateWriteDone(k, tid, kd, ws, iw, sp, dseq, pseq, Some((done, rep_out)))) => {
+      Some(Request::StateWriteDone(k, tid, kd, ws, iw, sp, _posted, dseq, pseq, _held_id, Some((done, rep_out)))) => {
         apply_state_write_post_commit(owner, k, tid, kd, ws, iw, 500000L, sp, kd == "", decl_seq=dseq, progress_seq=pseq, db=Some(db))
         let _ = done.send(rep_out)
       }

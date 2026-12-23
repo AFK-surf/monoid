@@ -1,0 +1,31 @@
+import "codec"
+import "core_bus"
+import "settings"
+
+pub fn notice_item_empty() -> core_bus::TypedNotice {
+  core_bus::TypedNotice::{
+    id: "", kind: "", workspace: "",
+    station: "", station_name: "", session: "",
+    seq: 0.0, title: "", body: "",
+    tag: "", at: 0.0, has_target: false,
+  }
+}
+
+/// Notices are live. Look up only the current head.
+pub fn notices_items_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedNotice] {
+  if v is Some(head) && (chats_typed_lookup.v)(head) is Some(core_bus::TypedView::Notices(snap)) {
+    return snap.items
+  }
+  let rows = settings::items(v, "items")
+  let out : Array[core_bus::TypedNotice] = Array::with_capacity(rows.length())
+  for row in rows {
+    let v = Some(row)
+    out.push(core_bus::TypedNotice::{
+      id: settings::text(v, "id"), kind: settings::text(v, "kind"), workspace: settings::text(v, "workspace"),
+      station: settings::text(v, "station"), station_name: settings::text(v, "stationName"), session: settings::text(v, "session"),
+      seq: settings::number(v, "seq"), title: settings::text(v, "title"), body: settings::text(v, "body"),
+      tag: settings::text(v, "tag"), at: settings::number(v, "at"), has_target: settings::field(v, "target") is Some(_),
+    })
+  }
+  out.take_imm()
+}

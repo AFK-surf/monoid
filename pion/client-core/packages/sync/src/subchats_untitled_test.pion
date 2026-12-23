@@ -1,0 +1,34 @@
+// A sub-chat search finds a sub-chat no one named only by its own words: the new chat's words it is shown with are
+// no title of it, so it is never put first for them; one named so by hand is found and put first by its name.
+
+import "base_codec"
+
+test "chatSubchats: a new chat's words find no unnamed sub-chat nor put one first; one named so is found by its name, first" {
+  let d = B6aDb::new("subchat-untitled")
+  let _ = d.open()
+  let station = "ws/st"
+  b6m_ws(d, "{'id':'ws','role':'owner','stations':[{'id':'st'}]}")
+  let put = fn(row : base_codec::Json) -> Unit {
+    let _ = d.raw.run("INSERT OR REPLACE INTO chat(station,id,thread,session,archived,ord,json) VALUES (?,?,?,?,0,1,?)", params=[
+      b6a_s(station), b6a_at(row, "id"), b6a_at(row, "thread"), b6a_at(row, "session"), b6a_s(b6a_json(row)),
+    ])
+  }
+  put(b6a_q("{'id':'parent','thread':1,'session':'parent','title':'Parent','agents':[],'opened':[{'session':'quiet'},{'session':'said'},{'session':'named'}]}"))
+  put(b6a_q("{'id':'quiet','thread':2,'session':'quiet','title':'','agents':[]}"))
+  put(b6a_q("{'id':'said','thread':3,'session':'said','title':'','agents':[],'last':{'text':'a new chat about it'}}"))
+  put(b6a_q("{'id':'named','thread':4,'session':'named','title':'New chat','agents':[]}"))
+  let c = B6aCore::new(d, "ws", station)
+  c.core.lang = "en"
+  let subscribe = b6a_q("{'topic':'chatSubchats','station':'ws/st','thread':1,'q':'New chat'}")
+  let _ = c.value(21, subscribe)
+  let mut value = c.value(22, subscribe)
+  value = b6a_follow(value, c.advance(200), 22)
+  let sessions : Array[String] = []
+  for item in present::cj_arr(value, "items") {
+    sessions.push(present::cj_text(item, "session").unwrap_or(""))
+  }
+  b6a_must(!sessions.contains("quiet"), "an unnamed sub-chat with nothing of the words is not found: " + b6a_json(value))
+  b6a_must(sessions.length() == 2 && sessions[0] == "named" && sessions[1] == "said", "named first by its name, the other by its words after: " + sessions.join(","))
+  c.stop()
+  d.dispose()
+}

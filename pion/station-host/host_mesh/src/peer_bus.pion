@@ -114,6 +114,7 @@ fn Plane::attach_transport(self : Plane, handle : Int64, now : Int64, secs : Int
     return
   }
   self.net.endpoint = handle
+  self.sync_relay_endpoint(now)
   self.inbox.listening.store(1)
   let queued = self.net.bus.drain_on_attach()
   for q in queued {
@@ -126,6 +127,7 @@ fn Plane::detach_transport(self : Plane, handle : Int64) -> Bool {
     return false
   }
   self.net.endpoint = -1L
+  self.sync_relay_endpoint(0L)
   self.net.lan.sockets = []
   self.inbox.listening.store(0)
   self.pool_detach_all()

@@ -8,6 +8,7 @@ import "base_codec"
 import "effect"
 import "i18n"
 import "present"
+import "store"
 
 let CP_BUSY : String = "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":5,\"running\":4,\"warm\":0},\"profiles\":[{\"id\":\"q1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}"
 let CP_IDLE : String = "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}"
@@ -268,12 +269,11 @@ test "none on the allowlist, the policy in force: a station that runs the model 
 test "the preset picked as it is asked is the chat's, and a speed it did not carry is never the station's own" {
   let rt = effect::Runtime::new()
   let core = ch_core(rt, ChStation::new())
-  let alpha = base_codec::json_obj([("p", cp_j("{\"id\":\"alpha\",\"name\":\"Alpha\",\"home\":\"st1\",\"dirs\":[],\"instructions\":\"\"}")), ("station", base_codec::json_str(ch_st("st1"))), ("before", base_codec::Json::Null)])
+  let alpha = base_codec::json_obj([("p", cp_j("{\"id\":\"alpha\",\"name\":\"Alpha\",\"home\":\"st1\",\"dirs\":[],\"instructions\":\"\"}")), ("station", base_codec::json_str(ch_st("st1")))])
   let carry = base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5")), ("fast", base_codec::json_bool(true)), ("picked", alpha)])
   match core.choose_create(ch_st("st1"), "new", Some(carry)) {
     Ok(ask) => {
-      let preset = match present::cj_text(present::cj_at(ask, "presetCopy"), "id") { Some(x) => x; None => ch_s(ask, "preset") }
-      ch_must(preset == "alpha", "the preset carried: " + base_codec::json_stringify(ask))
+      ch_must(present::cj_text(present::cj_at(ask, "presetCopy"), "id") == Some("alpha") && present::cj_get(ask, "preset").is_none(), "the preset carried: " + base_codec::json_stringify(ask))
       ch_must(ch_s(ask, "speed") == "absent", "no speed carried, none: " + base_codec::json_stringify(ask))
     }
     Err(e) => ch_must(false, e.message)
@@ -527,4 +527,81 @@ test "a station from before that says the policy is in force since, its stream n
   ch_overview(core, "st3", "{\"autoChats\":{\"enabled\":true},\"schedulingEnforced\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
   ch_must(cp_at(cp_place(rt, core, oak, 2, "st3", "new:k1", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st2\"}}"))) == ch_st("st2"), "the send asked it")
   ch_must(oak.count("POST", "/scheduling/place") == 2, "asked: " + oak.count("POST", "/scheduling/place").to_string())
+}
+
+test "Auto placement sends the explicit speed and carries Ultrafast to the station that offers it" {
+  for choice in [(",\"speed\":\"ultrafast\"", "ultrafast"), (",\"speed\":\"fast\"", "fast"), (",\"speed\":\"standard\"", "standard"), ("", "absent"), (",\"fast\":true", "absent")] {
+    let rt = effect::Runtime::new()
+    let (core, _, oak) = cp_core(rt, ChStation::new())
+    ch_overview(core, "st3", union_overview("gpt-6-astra", "codex", 0, profile=",\"fast\":false,\"check\":{\"codexUltrafastModels\":[]}"))
+    ch_overview(core, "st2", union_overview("gpt-6-astra", "codex", 4, profile=",\"fast\":true,\"check\":{\"codexUltrafastModels\":[\"gpt-6-astra\"]}"))
+    union_choose(core, "{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\"" + choice.0 + "}")
+    let placed = cp_place(rt, core, oak, 1, "st3", "new:speed", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st2\"}}"))
+    let body = cp_last_body(oak, "POST", "/scheduling/place")
+    ch_must(ch_text(cp_j(body), ["request", "speed"]) == choice.1, "speed for " + choice.0 + ": " + body)
+    ch_must(cp_at(placed) == ch_st("st2"), "placed on Elm")
+    if choice.1 == "ultrafast" {
+      let p = match core.choose_placed_taken("new:speed", ch_st("st2"), cp_gen(core)) { Some(p) => p; None => panic("missing placement") }
+      match core.choose_create(ch_st("st2"), "new", p.carry) {
+        Ok(ask) => ch_must(ch_s(ask, "speed") == "ultrafast" && ch_s(ask, "model") == "gpt-6-astra", "target receives Ultrafast")
+        Err(e) => panic(e.message)
+      }
+    }
+  }
+}
+
+test "a bound Codex preset keeps its speed through placement and checks it where created" {
+  cp_bound_speed(false)
+}
+
+test "a station with only Claude previews the bound Codex model even outside the auto pool" {
+  cp_bound_speed(true)
+}
+
+test "a pool serving the preset model only on Claude cannot replace its bound Codex runtime" {
+  cp_bound_speed(true, same_model=true)
+}
+
+fn cp_bound_speed(claude_only : Bool, same_model : Bool = false) -> Unit {
+  for enforce in [true, false] {
+    let rt = effect::Runtime::new()
+    let maple = ChStation::new()
+    let (core, elm, _) = cp_core(rt, maple)
+    let caps = ",\"modelSpeeds\":true,\"contextCaps\":{\"runtimes\":[\"codex\"],\"least\":100000,\"windows\":{\"gpt-5.4\":400000}}"
+    for st in ["st1", "st2"] {
+      let uf = if st == "st2" { "[\"gpt-5.4\"]" } else { "[]" }
+      ch_overview(core, st, union_overview("gpt-5.4", "codex", if st == "st1" { 0 } else { 4 }, extra=caps, profile=",\"fast\":true,\"check\":{\"state\":\"ok\",\"modelEfforts\":{\"codex\":{\"gpt-5.4\":[\"high\"]}},\"codexUltrafastModels\":" + uf + "}"))
+    }
+    if claude_only {
+      let model = if same_model { "gpt-5.4" } else { "claude-opus-5-5" }
+      ch_overview(core, "st1", union_overview(model, "claude", 0))
+      if same_model { ch_overview(core, "st3", union_overview(model, "claude", 2)) }
+      let other = if same_model { "{\"id\":\"b\",\"runtimes\":[\"claude\"],\"models\":[\"gpt-5.4\"]}," } else { "" }
+      // Leave Elm available to the scheduler but outside the client's automatic choices.
+      ch_overview(core, "st2", "{\"profiles\":[" + other + "{\"id\":\"a\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-5.4\"],\"access\":{\"kind\":\"subscription\"},\"fast\":true,\"check\":{\"state\":\"ok\",\"modelEfforts\":{\"codex\":{\"gpt-5.4\":[\"high\"]}},\"codexUltrafastModels\":[\"gpt-5.4\"]}}]" + caps + "}")
+    }
+    let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"runtime\":\"codex\",\"model\":\"gpt-5.4\",\"effort\":\"high\",\"speed\":\"ultrafast\",\"context\":200000}}},\"before\":[]}"
+    let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
+    let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+    let answer = if enforce { cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st2\"}}") } else { CP_OFF }
+    let placed = cp_place(rt, core, maple, 2, "st1", "new:bound", 200, answer)
+    let body = cp_last_body(maple, "POST", "/scheduling/place")
+    let req = present::cj_at(cp_j(body), "request")
+    ch_must(ch_s(req, "runtime") == "codex" && ch_s(req, "model") == "gpt-5.4" && ch_s(req, "effort") == "high" && ch_s(req, "speed") == "ultrafast" && ch_s(req, "presetId") == "pr1", body)
+    let at = if enforce { ch_st("st2") } else { ch_st("st1") }
+    ch_must(cp_at(placed) == at, base_codec::json_stringify(placed))
+    let params = "{\"station\":\"" + at + "\",\"key\":\"new:bound\"}"
+    if enforce {
+      let _ = ch_ok(core, 3, "newChat.create", params)
+      let _ = rt.run_ready()
+      let ask = cp_j(elm.body_of("POST", "/sessions"))
+      ch_must(ch_s(ask, "runtime") == "codex" && ch_s(ask, "model") == "gpt-5.4" && ch_s(ask, "speed") == "ultrafast" && ch_s(ask, "effort") == "high" && present::cj_num(ask, "context") == Some(200000.0), base_codec::json_stringify(ask))
+    } else {
+      let reply = ch_call(core, 3, "newChat.create", params).unwrap_or(base_codec::Json::Null)
+      let expected = if claude_only {
+        i18n::tr(core.lang, "core-logic.choose.error.preset_model_station", args=[("name", "Ship"), ("model", present::model_name("gpt-5.4", core.lang))])
+      } else { i18n::tr(core.lang, "core-logic.choose.error.ultrafast_unavailable") }
+      ch_must(ch_text(reply, ["error", "message"]) == expected, base_codec::json_stringify(reply))
+    }
+  }
 }

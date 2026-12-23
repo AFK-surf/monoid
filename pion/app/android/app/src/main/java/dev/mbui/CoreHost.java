@@ -5,9 +5,6 @@ import android.security.keystore.KeyProperties;
 
 import android.system.Os;
 
-import com.facebook.soloader.nativeloader.NativeLoader;
-import com.facebook.soloader.nativeloader.SystemDelegate;
-
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -33,7 +30,7 @@ import javax.crypto.spec.GCMParameterSpec;
 
 /**
  * The still.fail core's calls only the app does (src/host/android_core.c, on the core's thread; the engine is
- * apps/mbui/engine, prebuilt as libstillfail_hermes.so): {@code secure.*}, {@code listen.*}, {@code picked.*}, answered
+ * the MoonBit app's engine, prebuilt as libstillfail_hermes.so): {@code secure.*}, {@code listen.*}, {@code picked.*}, answered
  * here on a thread of their own and handed to the engine's {@code sf_engine_complete}, which android_core.c binds to
  * {@link #complete}. What the core says goes to C, not through here. One per running core.
  */
@@ -45,23 +42,17 @@ final class CoreHost {
     // the first core starts.
     static {
         try {
-            Os.setenv("MBUI_DEVICE_MODEL", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL, true);
-            Os.setenv("MBUI_LOCALE", java.util.Locale.getDefault().toLanguageTag(), false);
+            Os.setenv("STILLFAIL_DEVICE_MODEL", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL, true);
+            Os.setenv("STILLFAIL_LOCALE", java.util.Locale.getDefault().toLanguageTag(), false);
             String name = StillfailApp.app == null ? null
                 : android.provider.Settings.Global.getString(StillfailApp.app.getContentResolver(), android.provider.Settings.Global.DEVICE_NAME);
-            if (name != null && !name.isBlank()) Os.setenv("MBUI_DEVICE_NAME", name.trim(), false);
+            if (name != null && !name.isBlank()) Os.setenv("STILLFAIL_DEVICE_NAME", name.trim(), false);
         } catch (Exception e) {
             Host.log("device model: " + e);
         }
-        // Hermes's Java side (String's normalize, Intl: AndroidUnicodeUtils, its Intl classes, fbjni's) loads its
-        // libraries through NativeLoader: not set up, a formula's first letter ended the core (engine.cpp findJavaClasses).
-        if (!NativeLoader.isInitialized()) NativeLoader.init(new SystemDelegate());
-        // fbjni set up by its own JNI_OnLoad (the JavaVM those calls go through): only a library loaded by name has it
-        // run, and libfbjni.so is otherwise only libhermes.so's dependency (its abort: "g_vm")
-        System.loadLibrary("fbjni");
-        // (the app's library, src/host/android_core.c in it: loaded already where the app runs, not where a push
+        // (the app's library, libinvar_android, its natives in it: loaded already where the app runs, not where a push
         // started the process)
-        System.loadLibrary("mbui");
+        System.loadLibrary("invar_android");
     }
 
     /**
@@ -103,12 +94,12 @@ final class CoreHost {
      * writes through one .tmp file and ask() has one biometric prompt up at a time.
      */
     private static final ExecutorService calls = Executors.newSingleThreadExecutor(
-            factory("mbui-core-calls", android.os.Process.THREAD_PRIORITY_DEFAULT));
+            factory("stillfail-core-calls", android.os.Process.THREAD_PRIORITY_DEFAULT));
     private static final ExecutorService listenCalls = Executors.newSingleThreadExecutor(
-            factory("mbui-core-listen", android.os.Process.THREAD_PRIORITY_BACKGROUND));
+            factory("stillfail-core-listen", android.os.Process.THREAD_PRIORITY_BACKGROUND));
     /** A picked file's parts as they go up: a thread of their own (reading a video through takes a while). */
     private static final ExecutorService pickedCalls = Executors.newSingleThreadExecutor(
-            factory("mbui-core-picked", android.os.Process.THREAD_PRIORITY_BACKGROUND));
+            factory("stillfail-core-picked", android.os.Process.THREAD_PRIORITY_BACKGROUND));
 
     private final String dataDir;
     /** The engine's handle once its start returned (a call can come before); 0 until then. */
@@ -171,7 +162,7 @@ final class CoreHost {
 
     void onApp(long id, String op, byte[] json, byte[] bytes) {
         if (op.startsWith("picked.")) {
-            // a file picked too big to be read whole (mbui's Picks.Held), read a part at a time as it goes up
+            // a file picked too big to be read whole (Invar's Picks.Held), read a part at a time as it goes up
             // (`composer.add` with `blob: {hostFile}`)
             pickedCalls.execute(() -> {
                 try {
@@ -1060,8 +1051,8 @@ final class CoreHost {
     }
 
     /**
-     * This build's number (the APK's versionCode), by which an app carrying both cores keeps which build fell back to
-     * Hermes (pion/app/native/core_mode_switch.h, read by stillfail_host_android.c); "" where it cannot be read.
+     * This build's number (the APK's versionCode), kept as a JNI entry the native host may call; "" where it cannot be
+     * read.
      */
     static String build() {
         try {
@@ -1073,7 +1064,7 @@ final class CoreHost {
     }
 
     /**
-     * MBUI_SECURE_TEST=1 (src/coredemo): secure.set, secure.get, secure.delete and secure.get again of a value of its
+     * STILLFAIL_SECURE_TEST=1 (src/coredemo): secure.set, secure.get, secure.delete and secure.get again of a value of its
      * own, through the very code that answers the core's calls, on their thread; what each answered is said in the log
      * (SECURE_TEST …, never the value). From the UI's thread: returns at once.
      */
@@ -1081,7 +1072,7 @@ final class CoreHost {
         String dir = dataDir();
         calls.execute(() -> {
             CoreHost h = new CoreHost(dir);
-            String key = "mbui.secure-test";
+            String key = "stillfail.secure-test";
             String args = "{\"key\":" + JSONObject.quote(key) + "}";
             byte[] value = new byte[48];
             new java.security.SecureRandom().nextBytes(value);
@@ -1095,7 +1086,7 @@ final class CoreHost {
                 ok &= same;
                 Host.log("SECURE_TEST secure.get " + got.json + " " + (got.bytes != null ? got.bytes.length : 0)
                         + " bytes, " + (same ? "the same" : "NOT the same"));
-                Answer many = h.secure("secure.getMany", new JSONObject("{\"keys\":[" + JSONObject.quote(key) + ",\"mbui.secure-test.missing\"]}"), null);
+                Answer many = h.secure("secure.getMany", new JSONObject("{\"keys\":[" + JSONObject.quote(key) + ",\"stillfail.secure-test.missing\"]}"), null);
                 boolean manyOk = "{\"sizes\":[48,-1]}".equals(many.json) && many.bytes != null && java.util.Arrays.equals(many.bytes, value);
                 ok &= manyOk;
                 Host.log("SECURE_TEST secure.getMany " + many.json + " " + (many.bytes != null ? many.bytes.length : 0) + " bytes");
@@ -1111,7 +1102,7 @@ final class CoreHost {
                 Host.log("SECURE_TEST secure.get after delete " + gone.json);
                 // one kept as still.fail's Android app kept it (user: false): read as it was, kept
                 // again as this app keeps it, the former file gone with secure.delete
-                String fkey = "mbui.secure-test.former";
+                String fkey = "stillfail.secure-test.former";
                 String fargs = "{\"key\":" + JSONObject.quote(fkey) + "}";
                 File ffile = former(fkey);
                 ffile.getParentFile().mkdirs();

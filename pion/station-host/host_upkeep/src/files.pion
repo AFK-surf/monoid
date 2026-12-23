@@ -126,18 +126,31 @@ fn within(path : String, root : String) -> Bool {
 // Resolve the deepest existing ancestor too: a missing .git can still sit
 // below a symlink into a local room. Unreadable ancestors retain the record.
 fn resolved_parent(path : String) -> Option[String] {
+  resolved_parent_with(path, fn(p : String) -> Int { stat(p).kind }, real)
+}
+
+fn resolved_parent_with(path : String, stat_kind : (String) -> Int, real_fn : (String) -> Option[String]) -> Option[String] {
   if !safe_absolute(path) { return None }
-  let parts = path.split("/")
-  let mut current = ""
+  let win = is_win_absolute(path)
+  let norm = slashed_on(path, win)
+  let root = if win { norm.slice(0, 3) } else { "" }
+  let mut current = root
   let mut missing = false
-  for part in parts {
+  if win {
+    match stat_kind(root) {
+      0 => missing = true
+      -1 => return None
+      _ => current = real_fn(root)?
+    }
+  }
+  for part in norm.slice(root.length(), norm.length()).split("/") {
     if part == "" { continue }
-    current = current + "/" + part
+    current = if win && current.ends_with("/") { current + part } else { current + "/" + part }
     if !missing {
-      match stat(current).kind {
+      match stat_kind(current) {
         0 => missing = true
         -1 => return None
-        _ => current = real(current)?
+        _ => current = real_fn(current)?
       }
     }
   }
@@ -174,10 +187,6 @@ fn prune_worktrees_named(w : World,t : host_runtime::CancelToken,root : String,r
     removed.push(repo_name + "/" + name)
   }
   Ok(removed)
-}
-
-fn prune_worktrees(w : World,t : host_runtime::CancelToken,root : String,repo : String) -> Result[Int,String] {
-  Ok(prune_worktrees_named(w,t,root,repo,"")?.length())
 }
 
 pub fn remove_tree_under_root(root : String,path : String) -> Result[Unit,String] {

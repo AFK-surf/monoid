@@ -1,0 +1,1184 @@
+// A chat put in its place in a folder by hand (`project.reorder`), 1:1 with `client/core-ts/test/folder-reorder.test.ts`:
+// its params refused where they are not of its shape; one put beside a chat in no order keeps those before it where
+// they were; a move undone puts it back by its neighbours over what moved meanwhile; a folder renamed or let go of
+// takes its order along; the prefs never grow with it, and one move tells a list grouped by project little.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn fr_chat(id : String, project : String, thread : Int, running~ : Bool = false) -> base_codec::Json {
+  gp_chat(id, thread, project, 1790000000000L - 100000L + thread.to_int64() * 1000L, running~)
+}
+
+fn fr_k(id : String) -> String {
+  DL_ST + "/" + id
+}
+
+fn fr_reorder(core : ClientCore, id : Int, fields : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let all : Array[(String, base_codec::Json)] = [("workspace", base_codec::json_str(OPS_WS))]
+  for f in fields { all.push(f) }
+  gp_call(core, id, "project.reorder", base_codec::json_stringify(base_codec::json_obj(all)))
+}
+
+fn fr_s(v : String) -> base_codec::Json {
+  base_codec::json_str(v)
+}
+
+/// Folder `folder`'s chats in order, their ids.
+fn fr_order(core : ClientCore, folder : String) -> String {
+  let ids : Array[String] = []
+  for k in views::folder_orders_of(core.chats_folder_order_of(OPS_WS)).get(folder).unwrap_or([]) { ids.push(k.slice(DL_ST.length() + 1, k.length())) }
+  ids.join(",")
+}
+
+/// The prefs as the app is told them.
+fn fr_prefs(core : ClientCore, id : Int) -> String {
+  match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"prefs\"}}") {
+    Some((txt, _)) => {
+      let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
+      base_codec::json_stringify(base_codec::json_get(gp_parse(txt), "value").unwrap_or(base_codec::Json::Null))
+    }
+    None => panic("prefs answered later")
+  }
+}
+
+fn fr_ok(res : base_codec::Json) -> String {
+  match base_codec::json_get(res, "ok") {
+    Some(v) => base_codec::json_stringify(v)
+    None => panic("refused: " + base_codec::json_stringify(res))
+  }
+}
+
+test "project.reorder's params are refused where they are not of its shape" {
+  let rt = effect::Runtime::new()
+  let (core, _) = ok_core(rt, [])
+  let long = fn(n : Int) -> String {
+    let parts : Array[String] = []
+    for _ in 0..<n { parts.push("x") }
+    parts.join("")
+  }
+  let bad : Array[String] = [
+    "{}",
+    "{\"workspace\":\"\",\"move\":\"m\",\"folder\":\"f\"}",
+    "{\"workspace\":\"" + OPS_WS + "\",\"folder\":\"f\"}",
+    "{\"workspace\":\"" + OPS_WS + "\",\"move\":\"\",\"folder\":\"f\"}",
+    "{\"workspace\":\"" + OPS_WS + "\",\"move\":\"" + long(201) + "\",\"folder\":\"f\"}",
+    "{\"workspace\":\"" + OPS_WS + "\",\"move\":\"m\"}",
+    "{\"workspace\":\"" + OPS_WS + "\",\"move\":\"m\",\"folder\":\"\",\"removeFrom\":\"\"}",
+    "{\"workspace\":\"" + OPS_WS + "\",\"move\":\"m\",\"folder\":\"" + long(81) + "\"}",
+    "{\"workspace\":\"" + OPS_WS + "\",\"move\":\"m\",\"folder\":\"f\",\"at\":\"last\"}",
+    "{\"workspace\":\"" + OPS_WS + "\",\"move\":\"m\",\"folder\":\"f\",\"before\":3}",
+    "{\"workspace\":\"" + OPS_WS + "\",\"move\":\"m\",\"folder\":\"f\",\"aliases\":[\"\"]}",
+    "{\"workspace\":\"" + OPS_WS + "\",\"move\":\"m\",\"folder\":\"f\",\"aliases\":\"x\"}",
+    "{\"workspace\":\"elsewhere\",\"move\":\"m\",\"folder\":\"f\"}",
+  ]
+  let mut id = 10
+  for b in bad {
+    gp_must(gp_code(gp_call(core, id, "project.reorder", b)) == "invalid_params", "refused: " + b)
+    id += 1
+  }
+  gp_must(fr_ok(fr_reorder(core, 50, [("move", fr_s("m")), ("removeFrom", fr_s("f"))])) == "{\"ok\":true,\"prev\":{\"inFrom\":false}}", "taken out of none")
+}
+
+test "a chat moved to another folder and back by its place there lands where it was, over what moved meanwhile" {
+  let rt = effect::Runtime::new()
+  let (core, _) = ok_core(rt, [fr_chat("P", "a", 1), fr_chat("X", "a", 2), fr_chat("Q", "a", 3), fr_chat("Y", "b", 4), fr_chat("Z", "b", 5)])
+  let _ = core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("P"), fr_k("X"), fr_k("Q")]), ("b", [fr_k("Z"), fr_k("Y")])] }))
+  let moved = fr_reorder(core, 10, [("move", fr_s(fr_k("X"))), ("folder", fr_s("b")), ("removeFrom", fr_s("a"))])
+  let prev = "{\"inFrom\":true,\"after\":\"" + fr_k("P") + "\",\"before\":\"" + fr_k("Q") + "\"}"
+  gp_must(fr_ok(moved) == "{\"ok\":true,\"prev\":" + prev + "}", "moved: " + fr_ok(moved))
+  gp_must(fr_order(core, "a") == "P,Q" && fr_order(core, "b") == "X,Z,Y", "a " + fr_order(core, "a") + " b " + fr_order(core, "b"))
+  // (meanwhile Y put first in b)
+  let _ = fr_reorder(core, 11, [("move", fr_s(fr_k("Y"))), ("folder", fr_s("b")), ("at", fr_s("first"))])
+  gp_must(fr_order(core, "b") == "Y,X,Z", "b " + fr_order(core, "b"))
+  // (the move refused: undone by where X was)
+  let back = fr_reorder(core, 12, [("move", fr_s(fr_k("X"))), ("folder", fr_s("a")), ("removeFrom", fr_s("b")), ("after", fr_s(fr_k("P"))), ("before", fr_s(fr_k("Q")))])
+  gp_must(fr_ok(back) == "{\"ok\":true,\"prev\":{\"inFrom\":true,\"after\":\"" + fr_k("Y") + "\",\"before\":\"" + fr_k("Z") + "\"}}", "back: " + fr_ok(back))
+  gp_must(fr_order(core, "a") == "P,X,Q" && fr_order(core, "b") == "Y,Z", "a " + fr_order(core, "a") + " b " + fr_order(core, "b"))
+  // (one of its neighbours gone meanwhile: by the other)
+  let _ = fr_reorder(core, 13, [("move", fr_s(fr_k("X"))), ("folder", fr_s("a")), ("removeFrom", fr_s("a")), ("before", fr_s("gone")), ("after", fr_s(fr_k("Q")))])
+  gp_must(fr_order(core, "a") == "P,Q,X", "a " + fr_order(core, "a"))
+  // (a last one, and its client key taken out with it; one in no order there)
+  let last = fr_reorder(core, 14, [("move", fr_s(fr_k("X"))), ("folder", fr_s("b")), ("removeFrom", fr_s("a")), ("aliases", base_codec::json_arr([fr_s(fr_k("ck-x"))]))])
+  gp_must(fr_ok(last) == "{\"ok\":true,\"prev\":{\"inFrom\":true,\"after\":\"" + fr_k("Q") + "\"}}", "last: " + fr_ok(last))
+  let none = fr_reorder(core, 15, [("move", fr_s(fr_k("W"))), ("folder", fr_s("b")), ("removeFrom", fr_s("a"))])
+  gp_must(fr_ok(none) == "{\"ok\":true,\"prev\":{\"inFrom\":false}}", "none: " + fr_ok(none))
+}
+
+test "a folder renamed, merged or let go of takes its order along" {
+  let orders = views::FolderOrders::{ pairs: [("a", ["x", "y"]), ("b", ["y", "z"])] }
+  let text = fn(o : Option[views::FolderOrders]) -> String {
+    match o { Some(v) => views::folder_order_written(v).unwrap_or("<over>"); None => "<none>" }
+  }
+  gp_must(text(views::folder_order_renamed(orders, "a", "c")) == "{\"b\":[\"y\",\"z\"],\"c\":[\"x\",\"y\"]}", "renamed")
+  gp_must(text(views::folder_order_renamed(orders, "a", "b")) == "{\"b\":[\"y\",\"z\",\"x\"]}", "merged")
+  gp_must(text(views::folder_order_renamed(orders, "a", "")) == "{\"b\":[\"y\",\"z\"]}", "put in none")
+  gp_must(text(views::folder_order_renamed(orders, "q", "c")) == "<none>", "none renamed")
+  gp_must(text(views::folder_order_dropped(orders, "a")) == "{\"b\":[\"y\",\"z\"]}", "dropped")
+  gp_must(text(views::folder_order_dropped(orders, "q")) == "<none>", "none dropped")
+}
+
+test "a move tells a list grouped by project under 4 KB, and the prefs never grow, over a workspace's order near its most" {
+  let rt = effect::Runtime::new()
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<12 { rows.push(fr_chat("r" + i.to_string(), "f0", 100 + i, running=i < 6)) }
+  let (core, _) = ok_core(rt, rows)
+  let prefs_before = fr_prefs(core, 5)
+  // (3 folders of 120 chats each put in order, each of a station key 64 long)
+  let mut station = "ws/"
+  for _ in 0..<61 { station = station + "s" }
+  let pairs : Array[(String, Array[String])] = []
+  for f in ["f0", "f1", "f2"] {
+    let ks : Array[String] = []
+    if f == "f0" { for i in 0..<12 { ks.push(fr_k("r" + i.to_string())) } }
+    for i in 0..<120 {
+      let mut n = i.to_string()
+      while n.length() < 20 { n = "0" + n }
+      ks.push(station + "/" + f + "-" + n)
+    }
+    pairs.push((f, ks))
+  }
+  gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs, })), "kept")
+  gp_must(core.chats_folder_order_of(OPS_WS).to_bytes().length() > 30000, "near its most")
+  fo_list(core, 30)
+  let told : Array[String] = []
+  core.event_sink = Some(fn(ev : protocol::CoreEvent, _g : Option[protocol::WireOutGen]) -> Bool {
+    let sub = match ev {
+      protocol::CoreEvent::Value(i, _, _) => i
+      protocol::CoreEvent::Delta(i, _, _, _) => i
+      _ => -1L
+    }
+    if sub == 3L { told.push(protocol::encode_core_event(ev).0) }
+    true
+  })
+  let _ = fr_reorder(core, 20, [("move", fr_s(fr_k("r11"))), ("folder", fr_s("f0")), ("before", fr_s(fr_k("r0")))])
+  core.event_sink = None
+  gp_must(fr_order(core, "f0").starts_with("r11,r0"), "moved: " + fr_order(core, "f0").slice(0, 20))
+  gp_must(told.length() > 0, "told")
+  for t in told { gp_must(t.to_bytes().length() < 4096, "a change under 4 KB: " + t.to_bytes().length().to_string()) }
+  let prefs_after = fr_prefs(core, 6)
+  gp_must(prefs_after == prefs_before, "the prefs as they were")
+  gp_must(!prefs_after.contains("f0-0") && !prefs_after.contains("folderOrder"), "no order in the prefs")
+  gp_must(prefs_after.to_bytes().length() < 32768, "the prefs under 32 KB")
+}
+
+test "a workspace's folder order is its account's database's alone: another account's never sees it nor writes it" {
+  let rt = effect::Runtime::new()
+  let (a, _) = ok_core(rt, [fr_chat("secret-chat", "secret-folder", 1)])
+  gp_must(fr_ok(fr_reorder(a, 10, [("move", fr_s(fr_k("secret-chat"))), ("folder", fr_s("secret-folder"))])) == "{\"ok\":true}", "kept")
+  gp_must(a.chats_folder_order_of(OPS_WS).contains("secret-chat"), "in the account's own database")
+  gp_must(!fr_prefs(a, 11).contains("secret"), "the prefs say none of it")
+  // (another account: a database of its own, its workspace another)
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  shell.seed_empty_account("acct-other")
+  let db = match store::open_account_db(shell.sh, "acct-other") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)
+  }
+  let b = ClientCore::new("ws-b", "ws-b/st1", rt, db, FileStation::new().transport(), fn() -> Unit {})
+  let _ = b.set_db_account_sub("u-bob")
+  let _ = store::upsert_workspace(db, "ws-b", "{\"id\":\"ws-b\",\"name\":\"B\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"B\",\"online\":true}]}", confirmed=Some(1000L))
+  gp_must(b.chats_folder_order_of(OPS_WS) == "", "the other database keeps none of it")
+  gp_must(!fr_prefs(b, 12).contains("secret"), "nor its prefs")
+  gp_must(gp_code(gp_call(b, 13, "project.reorder", "{\"workspace\":\"" + OPS_WS + "\",\"move\":\"x\",\"folder\":\"secret-folder\"}")) == "invalid_params", "a workspace not its own refused")
+  gp_must(b.chats_folder_order_of(OPS_WS) == "", "nothing written there")
+  gp_must(a.chats_folder_order_of(OPS_WS).contains("secret-chat") && !a.chats_folder_order_of(OPS_WS).contains("\"x\""), "the first account's as it was")
+}
+
+/// `n` chats of folder `f` in no order, `n0` the newest (by thread): their natural order `n0, n1, …`.
+fn fr_many(n : Int) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<n { out.push(fr_chat("n" + i.to_string(), "f", 1000 - i)) }
+  out
+}
+
+test "a chat put by a neighbour past the folder's first 200, or put past them, is refused and nothing is kept" {
+  let rt = effect::Runtime::new()
+  let (core, _) = ok_core(rt, fr_many(205))
+  let past = fr_reorder(core, 10, [("move", fr_s(fr_k("n204"))), ("folder", fr_s("f")), ("after", fr_s(fr_k("n202")))])
+  gp_must(gp_code(past) == "invalid_params", "a neighbour past 200: " + base_codec::json_stringify(past))
+  let last = fr_reorder(core, 11, [("move", fr_s(fr_k("n204"))), ("folder", fr_s("f")), ("after", fr_s(fr_k("n199")))])
+  gp_must(gp_code(last) == "invalid_params", "put at 200: " + base_codec::json_stringify(last))
+  gp_must(core.chats_folder_order_of(OPS_WS) == "", "nothing kept")
+  // (a move undone whose neighbours are both gone, with `at: "first"` to fall back on: first)
+  let (other, _) = ok_core(effect::Runtime::new(), [])
+  fo_order(other, 0, OPS_WS, "g", ["x", "y"])
+  let back = fr_reorder(other, 12, [("move", fr_s(fr_k("m"))), ("folder", fr_s("g")), ("before", fr_s("gone-1")), ("after", fr_s("gone-2")), ("at", fr_s("first"))])
+  gp_must(fr_ok(back) == "{\"ok\":true}", "back: " + base_codec::json_stringify(back))
+  gp_must(fr_order(other, "g") == "m,x,y", "first: " + fr_order(other, "g"))
+}
+
+test "a folder order kept as it cannot be read, or that SQLite cannot read, is never written over; none is" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = ok_core(rt, [fr_chat("x", "b", 1)])
+  let put = fn(raw : String) -> Unit {
+    match store::put_workspace_pref(core.db, OPS_WS, FOLDER_ORDER_PREF, raw) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
+  }
+  // (none: the first written)
+  gp_must(fr_ok(fr_reorder(core, 9, [("move", fr_s(fr_k("x"))), ("folder", fr_s("b"))])) == "{\"ok\":true}", "the first written")
+  gp_must(fr_order(core, "b") == "x", "b " + fr_order(core, "b"))
+  let mut id = 10
+  for raw in ["null", "", "{not json", "{\"a\":[\"" + fr_k("p") + "\"],\"b\":\"x\"}", "[]"] {
+    put(raw)
+    let refused = fr_reorder(core, id, [("move", fr_s(fr_k("x"))), ("folder", fr_s("b"))])
+    gp_must(gp_code(refused) == "corrupt", "refused " + raw + ": " + base_codec::json_stringify(refused))
+    gp_must(core.chats_folder_order_of(OPS_WS) == raw, "as it was: " + raw)
+    core.folder_order_renamed(OPS_WS, "a", "c")
+    core.folder_order_dropped(OPS_WS, "a")
+    gp_must(core.chats_folder_order_of(OPS_WS) == raw, "nor renamed nor dropped over: " + raw)
+    id += 1
+  }
+  // (a read that fails: what is kept read of SQLite alone, which refuses it)
+  let good = "{\"a\":[\"" + fr_k("p") + "\"],\"b\":[\"" + fr_k("q") + "\"]}"
+  put(good)
+  core.db.verified_tables.remove("station_fit")
+  shell.refuse.set("sql.all", "disk I/O error")
+  let read = core.folder_orders_for_write(OPS_WS)
+  core.folder_order_renamed(OPS_WS, "a", "c")
+  core.folder_order_dropped(OPS_WS, "a")
+  core.folder_order_key_moved(DL_ST, "q", "made")
+  shell.refuse.remove("sql.all")
+  match read {
+    Err(e) => gp_must(e.code == "sql_error", "a read that failed refused: " + e.code)
+    Ok(_) => panic("a read that failed taken as read")
+  }
+  gp_must(core.chats_folder_order_of(OPS_WS) == good, "as it was")
+}
+
+/// Folder `a` of 200 chats, all put in order (`a0` first), and chat `X` of folder `b`.
+fn fr_full(rt : effect::Runtime) -> (ClientCore, sqlite_shell::SqliteShell, Array[base_codec::Json]) {
+  let rows : Array[base_codec::Json] = []
+  let keys : Array[String] = []
+  for i in 0..<200 {
+    rows.push(fr_chat("a" + i.to_string(), "a", 1000 - i))
+    keys.push(fr_k("a" + i.to_string()))
+  }
+  rows.push(fr_chat("X", "b", 1))
+  let (core, shell) = ok_core(rt, rows)
+  gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", keys)] })), "kept")
+  (core, shell, rows)
+}
+
+fn fr_n(core : ClientCore, folder : String) -> Int {
+  let o = fr_order(core, folder)
+  if o.length() == 0 { 0 } else { o.split(",").length() }
+}
+
+test "a folder of 200 chats in it, all put in order, takes no other chat in; one of them moves within it" {
+  let (core, _, _) = fr_full(effect::Runtime::new())
+  let refused = fr_reorder(core, 10, [("move", fr_s(fr_k("X"))), ("folder", fr_s("a")), ("at", fr_s("first"))])
+  gp_must(gp_code(refused) == "invalid_params", "refused: " + base_codec::json_stringify(refused))
+  gp_must(fr_n(core, "a") == 200 && fr_order(core, "a").starts_with("a0,"), "a as it was")
+  gp_must(fr_ok(fr_reorder(core, 11, [("move", fr_s(fr_k("a199"))), ("folder", fr_s("a")), ("at", fr_s("first"))])) == "{\"ok\":true}", "moved within")
+  gp_must(fr_order(core, "a").starts_with("a199,a0,") && fr_n(core, "a") == 200, "a " + fr_n(core, "a").to_string())
+}
+
+test "a chat filed elsewhere by chat.classify holds no place in its folder before, and the place is taken" {
+  for to in ["b", ""] {
+    let (core, _, _) = fr_full(effect::Runtime::new())
+    let _ = core.folder_order_filed_all(OPS_WS, [FolderMoved::{ station: DL_ST, thread: 1000 - 5, project: to, prev_project: "", restore: None }])
+    gp_must(fr_n(core, "a") == 199 && !fr_order(core, "a").contains("a5,"), "out of a (" + to + ")")
+    gp_must(fr_ok(fr_reorder(core, 10, [("move", fr_s(fr_k("X"))), ("folder", fr_s("a")), ("at", fr_s("first"))])) == "{\"ok\":true}", "taken")
+    gp_must(fr_n(core, "a") == 200 && fr_order(core, "a").starts_with("X,a0,a1,a2,a3,a4,a6,"), "a " + fr_order(core, "a").slice(0, 30))
+  }
+}
+
+test "a full folder's order lets go of chats no longer in it (archived, filed elsewhere) to take a new one, the rest as they were" {
+  let (core, _, rows) = fr_full(effect::Runtime::new())
+  // (a7 archived, a9 put in folder b on another device: neither said here)
+  let next : Array[base_codec::Json] = []
+  for r in rows {
+    match present::cj_string(r, "id") {
+      Some("a7") => next.push(r)
+      Some("a9") => next.push(fr_chat("a9", "b", 1000 - 9))
+      _ => next.push(r)
+    }
+  }
+  ok_snapshot(core, next)
+  match core.db.run("UPDATE chat SET archived = 1 WHERE station = ? AND id = 'a7'", params=[base_codec::json_str(DL_ST)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  gp_must(fr_ok(fr_reorder(core, 10, [("move", fr_s(fr_k("X"))), ("folder", fr_s("a")), ("at", fr_s("first"))])) == "{\"ok\":true}", "taken")
+  let a = fr_order(core, "a")
+  gp_must(fr_n(core, "a") == 199 && a.starts_with("X,a0,a1,a2,a3,a4,a5,a6,a8,") && !a.contains("a7,") && !a.contains("a9,"), "a " + a.slice(0, 40))
+}
+
+test "a chat put in another folder and taken back out of it by hand leaves its folder before as it was" {
+  let (core, _, _) = fr_full(effect::Runtime::new())
+  let keys : Array[String] = [fr_k("X")]
+  for i in 0..<199 { keys.push(fr_k("a" + i.to_string())) }
+  gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", keys)] })), "kept")
+  gp_must(fr_ok(fr_reorder(core, 10, [("move", fr_s(fr_k("X"))), ("folder", fr_s("b"))])) == "{\"ok\":true}", "put in b")
+  gp_must(fr_order(core, "a").starts_with("X,") && fr_n(core, "a") == 200, "a as it was")
+  let back = fr_reorder(core, 11, [("move", fr_s(fr_k("X"))), ("removeFrom", fr_s("b"))])
+  gp_must(fr_ok(back) == "{\"ok\":true,\"prev\":{\"inFrom\":true,\"at\":\"first\"}}", "back: " + fr_ok(back))
+  gp_must(fr_n(core, "b") == 0 && fr_order(core, "a").starts_with("X,") && fr_n(core, "a") == 200, "b gone, a as it was")
+}
+
+test "a full folder's order lets go of what it keeps of chats gone before a chat is put beside one in no order" {
+  // (Case A: 200 kept, 2 of them gone; N1 in no order)
+  let rows : Array[base_codec::Json] = []
+  let keys : Array[String] = []
+  for i in 0..<198 {
+    rows.push(fr_chat("a" + i.to_string(), "a", 1000 - i))
+    keys.push(fr_k("a" + i.to_string()))
+  }
+  keys.push(fr_k("g0"))
+  keys.push(fr_k("g1"))
+  rows.push(fr_chat("N1", "a", 10))
+  rows.push(fr_chat("X", "b", 1))
+  let (core, _) = ok_core(effect::Runtime::new(), rows)
+  gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", keys)] })), "kept")
+  gp_must(fr_ok(fr_reorder(core, 10, [("move", fr_s(fr_k("X"))), ("folder", fr_s("a")), ("before", fr_s(fr_k("N1")))])) == "{\"ok\":true}", "A taken")
+  let a = fr_order(core, "a")
+  gp_must(fr_n(core, "a") == 200 && a.ends_with(",X,N1") && !a.contains("g0") && !a.contains("g1"), "A: " + a.slice(a.length() - 30, a.length()))
+  // (Case D: 160 kept, 10 of them gone; N1..N45 in no order, N1 the newest)
+  let rows_d : Array[base_codec::Json] = []
+  let keys_d : Array[String] = []
+  for i in 0..<150 {
+    rows_d.push(fr_chat("a" + i.to_string(), "a", 1000 - i))
+    keys_d.push(fr_k("a" + i.to_string()))
+  }
+  for i in 0..<10 { keys_d.push(fr_k("g" + i.to_string())) }
+  for i in 0..<45 { rows_d.push(fr_chat("N" + (i + 1).to_string(), "a", 5000 - i)) }
+  rows_d.push(fr_chat("X", "b", 1))
+  let (d, _) = ok_core(effect::Runtime::new(), rows_d)
+  gp_must(d.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", keys_d)] })), "kept")
+  gp_must(fr_ok(fr_reorder(d, 11, [("move", fr_s(fr_k("X"))), ("folder", fr_s("a")), ("before", fr_s(fr_k("N42")))])) == "{\"ok\":true}", "D taken")
+  let ad = fr_order(d, "a").split(",")
+  gp_must(ad.length() == 193 && ad[191] == "X" && ad[190] == "N41" && ad[192] == "N42", "D: " + ad.length().to_string())
+  for x in ad { gp_must(!x.starts_with("g"), "D gone: " + x) }
+}
+
+test "a chat on its way into a full folder (chat.classify asked, its station not yet said) keeps its place there" {
+  for outcome in [true, false] {
+    let rows : Array[base_codec::Json] = []
+    let keys : Array[String] = []
+    for i in 0..<199 {
+      rows.push(fr_chat("b" + i.to_string(), "b", 1000 - i))
+      keys.push(fr_k("b" + i.to_string()))
+    }
+    rows.push(fr_chat("X", "a", 1))
+    rows.push(fr_chat("Y", "c", 2))
+    let (core, _) = ok_core(effect::Runtime::new(), rows)
+    gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("b", keys)] })), "kept")
+    gp_must(fr_ok(fr_reorder(core, 10, [("move", fr_s(fr_k("X"))), ("folder", fr_s("b")), ("at", fr_s("first"))])) == "{\"ok\":true}", "X in b")
+    // (its classification asked: on its way, kept in the account's database)
+    let (cid, change) = core.classify_show(DL_ST, 1L, [("project", base_codec::json_str("b"))])
+    gp_must(gp_code(fr_reorder(core, 11, [("move", fr_s(fr_k("Y"))), ("folder", fr_s("b")), ("at", fr_s("first"))])) == "invalid_params", "full, X on its way")
+    gp_must(fr_order(core, "b").starts_with("X,") && fr_n(core, "b") == 200, "X kept")
+    if outcome {
+      let next : Array[base_codec::Json] = []
+      for r in rows { if present::cj_string(r, "id") == Some("X") { next.push(fr_chat("X", "b", 1)) } else { next.push(r) } }
+      ok_snapshot(core, next)
+      core.classify_settle(cid, change, true)
+      gp_must(gp_code(fr_reorder(core, 12, [("move", fr_s(fr_k("Y"))), ("folder", fr_s("b")), ("at", fr_s("first"))])) == "invalid_params", "full, X in it")
+      gp_must(fr_order(core, "b").starts_with("X,") && fr_n(core, "b") == 200, "X kept")
+    } else {
+      // (refused: put back; X no longer on its way, its place let go of)
+      core.classify_settle(cid, change, false)
+      gp_must(fr_ok(fr_reorder(core, 12, [("move", fr_s(fr_k("Y"))), ("folder", fr_s("b")), ("at", fr_s("first"))])) == "{\"ok\":true}", "Y in b")
+      gp_must(fr_order(core, "b").starts_with("Y,") && !fr_order(core, "b").contains("X"), "X let go of")
+    }
+  }
+}
+
+test "what its station took stands though a folder's order cannot be read here after" {
+  let (core, shell) = ok_core(effect::Runtime::new(), [fr_chat("X", "a", 1), fr_chat("P", "a", 2)])
+  let good = "{\"a\":[\"" + fr_k("X") + "\",\"" + fr_k("P") + "\"]}"
+  match store::put_workspace_pref(core.db, OPS_WS, FOLDER_ORDER_PREF, good) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
+  core.db.verified_tables.remove("station_fit")
+  shell.refuse.set("sql.all", "disk I/O error")
+  let prevs = core.folder_order_filed_all(OPS_WS, [FolderMoved::{ station: DL_ST, thread: 2, project: "b", prev_project: "a", restore: None }])
+  shell.refuse.remove("sql.all")
+  gp_must(prevs.length() == 1 && prevs[0].is_none(), "answered, nothing said of it")
+  gp_must(core.chats_folder_order_of(OPS_WS) == good, "as it was")
+}
+
+test "a tidy undone puts each chat back where it was by hand in its folder" {
+  let rows = [fr_chat("X", "a", 1), fr_chat("P", "a", 2), fr_chat("Q", "a", 3)]
+  let (core, _) = ok_core(effect::Runtime::new(), rows)
+  gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("X"), fr_k("P"), fr_k("Q")])] })), "kept")
+  let prevs = core.folder_order_filed_all(OPS_WS, [
+    FolderMoved::{ station: DL_ST, thread: 1, project: "b", prev_project: "a", restore: None },
+    FolderMoved::{ station: DL_ST, thread: 2, project: "b", prev_project: "a", restore: None },
+  ])
+  let text = fn(p : Option[base_codec::Json]) -> String { match p { Some(j) => base_codec::json_stringify(j); None => "<none>" } }
+  gp_must(text(prevs[0]) == "{\"key\":\"" + fr_k("X") + "\",\"index\":0,\"at\":\"first\",\"before\":\"" + fr_k("P") + "\"}", "X: " + text(prevs[0]))
+  gp_must(text(prevs[1]) == "{\"key\":\"" + fr_k("P") + "\",\"index\":1,\"after\":\"" + fr_k("X") + "\",\"before\":\"" + fr_k("Q") + "\"}", "P: " + text(prevs[1]))
+  gp_must(fr_order(core, "a") == "Q", "a " + fr_order(core, "a"))
+  // (the station's rows say them moved; the undo asks them back where they were)
+  ok_snapshot(core, [fr_chat("X", "b", 1), fr_chat("P", "b", 2), fr_chat("Q", "a", 3)])
+  let back = fn(p : Option[base_codec::Json]) -> Option[views::RestoreOrder] { match p { Some(j) => views::restore_order_of(j); None => None } }
+  let _ = core.folder_order_filed_all(OPS_WS, [
+    FolderMoved::{ station: DL_ST, thread: 2, project: "a", prev_project: "b", restore: back(prevs[1]) },
+    FolderMoved::{ station: DL_ST, thread: 1, project: "a", prev_project: "b", restore: back(prevs[0]) },
+  ])
+  gp_must(fr_order(core, "a") == "X,P,Q", "a " + fr_order(core, "a"))
+  gp_must(views::restore_order_of(base_codec::json_obj([("key", fr_s(""))])).is_none(), "a key of none refused")
+  gp_must(views::restore_order_of(base_codec::json_obj([("key", fr_s("k")), ("index", base_codec::json_int(-1))])).is_none(), "a place of none refused")
+}
+
+/// `ok_core`'s, its station's answers held by the test.
+fn fr_core_held(rt : effect::Runtime, chats : Array[base_codec::Json]) -> (ClientCore, FileStation) {
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell, "acct-folder-held")
+  let db = match store::open_account_db(shell.sh, "acct-folder-held") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)
+  }
+  let st = FileStation::new()
+  let core = ClientCore::new(OPS_WS, OPS_WS + "/st1", rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true}]}", confirmed=Some(1000L))
+  core.drive_kept = KeptSim::new(rt).drive_kept(rt)
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+  ok_snapshot(core, chats)
+  (core, st)
+}
+
+fn fr_classify(core : ClientCore, id : Int, thread : Int, project : String) -> Option[base_codec::Json] {
+  match core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"chat.classify\",\"params\":{\"station\":\"" + DL_ST + "\",\"thread\":" + thread.to_string() + ",\"project\":\"" + project + "\",\"place\":{\"at\":\"first\"}}}") {
+    Some((txt, _)) => Some(gp_parse(txt))
+    None => None
+  }
+}
+
+fn fr_puts(st : FileStation, thread : Int) -> Int {
+  let mut n = 0
+  for s in st.seen { if s.starts_with("PUT ") && s.contains("/threads/" + thread.to_string() + "/classification") { n += 1 } }
+  n
+}
+
+fn fr_changing(core : ClientCore) -> Int {
+  match store::list_changing_for_station(core.db, DL_ST) { sql::SqlResult::Ok(rs) => rs.length(); sql::SqlResult::Err(e) => panic(e.to_string()) }
+}
+
+test "chat.classify with a place puts the chat on its way and in its folder's order in one turn; a second into the full folder is refused before its station is asked" {
+  for outcome in [true, false] {
+    let rt = effect::Runtime::new()
+    let rows : Array[base_codec::Json] = []
+    let keys : Array[String] = []
+    for i in 0..<199 {
+      rows.push(fr_chat("b" + i.to_string(), "b", 1000 - i))
+      keys.push(fr_k("b" + i.to_string()))
+    }
+    rows.push(fr_chat("X", "a", 1))
+    rows.push(fr_chat("Y", "c", 2))
+    let (core, st) = fr_core_held(rt, rows)
+    gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("X")]), ("b", keys)] })), "kept")
+    gp_must(fr_classify(core, 10, 1, "b").is_none(), "X asked of its station")
+    let _ = rt.run_ready()
+    gp_must(fr_puts(st, 1) == 1, "X's station asked: " + st.seen.join(" | "))
+    // (X on its way and first in b before its station answers)
+    gp_must(fr_order(core, "b").starts_with("X,") && fr_n(core, "b") == 200 && fr_changing(core) == 1, "X on its way, first in b")
+    match fr_classify(core, 11, 2, "b") {
+      Some(r) => gp_must(gp_code(r) == "invalid_params", "Y refused: " + base_codec::json_stringify(r))
+      None => panic("Y asked of its station")
+    }
+    gp_must(gp_code(fr_reorder(core, 12, [("move", fr_s(fr_k("Y"))), ("folder", fr_s("b")), ("at", fr_s("first"))])) == "invalid_params", "Y refused by hand")
+    gp_must(fr_puts(st, 2) == 0, "Y's station never asked")
+    if outcome {
+      st.reply(200, [("Content-Type", "application/json")], "{\"ok\":true}".to_bytes())
+      let _ = rt.run_ready()
+      gp_must(fr_order(core, "b").starts_with("X,") && fr_n(core, "b") == 200, "X first in b")
+      gp_must(fr_order(core, "a") == "", "out of a: " + fr_order(core, "a"))
+    } else {
+      st.reply(409, [("Content-Type", "application/json")], "{\"error\":\"refused\"}".to_bytes())
+      let _ = rt.run_ready()
+      gp_must(!fr_order(core, "b").contains("X"), "taken back out of b")
+      gp_must(fr_order(core, "a") == "X", "a as it was: " + fr_order(core, "a"))
+      gp_must(fr_changing(core) == 0, "nothing on its way")
+      gp_must(fr_classify(core, 13, 2, "b").is_none(), "Y asked of its station")
+      let _ = rt.run_ready()
+      gp_must(fr_order(core, "b").starts_with("Y,"), "Y first in b")
+    }
+  }
+}
+
+test "chat.classify with a place into a folder already full is refused at once: nothing on its way, its station never asked" {
+  let rt = effect::Runtime::new()
+  let rows : Array[base_codec::Json] = []
+  let keys : Array[String] = []
+  for i in 0..<200 {
+    rows.push(fr_chat("b" + i.to_string(), "b", 1000 - i))
+    keys.push(fr_k("b" + i.to_string()))
+  }
+  rows.push(fr_chat("X", "a", 1))
+  let (core, st) = fr_core_held(rt, rows)
+  gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("b", keys)] })), "kept")
+  match fr_classify(core, 10, 1, "b") {
+    Some(r) => gp_must(gp_code(r) == "invalid_params", "refused: " + base_codec::json_stringify(r))
+    None => panic("asked of its station")
+  }
+  match fr_classify(core, 11, 1, "") {
+    Some(r) => gp_must(gp_code(r) == "invalid_params", "none refused: " + base_codec::json_stringify(r))
+    None => panic("asked of its station")
+  }
+  gp_must(st.seen.length() == 0 && fr_changing(core) == 0 && fr_n(core, "b") == 200, "nothing asked or on its way")
+}
+
+test "a tidy undone puts chats moved together back as they were, whichever comes first, the rows or the answer" {
+  for timing in ["answer first", "rows first", "one put first meanwhile"] {
+    let rows : Array[base_codec::Json] = []
+    for i in 0..<4 { rows.push(fr_chat(["a", "b", "c", "d"][i], "o", i + 1)) }
+    let (core, _) = ok_core(effect::Runtime::new(), rows)
+    gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("o", [fr_k("a"), fr_k("b"), fr_k("c"), fr_k("d")])] })), "kept")
+    let prevs = core.folder_order_filed_all(OPS_WS, [
+      FolderMoved::{ station: DL_ST, thread: 1, project: "B", prev_project: "o", restore: None },
+      FolderMoved::{ station: DL_ST, thread: 2, project: "B", prev_project: "o", restore: None },
+    ])
+    gp_must(fr_order(core, "o") == "c,d", "o " + fr_order(core, "o"))
+    let next : Array[base_codec::Json] = []
+    for i in 0..<4 {
+      let id = ["a", "b", "c", "d"][i]
+      next.push(fr_chat(id, if i < 2 && timing != "rows first" { "B" } else { "o" }, i + 1))
+    }
+    ok_snapshot(core, next)
+    if timing == "one put first meanwhile" {
+      gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("o", [fr_k("z"), fr_k("c"), fr_k("d")])] })), "z kept")
+    }
+    let back = fn(p : Option[base_codec::Json]) -> Option[views::RestoreOrder] { match p { Some(j) => views::restore_order_of(j); None => None } }
+    let _ = core.folder_order_filed_all(OPS_WS, [
+      FolderMoved::{ station: DL_ST, thread: 1, project: "o", prev_project: "B", restore: back(prevs[0]) },
+      FolderMoved::{ station: DL_ST, thread: 2, project: "o", prev_project: "B", restore: back(prevs[1]) },
+    ])
+    let want = if timing == "one put first meanwhile" { "z,a,b,c,d" } else { "a,b,c,d" }
+    gp_must(fr_order(core, "o") == want, timing + ": " + fr_order(core, "o"))
+  }
+}
+
+/// The `n`th request `st` was asked that is a PUT (its classifications), by where it stands among all it was asked.
+fn fr_put_at(st : FileStation, n : Int) -> Int {
+  let mut seen = 0
+  for i in 0..<st.seen.length() {
+    if st.seen[i].starts_with("PUT ") {
+      if seen == n { return i }
+      seen += 1
+    }
+  }
+  panic("no PUT " + n.to_string() + ": " + st.seen.join(" | "))
+}
+
+fn fr_answer(st : FileStation, at : Int, status : Int, body : String) -> Unit {
+  (st.held[at])(effect::Exit::Succeeded(HttpReply::{ status, headers: [("Content-Type", "application/json")], body: body.to_bytes() }))
+}
+
+test "chat.classify with a place asks its station nothing where its change or its folder's order could not be written" {
+  for refused in ["workspace_pref", "changing"] {
+    let rt = effect::Runtime::new()
+    let (core, st) = fr_core_held(rt, [fr_chat("X", "a", 1), fr_chat("Y", "b", 2)])
+    gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("X")]), ("b", [fr_k("Y")])] })), "kept")
+    let before = core.chats_folder_order_of(OPS_WS)
+    for q in [
+      "CREATE TEMP TRIGGER refuse_i BEFORE INSERT ON " + refused + " BEGIN SELECT RAISE(ABORT, 'refused'); END",
+      "CREATE TEMP TRIGGER refuse_u BEFORE UPDATE ON " + refused + " BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    ] {
+      match core.db.exec(q) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
+    }
+    // (refused as it is asked, or answered so after: never sent)
+    match fr_classify(core, 10, 1, "b") {
+      Some(r) => gp_must(gp_code(r) == "sql_error", refused + " refused: " + base_codec::json_stringify(r))
+      None => ()
+    }
+    let _ = rt.run_ready()
+    gp_must(st.seen.length() == 0, refused + ": its station never asked")
+    gp_must(fr_changing(core) == 0, refused + ": nothing on its way")
+    gp_must(core.chats_folder_order_of(OPS_WS) == before, refused + ": the order as it was")
+  }
+}
+
+/// A second core over `core`'s database (another window of the account), its station's answers held by the test.
+fn fr_core_beside(core : ClientCore, ids~ : Int = 100000) -> (ClientCore, FileStation) {
+  let st = FileStation::new()
+  let other = ClientCore::new(OPS_WS, OPS_WS + "/st1", core.rt, core.db, st.transport(), fn() -> Unit {})
+  let _ = other.set_db_account_sub("u-alice")
+  // (its changes numbered apart from the first's, as another app's are)
+  other.local_outbox.next_change_id = ids
+  other.drive_kept = KeptSim::new(core.rt).drive_kept(core.rt)
+  other.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+  (other, st)
+}
+
+fn fr_classify_place(core : ClientCore, id : Int, thread : Int, place : String) -> Option[base_codec::Json] {
+  match core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"chat.classify\",\"params\":{\"station\":\"" + DL_ST + "\",\"thread\":" + thread.to_string() + ",\"project\":\"b\",\"place\":" + place + "}}") {
+    Some((txt, _)) => Some(gp_parse(txt))
+    None => None
+  }
+}
+
+test "one chat's chat.classify with places go one after another; each refused puts it back as the one before left it" {
+  for case in [(true, false, "X,Y", ""), (false, false, "Y", "X"), (false, true, "Y,X", ""), (true, true, "Y,X", "")] {
+    let (one, two, want_b, want_a) = case
+    let rt = effect::Runtime::new()
+    let (core, st) = fr_core_held(rt, [fr_chat("X", "a", 1), fr_chat("Y", "b", 2)])
+    gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("X")]), ("b", [fr_k("Y")])] })), "kept")
+    gp_must(fr_classify_place(core, 10, 1, "{\"at\":\"first\"}").is_none(), "first asked")
+    let _ = rt.run_ready()
+    gp_must(fr_classify_place(core, 11, 1, "{\"after\":\"" + fr_k("Y") + "\"}").is_none(), "second waits")
+    let _ = rt.run_ready()
+    gp_must(fr_puts(st, 1) == 1, "the second waits for the first: " + st.seen.join(" | "))
+    fr_answer(st, fr_put_at(st, 0), if one { 200 } else { 409 }, if one { "{\"ok\":true}" } else { "{\"error\":\"refused\"}" })
+    let _ = rt.run_ready()
+    gp_must(fr_puts(st, 1) == 2, "the second asked after: " + st.seen.join(" | "))
+    fr_answer(st, fr_put_at(st, 1), if two { 200 } else { 409 }, if two { "{\"ok\":true}" } else { "{\"error\":\"refused\"}" })
+    let _ = rt.run_ready()
+    let tag = one.to_string() + " " + two.to_string()
+    gp_must(fr_order(core, "b") == want_b, tag + ": b " + fr_order(core, "b"))
+    gp_must(fr_order(core, "a") == want_a, tag + ": a " + fr_order(core, "a"))
+    gp_must(core.classify_queues.length() == 0, tag + ": none kept")
+  }
+}
+
+test "chat.classify with places from two windows of an account, answered out of turn, leaves each as its station said" {
+  // (window 1: X to B first, held; window 2: X to B after Y)
+  for case in [("two refused, one taken", "X,Y", ""), ("both refused", "Y", "X"), ("two taken, one refused", "Y,X", ""), ("one refused, then two", "Y", "X")] {
+    let (name, want_b, want_a) = case
+    let rt = effect::Runtime::new()
+    let (core, st) = fr_core_held(rt, [fr_chat("X", "a", 1), fr_chat("Y", "b", 2)])
+    let (other, st2) = fr_core_beside(core)
+    gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("X")]), ("b", [fr_k("Y")])] })), "kept")
+    gp_must(fr_classify_place(core, 10, 1, "{\"at\":\"first\"}").is_none(), "window 1 asked")
+    let _ = rt.run_ready()
+    gp_must(fr_classify_place(other, 11, 1, "{\"after\":\"" + fr_k("Y") + "\"}").is_none(), "window 2 asked")
+    let _ = rt.run_ready()
+    let ok = "{\"ok\":true}"
+    let no = "{\"error\":\"refused\"}"
+    if name == "two refused, one taken" {
+      fr_answer(st2, 0, 409, no)
+      let _ = rt.run_ready()
+      fr_answer(st, 0, 200, ok)
+    } else if name == "one refused, then two" {
+      fr_answer(st, 0, 409, no)
+      let _ = rt.run_ready()
+      fr_answer(st2, 0, 409, no)
+    } else if name == "both refused" {
+      fr_answer(st2, 0, 409, no)
+      let _ = rt.run_ready()
+      fr_answer(st, 0, 409, no)
+    } else {
+      fr_answer(st2, 0, 200, ok)
+      let _ = rt.run_ready()
+      fr_answer(st, 0, 409, no)
+    }
+    let _ = rt.run_ready()
+    gp_must(fr_order(core, "b") == want_b, name + ": b " + fr_order(core, "b"))
+    gp_must(fr_order(core, "a") == want_a, name + ": a " + fr_order(core, "a"))
+  }
+}
+
+test "chat.classify of different chats never waits for another's" {
+  let rt = effect::Runtime::new()
+  let (core, st) = fr_core_held(rt, [fr_chat("X", "a", 1), fr_chat("Y", "c", 2), fr_chat("Z", "b", 3)])
+  gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("b", [fr_k("Z")])] })), "kept")
+  gp_must(fr_classify_place(core, 10, 1, "{\"at\":\"first\"}").is_none(), "X asked")
+  let _ = rt.run_ready()
+  gp_must(fr_classify_place(core, 11, 2, "{\"at\":\"first\"}").is_none(), "Y asked")
+  let _ = rt.run_ready()
+  gp_must(fr_puts(st, 1) == 1 && fr_puts(st, 2) == 1 && core.classify_queues.length() == 2, "both asked: " + st.seen.join(" | "))
+  fr_answer(st, fr_put_at(st, 1), 200, "{\"ok\":true}")
+  let _ = rt.run_ready()
+  fr_answer(st, fr_put_at(st, 0), 200, "{\"ok\":true}")
+  let _ = rt.run_ready()
+  gp_must(fr_order(core, "b") == "Y,X,Z", "b " + fr_order(core, "b"))
+  gp_must(core.classify_queues.length() == 0, "none kept")
+}
+
+test "one chat classified into two folders from two windows: each taken keeps the other still on its way, the last taken where it is" {
+  // (window 1: X to b, window 2: X to c; answered in either order, taken or refused)
+  for case in [(0, true, true, "Y", "X,Z"), (1, true, true, "X,Y", "Z"), (0, true, false, "X,Y", "Z"), (1, true, false, "Y", "X,Z")] {
+    let (first, first_ok, second_ok, want_b, want_c) = case
+    let rt = effect::Runtime::new()
+    let (core, st) = fr_core_held(rt, [fr_chat("X", "a", 1), fr_chat("Y", "b", 2), fr_chat("Z", "c", 3)])
+    let (other, st2) = fr_core_beside(core)
+    gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("X")]), ("b", [fr_k("Y")]), ("c", [fr_k("Z")])] })), "kept")
+    let to = fn(c : ClientCore, id : Int, folder : String) -> Unit {
+      match c.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"chat.classify\",\"params\":{\"station\":\"" + DL_ST + "\",\"thread\":1,\"project\":\"" + folder + "\",\"place\":{\"at\":\"first\"}}}") {
+        Some((txt, _)) => panic("answered at once: " + txt)
+        None => ()
+      }
+    }
+    to(core, 10, "b")
+    let _ = rt.run_ready()
+    to(other, 11, "c")
+    let _ = rt.run_ready()
+    let folders = ["b", "c"]
+    let stations = [st, st2]
+    // (each taken, its station says it so: the rows here moved)
+    for step in [(first, first_ok), (1 - first, second_ok)] {
+      let (at, ok) = step
+      let s = stations[at]
+      if ok { fr_answer(s, fr_put_at(s, 0), 200, "{\"ok\":true}") } else { fr_answer(s, fr_put_at(s, 0), 409, "{\"error\":\"refused\"}") }
+      let _ = rt.run_ready()
+      if ok { fr_rows_both(core, other, [fr_chat("X", folders[at], 1), fr_chat("Y", "b", 2), fr_chat("Z", "c", 3)]) }
+      if at == first && ok {
+        gp_must(fr_order(core, folders[1 - first]).contains("X"), "the other kept while on its way: " + fr_order(core, folders[1 - first]))
+      }
+    }
+    let tag = folders[first] + " first " + first_ok.to_string() + " " + second_ok.to_string()
+    gp_must(fr_order(core, "a") == "", tag + ": a " + fr_order(core, "a"))
+    gp_must(fr_order(core, "b") == want_b, tag + ": b " + fr_order(core, "b"))
+    gp_must(fr_order(core, "c") == want_c, tag + ": c " + fr_order(core, "c"))
+  }
+}
+
+test "what waits its turn to be classified is let go of with the account" {
+  let rt = effect::Runtime::new()
+  let (core, st) = fr_core_held(rt, [fr_chat("X", "a", 1), fr_chat("Y", "b", 2)])
+  gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("X")]), ("b", [fr_k("Y")])] })), "kept")
+  gp_must(fr_classify_place(core, 10, 1, "{\"at\":\"first\"}").is_none(), "first asked")
+  let _ = rt.run_ready()
+  gp_must(fr_classify_place(core, 11, 1, "{\"at\":\"first\"}").is_none(), "second waits")
+  let q = match core.classify_queues.get(DL_ST + "\u{1}1") { Some(q) => q; None => panic("no queue") }
+  gp_must(q.waiting.length() == 1, "one waiting")
+  core.clear_account_scoped_runtime_state()
+  gp_must(core.classify_queues.length() == 0 && q.waiting.length() == 0 && q.place.is_none(), "let go of")
+  // (the first's answer, of the account before: nothing let go next, nothing kept)
+  fr_answer(st, fr_put_at(st, 0), 200, "{\"ok\":true}")
+  let _ = rt.run_ready()
+  gp_must(core.classify_queues.length() == 0 && fr_puts(st, 1) == 1, "nothing more asked")
+}
+
+test "a full folder keeps a chat on its way to it though another window has it on its way elsewhere too, or its station took it before its rows came" {
+  for taken_first in [false, true] {
+    let rt = effect::Runtime::new()
+    let rows : Array[base_codec::Json] = []
+    let keys : Array[String] = []
+    for i in 0..<199 {
+      rows.push(fr_chat("b" + i.to_string(), "b", 1000 - i))
+      keys.push(fr_k("b" + i.to_string()))
+    }
+    rows.push(fr_chat("X", "a", 1))
+    rows.push(fr_chat("Y", "c", 2))
+    rows.push(fr_chat("Z", "c", 3))
+    let (core, st) = fr_core_held(rt, rows)
+    let (other, st2) = fr_core_beside(core)
+    gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("X")]), ("b", keys), ("c", [fr_k("Z")])] })), "kept")
+    let to = fn(c : ClientCore, id : Int, thread : Int, folder : String) -> Option[base_codec::Json] {
+      match c.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"chat.classify\",\"params\":{\"station\":\"" + DL_ST + "\",\"thread\":" + thread.to_string() + ",\"project\":\"" + folder + "\",\"place\":{\"at\":\"first\"}}}") {
+        Some((txt, _)) => Some(gp_parse(txt))
+        None => None
+      }
+    }
+    gp_must(to(core, 10, 1, "b").is_none(), "X to b asked")
+    let _ = rt.run_ready()
+    gp_must(to(other, 11, 1, "c").is_none(), "X to c asked")
+    let _ = rt.run_ready()
+    if taken_first {
+      fr_answer(st, fr_put_at(st, 0), 200, "{\"ok\":true}")
+      let _ = rt.run_ready()
+    }
+    let tag = taken_first.to_string()
+    match to(core, 12, 2, "b") {
+      Some(r) => gp_must(gp_code(r) == "invalid_params", tag + ": Y refused: " + base_codec::json_stringify(r))
+      None => panic(tag + ": Y asked of its station")
+    }
+    gp_must(fr_puts(st, 2) == 0, tag + ": Y's station never asked")
+    gp_must(fr_order(core, "b").starts_with("X,") && fr_n(core, "b") == 200, tag + ": X first in b")
+    fr_answer(st2, fr_put_at(st2, 0), 409, "{\"error\":\"refused\"}")
+    let _ = rt.run_ready()
+    if !taken_first {
+      fr_answer(st, fr_put_at(st, 0), 200, "{\"ok\":true}")
+      let _ = rt.run_ready()
+    }
+    gp_must(fr_order(core, "b").starts_with("X,") && fr_n(core, "b") == 200, tag + ": X first in b after")
+    gp_must(fr_order(core, "c") == "Z", tag + ": c " + fr_order(core, "c"))
+  }
+}
+
+/// Station rows saying `rows`, heard by both windows of the account (`other` over the same database: its own stream's
+/// rows, the same, heard as its own).
+/// `j` with its `projectRev` as its station wrote it.
+fn fr_rev(j : base_codec::Json, rev : Int) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs { out.push(f) }
+      out.push(("projectRev", base_codec::json_int(rev)))
+      base_codec::json_obj(out)
+    }
+    _ => j
+  }
+}
+
+/// What a station that writes `projectRev` answers its classification with.
+fn fr_taken(thread : Int, rev : Int) -> String {
+  "{\"thread\":{\"id\":" + thread.to_string() + ",\"projectRev\":" + rev.to_string() + "},\"changed\":true}"
+}
+
+/// Station rows saying `rows`, heard by every window of the account (each over the same database: its own stream's
+/// rows, the same, heard as its own).
+fn fr_rows_all(cores : Array[ClientCore], rows : Array[base_codec::Json]) -> Unit {
+  ok_snapshot(cores[0], rows)
+  let x : Map[Int, Bool] = Map::new()
+  x.set(1, true)
+  for i in 1..<cores.length() { cores[i].classify_rows_changed(DL_ST, changed_threads=Some(x)) }
+}
+
+fn fr_rows_both(core : ClientCore, other : ClientCore, rows : Array[base_codec::Json]) -> Unit {
+  ok_snapshot(core, rows)
+  let x : Map[Int, Bool] = Map::new()
+  x.set(1, true)
+  other.classify_rows_changed(DL_ST, changed_threads=Some(x))
+}
+
+test "a full folder keeps a chat taken there and elsewhere till its station's rows say where it is, the last they say" {
+  let rt = effect::Runtime::new()
+  let rows : Array[base_codec::Json] = []
+  let keys : Array[String] = []
+  for i in 0..<199 {
+    rows.push(fr_chat("b" + i.to_string(), "b", 1000 - i))
+    keys.push(fr_k("b" + i.to_string()))
+  }
+  rows.push(fr_chat("X", "a", 1))
+  rows.push(fr_chat("Y", "c", 2))
+  rows.push(fr_chat("Z", "c", 3))
+  let (core, st) = fr_core_held(rt, rows)
+  let (other, st2) = fr_core_beside(core)
+  gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("X")]), ("b", keys), ("c", [fr_k("Z")])] })), "kept")
+  let to = fn(c : ClientCore, id : Int, thread : Int, folder : String) -> Option[base_codec::Json] {
+    match c.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"chat.classify\",\"params\":{\"station\":\"" + DL_ST + "\",\"thread\":" + thread.to_string() + ",\"project\":\"" + folder + "\",\"place\":{\"at\":\"first\"}}}") {
+      Some((txt, _)) => Some(gp_parse(txt))
+      None => None
+    }
+  }
+  gp_must(to(core, 10, 1, "b").is_none(), "X to b asked")
+  let _ = rt.run_ready()
+  gp_must(to(other, 11, 1, "c").is_none(), "X to c asked")
+  let _ = rt.run_ready()
+  // (c taken first, then b: its rows not yet here, so both kept)
+  fr_answer(st2, fr_put_at(st2, 0), 200, fr_taken(1, 1))
+  let _ = rt.run_ready()
+  fr_answer(st, fr_put_at(st, 0), 200, fr_taken(1, 2))
+  let _ = rt.run_ready()
+  match to(core, 12, 2, "b") {
+    Some(r) => gp_must(gp_code(r) == "invalid_params", "Y refused: " + base_codec::json_stringify(r))
+    None => panic("Y asked of its station")
+  }
+  gp_must(fr_puts(st, 2) == 0 && fr_put_at(st2, 0) >= 0, "Y's station never asked")
+  let mut puts = 0
+  for s in st.seen { if s.starts_with("PUT ") { puts += 1 } }
+  for s in st2.seen { if s.starts_with("PUT ") { puts += 1 } }
+  gp_must(puts == 2, "2 PUTs: " + puts.to_string())
+  gp_must(fr_order(core, "b").starts_with("X,") && fr_n(core, "b") == 200, "X first in b")
+  // (its station took c, then b: its rows say so)
+  rows[199] = fr_rev(fr_chat("X", "c", 1), 1)
+  fr_rows_both(core, other, rows)
+  rows[199] = fr_rev(fr_chat("X", "b", 1), 2)
+  fr_rows_both(core, other, rows)
+  gp_must(fr_order(core, "b").starts_with("X,") && fr_n(core, "b") == 200, "X first in b as its rows come")
+  gp_must(fr_order(core, "c") == "Z", "c " + fr_order(core, "c"))
+}
+
+test "one chat put in two folders from two windows ends where its station's last rows say, whatever came first, the rows or the answers" {
+  // (A = [X], B = [Y], C = [Z]; window 1: X first in B, window 2: X first in C. Each step: "B"/"C" its answer taken,
+  // "rows b"/"rows c" its station's rows saying X there)
+  for case in [
+    ("a", ["rows b", "rows c", "C", "B"], "c", "Y", "X,Z"),
+    ("b", ["rows c", "rows b", "B", "C"], "b", "X,Y", "Z"),
+    ("c", ["C", "B", "rows b", "rows c"], "c", "Y", "X,Z"),
+    ("c reversed", ["B", "C", "rows c", "rows b"], "b", "X,Y", "Z"),
+    ("d", ["rows c", "C", "B", "rows b"], "b", "X,Y", "Z"),
+  ] {
+    let (name, steps, want_project, want_b, want_c) = case
+    let rt = effect::Runtime::new()
+    let (core, st) = fr_core_held(rt, [fr_chat("X", "a", 1), fr_chat("Y", "b", 2), fr_chat("Z", "c", 3)])
+    let (other, st2) = fr_core_beside(core)
+    gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("X")]), ("b", [fr_k("Y")]), ("c", [fr_k("Z")])] })), "kept")
+    let to = fn(c : ClientCore, id : Int, folder : String) -> Unit {
+      match c.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"chat.classify\",\"params\":{\"station\":\"" + DL_ST + "\",\"thread\":1,\"project\":\"" + folder + "\",\"place\":{\"at\":\"first\"}}}") {
+        Some((txt, _)) => panic("answered at once: " + txt)
+        None => ()
+      }
+    }
+    to(core, 10, "b")
+    let _ = rt.run_ready()
+    to(other, 11, "c")
+    let _ = rt.run_ready()
+    // (its station took them in the order its rows say them: each its projectRev, its answer's too)
+    let rev : Map[String, Int] = Map::new()
+    for step in steps { if step.starts_with("rows ") { rev.set(step.slice(5, step.length()), rev.length() + 1) } }
+    for step in steps {
+      if step.starts_with("rows ") {
+        let f = step.slice(5, step.length())
+        fr_rows_both(core, other, [fr_rev(fr_chat("X", f, 1), rev.get(f).unwrap_or(0)), fr_chat("Y", "b", 2), fr_chat("Z", "c", 3)])
+      } else {
+        let s = if step == "B" { st } else { st2 }
+        fr_answer(s, fr_put_at(s, 0), 200, fr_taken(1, rev.get(if step == "B" { "b" } else { "c" }).unwrap_or(0)))
+        let _ = rt.run_ready()
+      }
+    }
+    let project = match store::query_chat_in_folder(core.db, DL_ST, "X") { sql::SqlResult::Ok(Some((p, _))) => p.unwrap_or(""); _ => "?" }
+    gp_must(project == want_project, name + ": its row " + project)
+    gp_must(fr_order(core, "a") == "", name + ": a " + fr_order(core, "a"))
+    gp_must(fr_order(core, "b") == want_b, name + ": b " + fr_order(core, "b"))
+    gp_must(fr_order(core, "c") == want_c, name + ": c " + fr_order(core, "c"))
+  }
+}
+
+test "chat.classify taken reads of changing only its own chat's rows by their index: none in no order, one each from a folder in order" {
+  for ordered in [false, true] {
+    for n in [20, 60] {
+      let tag = ordered.to_string() + " " + n.to_string()
+      let rt = effect::Runtime::new()
+      let shell = sqlite_shell::SqliteShell::new(rt)
+      shell.seed_empty_account("acct-folder-budget")
+      let db = match store::open_account_db(shell.sh, "acct-folder-budget") {
+        sql::SqlResult::Ok(h) => h.db
+        sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)
+      }
+      let st = FileStation::new()
+      let core = ClientCore::new(OPS_WS, OPS_WS + "/st1", rt, db, st.transport(), fn() -> Unit {})
+      let _ = core.set_db_account_sub("u-alice")
+      let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true}]}", confirmed=Some(1000L))
+      core.drive_kept = KeptSim::new(rt).drive_kept(rt)
+      core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+      let rows : Array[base_codec::Json] = []
+      let keys : Array[String] = []
+      for i in 0..<n {
+        rows.push(fr_chat("c" + i.to_string(), if ordered { "a" } else { "" }, i + 1))
+        keys.push(fr_k("c" + i.to_string()))
+      }
+      ok_snapshot(core, rows)
+      let pairs : Array[(String, Array[String])] = if ordered { [("a", keys)] } else { [("b", [fr_k("c0")])] }
+      gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs, })), "kept")
+      for i in 0..<n {
+        match core.handle_wire("{\"id\":" + (10 + i).to_string() + ",\"call\":\"chat.classify\",\"params\":{\"station\":\"" + DL_ST + "\",\"thread\":" + (i + 1).to_string() + ",\"project\":\"b\"}}") {
+          Some((txt, _)) => panic("answered at once: " + txt)
+          None => ()
+        }
+      }
+      let _ = rt.run_ready()
+      let from = shell.ran.length()
+      for i in 0..<n {
+        fr_answer(st, fr_put_at(st, i), 200, "{\"ok\":true}")
+        let _ = rt.run_ready()
+      }
+      let mut reads = 0
+      for i in from..<shell.ran.length() {
+        if shell.ran[i].contains("FROM changing") {
+          gp_must(shell.ran[i] == store::sql_changing_by_thread(), tag + ": by its chat alone: " + shell.ran[i])
+          reads += 1
+        }
+      }
+      gp_must(reads == (if ordered { n } else { 0 }), tag + ": reads of changing " + reads.to_string())
+      // (each read one row: its own)
+      let mut read = 0
+      for i in 0..<n {
+        match store::list_changing_for_thread(db, DL_ST, i + 1) { sql::SqlResult::Ok(rs) => read += rs.length(); sql::SqlResult::Err(e) => panic(e.to_string()) }
+      }
+      gp_must(read == n, tag + ": one row a chat " + read.to_string())
+      gp_must(core.classify_changes.length() == n, tag + ": all taken, kept till their rows come")
+      if ordered { gp_must(fr_order(core, "a") == "", tag + ": a " + fr_order(core, "a")) }
+      // (their rows come one by one: each reads its own chat's row once)
+      let rows_from = shell.ran.length()
+      for i in 0..<n {
+        rows[i] = fr_chat("c" + i.to_string(), "b", i + 1)
+        ok_snapshot(core, rows)
+      }
+      let mut row_reads = 0
+      for i in rows_from..<shell.ran.length() { if shell.ran[i] == store::sql_chat_by_thread() { row_reads += 1 } }
+      gp_must(row_reads == n, tag + ": rows read as theirs come " + row_reads.to_string())
+      gp_must(core.classify_changes.length() == 0 && fr_changing(core) == 0, tag + ": all settled")
+      // (by its index)
+      match db.all("EXPLAIN QUERY PLAN " + store::sql_changing_by_thread(), params=[base_codec::json_str(DL_ST), base_codec::json_int(1)]) {
+        sql::SqlResult::Ok(plan) => {
+          let mut said = ""
+          for r in plan { said = said + base_codec::json_stringify(base_codec::json_arr(r)) + " | " }
+          gp_must(said.contains("USING INDEX changing_thread"), tag + ": plan " + said)
+        }
+        sql::SqlResult::Err(e) => panic(e.to_string())
+      }
+    }
+  }
+}
+
+fn fr_retitled(j : base_codec::Json, title : String) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs { if f.0 == "title" { out.push(("title", base_codec::json_str(title))) } else { out.push(f) } }
+      base_codec::json_obj(out)
+    }
+    _ => j
+  }
+}
+
+test "a chat taken into two folders, its station's rows said once at last: both let go of, it where they say, the first folder free again" {
+  let rt = effect::Runtime::new()
+  let rows : Array[base_codec::Json] = []
+  let keys : Array[String] = []
+  for i in 0..<199 {
+    rows.push(fr_chat("b" + i.to_string(), "b", 1000 - i))
+    keys.push(fr_k("b" + i.to_string()))
+  }
+  rows.push(fr_chat("X", "a", 1))
+  rows.push(fr_chat("Y", "c", 2))
+  rows.push(fr_chat("Z", "c", 3))
+  let (core, st) = fr_core_held(rt, rows)
+  let (other, st2) = fr_core_beside(core)
+  gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("X")]), ("b", keys), ("c", [fr_k("Z")])] })), "kept")
+  gp_must(fr_classify(core, 10, 1, "b").is_none(), "X to b asked")
+  let _ = rt.run_ready()
+  gp_must(fr_classify(other, 11, 1, "c").is_none(), "X to c asked")
+  let _ = rt.run_ready()
+  fr_answer(st, fr_put_at(st, 0), 200, fr_taken(1, 1))
+  let _ = rt.run_ready()
+  fr_answer(st2, fr_put_at(st2, 0), 200, fr_taken(1, 2))
+  let _ = rt.run_ready()
+  // (its rows of b never said: only the last, merged)
+  rows[199] = fr_rev(fr_chat("X", "c", 1), 2)
+  fr_rows_both(core, other, rows)
+  gp_must(fr_changing(core) == 0, "both let go of: " + fr_changing(core).to_string())
+  gp_must(fr_n(core, "b") == 199 && !fr_order(core, "b").contains("X,") && !fr_order(core, "b").starts_with("X"), "b free of X")
+  gp_must(fr_order(core, "c").starts_with("X,"), "X first in c: " + fr_order(core, "c"))
+  gp_must(fr_classify(core, 12, 2, "b").is_none(), "Y asked of its station")
+  let _ = rt.run_ready()
+  fr_answer(st, fr_put_at(st, 1), 200, fr_taken(2, 1))
+  let _ = rt.run_ready()
+  let mut puts = 0
+  for x in st.seen { if x.starts_with("PUT ") { puts += 1 } }
+  for x in st2.seen { if x.starts_with("PUT ") { puts += 1 } }
+  gp_must(puts == 3, "3 PUTs: " + puts.to_string())
+  gp_must(fr_order(core, "b").starts_with("Y,") && fr_n(core, "b") == 200, "Y first in b")
+}
+
+test "a chat taken into three folders from three windows ends where its station took it last, whatever order the answers and rows come in" {
+  // (A = [X], B = [Y], C = [Z], D = [W]; windows 1, 2, 3: X first in B, C, D, taken in that order: projectRev 1, 2, 3)
+  for case in [
+    ("in order, one by one", [0, 1, 2], [("b", 1), ("c", 2), ("d", 3)]),
+    ("answers out of order, one by one", [2, 0, 1], [("b", 1), ("c", 2), ("d", 3)]),
+    ("answers out of order, merged", [2, 0, 1], [("d", 3)]),
+  ] {
+    let (name, answers, published) = case
+    let rt = effect::Runtime::new()
+    let others = [fr_chat("Y", "b", 2), fr_chat("Z", "c", 3), fr_chat("W", "d", 4)]
+    let (core, st) = fr_core_held(rt, [fr_chat("X", "a", 1), others[0], others[1], others[2]])
+    let (two, st2) = fr_core_beside(core)
+    let (three, st3) = fr_core_beside(core, ids=200000)
+    let cores = [core, two, three]
+    let stations = [st, st2, st3]
+    gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("X")]), ("b", [fr_k("Y")]), ("c", [fr_k("Z")]), ("d", [fr_k("W")])] })), "kept")
+    let folders = ["b", "c", "d"]
+    for i in 0..<3 {
+      gp_must(fr_classify(cores[i], 10 + i, 1, folders[i]).is_none(), name + ": asked")
+      let _ = rt.run_ready()
+    }
+    for i in answers {
+      fr_answer(stations[i], fr_put_at(stations[i], 0), 200, fr_taken(1, i + 1))
+      let _ = rt.run_ready()
+    }
+    for p in published {
+      let (f, rev) = p
+      fr_rows_all(cores, [fr_rev(fr_chat("X", f, 1), rev), others[0], others[1], others[2]])
+    }
+    let project = match store::query_chat_in_folder(core.db, DL_ST, "X") { sql::SqlResult::Ok(Some((p, _))) => p.unwrap_or(""); _ => "?" }
+    gp_must(project == "d", name + ": its row " + project)
+    gp_must(fr_changing(core) == 0, name + ": settled " + fr_changing(core).to_string())
+    gp_must(fr_order(core, "a") == "" && fr_order(core, "b") == "Y" && fr_order(core, "c") == "Z" && fr_order(core, "d") == "X,W", name + ": " + fr_order(core, "b") + " / " + fr_order(core, "c") + " / " + fr_order(core, "d"))
+  }
+}
+
+test "a station from before projectRev: its rows saying the chat there before its answer, it is let go of as the answer comes" {
+  let rt = effect::Runtime::new()
+  let (core, st) = fr_core_held(rt, [fr_chat("X", "a", 1), fr_chat("Y", "b", 2)])
+  gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("X")]), ("b", [fr_k("Y")])] })), "kept")
+  gp_must(fr_classify(core, 10, 1, "b").is_none(), "X to b asked")
+  let _ = rt.run_ready()
+  ok_snapshot(core, [fr_chat("X", "b", 1), fr_chat("Y", "b", 2)])
+  fr_answer(st, fr_put_at(st, 0), 200, "{\"ok\":true}")
+  let _ = rt.run_ready()
+  gp_must(fr_changing(core) == 0 && core.classify_changes.length() == 0, "let go of as the answer comes: " + fr_changing(core).to_string())
+  let shown = fn() -> String { match store::query_chat_in_folder(core.db, DL_ST, "X") { sql::SqlResult::Ok(Some((p, _))) => p.unwrap_or(""); _ => "?" } }
+  ok_snapshot(core, [fr_chat("X", "a", 1), fr_chat("Y", "b", 2)])
+  gp_must(shown() == "a" && fr_changing(core) == 0, "moved back by its station: " + shown())
+  ok_snapshot(core, [fr_retitled(fr_chat("X", "a", 1), "X again"), fr_chat("Y", "b", 2)])
+  gp_must(shown() == "a" && fr_changing(core) == 0, "its title moved: still a")
+}
+
+test "a station from before projectRev: a chat taken into two folders is let go of as its rows say it at last anywhere but where it was" {
+  let rt = effect::Runtime::new()
+  let (core, st) = fr_core_held(rt, [fr_chat("X", "a", 1), fr_chat("Y", "b", 2), fr_chat("Z", "c", 3)])
+  let (other, st2) = fr_core_beside(core)
+  gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("X")]), ("b", [fr_k("Y")]), ("c", [fr_k("Z")])] })), "kept")
+  gp_must(fr_classify(core, 10, 1, "b").is_none(), "X to b asked")
+  let _ = rt.run_ready()
+  gp_must(fr_classify(other, 11, 1, "c").is_none(), "X to c asked")
+  let _ = rt.run_ready()
+  fr_answer(st, fr_put_at(st, 0), 200, "{\"ok\":true}")
+  let _ = rt.run_ready()
+  fr_answer(st2, fr_put_at(st2, 0), 200, "{\"ok\":true}")
+  let _ = rt.run_ready()
+  // (its rows of b never said: only the last, merged)
+  fr_rows_both(core, other, [fr_chat("X", "c", 1), fr_chat("Y", "b", 2), fr_chat("Z", "c", 3)])
+  let project = match store::query_chat_in_folder(core.db, DL_ST, "X") { sql::SqlResult::Ok(Some((p, _))) => p.unwrap_or(""); _ => "?" }
+  gp_must(project == "c", "its row " + project)
+  gp_must(fr_changing(core) == 0 && core.classify_changes.length() == 0 && other.classify_changes.length() == 0, "both let go of: " + fr_changing(core).to_string())
+  gp_must(fr_order(core, "a") == "" && fr_order(core, "b") == "Y" && fr_order(core, "c") == "X,Z", fr_order(core, "b") + " / " + fr_order(core, "c"))
+}
+
+test "a chat taken into two folders keeps the second while its rows say it in the first, whatever else of it they say, till they say it there" {
+  let rt = effect::Runtime::new()
+  let (core, st) = fr_core_held(rt, [fr_chat("X", "a", 1), fr_chat("Y", "b", 2), fr_chat("Z", "c", 3)])
+  let (other, st2) = fr_core_beside(core)
+  gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("X")]), ("b", [fr_k("Y")]), ("c", [fr_k("Z")])] })), "kept")
+  gp_must(fr_classify(core, 10, 1, "b").is_none(), "X to b asked")
+  let _ = rt.run_ready()
+  gp_must(fr_classify(other, 11, 1, "c").is_none(), "X to c asked")
+  let _ = rt.run_ready()
+  fr_answer(st, fr_put_at(st, 0), 200, fr_taken(1, 1))
+  let _ = rt.run_ready()
+  fr_answer(st2, fr_put_at(st2, 0), 200, fr_taken(1, 2))
+  let _ = rt.run_ready()
+  gp_must(fr_order(core, "b") == "X,Y" && fr_order(core, "c") == "X,Z", "both taken: " + fr_order(core, "b") + " / " + fr_order(core, "c"))
+  let y = fr_chat("Y", "b", 2)
+  let z = fr_chat("Z", "c", 3)
+  fr_rows_both(core, other, [fr_rev(fr_chat("X", "b", 1), 1), y, z])
+  gp_must(fr_order(core, "b") == "X,Y" && fr_order(core, "c") == "X,Z", "its rows say b: " + fr_order(core, "b") + " / " + fr_order(core, "c"))
+  fr_rows_both(core, other, [fr_rev(fr_retitled(fr_chat("X", "b", 1), "X again"), 1), y, z])
+  gp_must(fr_order(core, "c") == "X,Z", "its title moved, still b: " + fr_order(core, "c"))
+  fr_rows_both(core, other, [fr_rev(fr_retitled(fr_chat("X", "c", 1), "X again"), 2), y, z])
+  gp_must(fr_order(core, "a") == "" && fr_order(core, "b") == "Y" && fr_order(core, "c") == "X,Z", "its rows say c: " + fr_order(core, "b") + " / " + fr_order(core, "c"))
+  gp_must(fr_changing(core) == 0, "settled: " + fr_changing(core).to_string())
+}
+
+test "a chat taken into a folder keeps its place there though another chat's rows come before its own" {
+  let rt = effect::Runtime::new()
+  let rows : Array[base_codec::Json] = []
+  let keys : Array[String] = []
+  for i in 0..<199 {
+    rows.push(fr_chat("b" + i.to_string(), "b", 1000 - i))
+    keys.push(fr_k("b" + i.to_string()))
+  }
+  rows.push(fr_chat("X", "a", 1))
+  rows.push(fr_chat("Y", "c", 2))
+  let (core, st) = fr_core_held(rt, rows)
+  gp_must(core.keep_folder_order(OPS_WS, Some(views::FolderOrders::{ pairs: [("a", [fr_k("X")]), ("b", keys)] })), "kept")
+  gp_must(fr_classify(core, 10, 1, "b").is_none(), "X asked")
+  let _ = rt.run_ready()
+  fr_answer(st, fr_put_at(st, 0), 200, "{\"ok\":true}")
+  let _ = rt.run_ready()
+  // (Y's title moved; X's rows still say a)
+  rows[200] = fr_retitled(rows[200], "Y again")
+  ok_snapshot(core, rows)
+  gp_must(fr_changing(core) == 1, "X still on its way: " + fr_changing(core).to_string())
+  match fr_classify(core, 11, 2, "b") {
+    Some(r) => gp_must(gp_code(r) == "invalid_params", "Y refused: " + base_codec::json_stringify(r))
+    None => panic("Y asked of its station")
+  }
+  let mut puts = 0
+  for s in st.seen { if s.starts_with("PUT ") { puts += 1 } }
+  gp_must(puts == 1, "one PUT: " + puts.to_string())
+  gp_must(fr_order(core, "b").starts_with("X,") && fr_n(core, "b") == 200, "X first in b")
+  rows[199] = fr_chat("X", "b", 1)
+  ok_snapshot(core, rows)
+  gp_must(fr_order(core, "b").starts_with("X,"), "X first in b as its rows come")
+  gp_must(fr_changing(core) == 0, "X settled: " + fr_changing(core).to_string())
+}

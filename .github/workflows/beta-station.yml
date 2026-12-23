@@ -1,0 +1,653 @@
+# Publishes main's beta station release (darwin-arm64, linux-x64, linux-arm64, win32-x64, win32-arm64) independently
+# of pipeline.yml's client beta deploys. Runs serialize on `beta-station-refs/heads/main` and advance
+# `deployed/beta-station` (bootstrapping from `deployed/beta` before `deployed/beta-station` exists), so station-only
+# and client-only merges never block each other's release queue.
+#
+# A feed never goes backward between rounds, provided no superseded main run is ever run again (.github/AGENTS.md: it
+# would put its older build, and done-station records that older revision): put-station runs inside this workflow's one
+# serialized concurrency group (beta-station-refs/heads/main, cancel-in-progress: false), so the next main run starts
+# only once this run's put-station and done-station end.
+name: beta-station
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Serialize main station deployments so station feeds and deployed/beta-station never race,
+# provided no superseded main run is ever run again.
+concurrency:
+  group: beta-station-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  deployments: read
+  actions: read
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '20'
+
+jobs:
+  plan:
+    if: github.repository_owner == 'AFK-surf' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      station: ${{ steps.plan.outputs.station }}
+      build_number: ${{ steps.plan.outputs.build_number }}
+      range: ${{ steps.plan.outputs.range }}
+      missing_natives: ${{ steps.natives.outputs.missing_natives }}
+      missing_mac_natives: ${{ steps.natives.outputs.missing_mac_natives }}
+      missing_other_natives: ${{ steps.natives.outputs.missing_other_natives }}
+    steps:
+      - run: git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &beta-station-plan-paths |
+            /.github/actions/node/
+            /scripts/
+            /.node-version
+            /package.json
+            /pion/station/TOOLCHAIN
+          sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *beta-station-plan-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+      - run: bash scripts/git-history.sh --tags main
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(python3 scripts/deployed-marker.py get deployed/beta-station --fallback-tag deployed/beta-station --fallback-env deployed/beta --fallback-tag deployed/beta)
+          if [ -n "$base" ] && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+          if [ -n "$base" ]; then range="$base..$GITHUB_SHA"; changed=$(git diff --name-only "$base" "$GITHUB_SHA"); else range=all; changed=$(git ls-files); fi
+          printf '%s\n' "$changed" | range=$range bash scripts/plan.sh > "$RUNNER_TEMP/plan"
+          cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"
+          build_number=$(git rev-list --count HEAD)
+          case "$build_number" in ''|*[!0-9]*|0*) echo "::error::plan: invalid build_number: '$build_number'"; exit 1 ;; esac
+          echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
+          echo "range $range ($(printf '%s\n' "$changed" | grep -c .) files): $(grep -v '^range=' "$RUNNER_TEMP/plan" | tr '\n' ' ')"
+      - if: steps.plan.outputs.station == 'true'
+        uses: ./.github/actions/node
+      - id: natives
+        if: steps.plan.outputs.station == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          all=$(node scripts/native.ts missing --linux --mac)
+          missing_natives=$(printf '%s\n' "$all" \
+            | grep -E '^(launcher|mesh|runner|rescue|screen|screen-linux|agent-desktop|helper|cli|updater|mar|pion-reader|station-pion|shell-station|shell-apple-station):(darwin-arm64|linux-x64|linux-arm64|win32-x64|win32-arm64)$' \
+            | xargs || true)
+          missing_mac_natives=
+          missing_other_natives=
+          for spec in $missing_natives; do
+            case "$spec" in
+              *:darwin-arm64) missing_mac_natives="${missing_mac_natives:+$missing_mac_natives }$spec" ;;
+              *) missing_other_natives="${missing_other_natives:+$missing_other_natives }$spec" ;;
+            esac
+          done
+          echo "missing_natives=$missing_natives" >> "$GITHUB_OUTPUT"
+          echo "missing_mac_natives=$missing_mac_natives" >> "$GITHUB_OUTPUT"
+          echo "missing_other_natives=$missing_other_natives" >> "$GITHUB_OUTPUT"
+          echo "missing_natives=${missing_natives:-none}"
+          echo "missing_mac_natives=${missing_mac_natives:-none}"
+          echo "missing_other_natives=${missing_other_natives:-none}"
+
+  wait-natives:
+    needs: [plan]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && needs.plan.outputs.missing_mac_natives != '' }}
+    runs-on: ubuntu-24.04
+    # main's alone: waits on pipeline.yml's and main-natives-linux.yml's publishers (a cold station-pion or reader build
+    # takes their whole 5 minutes, then the upload), ending at once when they are published or no publisher is left.
+    timeout-minutes: 12
+    steps:
+      - run: echo "JOB_END=$(( $(date +%s) + 695 ))" >> "$GITHUB_ENV"
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *beta-station-plan-paths
+          sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *beta-station-plan-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+      - uses: ./.github/actions/node
+      - name: Wait for missing Mac station native archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MISSING_MAC_NATIVES: ${{ needs.plan.outputs.missing_mac_natives }}
+        run: |
+          set -euo pipefail
+          read -ra missing_mac <<< "$MISSING_MAC_NATIVES"
+          bash scripts/wait-natives.sh --deadline "$JOB_END" --poll-interval 2 -- "${missing_mac[@]}"
+
+  station-mac:
+    needs: [plan, wait-natives]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-natives.result) }}
+    runs-on: macos-26
+    outputs:
+      hand: ${{ steps.hand.outputs.key }}
+      hand_sha256: ${{ steps.hand.outputs.digest }}
+      archive_sha256: ${{ steps.stage.outputs.digest }}
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &beta-station-station-paths |
+            .github/actions/natives
+            .github/actions/node
+            .github/actions/setup
+            bin
+            client/i18n
+            cloud/src
+            pion/rules/js
+            scripts
+            shared
+            station
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *beta-station-station-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+      - uses: ./.github/actions/setup
+        with: { pnpm-cache-scope: station }
+      - uses: ./.github/actions/natives
+      - name: Sign and pack the Mac station
+        env:
+          STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
+          GH_TOKEN: ${{ github.token }}
+          MACOS_DEVELOPER_ID_KEYCHAIN_B64_1: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_1 }}
+          MACOS_DEVELOPER_ID_KEYCHAIN_B64_2: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_2 }}
+          KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
+          RELEASE_DIR: ${{ runner.temp }}/release
+        run: sh .github/release.sh station --station-mac
+      - id: stage
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          digest=$(shasum -a 256 "$RUNNER_TEMP/release/beta/stillfail-station-darwin-arm64.tar.gz")
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+          sh scripts/release-put.sh --stage "$RUNNER_TEMP/release"
+      - id: hand
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -o pipefail
+          STILLFAIL_HAND_SHA256_OUT="$RUNNER_TEMP/digest" sh scripts/release-put.sh --hand "$RUNNER_TEMP/release" | tee "$RUNNER_TEMP/hand.out"
+          echo "digest=$(cat "$RUNNER_TEMP/digest")" >> "$GITHUB_OUTPUT"
+          echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
+
+  station-other:
+    needs: [plan]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      hand: ${{ steps.hand.outputs.key }}
+      hand_sha256: ${{ steps.hand.outputs.digest }}
+      linux_x64_sha256: ${{ steps.stage.outputs.linux_x64_sha256 }}
+      linux_arm64_sha256: ${{ steps.stage.outputs.linux_arm64_sha256 }}
+      win32_x64_sha256: ${{ steps.stage.outputs.win32_x64_sha256 }}
+      win32_arm64_sha256: ${{ steps.stage.outputs.win32_arm64_sha256 }}
+    environment: production
+    # main's alone: overlaps setup, build:node, and already-published native fetches with wait-natives.sh, so it shares
+    # wait-natives' cold-publisher timeout ceiling while failing fast when no publisher remains.
+    timeout-minutes: 12
+    steps:
+      - run: echo "JOB_END=$(( $(date +%s) + 695 ))" >> "$GITHUB_ENV"
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *beta-station-station-paths
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *beta-station-station-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+      - uses: ./.github/actions/setup
+        with: { pnpm-cache-scope: station }
+      - uses: ./.github/actions/natives
+      - name: Pack Linux and Windows stations
+        env:
+          STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_DIR: ${{ runner.temp }}/release
+          MISSING_OTHER_NATIVES: ${{ needs.plan.outputs.missing_other_natives }}
+        run: |
+          set -euo pipefail
+          if [ -z "$MISSING_OTHER_NATIVES" ]; then
+            sh .github/release.sh station --station-other
+            exit 0
+          fi
+          ready_dir="$RUNNER_TEMP/native-ready"
+          rm -rf "$ready_dir" && mkdir -p "$ready_dir"
+          read -ra missing_other <<< "$MISSING_OTHER_NATIVES"
+          watcher_pid=
+          cleanup() {
+            if [ -n "${watcher_pid:-}" ] && [ "$watcher_pid" -gt 0 ] 2>/dev/null; then
+              kill "$watcher_pid" 2>/dev/null || true
+              wait "$watcher_pid" 2>/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+          bash scripts/wait-natives.sh \
+            --deadline "$JOB_END" \
+            --ready-dir "$ready_dir" \
+            --platforms "linux-x64 linux-arm64 win32-x64 win32-arm64" \
+            --poll-interval 2 \
+            -- "${missing_other[@]}" &
+          watcher_pid=$!
+          release_status=0
+          STILLFAIL_NATIVE_READY_DIR="$ready_dir" STILLFAIL_MISSING_NATIVES="$MISSING_OTHER_NATIVES" \
+            sh .github/release.sh station --station-other || release_status=$?
+          if [ "$release_status" -ne 0 ]; then
+            kill "$watcher_pid" 2>/dev/null || true
+            wait "$watcher_pid" 2>/dev/null || true
+            watcher_pid=
+            exit "$release_status"
+          fi
+          watcher_status=0
+          wait "$watcher_pid" || watcher_status=$?
+          watcher_pid=
+          exit "$watcher_status"
+      - id: stage
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          for p in linux-x64 linux-arm64 win32-x64 win32-arm64; do
+            case $p in win32-*) ext=zip ;; *) ext=tar.gz ;; esac
+            digest=$(sha256sum "$RUNNER_TEMP/release/beta/stillfail-station-$p.$ext")
+            echo "${p//-/_}_sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
+          done
+          sh scripts/release-put.sh --stage "$RUNNER_TEMP/release"
+      - id: hand
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -o pipefail
+          STILLFAIL_HAND_SHA256_OUT="$RUNNER_TEMP/digest" sh scripts/release-put.sh --hand "$RUNNER_TEMP/release" | tee "$RUNNER_TEMP/hand.out"
+          echo "digest=$(cat "$RUNNER_TEMP/digest")" >> "$GITHUB_OUTPUT"
+          echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
+
+  station:
+    needs: [plan, wait-natives, station-mac, station-other]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-natives.result) && needs.station-mac.result == 'success' && needs.station-other.result == 'success' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      hand: ${{ steps.hand.outputs.key }}
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: &station-sign-paths |
+            /.github/actions/node/
+            /.github/release.sh
+            /scripts/
+            /shared/
+            /.node-version
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *station-sign-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+      - uses: ./.github/actions/node
+      - name: Get history and verify both handoffs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          MAC_HAND: ${{ needs.station-mac.outputs.hand }}
+          MAC_DIGEST: ${{ needs.station-mac.outputs.hand_sha256 }}
+          OTHER_HAND: ${{ needs.station-other.outputs.hand }}
+          OTHER_DIGEST: ${{ needs.station-other.outputs.hand_sha256 }}
+        run: |
+          bash scripts/git-history.sh &
+          history=$!
+          # Extract into separate directories so each download sees only its own markers.
+          restore() {
+            local dir=$1 key=$2 digest=$3
+            shift 3
+            STILLFAIL_HAND_EXPECT_SHA256="${digest:?missing handoff digest}" sh scripts/release-put.sh --unhand "$dir" "${key:?missing handoff}"
+            local pids=() p pid failed=0
+            for p in "$@"; do
+              STILLFAIL_UNSTAGE_MATCH="stillfail-station-$p" sh scripts/release-put.sh --unstage "$dir" &
+              pids+=("$!")
+            done
+            for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+            return "$failed"
+          }
+          restore "$RUNNER_TEMP/release" "$MAC_HAND" "$MAC_DIGEST" darwin-arm64.tar.gz &
+          mac=$!
+          restore "$RUNNER_TEMP/other" "$OTHER_HAND" "$OTHER_DIGEST" linux-x64.tar.gz linux-arm64.tar.gz win32-x64.zip win32-arm64.zip &
+          other=$!
+          failed=0
+          for pid in "$history" "$mac" "$other"; do wait "$pid" || failed=1; done
+          [ "$failed" = 0 ] || exit 1
+          mv "$RUNNER_TEMP/other/beta/"* "$RUNNER_TEMP/release/beta/"
+      - name: Sign all five builds
+        env:
+          STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
+          STATION_MAC_SHA256: ${{ needs.station-mac.outputs.archive_sha256 }}
+          STATION_LINUX_X64_SHA256: ${{ needs.station-other.outputs.linux_x64_sha256 }}
+          STATION_LINUX_ARM64_SHA256: ${{ needs.station-other.outputs.linux_arm64_sha256 }}
+          STATION_WIN32_X64_SHA256: ${{ needs.station-other.outputs.win32_x64_sha256 }}
+          STATION_WIN32_ARM64_SHA256: ${{ needs.station-other.outputs.win32_arm64_sha256 }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_DIR: ${{ runner.temp }}/release
+        run: sh .github/release.sh station --station-merge
+      - name: Stage its files in the bucket
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: sh scripts/release-put.sh --stage "$RUNNER_TEMP/release"
+      - id: hand
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -o pipefail
+          sh scripts/release-put.sh --hand "$RUNNER_TEMP/release" | tee "$RUNNER_TEMP/hand.out"
+          echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
+
+  deltas-station-mac:
+    needs: [plan, wait-natives, station-mac]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-natives.result) && needs.station-mac.result == 'success' }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    continue-on-error: true
+    env:
+      PART: station-darwin-arm64
+      PLATFORMS: "darwin-arm64"
+      BUILD_NUMBER: ${{ needs.plan.outputs.build_number }}
+      MAC_HAND: ${{ needs.station-mac.outputs.hand }}
+      MAC_DIGEST: ${{ needs.station-mac.outputs.hand_sha256 }}
+      STATION_MAC_SHA256: ${{ needs.station-mac.outputs.archive_sha256 }}
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &beta-station-deltas-station-paths |
+            /scripts/
+            /shared/delta.ts
+            /.node-version
+            /.github/actions/node/
+          sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *beta-station-deltas-station-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+      - uses: ./.github/actions/node
+      - name: Download station packages in parallel and make deltas together
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: bash scripts/station-deltas.sh
+      - uses: actions/upload-artifact@v7
+        with: { name: "deltas-${{ env.PART }}-${{ github.sha }}", path: "${{ runner.temp }}/deltas", compression-level: 0, if-no-files-found: ignore, retention-days: 1 }
+
+  deltas-station-other:
+    needs: [plan, station-other]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && needs.station-other.result == 'success' }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64-win32-arm64
+            platforms: "linux-x64 win32-arm64"
+          - name: linux-arm64-win32-x64
+            platforms: "linux-arm64 win32-x64"
+    env:
+      PART: station-${{ matrix.name }}
+      PLATFORMS: ${{ matrix.platforms }}
+      BUILD_NUMBER: ${{ needs.plan.outputs.build_number }}
+      OTHER_HAND: ${{ needs.station-other.outputs.hand }}
+      OTHER_DIGEST: ${{ needs.station-other.outputs.hand_sha256 }}
+      STATION_LINUX_X64_SHA256: ${{ needs.station-other.outputs.linux_x64_sha256 }}
+      STATION_LINUX_ARM64_SHA256: ${{ needs.station-other.outputs.linux_arm64_sha256 }}
+      STATION_WIN32_X64_SHA256: ${{ needs.station-other.outputs.win32_x64_sha256 }}
+      STATION_WIN32_ARM64_SHA256: ${{ needs.station-other.outputs.win32_arm64_sha256 }}
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *beta-station-deltas-station-paths
+          sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *beta-station-deltas-station-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+      - uses: ./.github/actions/node
+      - name: Download station packages in parallel and make deltas together
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: bash scripts/station-deltas.sh
+      - uses: actions/upload-artifact@v7
+        with: { name: "deltas-${{ env.PART }}-${{ github.sha }}", path: "${{ runner.temp }}/deltas", compression-level: 0, if-no-files-found: ignore, retention-days: 1 }
+
+  changelog-build:
+    needs: [plan]
+    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &put-paths |
+            .github/actions/node
+            scripts
+            docs
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *put-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+      - run: bash scripts/git-history.sh
+      - uses: ./.github/actions/node
+      - run: sh scripts/changelog-put.sh --build "$RUNNER_TEMP/changelog"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: "changelog-station-${{ github.sha }}"
+          path: ${{ runner.temp }}/changelog
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  put-station:
+    needs: [plan, changelog-build, station, deltas-station-mac, deltas-station-other]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && needs.station.result == 'success'
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write # the clouds believe it as it tells them a release is out (scripts/release-told.sh)
+    env:
+      PART: station
+      HANDED: ${{ needs.station.outputs.hand }}
+      RELEASES: ''
+      DELTAS: deltas-station-*-${{ github.sha }}
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &station-put-paths |
+            .github/actions/node
+            scripts
+            shared
+            cloud
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *station-put-paths
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+      - uses: actions/download-artifact@v8
+        with: { name: "changelog-station-${{ github.sha }}", path: "${{ runner.temp }}/changelog" }
+      - uses: ./.github/actions/node
+      - if: env.RELEASES != ''
+        uses: actions/download-artifact@v8
+        with: { name: "${{ env.RELEASES }}", path: "${{ runner.temp }}/release" }
+      - name: Get the station release
+        if: env.HANDED != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          # shellcheck disable=SC2086 # names, one word each
+          sh scripts/release-put.sh --unhand "$RUNNER_TEMP/release" $HANDED
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with: { pattern: "${{ env.DELTAS }}", path: "${{ runner.temp }}/release", merge-multiple: true }
+      - name: The station's deltas in its feed
+        run: node scripts/release-deltas.ts --merge "$RUNNER_TEMP/release"
+      - id: put-release
+        name: Put the release (its files, then its feed)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        # (the staged copies it takes back listed, never deleted inline: no --drop)
+        run: STILLFAIL_STAGED_LIST="$RUNNER_TEMP/staged-keys" sh scripts/release-put.sh "$RUNNER_TEMP/release"
+      - name: Put changelog.json (and in monoid's bucket)
+        env:
+          STILLFAIL_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          MONOID_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+          MONOID_CI: ${{ vars.MONOID_CI }}
+        run: |
+          (unset MONOID_TOKEN; CLOUDFLARE_API_TOKEN=$STILLFAIL_TOKEN sh scripts/changelog-put.sh --from "$RUNNER_TEMP/changelog") &
+          stillfail=$!
+          if [ "$MONOID_CI" = on ]; then
+            (unset STILLFAIL_TOKEN; CLOUDFLARE_API_TOKEN=$MONOID_TOKEN sh scripts/changelog-put.sh --from "$RUNNER_TEMP/changelog") &
+            monoid=$!
+          fi
+          status=0
+          wait "$stillfail" || { echo "changelog.json not put in still.fail's bucket" >&2; status=1; }
+          if [ -n "${monoid:-}" ]; then wait "$monoid" || { echo "changelog.json not put in monoid's bucket" >&2; status=1; }; fi
+          exit "$status"
+      - name: Tell the clouds the release is out (their stations and apps read their feeds then)
+        if: ${{ !cancelled() && steps.put-release.outcome == 'success' }}
+        run: sh scripts/release-told.sh https://app.still.fail
+
+  done-station:
+    needs: [plan, wait-natives, station, put-station]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-natives.result) && needs.station.result == 'success' && needs.put-station.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/deployed-marker.py
+          sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/deployed-marker.py
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+      - name: Record the published revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/deployed-marker.py set deployed/beta-station "$GITHUB_SHA"
+
+  planned-out-station:
+    needs: [plan, wait-natives, station]
+    if: always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wait-natives.result)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: |
+          if [ '${{ needs.plan.outputs.station }}' = true ] && [ '${{ needs.station.result }}' = skipped ]; then
+            echo "::error::changed, planned, and not released: station"
+            exit 1
+          fi
+          echo "every planned station part went out"

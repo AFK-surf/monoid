@@ -2,28 +2,21 @@
 // `memoryFollowed`): a descriptor (a socket on Windows) readable once a name in the directory is made, removed, renamed
 // or written.
 #if defined(__linux__)
+#include <stdint.h>
 #include <sys/inotify.h>
-#include <unistd.h>
+
+// On the process's one inotify instance (host_runtime dir_watch.c), never one a directory.
+extern int host_dir_watch(const char *path, uint32_t mask);
+extern int host_dir_changed(int fd);
+extern void host_dir_unwatch(int fd);
 
 int hu_memory_watch(const char *path) {
-  int fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
-  if (fd < 0) return -1;
-  if (inotify_add_watch(fd, path, IN_CREATE | IN_DELETE | IN_MOVED_TO | IN_MOVED_FROM | IN_CLOSE_WRITE | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF) < 0) {
-    close(fd);
-    return -1;
-  }
-  return fd;
+  return host_dir_watch(path, IN_CREATE | IN_DELETE | IN_MOVED_TO | IN_MOVED_FROM | IN_CLOSE_WRITE | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF);
 }
 
-int hu_memory_clear(int fd) {
-  char events[4096];
-  int total = 0;
-  ssize_t n;
-  while ((n = read(fd, events, sizeof events)) > 0) { total += (int)n; }
-  return total;
-}
+int hu_memory_clear(int fd) { return host_dir_changed(fd); }
 
-void hu_memory_unwatch(int fd) { close(fd); }
+void hu_memory_unwatch(int fd) { host_dir_unwatch(fd); }
 #elif defined(__APPLE__)
 #include <fcntl.h>
 #include <pthread.h>

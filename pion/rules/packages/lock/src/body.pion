@@ -151,6 +151,21 @@ pub fn body_why(b : form::Json) -> Option[String] {
         Some("a binding names the signer that proves it and its signature")
       }
     }
+    Some("succeed") => {
+      // An owner's word that the moved chain `from` (its genesis) goes on as the linear chain `successor`
+      // (its genesis): nothing about any person, so the cloud may carry it to keepers that come back.
+      let from = text_of(field(v, "from"))
+      let succ = text_of(field(v, "successor"))
+      let ok = match (from, succ) {
+        (Some(f), Some(n)) => is_hex32(f) && is_hex32(n) && f != n
+        _ => false
+      }
+      if keys_only(keys, ["from", "kind", "salt", "successor", "ws"]) && ok {
+        None
+      } else {
+        Some("a succession names the chain it ends and the chain that follows it, two")
+      }
+    }
     _ => Some("no such statement")
   }
 }

@@ -1,0 +1,20 @@
+test "chat things keep only the head and compare what the pages read" {
+  let text = "{\"title\":\"T\",\"whole\":true,\"counts\":{\"media\":1},\"media\":[],\"media\":[{\"key\":\"m\",\"seq\":2,\"by\":\"B\",\"createdAt\":11,\"updatedAt\":12,\"words\":\"hidden\",\"file\":{\"name\":\"old\",\"name\":\"M\",\"path\":\"P\",\"size\":8,\"width\":9,\"height\":10,\"thumbhash\":\"H\",\"owner\":\"O\",\"upload\":\"U\",\"duration\":7,\"frames\":6.5,\"held\":true,\"sub\":1,\"unsigned\":true}}],\"files\":[{\"file\":3},false,{\"file\":{\"name\":\"F\"}}],\"links\":[{\"site\":\"S\",\"url\":\"L\",\"count\":3,\"title\":\"X\"}],\"pulls\":[{\"number\":5.4,\"state\":\"open\",\"repository\":\"R\",\"peek\":\"A\",\"checks\":{\"failed\":2.7,\"passed\":1,\"pending\":2},\"time\":{\"createdAt\":{\"ago\":\"C\",\"full\":\"D\",\"until\":1,\"past\":true},\"updatedAt\":{\"ago\":\"E\",\"full\":\"G\"}}}],\"mediaDays\":[{\"day\":\"today\",\"groups\":[{\"clock\":\"12\",\"by\":\"Y\",\"seq\":77,\"words\":\"caption\",\"items\":[{\"key\":\"n\"},null]},false]},1]}"
+  let read = fn(t : String) { typed_chat_things_from_base(vi_base(t)) }
+  let a = read(text)
+  if !bus_json_equal(a.head, from_base(vi_base("{\"title\":\"T\",\"whole\":true,\"counts\":{\"media\":1}}"))) { panic("head") }
+  guard a.media[0].file is Some(f) else { panic("file") }
+  if f.name != "M" || f.frames != 6 || !f.held || f.path != "P" || f.width != 9.0 || f.height != 10.0 || f.owner != "O" || f.size != 8.0 || f.thumbhash != "H" || f.upload != "U" || f.duration != 7.0 { panic("attachment") }
+  if a.files[0].file is Some(_) || a.files[1].key != "" || a.links[0].count != 3 || a.links[0].file is Some(_) { panic("files and links") }
+  let pull = a.pulls[0]
+  if pull.number != 5 || pull.checks_failed != 2 || pull.created_ago != "C" || pull.updated_ago != "E" { panic("pull") }
+  let g = a.media_days[0].groups[0]
+  if g.words != "caption" || g.clock != "12" || g.by != "Y" || g.items[0].key != "n" || g.items[1].key != "" || a.media_days[1].groups.length() != 0 { panic("groups") }
+  for h in [("\"createdAt\":11", "\"createdAt\":31"), ("\"updatedAt\":12", "\"updatedAt\":32"), ("\"hidden\"", "\"other\""), ("\"D\"", "\"d\""), ("\"G\"", "\"g\""), ("\"until\":1", "\"until\":2"), ("\"past\":true", "\"past\":false"), ("\"seq\":77", "\"seq\":78"), ("\"passed\":1", "\"passed\":0"), ("\"pending\":2", "\"pending\":3"), ("\"sub\":1", "\"sub\":2"), ("\"unsigned\":true", "\"unsigned\":false")] {
+    let changed = text.replace(h.0, h.1)
+    if changed == text || !typed_chat_things_same(a, read(changed)) { panic("hidden " + h.0) }
+  }
+  for x in [("\"M\"", "\"changed\""), ("\"F\"", "\"changed\""), ("\"L\"", "\"changed\""), ("\"open\"", "\"changed\""), ("\"caption\"", "\"changed\""), ("\"n\"", "\"changed\""), ("\"C\"", "\"changed\""), ("\"E\"", "\"changed\""), ("\"today\"", "\"changed\""), ("\"T\"", "\"changed\""), ("\"count\":3", "\"count\":4"), ("\"failed\":2.7", "\"failed\":3"), ("\"held\":true", "\"held\":false"), ("\"whole\":true", "\"whole\":false")] {
+    if typed_chat_things_same(a, read(text.replace(x.0, x.1))) { panic("visible " + x.0) }
+  }
+}

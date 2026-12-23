@@ -1,0 +1,40 @@
+// The connects' halts by bot token: a worker polling for a token registers one here, and a call made with that token
+// that Telegram refuses as unauthorized (`tg_token_refused`) cancels it, so the worker ends its own long poll and stops
+// itself as its poll's 401 would (`AuthFailed`, one writer of the status, the connect's run stop untouched). In memory
+// only, and a token is never written to a log or a text. A new run of one token takes the place of the old by its
+// generation, so the old one leaving never drops the new one's halt.
+
+let TG_HALTS : Mutex[Map[String, (Int, host_runtime::CancelToken)]] = Mutex::new(Map::new())
+let TG_HALT_GEN : AtomicInt = AtomicInt::new(0)
+
+/// A worker for `token` begins: its generation and the halt it ends its poll on when a call is refused.
+pub fn telegram_halt_began(token : String) -> (Int, host_runtime::CancelToken) {
+  let gen = TG_HALT_GEN.fetch_add(1) + 1
+  let halt = host_runtime::CancelToken::new()
+  TG_HALTS.with_lock(fn(g) { g.set(token, (gen, halt)) })
+  (gen, halt)
+}
+
+/// The worker of generation `gen` ends: its entry goes, unless a newer worker of the token took its place.
+pub fn telegram_halt_gone(token : String, gen : Int) -> Unit {
+  TG_HALTS.with_lock(fn(g) {
+    match g.get(token) {
+      Some((cur, _)) => if cur == gen { g.remove(token) }
+      None => ()
+    }
+  })
+}
+
+/// Telegram refused `token` on a call: the worker running on it (if any) halts.
+pub fn telegram_token_refused(token : String) -> Unit {
+  let halt = TG_HALTS.with_lock(fn(g) {
+    match g.get(token) {
+      Some((_, h)) => Some(h)
+      None => None
+    }
+  })
+  match halt {
+    Some(h) => host_runtime::cancel(h)
+    None => ()
+  }
+}

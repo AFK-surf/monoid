@@ -7,7 +7,11 @@ import "station_http"
 import "station_mesh"
 
 let HUB_OUTBOX_MAX : Int = 8388608
+let HUB_DROP_WARN_INTERVAL_MS : Int64 = 60000L
 let HUB_OUTBOX_FRAMES : Int = 2048
+// Matches Node `station/src/mesh/hub-client.ts` `HUB_MAX_PAYLOAD_BYTES` (32 MiB),
+// within the shell's `WS_MAX_BYTES_RANGE` (64 KiB..64 MiB).
+let HUB_MAX_PAYLOAD_BYTES : Int = 33554432
 let HUB_RECONFIGURE_DRAIN_MS : Int64 = 2000L
 let HUB_SEED_PREFIX : String = "3034020100300b060960864801650304031304228020"
 
@@ -49,9 +53,13 @@ struct HubRuntime {
   mut announced : Array[String]
   mut description_generation : Int
   mut cursor_path : String
+  mut cursor_station_id : String
+  mut hello_sent_seq : Int64
   mut machine : station_mesh::HubLinkMachine
   mut key : Option[HubIdentity]
   mut token : Option[HubToken]
+  mut drop_warn_at : Int64
+  mut drop_suppressed : Int
   mut handle : Option[Int]
   mut opening : Int64
   mut stale_open : Bool
@@ -68,6 +76,7 @@ struct HubRuntime {
   streams : Map[Int64, HubMember]
   members : Map[Int64, Int64]
   unpacking : Map[Int64, HubUnpack]
+  encoders_opening : Map[Int64, Int64]
   mut packing : Int64
   mut packed : Option[HubPacked]
   mut output : Array[HubPacked]
@@ -75,6 +84,9 @@ struct HubRuntime {
   mut output_bytes : Int
   asks : Map[String, HubAsk]
   inbound : Map[Int64, HubPeerWork]
+  // A state.event may advance heads before the first state.sync.ok.
+  memory_loaded : Map[String, Bool]
+  memory_sync : Map[String, String]
   heads : Map[String, Int64]
   state : Map[String, Int64]
   dir_state : Map[String, base_codec::Json]
@@ -84,8 +96,14 @@ struct HubRuntime {
   described : Map[String, String]
   marks : Map[String, base_codec::Json]
   marks_sync : MarksSyncState
+  // The workspaces' records and their sync with the other stations (ws_records_plane.pion).
+  records : WsRecordsPlane
   // The workspaces' scheduling policies as they stand here and on the hub (hub_sched.pion).
   sched : HubSched
+  inbox_store : HubInboxStore
+  // Blocked inbox entries `(ws, seq, msg_id)` whose durable pending barrier failed to persist.
+  // Flushed back into `hub_inbox_pending` in `hub_load_durable_cursor` before halt can lift.
+  mut unpersisted_blocked : Array[(String, String, Int64, String)]
   fanouts : Map[String, HubFanout]
   connector_asks : Map[String, HubConnectorAsk]
   connector_streams : Map[Int64, HubConnectorTransfer]
@@ -101,19 +119,19 @@ struct HubRuntime {
 fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_cloud::CloudFs, ms : Int64, dscp_env : Option[String] = None, idle_ms : Int64 = station_mesh::HUB_IDLE_MS,
   env_mode : String = "", wake_handle_file : String = "", wake_handle_env : String = "",
   sbx_workspace : String = "", sbx_sandbox : String = "", on_sleep : Option[() -> Bool] = None,
-  clock_ms : Option[() -> Int64] = None,
+  clock_ms : Option[() -> Int64] = None, inbox_required : Bool = false,
 ) -> HubRuntime {
   let cursor = station_mesh::HubCursor::empty()
   cursor.epoch = station_mesh::hub_cursor_next_epoch(cursor, ms)
   let (dscp, dscp_refused) = parse_mesh_dscp(dscp_env)
   HubRuntime::{
     fs, data, config_path: path, env_url, env_mode, wake_handle_file, wake_handle_env, sbx_workspace, sbx_sandbox, on_sleep, sleep_committed: false, dscp, dscp_refused, settings: None, word: "", cloud_managed: false, workspaces: [], announced: [], description_generation: 0,
-    cursor_path: "", machine: station_mesh::HubLinkMachine::new(cursor), key: None, token: None, handle: None, opening: 0L, stale_open: false,
+    cursor_path: "", cursor_station_id: "", hello_sent_seq: 0L, machine: station_mesh::HubLinkMachine::new(cursor), key: None, token: None, handle: None, drop_warn_at: -1L, drop_suppressed: 0, opening: 0L, stale_open: false,
     reading: 0L, sending: 0L, obtaining: 0L, asked_nonce: "", reconfigure_by: 0L, retry: 0L, backoff: 0L,
     outbox: [], out_at: 0, out_bytes: 0, streams: Map::new(), members: Map::new(), unpacking: Map::new(), connector_asks: Map::new(),
     connector_streams: Map::new(), connector_next: station_mesh::HUB_CONNECTOR_STREAM_START,
-    packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0,
-    asks: Map::new(), inbound: Map::new(), heads: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), described: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), sched: HubSched::new(),
+    encoders_opening: Map::new(), packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0,
+    asks: Map::new(), inbound: Map::new(), heads: Map::new(), memory_loaded: Map::new(), memory_sync: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), described: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), records: WsRecordsPlane::new(data), sched: HubSched::new(), inbox_store: HubInboxStore::new(data, required=inbox_required), unpersisted_blocked: [],
     fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), memory_puts: Map::new(), sleep: None, idle_ms, clock_ms,
   }
 }
@@ -140,8 +158,160 @@ fn hub_words(j : base_codec::Json, key : String) -> Array[String] {
   out
 }
 
+fn HubRuntime::hub_effective_id(self : HubRuntime) -> String {
+  match self.settings {
+    Some(cfg) if cfg.url != "" => cfg.url
+    _ => {
+      if self.machine.hub_id != "" {
+        self.machine.hub_id
+      } else {
+        self.cursor_path
+      }
+    }
+  }
+}
+
+fn hub_cursor_parse_for_station(text : String, station_id : String, require_station : Bool) -> Option[station_mesh::HubCursor] {
+  let obj = decoded(text)
+  let owner = hub_text(obj, "station")
+  if require_station {
+    if station_id == "" || owner == "" || owner != station_id {
+      return None
+    }
+  } else if owner != "" && station_id != "" && owner != station_id {
+    return None
+  }
+  Some(station_mesh::hub_cursor_parse(text))
+}
+
+fn Plane::hub_load_durable_cursor(self : Plane) -> Bool {
+  self.hub.cursor_station_id = self.client.key.id
+  if !self.hub.inbox_store.is_active() {
+    return true
+  }
+  let hub_id = self.hub.hub_effective_id()
+  if hub_id == "" {
+    self.hub_inbox_halt("hub effective id is empty", clock_monotonic_us() / 1000L, host_shim::wall_ms() / 1000L)
+    return false
+  }
+  let station_id = self.client.key.id
+  // Flush any in-memory unpersisted pending barriers BEFORE loading durable cursor/pending or lifting halt.
+  // Skip frames already past the durable cursor or already receipted so no orphan pending rows are written.
+  if self.hub.unpersisted_blocked.length() > 0 {
+    let now_ms = host_shim::wall_ms()
+    for i in 0..<self.hub.unpersisted_blocked.length() {
+      let (u_hub_id, u_ws, u_seq, u_msg_id) = self.hub.unpersisted_blocked[i]
+      let u_key = station_store::HubInboxScope::{
+        hub_id: u_hub_id,
+        station_id,
+        workspace_id: u_ws,
+        seq: u_seq,
+        msg_id: u_msg_id,
+      }
+      match self.hub.inbox_store.record_transient_if_unreceipted(u_key, "unpersisted_blocked_flush", now_ms) {
+        Ok(_) => ()
+        Err(e) => {
+          self.hub_inbox_halt("Hub inbox unpersisted pending flush failed for seq " + u_seq.to_string() + ": " + e, clock_monotonic_us() / 1000L, now_ms / 1000L)
+          return false
+        }
+      }
+    }
+    self.hub.unpersisted_blocked = []
+  }
+  match self.hub.inbox_store.load_cursor(hub_id, station_id) {
+    Ok((sql_epoch, sql_last)) => {
+      if sql_epoch > self.hub.machine.cursor.epoch {
+        self.hub.machine.cursor.epoch = sql_epoch
+      }
+      if sql_last > self.hub.machine.cursor.last_inbox_seq {
+        self.hub.machine.cursor.last_inbox_seq = sql_last
+      }
+      self.hub.machine.inbox.set_acked(sql_last)
+    }
+    Err(e) => {
+      // Fail closed: halt inbox intake and reconnect until durable cursor recovery succeeds.
+      self.hub_inbox_halt("Hub inbox cursor load failed: " + e, clock_monotonic_us() / 1000L, host_shim::wall_ms() / 1000L)
+      return false
+    }
+  }
+  match self.hub.inbox_store.load_pending_ws_entries(hub_id, station_id) {
+    Ok(pending) => {
+      let seqs : Array[Int64] = []
+      for i in 0..<pending.length() {
+        let (pseq, pws, pmsg_id) = pending[i]
+        seqs.push(pseq)
+        self.hub.machine.inbox.note_msg_id(pseq, pws, pmsg_id)
+      }
+      self.hub.machine.inbox.set_blocked(seqs)
+      true
+    }
+    Err(e) => {
+      // Fail closed: NEVER accept new inbox messages if unresolved pending barriers failed to load.
+      self.hub_inbox_halt("Hub inbox pending load failed: " + e, clock_monotonic_us() / 1000L, host_shim::wall_ms() / 1000L)
+      false
+    }
+  }
+}
+
 fn HubRuntime::save_cursor(self : HubRuntime) -> Bool {
-  (self.fs.write_private_text)(self.cursor_path, self.machine.cursor.to_json()).is_ok()
+  let raw = decoded(self.machine.cursor.to_json())
+  let out = match raw {
+    Obj(fields) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for kv in fields {
+        if kv.0 != "station" { kept.push(kv) }
+      }
+      if self.cursor_station_id != "" {
+        kept.push(("station", base_codec::json_str(self.cursor_station_id)))
+      }
+      base_codec::json_stringify(base_codec::json_obj(kept))
+    }
+    _ => self.machine.cursor.to_json()
+  }
+  (self.fs.write_private_text)(self.cursor_path, out).is_ok()
+}
+
+/// Minimum unresolved seq in `unpersisted_blocked` for the active `hub_effective_id()`.
+fn HubRuntime::min_unpersisted_seq(self : HubRuntime) -> Option[Int64] {
+  let hub_id = self.hub_effective_id()
+  let mut best : Option[Int64] = None
+  for i in 0..<self.unpersisted_blocked.length() {
+    let (uhub, _, useq, _) = self.unpersisted_blocked[i]
+    if uhub == hub_id && useq > 0L {
+      match best {
+        None => best = Some(useq)
+        Some(b) => if useq < b { best = Some(useq) }
+      }
+    }
+  }
+  best
+}
+
+/// Removes matching unpersisted barriers after a durable receipt commits for `(hub_id, ws, seq/msg_id)`.
+fn HubRuntime::clear_unpersisted_blocked(self : HubRuntime, hub_id : String, ws : String, seq : Int64, msg_id : String) -> Unit {
+  if self.unpersisted_blocked.length() == 0 { return }
+  let kept : Array[(String, String, Int64, String)] = []
+  for i in 0..<self.unpersisted_blocked.length() {
+    let entry = self.unpersisted_blocked[i]
+    let (uhub, uws, useq, umsg) = entry
+    let matched = uhub == hub_id && uws == ws && (useq == seq || (msg_id != "" && umsg == msg_id))
+    if !matched { kept.push(entry) }
+  }
+  self.unpersisted_blocked = kept
+}
+
+fn HubRuntime::save_cursor_durable(self : HubRuntime, station_id : String, seq : Int64) -> Bool {
+  if !self.inbox_store.is_active() {
+    return true
+  }
+  match self.min_unpersisted_seq() {
+    Some(u) if seq >= u => return false
+    _ => ()
+  }
+  match self.inbox_store.advance_cursor(self.hub_effective_id(), station_id, self.machine.cursor.epoch, seq, host_shim::wall_ms()) {
+    Ok(_) => true
+    Err(_) => false
+  }
 }
 
 fn Plane::hub_issue(self : Plane, op : String, args : Array[(String, base_codec::Json)], bytes : Option[Bytes]) -> Int64 {
@@ -152,6 +322,8 @@ fn Plane::hub_issue(self : Plane, op : String, args : Array[(String, base_codec:
 
 fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
   self.mark_marks_sync_dirty()
+  // (a peer back on the roster is asked at once; the records' backoffs stand)
+  self.hub.records.dirty = true
   self.hub_recheck(secs)
   let h = self.hub
   if h.sleep_committed { return }
@@ -205,17 +377,34 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
   h.retry = at
   match h.settings {
     Some(cfg) => {
-      let tag = crypto::sha256_hex(cfg.url.to_bytes()).slice(0, 16)
+      let station_id = self.client.key.id
+      let tag = crypto::sha256_hex((station_id + "\n" + cfg.url).to_bytes()).slice(0, 16)
       let path = h.data + "/mesh/hub-cursor-" + tag + ".json"
-      if path != h.cursor_path {
+      if path != h.cursor_path || h.cursor_station_id != station_id {
+        let legacy_tag = crypto::sha256_hex(cfg.url.to_bytes()).slice(0, 16)
+        let legacy_path = h.data + "/mesh/hub-cursor-" + legacy_tag + ".json"
         let cursor = match (h.fs.read_text)(path) {
-          Ok(Some(text)) => station_mesh::hub_cursor_parse(text)
-          _ => station_mesh::HubCursor::empty()
+          Ok(Some(text)) => hub_cursor_parse_for_station(text, station_id, false).unwrap_or(station_mesh::HubCursor::empty())
+          _ => {
+            // Migrate legacy URL-only cursor ONLY if it explicitly names this same station identity.
+            match (h.fs.read_text)(legacy_path) {
+              Ok(Some(legacy_text)) => hub_cursor_parse_for_station(legacy_text, station_id, true).unwrap_or(station_mesh::HubCursor::empty())
+              _ => station_mesh::HubCursor::empty()
+            }
+          }
         }
         h.cursor_path = path
+        h.cursor_station_id = station_id
+        h.hello_sent_seq = 0L
         h.machine = station_mesh::HubLinkMachine::new(cursor)
+        if !self.hub_load_durable_cursor() {
+          self.said.push("Hub inbox halted on cursor/pending recovery failure")
+        }
+        // Detach only reply waiters; any executing worker keeps its immutable `PeerRequest.hub_inbox_scope`.
         h.inbound.clear()
         h.heads.clear()
+        h.memory_loaded.clear()
+        h.memory_sync.clear()
         h.state.clear()
         h.dir_state.clear()
         h.memory_state.clear()
@@ -238,6 +427,9 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
 fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) -> Unit {
   self.inbox.hub_connectors_available.store(0)
   let h = self.hub
+  if h.handle.is_some() && why != "station stopping" && why != "Hub configuration changed" && why != "asleep" && why != "reconnecting" {
+    self.emit_mesh_log("WARN", "hub disconnected", [("why", base_codec::json_str(why))])
+  }
   match h.handle { Some(id) => { let _ = self.call("ws.close", socket_arg(id)) }; None => () }
   if h.opening != 0L { h.stale_open = true }
   h.handle = None
@@ -249,7 +441,10 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
   h.obtaining = 0L
   h.asked_nonce = ""
   h.reconfigure_by = 0L
+  h.hello_sent_seq = 0L
   h.announced = []
+  h.memory_loaded.clear()
+  h.memory_sync.clear()
   h.outbox = []
   h.out_at = 0
   h.out_bytes = 0
@@ -262,6 +457,7 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
   let _ = self.hub_sync_carried(secs)
   self.rosters_changed()
   self.reset_marks_sync_on_hub_change()
+  self.reset_records_on_hub_change()
   self.hub_answers_lost(why)
   self.hub_connector_streams_lost(why)
   self.hub_close_members()
@@ -271,7 +467,9 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
 }
 
 fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
+  if self.inbox.is_dark_wake() { return }
   self.sync_marks_tick(now, secs)
+  self.sync_records_tick(now, secs)
   self.hub_peer_tick(now, secs)
   self.hub_sched_tick(now, secs)
   self.hub_connector_asks_tick(now)
@@ -321,7 +519,9 @@ fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
     self.hub_disconnect(now, secs, h.dscp_refused)
     return
   }
-  h.opening = self.call("ws.open", hub_ws_open_args(cfg.url, h.dscp))
+  let fields = hub_ws_open_args(cfg.url, h.dscp)
+  if let Err(ca_err) = add_env_ca(fields) { self.hub_disconnect(now, secs, ca_err); return }
+  h.opening = self.call("ws.open", fields)
 }
 
 fn hub_ws_open_args(url : String, dscp : Option[Int]) -> Array[(String, base_codec::Json)] {
@@ -329,6 +529,10 @@ fn hub_ws_open_args(url : String, dscp : Option[Int]) -> Array[(String, base_cod
     ("url", base_codec::json_str(url)),
     ("binary", base_codec::json_bool(true)),
     ("timeoutMs", base_codec::json_int(15000)),
+    // The shell keeps as many frames queued each way as the Hub outbox holds (`HUB_OUTBOX_FRAMES`).
+    ("maxFrames", base_codec::json_int(HUB_OUTBOX_FRAMES)),
+    // Allow full `state.sync.ok` and Hub frames up to 32 MiB (matches Node `HUB_MAX_PAYLOAD_BYTES`).
+    ("maxBytes", base_codec::json_int(HUB_MAX_PAYLOAD_BYTES)),
   ]
   match dscp { Some(d) => ws_args.push(("dscp", base_codec::json_int(d))); None => () }
   ws_args
@@ -383,12 +587,17 @@ fn Plane::hub_challenge(self : Plane, nonce : String, now : Int64, secs : Int64)
     ("timeoutMs", base_codec::json_int(10000)),
   ]
   match self.cloud_entry.read() { Ok(Some(ce)) => { for f in ce.race_fields(url) { args.push(f) } }; _ => () }
+  if let Err(ca_err) = add_env_ca(args) { self.hub_disconnect(now, secs, ca_err); return }
   h.obtaining = self.hub_issue("fetch", args, Some(body.to_bytes()))
 }
 
 fn Plane::hub_sign(self : Plane, workspaces : Array[String]) -> Unit {
   let h = self.hub
   let key = match h.key { Some(k) => k; None => return }
+  if !self.hub_load_durable_cursor() {
+    self.hub_disconnect(clock_monotonic_us() / 1000L, host_shim::wall_ms() / 1000L, "Hub durable inbox recovery failed")
+    return
+  }
   h.announced = workspaces
   let message = station_mesh::hub_hello_sign_message(h.asked_nonce, self.client.key.id, h.machine.cursor.epoch, workspaces)
   // sync: the shell's bounded, in-memory FIPS 204 proof for this connection's challenge.
@@ -419,6 +628,10 @@ fn Plane::hub_signed(self : Plane, json : base_codec::Json) -> Bool {
   let sig = match base_codec::hex_decode(hub_text(json, "signature")) { Some(b) if b.length() == 4627 => b; _ => return false }
   let token = match cfg.token { Some(v) => Some(v); None => match h.token { Some(t) => Some(t.token); None => None } }
   let wake_handle = h.wake_handle(cfg.mode == "serverless")
+  if !self.hub_load_durable_cursor() {
+    return false
+  }
+  h.hello_sent_seq = h.machine.cursor.last_inbox_seq
   self.hub_send_text(station_mesh::hub_hello(self.client.key.id, h.announced, cfg.mode, h.machine.cursor, Some(key.public_key), Some(base_codec::base64url_encode(sig)), token, wake_handle=wake_handle))
   true
 }
@@ -427,12 +640,14 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
   let h = self.hub
   if d.id == h.opening {
     h.opening = 0L
-    let stale = h.stale_open
+    let stale = h.stale_open || self.inbox.is_dark_wake()
     h.stale_open = false
     match station_http::decode_ws_open_done(d) {
       Ok(id) if stale => { let _ = self.call("ws.close", socket_arg(id)) }
       Ok(id) => {
         h.handle = Some(id)
+        h.drop_warn_at = -1L
+        h.drop_suppressed = 0
         h.machine.connected(now)
         h.reading = self.call("ws.next", socket_arg(id))
       }
@@ -492,7 +707,7 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
 fn Plane::hub_input(self : Plane, input : station_mesh::HubInput, now : Int64, secs : Int64) -> Unit {
   match input {
     Challenge(nonce) => self.hub_challenge(nonce, now, secs)
-    Welcome => { self.inbox.hub_connectors_available.store(if self.hub.machine.connectors { 1 } else { 0 }); self.hub.backoff = 0L; let _ = self.hub_sync_carried(secs); self.rosters_changed(); self.reset_marks_sync_on_hub_change(); self.hub_answers_welcome(now); self.hub_peer_welcome(secs) }
+    Welcome => { self.inbox.hub_connectors_available.store(if self.hub.machine.connectors { 1 } else { 0 }); self.hub.backoff = 0L; let _ = self.hub_sync_carried(secs); self.rosters_changed(); self.reset_marks_sync_on_hub_change(); self.reset_records_on_hub_change(); self.hub_answers_welcome(now); self.hub_peer_welcome(secs) }
     Send(json) => self.hub_send_text(json)
     Control(json) => self.hub_peer_frame(json, now, secs)
     Stream(frame) if frame.id >= station_mesh::HUB_CONNECTOR_STREAM_START => self.hub_connector_frame(frame, now, secs)
@@ -518,7 +733,22 @@ fn Plane::hub_send_text(self : Plane, json : base_codec::Json) -> Unit {
 
 fn Plane::hub_enqueue(self : Plane, output : HubOut, size : Int) -> Bool {
   let h = self.hub
-  if h.handle.is_none() { return false }
+  if h.handle.is_none() {
+    if h.settings.is_some() && !h.sleep_committed && self.inbox.stopping.load() == 0 && !self.inbox.is_dark_wake() {
+      let at = h.now_ms(clock_monotonic_us() / 1000L)
+      if h.drop_warn_at < 0L || at - h.drop_warn_at >= HUB_DROP_WARN_INTERVAL_MS {
+        self.emit_mesh_log("WARN", "hub send dropped while disconnected", [
+          ("size", base_codec::json_int(size)),
+          ("suppressed", base_codec::json_int(h.drop_suppressed)),
+        ])
+        h.drop_warn_at = at
+        h.drop_suppressed = 0
+      } else {
+        h.drop_suppressed += 1
+      }
+    }
+    return false
+  }
   if h.outbox.length() - h.out_at >= HUB_OUTBOX_FRAMES || h.out_bytes + size > HUB_OUTBOX_MAX {
     self.hub_disconnect(clock_monotonic_us() / 1000L, host_shim::wall_ms() / 1000L, "Hub outbox full")
     return false

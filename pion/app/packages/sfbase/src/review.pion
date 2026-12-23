@@ -1,9 +1,9 @@
 import "signals"
 
 // 待处理 gone through one after another (连续批阅, on a phone): as one of its rows is pressed, what it listed then of the
-// workspace in view (its chats in its order: the core's, most urgent first), the one shown now and the stack's entry
+// workspace in view (its chats in the order it shows them), the one shown now and the stack's entry
 // of its chat. Its chat's bar says where it is in them (`review_at`: 2 / 5) and goes on to the next in place of it
-// (`review_next`: 跳过, 下一条), a card answered there going on by itself (`review_answered`); past the last, back to
+// (`review_next`: 跳过, 下一条); answering a decision card stays in the chat so people step manually. Past the last, back to
 // what it was opened from, which says all is done where nothing is left. Another page opened, or back, ends it: only
 // the entry it opened is told where it is.
 
@@ -22,6 +22,8 @@ pub struct Review {
   pub stops : Array[ReviewStop]
   pub at : Int
   pub stay : (Int, Int)
+  /// Runs after the next chat declares its topics so the inbox keeps the row before the chat marks it read.
+  pub on_enter : Option[(ReviewStop) -> Unit]
 }
 
 ///|
@@ -35,12 +37,12 @@ fn review_open(stop : ReviewStop) -> Unit {
 
 ///|
 /// 待处理's chats `stops` gone through from `at`, its chat just opened at the top of the stack: said where it is from now.
-pub fn review_begin(stops : Array[ReviewStop], at : Int) -> Unit {
+pub fn review_begin(stops : Array[ReviewStop], at : Int, on_enter? : (ReviewStop) -> Unit) -> Unit {
   if at < 0 || at >= stops.length() || stops.length() < 2 {
     review.set(Option::None)
     return
   }
-  review.set(Some(Review::{ stops, at, stay: signals::untracked(fn() { app.nav.top_stay() }) }))
+  review.set(Some(Review::{ stops, at, stay: signals::untracked(fn() { app.nav.top_stay() }), on_enter }))
 }
 
 ///|
@@ -83,7 +85,7 @@ pub fn review_shown_at() -> Option[(Int, Int)] {
 }
 
 ///|
-/// On to the next chat (跳过, 下一条, a card answered), in place of the one shown; past the last, back to what it was
+/// On to the next chat (跳过, 下一条), in place of the one shown; past the last, back to what it was
 /// opened from.
 pub fn review_next() -> Unit {
   guard signals::untracked(fn() { review.get() }) is Some(r) else { return }
@@ -105,17 +107,7 @@ pub fn review_next() -> Unit {
   history_act(fn() { app.nav.replace(.Chat(stop.chat)) })
   review.set(Some(Review::{ ..r, at: next, stay: app.nav.top_stay() }))
   signals::end_batch()
-}
-
-///|
-/// A card of chat `station`/`session` answered at its post `seq`: on to the next where it is the one waiting in the
-/// chat shown of what is gone through.
-pub fn review_answered(station : String, session : String, seq : Double) -> Unit {
-  guard signals::untracked(fn() { review.get() }) is Some(r) else { return }
-  let stop = r.stops[r.at]
-  if stop.chat.station == station && stop.chat.session == session && stop.seq == Some(seq) && signals::untracked(fn() { app.nav.top_stay() }) == r.stay {
-    review_next()
-  }
+  if r.on_enter is Some(f) { after_page_opens(fn() { f(stop) }) }
 }
 
 ///|

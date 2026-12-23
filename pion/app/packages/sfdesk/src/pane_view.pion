@@ -1,7 +1,6 @@
 import "collections"
 import "dmath"
 import "motion"
-import "settings"
 import "sf"
 import "sfbase"
 import "signals"
@@ -9,7 +8,7 @@ import "ui"
 import "view"
 
 // Laid out Large (or Medium with no sidebar to show: a device waiting to be confirmed in the workspace's safe mode, 连接,
-// 用量), the wide frame off the tape as nodes of the window's tree (mbui's view package, the way
+// 用量), the wide frame off the tape as nodes of the window's tree (Invar's view package, the way
 // there's 4), made once:
 //
 //   - a row: the rail and the sidebar's column (as wide as the block takes, open or folded: col), the page's pane in
@@ -184,14 +183,23 @@ struct RoomHeld {
 
 ///|
 fn pane_room(src : sfbase::Source, w : sfbase::Workspace, ww : Double) -> PaneRoom {
-  // (one read outside any reader (pane_under's island, a press) works it out on its own: through the held computed it
-  // would leave that following what it read with nobody reading it, the lock's topic among them, kept after the last
-  // of the wide frame's nodes has gone: 66-wide-resize. So what the held one reads is let go of with its last reader.)
-  if signals::active_sub() is Option::None {
-    return pane_room_now(src, w, ww)
+  // (one read outside any reader (pane_under's island, a press, a section window solved as it is painted) takes the
+  // held computed only while a reader still follows it (as `Computed::get_detached` does): otherwise it works it out on its own, never
+  // making or holding one from out here, which would leave that following what it read with nobody reading it, the
+  // lock's topic among them, kept after the last of the wide frame's nodes has gone: 66-wide-resize. So what the held
+  // one reads is let go of with its last reader.)
+  let held = match room_held.v {
+    Some(h) if physical_equal(h.src, src) && h.ww == ww && (physical_equal(h.w, w) || h.w == w) && same_board(h.board, board_frame_src.v) => Some(h.room)
+    _ => Option::None
   }
-  let room = match room_held.v {
-    Some(h) if physical_equal(h.src, src) && h.ww == ww && (physical_equal(h.w, w) || h.w == w) && same_board(h.board, board_frame_src.v) => h.room
+  if signals::active_sub() is Option::None {
+    return match held {
+      Some(room) if room.watched() => signals::untracked(fn() { room.get() })
+      _ => pane_room_now(src, w, ww)
+    }
+  }
+  let room = match held {
+    Some(room) => room
     _ => {
       let room = signals::untracked(fn() { signals::computed(fn(_) { pane_room_now(src, w, ww) }, loc="src/sfdesk/pane_view.pion@stillfail") })
       { let r = room_held; r.v = (Some(RoomHeld::{ src: src, board: board_frame_src.v, w: w, ww: ww, room: room })) }
@@ -218,25 +226,40 @@ fn pane_top() -> Double {
 }
 
 ///|
-/// How far up from the window's foot the frame off the tape stops (the system's bottom bar / taskbar / soft keyboard):
-/// the page's stack, the sidebar's drag edge, and the full-height sidebar's inner content each clear it, while the
-/// window and sidebar grounds extend edge to edge behind it (the pane's room's `foot`).
+/// How far up from the window's foot the frame off the tape stops (the system's bottom bar / taskbar, as much of it as
+/// the soft keyboard leaves under the window: sf::bars_foot): the page's stack, the sidebar's drag edge, and the
+/// full-height sidebar's inner content each clear it, while the window and sidebar grounds extend edge to edge behind
+/// it (the pane's room's `foot`).
 fn pane_foot() -> Double {
-  if sf::native_side() { cards_foot } else { ui::system_bars().bottom }
+  if sf::native_side() { cards_foot } else { sf::bars_foot() }
+}
+
+///|
+/// Effective sidebar width for the active place: `attention` uses at least `attention_side_w` (340pt)
+/// on non-tape desktop viewports without mutating `wide.side_w` for other places.
+fn place_side_w(src : sfbase::Source, ww : Double) -> Double {
+  let saved = wide.side_w.get()
+  if sfbase::inbox_on(src) && lit_place() == "attention" && !wide.tape.get() {
+    sf::dmin(sf::dmax(saved, attention_side_w), sf::dmax(side_min, ww - rail_left() - page_beside_least))
+  } else {
+    saved
+  }
 }
 
 ///|
 fn pane_room_now(src : sfbase::Source, w : sfbase::Workspace, ww : Double) -> PaneRoom {
-  let gated = lit_place() != "settings" && settings::lock_waiting(sfbase::settings_core(src, w), w.id)
-  let bare = place_bare_now(lit_place())
+  let gate = pane_gate_kind(src, w)
+  let gated = gate != .None
+  let bare = !gated && place_bare_now(lit_place())
   let own = !gated && !bare
+  let eff_w = place_side_w(src, ww)
   let crowded = own &&
   (sf::native_input() is .Finger) &&
-  ww - rail_left() - side_on_fold().unwrap_or(wide.side_w.get()) < page_beside_least
+  ww - rail_left() - side_on_fold().unwrap_or(eff_w) < page_beside_least
   let folded = (side_folds() && !wide.tape.get()) || crowded
   let on_fold = if folded { None } else { side_on_fold() }
-  let bar = (own && folded) || bare
-  let s = if gated { 0.0 } else { on_fold.unwrap_or(wide.side_w.get()) }
+  let bar = (own && folded) || bare || gate == .NoStation
+  let s = if gated { 0.0 } else { on_fold.unwrap_or(eff_w) }
   let foot = pane_foot()
   PaneRoom::{
     gated: gated,
@@ -256,6 +279,7 @@ fn pane_room_now(src : sfbase::Source, w : sfbase::Workspace, ww : Double) -> Pa
 /// (shell.css.ts and brand.css.ts as the frame had them: frame.mbt's dock and its bars' room).
 fn fold_look_of(r : PaneRoom, shift : Double) -> FoldLook {
   let bar = r.bar
+  let no_rail = r.gated && bar && !sf::native_on()
   let peek = r.peek
   let s = r.s
   let inset = ui::window_inset()
@@ -263,8 +287,9 @@ fn fold_look_of(r : PaneRoom, shift : Double) -> FoldLook {
   let over_bars = peek && !inset
   let shift = if peek { shift } else { 0.0 }
   let rail_extra = if !bar && !wide.tape.get() && !sf::native_on() { rail_window_in() - rail_in_px } else { 0.0 }
-  // (under the window's buttons where they are the system's, at its left: macOS's)
-  let above = if keys_left { closed_bar_top } else { bar_in_now() }
+  // (the closed bar's top: under the window's buttons where they are the system's, at its left, macOS's, so its first
+  // place stands where the open rail's does; else the bar's gap from the window)
+  let above = closed_bar_above()
   let (blur, fall, shade) = if peek {
     closed_peek_shadow
   } else {
@@ -272,7 +297,7 @@ fn fold_look_of(r : PaneRoom, shift : Double) -> FoldLook {
   }
   FoldLook::{
     x: 0.0,
-    col: rail_left() + (if bar { 0.0 } else { s }),
+    col: if no_rail { 0.0 } else { rail_left() + (if bar { 0.0 } else { s }) },
     aside: shift,
     bar_pl: if !bar || over_bars {
       bar_in
@@ -311,7 +336,7 @@ fn fold_look_of(r : PaneRoom, shift : Double) -> FoldLook {
     glass: if bar && peek { 1.0 } else { 0.0 },
     ground: dock_ground(bar),
     side_w: if bar || sf::native_on() { s } else { s + side_into_rail - rail_extra },
-    rail_w: if bar { rail_closed_w } else { rail_shown_w + rail_extra },
+    rail_w: if no_rail { 0.0 } else if bar { rail_closed_w } else { rail_shown_w + rail_extra },
     rail_pl: if bar { rail_closed_pad } else { rail_in_px + rail_extra },
     rail_pt: if bar { rail_closed_pad } else { 0.0 },
     rail_pb: if bar { rail_closed_pad } else { rail_in_px + rail_extra + (if side_full_height(bar) { r.foot } else { 0.0 }) },
@@ -338,17 +363,17 @@ fn fold_look_tape(s : Double, col : Double, top : Double, foot : Double, x? : Do
 
 ///|
 /// The block's move, committed at its cause: its way (0 as it set out, 1 there), where it set out from and where it
-/// goes; the state it was moved for last (None: not yet, the frame just made); how far the page moves aside shown a
-/// while (worked out once as it is shown: frame.mbt peek_shift); told as a move is committed or where things go is put.
-/// What the tape last showed of the block as it was left (a place with no sidebar of its own come to from it: the
-/// block closes from there). The frame's node while it shows, its page's id among the old views'.
+/// goes; the committed `PaneRoom` matching `to` (updated atomically with `from`/`to` by `v.reacts`); the state it was
+/// moved for last (None: not yet, the frame just made); told as a move is committed or where things go is put. What
+/// the tape last showed of the block as it was left (a place with no sidebar of its own come to from it: the block
+/// closes from there). The frame's node while it shows, its page's id among the old views'.
 struct FoldGoes {
   mut way : motion::Way
   mut glass : motion::Way
   mut from : Option[FoldLook]
   mut to : Option[FoldLook]
+  mut room : Option[PaneRoom]
   mut was : Option[FoldIs]
-  mut shift : Double
   mut said : signals::Signal[Int]
   mut left_tape : Option[FoldLook]
   mut node : Option[view::View]
@@ -356,6 +381,7 @@ struct FoldGoes {
   mut page_id : Int
   mut made : collections::OrderedMap[Int, view::View]
   mut shown : Array[Int]
+  mut shown_head : signals::Signal[Option[Int]]
   mut ready : (sfbase::Page) -> Bool
   mut most : Double
   mut press_laid_w : Option[Double]
@@ -373,13 +399,14 @@ fn fold_goes_reset() -> Unit {
   fold_goes.glass.put(0.0, loc="src/sfdesk/pane_view.pion@stillfail")
   fold_goes.from = Option::None
   fold_goes.to = Option::None
+  fold_goes.room = Option::None
   fold_goes.was = Option::None
-  fold_goes.shift = 0.0
   fold_goes.left_tape = Option::None
   fold_goes.node = Option::None
   fold_goes.page_id = 0
   fold_goes.made.clear()
   fold_goes.shown = []
+  fold_goes.shown_head.set(Option::None)
   fold_goes.press_laid_w = Option::None
   fold_goes.shown_look = Option::None
 }
@@ -391,20 +418,39 @@ fn fold_said() -> Unit {
 }
 
 ///|
-/// Where the block's move has it at `t`: from where it set out to where it goes, as far as its way has got; there, at
-/// rest (or none committed yet: `now`, as the state has it).
-fn fold_along(t : Double, now : FoldLook) -> FoldLook {
+/// The committed peek shift of the current `FoldLook` (0 when none committed or not peeking).
+fn fold_committed_shift() -> Double {
+  match fold_goes.to {
+    Some(b) => b.aside
+    Option::None => 0.0
+  }
+}
+
+///|
+/// Where the block's move has it at `t`: from where it set out to where it goes, as far as its way has got; at rest,
+/// the last committed `FoldLook` (`fold_goes.to`), falling back to `fallback` only before the first commit.
+fn fold_along(t : Double, fallback : FoldLook) -> FoldLook {
   match (fold_goes.from, fold_goes.to) {
     (Some(a), Some(b)) => {
       let k = fold_goes.way.value_at(t)
-      // (there: as the state has it now)
       if k >= 1.0 || !fold_goes.way.goes_at(t) {
-        now
+        b
       } else {
         fold_mix(a, b, k)
       }
     }
-    _ => now
+    _ => fallback
+  }
+}
+
+///|
+/// The committed `(PaneRoom, FoldLook)` at `t` (interpolated via `fold_along` while moving, `fold_goes.to` at rest).
+/// Once `v.reacts` has committed `(room, from, to)`, `src`, `w`, and `ww` are ignored; they are used only for the
+/// `fold_target` fallback prior to the first commit. Never observes uncommitted `wide.folded`/`wide.peeking` intent.
+fn fold_committed(t : Double, src : sfbase::Source, w : sfbase::Workspace, ww : Double) -> (PaneRoom, FoldLook) {
+  match (fold_goes.room, fold_goes.from, fold_goes.to) {
+    (Some(r), Some(_), Some(b)) => (r, fold_along(t, b))
+    _ => fold_target(src, w, ww)
   }
 }
 
@@ -425,16 +471,18 @@ fn fold_showing_toggling(t : Double) -> Bool {
 }
 
 ///|
-/// The room and the look of the block now, in the workspace in view, a window `ww` wide.
+/// The live target `PaneRoom` (reflecting uncommitted intent) paired with its `FoldLook` using the currently committed
+/// peek shift (`fold_committed_shift()`), in the workspace in view, a window `ww` wide. Used for target-width page
+/// sizing and as the pre-first-commit fallback of `fold_committed`.
 fn fold_target(src : sfbase::Source, w : sfbase::Workspace, ww : Double) -> (PaneRoom, FoldLook) {
   let r = pane_room(src, w, ww)
-  (r, fold_look_of(r, fold_goes.shift))
+  (r, fold_look_of(r, if r.peek { fold_committed_shift() } else { 0.0 }))
 }
 
 ///|
 /// The block's move committed at `at` (its cause's moment): from where the move before had it then (`was_look` where none
 /// was committed: the tape's, as it was left) to `to`, one way as long as the furthest of what it moves goes.
-fn fold_moves_from(at : Double, to : FoldLook, was_look? : FoldLook) -> Unit {
+fn fold_moves_from(at : Double, to : FoldLook, r : PaneRoom, was_look? : FoldLook) -> Unit {
   // (where the move before has it then; at rest, where it was put: the state before this one, as it was drawn)
   let (from, old_move) = match (fold_goes.from, fold_goes.to) {
     (Some(a), Some(b)) =>
@@ -447,7 +495,7 @@ fn fold_moves_from(at : Double, to : FoldLook, was_look? : FoldLook) -> Unit {
     _ => (was_look.unwrap_or(to), None)
   }
   if fold_far(from, to) <= 0.5 && from.ground == to.ground && from.corner == to.corner && from.glass == to.glass {
-    fold_put(to, at)
+    fold_put(to, r, at)
     return
   }
   let v_norm = match old_move {
@@ -473,8 +521,6 @@ fn fold_moves_from(at : Double, to : FoldLook, was_look? : FoldLook) -> Unit {
     fold_goes.shown_look = match old_move {
       // Interrupting a same-band Open <-> Open resize, or reversing in the final 1% of Folded -> Open:
       // keep the already-laid-out target `b` instead of pinning fractional mid-flight coordinates.
-      // Interrupting a same-band Open <-> Open resize, or reversing in the final 1% of Folded -> Open:
-      // keep the already-laid-out target `b` instead of pinning fractional mid-flight coordinates.
       Some((a, b, _)) if b.showing >= 0.99 && (a.showing < 0.99 || a.band == b.band) => Some(b)
       _ => Some(from)
     }
@@ -483,6 +529,7 @@ fn fold_moves_from(at : Double, to : FoldLook, was_look? : FoldLook) -> Unit {
   }
   fold_goes.from = Some(from)
   fold_goes.to = Some(to)
+  fold_goes.room = Some(r)
   fold_goes.way.put(0.0, loc="src/sfdesk/pane_view.pion@stillfail")
   fold_goes.way.go(1.0, sf::comma_move_unit(over=fold_far(from, to)), velocity=v_norm, at=at, loc="src/sfdesk/pane_view.pion@stillfail")
   fold_glass_goes(to, at, move_ms=if sf::comma_look() { 220.0 } else { ui::move_ms(fold_far(from, to)) })
@@ -496,9 +543,9 @@ fn fold_moves_from(at : Double, to : FoldLook, was_look? : FoldLook) -> Unit {
 ///|
 /// Where the block goes put there at once, no move (the window, the edge dragged, the room folding it): what goes on of
 /// a move goes on for the rest of it to there.
-fn fold_put(to : FoldLook, at : Double) -> Unit {
-  match (fold_goes.from, fold_goes.to) {
-    (Some(_), Some(was)) if was == to => return
+fn fold_put(to : FoldLook, r : PaneRoom, at : Double) -> Unit {
+  match (fold_goes.from, fold_goes.to, fold_goes.room) {
+    (Some(_), Some(was), Some(was_r)) if was == to && was_r == r => return
     _ => ()
   }
   // (as of the change's moment: what goes on of a move then goes on to there; while the edge is held in hand during
@@ -511,6 +558,7 @@ fn fold_put(to : FoldLook, at : Double) -> Unit {
       _ => Option::None
     }
     fold_goes.to = Some(to)
+    fold_goes.room = Some(r)
     if to.showing >= 0.99 {
       fold_goes.shown_look = Some(to)
     } else if cur_mid is Some(mid) {
@@ -520,6 +568,7 @@ fn fold_put(to : FoldLook, at : Double) -> Unit {
     fold_goes.way.put(1.0, loc="src/sfdesk/pane_view.pion@stillfail")
     fold_goes.from = Some(to)
     fold_goes.to = Some(to)
+    fold_goes.room = Some(r)
     fold_goes.shown_look = if to.showing >= 0.99 { Some(to) } else { Option::None }
   }
   fold_glass_goes(to, at)
@@ -565,6 +614,9 @@ fn fold_drawn_at(n : view::View) -> Double {
 /// in view (its file's head).
 pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -> Bool, most~ : Double) -> Unit {
   wide.tape.set(false)
+  // (the window's buttons, a Mac's, on the look's line off the tape: made again as the look changes, so put back then)
+  // (said of the window this frame is made in by its id: a workspace's own window's never the first's)
+  ui::window_buttons_down_for(ui::reactive_window_id(), window_buttons_base(), ui::move_ms(bar_in_now()))
   board_frame_src.v = Some(src)
   // (its tips over all of the window, as the old frame's are: none cut by the pane, the sidebar's edge's and its pages')
   let tips = sf::TipLayer::new(fn() { Some(v) })
@@ -575,19 +627,20 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   // was left then)
   fold_goes.from = Option::None
   fold_goes.to = Option::None
+  fold_goes.room = Option::None
   fold_goes.was = Option::None
-  fold_goes.shift = 0.0
   fold_goes.press_laid_w = Option::None
   fold_goes.shown_look = Option::None
   fold_goes.way.put(1.0, loc="src/sfdesk/pane_view.pion@stillfail")
   fold_goes.glass.put(0.0, loc="src/sfdesk/pane_view.pion@stillfail")
   let side_at_c = signals::computed(fn(_) { pane_side_at(src, v) }, loc="src/sfdesk/pane_view.pion@stillfail")
   let rail_at_c = signals::computed(fn(_) { pane_rail_at(src, v) }, loc="src/sfdesk/pane_view.pion@stillfail")
-  let side_at = fn() { if signals::active_sub() is Option::None { pane_side_at(src, v) } else { side_at_c.get() } }
-  let rail_at = fn() { if signals::active_sub() is Option::None { pane_rail_at(src, v) } else { rail_at_c.get() } }
+  let side_at = fn() { side_at_c.get_detached() }
+  let rail_at = fn() { rail_at_c.get_detached() }
   nav_hold(src)
   // (a chat's detail asked as a page put beside its chat as it comes on top, before a frame builds it)
   beside_follow(v, src)
+  side_peek_taps(v, src)
   v.owns(fn() {
     side_at_c.dispose()
     rail_at_c.dispose()
@@ -596,8 +649,10 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
     fold_goes.parts.clear()
     fold_goes.from = Option::None
     fold_goes.to = Option::None
+    fold_goes.room = Option::None
     fold_goes.was = Option::None
     fold_goes.left_tape = Option::None
+    fold_goes.shown_head.set(Option::None)
     fold_goes.press_laid_w = Option::None
     fold_goes.shown_look = Option::None
   })
@@ -623,11 +678,19 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   // the block moved for what it is moved for, at that moment: from where it is then; else what it goes to changed by
   // what is no cause of a move, put there at once
   let first = signals::ref_new(true)
+  let peek_waits_page = signals::ref_new(false)
+  let peek_old_page : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
   v.reacts(fn() {
     match sfbase::workspace_in_view(src).0 {
       Some(w) => {
         let r = pane_room(src, w, v.window_w())
-        let group = if sf::native_on() { "tabs" } else { side_group(src, w.id) }
+        let group = if sf::native_on() {
+          "tabs"
+        } else if sfbase::inbox_on(src) && lit_place() == "attention" {
+          "attention"
+        } else {
+          side_group(src, w.id)
+        }
         let cause : FoldIs = FoldIs::{
           folded: side_folds(),
           peeking: wide.peeking.get(),
@@ -635,12 +698,13 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
           side: w.id + "\n" + group,
           native: sf::native_on(),
         }
-        Some((cause, fold_look_of(r, fold_goes.shift)))
+        let peek_page = if r.peek { fold_goes.shown_head.get() } else { Option::None }
+        Some((cause, r, fold_look_of(r, 0.0), peek_page))
       }
       Option::None => Option::None
     }
   }, fn(said) {
-    guard said is Some((cause, look)) else { return }
+    guard said is Some((cause, r, base_look, peek_page)) else { return }
     let at = v.cause_at()
     let was = fold_goes.was
     fold_goes.was = Some(cause)
@@ -649,22 +713,60 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
     fold_goes.left_tape = Option::None
     let made = first.v
     first.v = false
-    match (was, from_tape) {
-      (Some(w), _) if w != cause && w.native == cause.native && !wide.edge_held.get() => {
-        // shown a while from now: how far the page moves aside, worked out once as it starts
-        let look = if cause.peeking && !w.peeking {
-          fold_goes.shift = fold_peek_shift(fold_along(at, look))
-          match sfbase::workspace_in_view(src).0 {
-            Some(ws) => fold_look_of(pane_room(src, ws, v.window_w()), fold_goes.shift)
-            Option::None => look
-          }
-        } else {
-          look
-        }
-        fold_moves_from(at, look)
+    let (was_room_peeking, was_room_bare) = match fold_goes.room {
+      Some(pr) => (pr.peek, pr.bare || pr.gated)
+      Option::None => (false, false)
+    }
+    let (measure_now, deferred_measure) = if !r.peek {
+      peek_waits_page.v = false
+      peek_old_page.v = Option::None
+      (false, false)
+    } else if !was_room_peeking {
+      let nav_top = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
+      if was_room_bare && peek_page != Some(nav_top) {
+        // Returning from a bare place (e.g. board -> chat) while `wide.peeking` stays true: `nav_flat_view` updates
+        // `fold_goes.shown` in `signals::after_flush`, so wait for the incoming page instead of measuring the outgoing
+        // bare page (while normal kept-page waits keep `was_room_bare == false` and measure the kept page immediately).
+        peek_waits_page.v = true
+        peek_old_page.v = peek_page
+        (false, false)
+      } else {
+        peek_waits_page.v = false
+        peek_old_page.v = Option::None
+        (true, false)
       }
-      (None, Some(t)) if made && cause.bare => fold_moves_from(at, look, was_look=t)
-      _ => fold_put(look, at)
+    } else if peek_waits_page.v && peek_page != peek_old_page.v {
+      peek_waits_page.v = false
+      peek_old_page.v = Option::None
+      (true, true)
+    } else {
+      (false, false)
+    }
+    let peek_look = fn() {
+      if measure_now && was is Some(_) {
+        let (prev, mid_flight) = match (fold_goes.from, fold_goes.to) {
+          (Some(a), Some(b)) =>
+          if fold_goes.way.goes_at(at) {
+            (fold_mix(a, b, fold_goes.way.value_at(at)), true)
+          } else {
+            (b, false)
+          }
+          _ => (base_look, false)
+        }
+        let shift = fold_peek_shift(src, at, prev, mid_flight, r.s)
+        fold_look_of(r, shift)
+      } else if r.peek {
+        fold_look_of(r, fold_committed_shift())
+      } else {
+        base_look
+      }
+    }
+    match (was, from_tape) {
+      (Some(w), _) if (w != cause || deferred_measure) && w.native == cause.native && !wide.edge_held.get() =>
+      // shown a while from now: how far the page moves aside, worked out once as room enters peek
+      fold_moves_from(at, peek_look(), r)
+      (None, Some(t)) if made && cause.bare => fold_moves_from(at, base_look, r, was_look=t)
+      _ => fold_put(peek_look(), r, at)
     }
   })
   // back while the frame takes it (wide_takes_back: the entry before in the history, a page popped), a node of the
@@ -683,17 +785,14 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   v.box(fn(row) {
     fold_goes.parts.clear()
     fold_goes.parts.push(row)
-    row.row(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
+    row.row(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/pane_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
     // the rail and the sidebar's column: what the block takes of the row, open or folded, where its move has got
     row.box(fn(col) {
       fold_goes.parts.push(col)
       col
       .width(.By(fn() {
         match sfbase::workspace_in_view(src).0 {
-          Some(w) => {
-            let (_, now) = fold_target(src, w, col.window_w())
-            Some(fold_along(fold_drawn_at(col), now).col)
-          }
+          Some(w) => Some(fold_committed(fold_drawn_at(col), src, w, col.window_w()).1.col)
           Option::None => Some(0.0)
         }
       }), loc="src/sfdesk/pane_view.pion@stillfail")
@@ -708,6 +807,9 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
       let pane_clips = fn() { pane_fold_locked(fold_drawn_at(pane)) }
       pane
       .grow(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfdesk/pane_view.pion@stillfail")
+      .basis(.Is(Some(0.0)), loc="src/sfdesk/pane_view.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfdesk/pane_view.pion@stillfail")
       .ground(.By(fn() { if pane_clips() { sf::theme().p.bg } else { 0L } }), loc="src/sfdesk/pane_view.pion@stillfail")
       .clips(.By(pane_clips), loc="src/sfdesk/pane_view.pion@stillfail")
       .bounds_input(.By(pane_clips), loc="src/sfdesk/pane_view.pion@stillfail")
@@ -760,17 +862,17 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
 
 ///|
 /// Where the block off the tape lays its sidebar out as node `n` (over all of the window) is drawn, in the workspace in
-/// view: where its move has got (fold_along at what `n` is drawn at:
+/// view: where its committed move has got (`fold_committed` at what `n` is drawn at:
 /// dock_side_at).
 fn pane_side_at(src : sfbase::Source, n : view::View) -> SideAt {
   match sfbase::workspace_in_view(src).0 {
     Some(w) => {
       let (ww, wh) = n.window()
-      let (r, now) = fold_target(src, w, ww)
       let t = fold_drawn_at(n)
+      let (r, f0) = fold_committed(t, src, w, ww)
       // (the drawer's glass where its own fade has got, not where the move has: fold_glass_goes)
       let glass = fold_goes.glass.value_at(t)
-      let f = FoldLook::{ ..fold_along(t, now), glass: glass }
+      let f = FoldLook::{ ..f0, glass: glass }
       let top = if side_full_height(r.bar) { 0.0 } else { r.top }
       let d = dock_side_at(r.bar, r.peek, r.s, f.col, top, r.foot, 0.0, wh, Some((f, fold_going(t))))
       // (what the sidebar holds shows as its glass does while that comes or goes, folded: never on no ground)
@@ -811,8 +913,8 @@ fn pane_side_at(src : sfbase::Source, n : view::View) -> SideAt {
         Some(lw) => lw
         Option::None =>
         match (fold_goes.from, fold_goes.to) {
-          (Some(from), _) if fold_going(t) && now.showing <= 0.0 => from.side_w
-          (Some(from), _) if fold_going(t) && from.showing <= 0.0 => now.side_w
+          (Some(from), Some(to)) if fold_going(t) && to.showing <= 0.0 => from.side_w
+          (Some(from), Some(to)) if fold_going(t) && from.showing <= 0.0 => to.side_w
           (Some(from), Some(to)) if fold_going(t) && from.showing > 0.0 && to.showing > 0.0 && from.band == to.band =>
           to.side_w
           _ => f.side_w
@@ -892,8 +994,7 @@ pub fn pane_fold_from() -> Option[(Double, Double)] {
 ///|
 fn pane_look_at(t : Double) -> Option[FoldLook] {
   match (fold_goes.from, fold_goes.to) {
-    (Some(a), Some(b)) =>
-    Some(if fold_goes.way.goes_at(t) { fold_mix(a, b, fold_goes.way.value_at(t)) } else { b })
+    (Some(_), Some(b)) => Some(fold_along(t, b))
     _ => Option::None
   }
 }
@@ -905,15 +1006,21 @@ pub fn pane_node() -> Option[view::View] {
 }
 
 ///|
-/// The page made once in the pane that shows (an entry the stack told shown: fold_goes' `shown`), if one is.
-fn pane_made_shown() -> Option[view::View] {
+/// The page made once in the pane that shows (an entry the stack told shown: fold_goes' `shown`), with its nav serial.
+fn pane_made_shown_entry() -> Option[(Int, view::View)] {
   for k in fold_goes.shown {
     match collections::ordered_map_get_mapkey(fold_goes.made, k) {
-      Some(v) if v.alive() => return Some(v)
+      Some(v) if v.alive() => return Some((k, v))
       _ => ()
     }
   }
   Option::None
+}
+
+///|
+/// The page made once in the pane that shows (an entry the stack told shown: fold_goes' `shown`), if one is.
+fn pane_made_shown() -> Option[view::View] {
+  collections::opt_map(pane_made_shown_entry(), fn(e) { e.1 })
 }
 
 ///|
@@ -944,21 +1051,45 @@ pub fn pane_made_rect() -> Option[((Double, Double, Double, Double), (Double, Do
 }
 
 ///|
-/// How far the page moves aside for the folded sidebar shown a while, worked out once as it is shown (frame.mbt
+/// How far the page moves aside for the folded sidebar shown a while, worked out once as room enters peek (frame.mbt
 /// peek_shift: what the page showed across as the last frame laid it out: an old view's page, or one made once of the
-/// tree's), the block where it is (`at`).
-fn fold_peek_shift(at : FoldLook) -> Double {
-  let shown = pane_shown_across()
+/// tree's), from the block's pre-transition look (`prev`) at timestamp `at` for a peeking sidebar `side_w` wide.
+/// Calls `shown_across()`, which skips layout when the tree is clean and incrementally lays out dirty non-fold nodes
+/// (window resize, sliding right panel, new content) at `at` while all fold consumers read strictly committed
+/// `fold_committed` (`prev`).
+fn fold_peek_shift(src : sfbase::Source, at : Double, prev : FoldLook, mid_flight : Bool, side_w : Double) -> Double {
+  let entry = pane_made_shown_entry()
+  let shown = match entry {
+    Some((_, p)) => p.shown_across()
+    Option::None => ui::current().shown_across(fold_goes.page_id, but="page-bar")
+  }
   match fold_goes.node {
     Some(v) => {
-      let s = wide.side_w.get()
+      let s = side_w
       let w = v.window_w()
       match shown {
         Some((left, right)) => {
-          let moved = (rail_left() - at.col) / 2.0
+          let laid_col = if mid_flight {
+            match (fold_goes.to, entry) {
+              (Some(b), Some((k, _))) =>
+              if pane_entry_locks(k) {
+                b.col
+              } else if sfbase::app.nav.page_of(k) is Some((.Chat(_), _)) && !pane_chat_side_active_at(src, k, w - prev.col, at) {
+                b.col
+              } else {
+                prev.col
+              }
+              _ => prev.col
+            }
+          } else {
+            prev.col
+          }
+          let base_left = left - prev.aside
+          let base_right = right - prev.aside
+          let moved = (rail_left() - prev.col) + (laid_col - rail_left()) / 2.0
           let reach = bar_in_now() + rail_closed_w + s + peek_gap
-          let room = w - 2.0 * peek_gap - sf::dmin(right + moved, w)
-          dmath::round_half_up(sf::dmax(0.0, sf::dmin(s, sf::dmin(room, reach - sf::dmax(left + moved, rail_left())))))
+          let room = w - 2.0 * peek_gap - sf::dmin(base_right + moved, w)
+          dmath::round_half_up(sf::dmax(0.0, sf::dmin(s, sf::dmin(room, reach - sf::dmax(base_left + moved, rail_left())))))
         }
         Option::None => 0.0
       }
@@ -984,13 +1115,12 @@ fn fold_held_at(t : Double, f : FoldLook) -> (Double, Double, Double) {
 }
 
 ///|
-/// Where the rail off the tape is drawn as node `n` (over all of the window) is drawn: where the block's move has got
-/// then (fold_along at what `n` is drawn at), in the workspace in view.
+/// Where the rail off the tape is drawn as node `n` (over all of the window) is drawn: where the block's committed
+/// move has got then (`fold_committed` at what `n` is drawn at), in the workspace in view.
 fn pane_rail_at(src : sfbase::Source, n : view::View) -> RailAt {
   match sfbase::workspace_in_view(src).0 {
     Some(w) => {
-      let (r, now) = fold_target(src, w, n.window_w())
-      let f = fold_along(fold_drawn_at(n), now)
+      let (r, f) = fold_committed(fold_drawn_at(n), src, w, n.window_w())
       rail_at_fold(r.bar, f)
     }
     Option::None => rail_at_tape(dock_ground(false))
@@ -1013,9 +1143,8 @@ pub fn pane_under(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace, all 
   wide.crowded = r.crowded
   side_crowded()
   let peek_r = rail_left() - bar_gap_now() + (if wide.peeking.get() { r.s } else { 0.0 })
-  // (under the window's buttons where they are the system's, at its left: macOS's)
-  let peek_top = if ui::window_keys_left() { closed_bar_top } else { bar_in_now() }
-  side_peek(c, bar_in_now(), r.top + peek_top, peek_r, c.height - r.foot - bar_in_now())
+  // (the peek's hit area from the closed bar's own top, closed_bar_above, as it is drawn)
+  side_peek(c, bar_in_now(), r.top + closed_bar_above(), peek_r, c.height - r.foot - bar_in_now())
   land(src, w)
   // (back, the shell's one way: the frame's node's, pane_view, wide_takes_back)
   // (the pages of closed tabs let go as each closes: service_tab.mbt's tab_let_go)
@@ -1036,8 +1165,8 @@ fn pane_edge_stands(src : sfbase::Source, n : view::View) -> Bool {
 
 ///|
 /// The sidebar's edge (the web's SidebarEdge), the tree's, in node `n` over what `holder` holds: a
-/// strip 12 wide down all of the window, its line in its middle where the block's move has the edge as it is drawn
-/// (fold_along's `edge`), the library's look 3 in (its bar shown with the pointer on the strip, its line not while the
+/// strip 12 wide down all of the window, its line in its middle where the block's committed move has the edge as it is
+/// drawn (`fold_committed`'s `edge`), the library's look 3 in (its bar shown with the pointer on the strip, its line not while the
 /// sidebar is folded). Open or shown a while, dragged, the sidebar's width (side_min to side_max), each event at its
 /// moment; folded, its width as it is, and a press of it (let go without moving, or after a drag: the web's moves go
 /// nowhere there; the second of two) the sidebar folded or opened again, as Enter, Space or a screen reader's press of
@@ -1067,14 +1196,13 @@ fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : s
   .offset(.By(fn() {
     match sfbase::workspace_in_view(src).0 {
       Some(w) => {
-        let (r, now) = fold_target(src, w, n.window_w())
-        (fold_along(fold_drawn_at(holder), now).edge, r.top)
+        let (r, f) = fold_committed(fold_drawn_at(holder), src, w, n.window_w())
+        (f.edge, r.top)
       }
       Option::None => (0.0, pane_top())
     }
   }), loc="src/sfdesk/pane_view.pion@stillfail")
   |> ignore
-  // (dragged on past either end, its line drawn aside as a string, sprung back as it is let go; folded, none)
   let visible_side_w = fn() -> Double {
     match sfbase::workspace_in_view(src).0 {
       Some(w) if sized() => {
@@ -1091,7 +1219,7 @@ fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : s
     }
   }
   let press_saved_w : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
-  let pull = sf::EdgePull::new()
+  // (dragged on past either end, its line stays straight, the sidebar held at that end: no pull)
   let e = sf::edge_node(n, words, visible_side_w, fn() { if sized() { side_min } else { wide.side_w.get() } }, fn() { if sized() { side_max } else { wide.side_w.get() } }, .Right, fn(said, _) {
     match said {
       .Dragging(x) => {
@@ -1141,7 +1269,10 @@ fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : s
               Option::None => ()
             }
             match sfbase::workspace_in_view(src).0 {
-              Some(w) => fold_moves_from(n.cause_at(), fold_target(src, w, n.window_w()).1)
+              Some(w) => {
+                let (r, target) = fold_target(src, w, n.window_w())
+                fold_moves_from(n.cause_at(), target, r)
+              }
               Option::None => ()
             }
           }
@@ -1149,7 +1280,7 @@ fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : s
         Option::None => ()
       }
     }
-  }, tips=tips, side=.Right, pull=pull, loc="src/sfdesk/pane_view.pion@stillfail")
+  }, tips=tips, side=.Right, loc="src/sfdesk/pane_view.pion@stillfail")
   // (a list's thumb of the sidebar's shown under its strip: the thumb's there)
   ui::yield_thumbs(e)
   // (a button's as the web's is: its pointer the resizing one while open; read out as what a press does; Enter, Space
@@ -1163,8 +1294,18 @@ fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : s
   |> ignore
   e.box(fn(g) {
     g.over(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail").padding(.Is((ui::Space::px(sf::edge_in), 0.0, 0.0, 0.0)), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
-    sf::edge_look_node(g, fn() { false }, fn() { e.pointed() || e.focus_shown() || held.get() }, fn() { held.get() }, line=fn() { !side_folds() }, pull=pull, loc="src/sfdesk/pane_view.pion@stillfail")
+    sf::edge_look_node(g, fn() { false }, fn() { e.pointed() || e.focus_shown() || held.get() }, fn() { held.get() }, line=fn() { !side_folds() }, loc="src/sfdesk/pane_view.pion@stillfail")
     |> ignore
   }, loc="src/sfdesk/pane_view.pion@stillfail")
   |> ignore
+}
+
+///|
+fn pane_gate_kind(src : sfbase::Source, w : sfbase::Workspace) -> sfbase::PaneGate {
+  let place = lit_place()
+  if place == "settings" || (place == "attention" && sfbase::inbox_on(src)) {
+    .None
+  } else {
+    sfbase::workspace_gate(src, w)
+  }
 }

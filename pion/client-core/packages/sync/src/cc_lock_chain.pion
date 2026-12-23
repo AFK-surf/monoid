@@ -186,7 +186,7 @@ fn ClientCore::apply_lock_chain_for_workspace(
             self.moved_by_self_soon(target_ws)
             self.bind_and_keep_person_soon(target_ws)
             self.own_lock_soon(target_ws)
-            self.reconcile_lock_pending_on_hold(target_ws, v.chain.entries, v.chain.hashes, v.state.disabled, v.state.stations.length())
+            self.reconcile_lock_pending_on_hold(target_ws, v.chain.hashes)
             Ok(v)
           }
           Err(why) => Err(why)
@@ -357,18 +357,33 @@ fn ClientCore::apply_lock_chain_for_workspace(
       let moved_now = match eff_opt { Some(e) => e.moved; None => false }
       let moved_before = match cur_effective { Some(e) => e.moved; None => false }
 
+      // Full-set canonical lock digest (disabled + rp_id + origins + sorted members + devices +
+      // sign_keys + passkeys + signed + persons + gateways + cloud_keys + moved + stations,
+      // excluding volatile `head`/`seq`).
+      // Cold-start first verified lock seeds the digest without spuriously bumping `authGen`/`vaultGen`;
+      // NEVER derive `revoked` from `lock.members`.
+      let (new_full, new_sec) = canonical_lock_digest(lock_auth_state(v.state, eff_opt))
+      let prev_full = self.lock_digest_by_ws.get(target_ws)
+      let prev_sec = self.lock_sec_digest_by_ws.get(target_ws)
+      let full_changed = match prev_full {
+        Some(pf) => pf != new_full
+        None => false
+      }
+      let sec_changed = match prev_sec {
+        Some(ps) => ps != new_sec
+        None => false
+      }
+      let tx_auth_epoch = if full_changed { self.auth.allocate_tx_auth_epoch() } else { 0L }
+
       // Persist to SQLite FIRST before mutating in-memory lock state, digests, or bumping authGen/vaultGen.
       // If SQLite fails, memory stays at the prior committed state so retrying the same head succeeds cleanly.
       // (a root put in place of another: what the TypeScript core keeps of the old one's safe mode let go of in the same
       // transaction, made again by it of the new, `keepSafe`; neither written where the other is not)
-      match self.persist_lock_state_for_workspace(target_ws, Some(v.state), Some(v.state.genesis), v.chain.entries, final_aside, cur_seen, cloud_only=next_cloud_only, drop_safe=swapping || moved_now || moved_before, kept=kept, clear_pending=swapping) {
+      match self.persist_lock_state_for_workspace(target_ws, Some(v.state), Some(v.state.genesis), v.chain.entries, final_aside, cur_seen, cloud_only=next_cloud_only, drop_safe=swapping || moved_now || moved_before, kept=kept, clear_pending=swapping, tx_auth_epoch=tx_auth_epoch) {
         Ok(_) => ()
         Err(msg) => return Err(msg)
       }
       if swapping {
-        if target_ws == self.workspace {
-          self.lock_pending.items.clear()
-        }
         self.touch_lock_pending_topics(target_ws)
       }
       self.moved_install(target_ws, made)
@@ -395,24 +410,8 @@ fn ClientCore::apply_lock_chain_for_workspace(
           }
         }
       }
-      // Full-set canonical lock digest (disabled + rp_id + origins + sorted members + devices +
-      // sign_keys + passkeys + signed + persons + gateways + cloud_keys + moved + stations,
-      // excluding volatile `head`/`seq`).
-      // Cold-start first verified lock seeds the digest without spuriously bumping `authGen`/`vaultGen`;
-      // NEVER derive `revoked` from `lock.members`.
-      let (new_full, new_sec) = canonical_lock_digest(lock_auth_state(v.state, eff_opt))
-      let prev_full = self.lock_digest_by_ws.get(target_ws)
-      let prev_sec = self.lock_sec_digest_by_ws.get(target_ws)
       self.lock_digest_by_ws.set(target_ws, new_full)
       self.lock_sec_digest_by_ws.set(target_ws, new_sec)
-      let full_changed = match prev_full {
-        Some(pf) => pf != new_full
-        None => false
-      }
-      let sec_changed = match prev_sec {
-        Some(ps) => ps != new_sec
-        None => false
-      }
       if full_changed {
         // (where the chain moved, by the state in force: `views/lock.ts` `safeMode`, its devices)
         let prev_safe = lock_safe_in(held_state, cur_effective)
@@ -494,7 +493,7 @@ fn ClientCore::apply_lock_chain_for_workspace(
         self.bind_and_keep_person_soon(target_ws)
         self.own_lock_soon(target_ws)
       }
-      self.reconcile_lock_pending_on_hold(target_ws, v.chain.entries, v.chain.hashes, v.state.disabled, v.state.stations.length())
+      self.reconcile_lock_pending_on_hold(target_ws, v.chain.hashes)
       if !v.state.disabled && v.state.moved.is_none() {
         self.replay_displaced_lock_acts(target_ws, v.state.genesis, final_aside)
       }
@@ -563,10 +562,6 @@ pub fn ClientCore::running_session_count(self : ClientCore) -> Int {
 
 pub fn ClientCore::open_job_count(self : ClientCore) -> Int {
   self.events.open_job_count()
-}
-
-fn ClientCore::handle_lock_event(self : ClientCore, payload : base_codec::Json) -> Unit {
-  let _ = self.handle_lock_event_for_workspace(self.workspace, payload, sync_opt=Some(self.sync), station=self.station)
 }
 
 fn ClientCore::handle_lock_event_for_workspace(

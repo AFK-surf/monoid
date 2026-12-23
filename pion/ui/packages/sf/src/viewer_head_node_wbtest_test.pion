@@ -38,10 +38,10 @@ fn head_label(icon : String) -> String {
 
 ///|
 /// A window `w` wide with the head as nodes in it, saying what `s` says.
-fn head_tester(s : HeadState, w? : Double) -> ui::Tester {
+fn head_tester(s : HeadState, w? : Double, inset~ : Bool = false) -> ui::Tester {
   let w = match w { Some(x) => x, None => 390.0 }
 
-  let t = ui::Tester::new(fn(_c) { }, w=w, h=300.0, platform=0, loc="src/controls/viewer_head_node_wbtest.mbt:36:11-36:64@ui")
+  let t = ui::Tester::new(fn(_c) { }, w=w, h=300.0, platform=0, window_inset=inset, loc="src/controls/viewer_head_node_wbtest.mbt:36:11-36:64@ui")
   t.check_looks(false)
   ui::set_view_app(fn(root) {
     viewer_bars_at_once_lend(root, fn(_) { s.at_once.v })
@@ -362,6 +362,20 @@ test "viewer_head_node: 1.0x keeps exact 44pt; 2.0x scales height with zero fixe
 }
 
 ///|
+test "the floating head keeps close after the tools when the window buttons are at the left" {
+  for w in [320.0, 390.0] {
+    let s = HeadState::new("", ["edit", "copy"])
+    let tt = head_tester(s, w=w, inset=true)
+    if tt.all(.Button, label=t("common.back")).length() != 0 { panic("back beside window buttons") }
+    let close = tt.get(.Button, label=t("web-main.preview.closeKey")).rect
+    let copy = tt.get(.Button, label=head_label("copy")).rect
+    if close.0 < copy.0 + copy.2 || close.0 < w - 80.0 || close.1 != copy.1 { panic("close must follow copy on the right") }
+    tt.click(.Button, label=t("web-main.preview.closeKey"))
+    if s.closed.v != 1 { panic("close must dismiss once") }
+  }
+}
+
+///|
 test "the floating head as nodes saying nothing (a picture's): split to the two sides, a round way back (‹) at the start pressed closing it, the tools alone at the end, no ×" {
   let s = HeadState::new("", ["edit", "copy"])
   let tt = head_tester(s)
@@ -377,4 +391,45 @@ test "the floating head as nodes saying nothing (a picture's): split to the two 
   if !((back.1 - last.1).abs() < 0.5) { panic("assertion failed: on one line") }
   tt.click(.Button, label=t("common.back"))
   if !(s.closed.v == 1) { panic("assert_eq failed: the way back closes it: \{s.closed.v}") }
+}
+
+///|
+/// Where the floating head's capsule is drawn (its top and its foot) in a 390 wide window whose host leaves `top` above it,
+/// and where viewer_bar_clear says its foot is there (the host as it was put back after).
+fn floating_head_span(top : Double) -> (Double, Double, Double) {
+  let prev = viewer_host()
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=300.0, platform=2, loc="src/viewer_head_node_wbtest_test.pion:381")
+  t.check_looks(false)
+  set_viewer_host(ViewerHost::{ ..prev, room: fn(_) { (top, 0.0) } })
+  let mut head : Option[view::View] = Option::None
+  ui::set_view_app(fn(root) {
+    head = Some(viewer_head_node(root, fn() { "界面草图.png" }, fn() { "" }, fn() { true }, fn(_) { 1.0 }, fn() { viewer_room_at(390.0).0 }, fn() { 390.0 }, fn() { page_viewer_ink() }, fn() { viewer_page_glass() }, fn(_) { }, fn() { "" }, fn() { }, loc="src/viewer_head_node_wbtest_test.pion:floating_head_span"))
+  }, theme=ui_theme_now)
+  t.draw()
+  let id = collections::opt_unwrap(head).id()
+  let clear = viewer_bar_clear(390.0)
+  let out = match collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.id == id }) {
+    Some(d) => (d.y, d.y + d.h, clear)
+    None => panic("floating head: not drawn")
+  }
+  set_viewer_host(prev)
+  out
+}
+
+///|
+test "the floating head: 6pt below the safe area's top (59 -> 65), the usual 8 where there is none" {
+  let (y59, _, _) = floating_head_span(59.0)
+  if !((y59 - 65.0).abs() < 0.01) { panic("the capsule 6pt under a 59 top: y=\{dmath::format_double_shortest(y59)}") }
+  let (y0, _, _) = floating_head_span(0.0)
+  if !((y0 - 8.0).abs() < 0.01) { panic("the capsule at the usual 8 with no top: y=\{dmath::format_double_shortest(y0)}") }
+}
+
+///|
+test "the floating head: its foot is where viewer_bar_clear says, at every top" {
+  for top in [0.0, 24.0, 28.0, 59.0] {
+    let (_, foot, clear) = floating_head_span(top)
+    if !((foot - clear).abs() < 0.01) { panic("top \{dmath::format_double_shortest(top)}: foot \{dmath::format_double_shortest(foot)} != bar_clear \{dmath::format_double_shortest(clear)}") }
+  }
+  let (_, _, clear59) = floating_head_span(59.0)
+  if !((clear59 - 109.0).abs() < 0.01) { panic("bar_clear at top 59: \{dmath::format_double_shortest(clear59)}") }
 }

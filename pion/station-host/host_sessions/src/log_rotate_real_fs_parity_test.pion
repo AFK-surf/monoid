@@ -5,7 +5,8 @@ import "host_shim"
 import "station_jobs"
 import "station_sys"
 
-test "parity(log-rotate): real sys_fs rotate_in_place preserves OS inode, truncates to 0, keeps .1 tail, and writes after without hole" {
+test "parity(log-rotate): real sys_fs rotate_in_place preserves OS inode, truncates to 0, keeps .1 tail, and writes after without hole" (w : World) {
+  station_sys::set_world(w)
   let base = station_sys::tmpdir()
   let dir = base + "/stillfail-log-rotate-" + host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
   let fs = station_jobs::sys_fs()

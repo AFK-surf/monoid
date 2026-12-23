@@ -3,6 +3,7 @@
 // Zero raw transaction SQL: all write transactions go exclusively through `sql_db::Db::tx_err`.
 
 import "base_codec"
+import "host_shim"
 import "js_json"
 import "sql_db"
 
@@ -597,6 +598,17 @@ pub fn note_contexts(
                 if list.length() > 0 {
                   jobj_put(list[list.length() - 1], "compacted", js_json::JValue::Bool(true))
                 }
+                let call_at_ms = call.at.to_int64()
+                let prev_at_ms = match js_json::jval_num_of(js_json::jval_at(Some(p), "at")) {
+                  Some(v) => v.to_int64()
+                  None => call_at_ms
+                }
+                let lo = (if prev_at_ms <= call_at_ms { prev_at_ms } else { call_at_ms }) - builders_core::COMPACTION_DEDUP_WINDOW_MS
+                let hi = (if prev_at_ms >= call_at_ms { prev_at_ms } else { call_at_ms }) + builders_core::COMPACTION_DEDUP_WINDOW_MS
+                let _ = match builders_core::record_session_compaction_in_db(db, session, call_at_ms, Some((lo, hi))) {
+                  Ok(_) => ()
+                  Err(e) => return Err(e)
+                }
               }
             }
             _ => ()
@@ -665,10 +677,126 @@ let INSERT_COMPACT_SQL : String = "INSERT INTO usage (id, at, session, turn, thr
 
 let INSERT_PLAIN_SQL : String = "INSERT INTO usage (id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls, context, context_window, gen_ms, gen_output, rollup_counted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, CASE WHEN ?20 > 0 THEN ?16 ELSE 0 END, 1) ON CONFLICT (id) DO UPDATE SET output = MAX(output, excluded.output), gen_ms = MAX(gen_ms, excluded.gen_ms), gen_output = CASE WHEN MAX(gen_ms, excluded.gen_ms) > 0 THEN MAX(output, excluded.output) ELSE 0 END"
 
-let UPDATE_COMPACT_SQL : String = "UPDATE usage SET output = MAX(output, ?1), gen_ms = MAX(gen_ms, ?3), gen_output = CASE WHEN MAX(gen_ms, ?3) > 0 THEN MAX(output, ?1) ELSE 0 END WHERE id = ?2 AND (output < ?1 OR gen_ms < ?3)"
+/// A call recorded before grown in place (its output, its time and what it wrote then), on every store alike: an upsert's
+/// INSERT would run `usage_cache_dirty_replace` (BEFORE INSERT, before its conflict is found) and note the session to be
+/// made again whole for columns its cache statistic never reads.
+/// The quarter of a call's `at` (ms), as usage_15m's triggers put it: what `Db::run_usage_monotonic_at` is told a
+/// write to its row changes. A call's `at` is the one its id was first written with: none of these writes move it.
+fn quarter_of_at(at : Double) -> Int64 {
+  let a = at.to_int64()
+  if a >= 0L { a / 900000L } else { (a - 899999L) / 900000L }
+}
+
+let UPDATE_GROWN_SQL : String = "UPDATE usage SET output = MAX(output, ?1), gen_ms = MAX(gen_ms, ?3), gen_output = CASE WHEN MAX(gen_ms, ?3) > 0 THEN MAX(output, ?1) ELSE 0 END WHERE id = ?2 AND (output < ?1 OR gen_ms < ?3)"
 
 let UPSERT_USAGE_FILE_SQL : String = "INSERT INTO usage_files (path, session, offset, model, counter_cutoff, counter_anchor, speed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (path) DO UPDATE SET session = excluded.session, offset = excluded.offset, model = excluded.model, counter_cutoff = COALESCE(excluded.counter_cutoff, usage_files.counter_cutoff), counter_anchor = CASE WHEN excluded.counter_cutoff IS NULL THEN usage_files.counter_anchor ELSE excluded.counter_anchor END, speed = excluded.speed WHERE usage_files.session IS NOT excluded.session OR usage_files.offset IS NOT excluded.offset OR usage_files.model IS NOT excluded.model OR usage_files.speed IS NOT excluded.speed OR (excluded.counter_cutoff IS NOT NULL AND (usage_files.counter_cutoff IS NOT excluded.counter_cutoff OR usage_files.counter_anchor IS NOT excluded.counter_anchor))"
 
+// ── how long one write transaction holds the writer's lock ──
+
+/// The longest a counter's write transaction holds the store's writer lock: past it, what is left goes in the next one
+/// (`record_all_paced`, `Counter::timed_again`), so a slow disk (a usage row taking seconds under its triggers) never
+/// holds the sessions actor's writes past their `busy_timeout`.
+pub let USAGE_TX_HOLD_BUDGET_MS : Int64 = 250L
+
+/// How long the station's counter leaves the writer lock free between two transactions it split (`TxPace::on_yield`):
+/// a writer waiting on SQLite's busy handler looks again only after a sleep of up to 100 ms, and misses a shorter gap.
+pub let USAGE_TX_YIELD_MS : Int = 100
+
+/// What bounds a counter's write transactions: the lock's budget (0 or less: never split), the clock it is read by and
+/// what runs between two transactions split. Tests give their own clock; the station a sleep it cuts short as it stops.
+pub struct TxPace {
+  pub budget_ms : Int64
+  pub now_ms : () -> Int64
+  pub on_yield : () -> Unit
+}
+
+pub fn TxPace::new() -> TxPace {
+  TxPace::{ budget_ms: USAGE_TX_HOLD_BUDGET_MS, now_ms: fn() -> Int64 { host_shim::now_ms() }, on_yield: fn() -> Unit { () } }
+}
+
+pub fn TxPace::now(self : TxPace) -> Int64 {
+  (self.now_ms)()
+}
+
+/// Whether a transaction begun at `start` has held the lock for its budget.
+pub fn TxPace::spent(self : TxPace, start : Int64) -> Bool {
+  self.budget_ms > 0L && (self.now_ms)() - start >= self.budget_ms
+}
+
+pub fn TxPace::rest(self : TxPace) -> Unit {
+  (self.on_yield)()
+}
+
+let USAGE_ROWS_OF_SQL : String = "SELECT u.id, u.output, u.gen_ms FROM json_each(?1) j CROSS JOIN usage u ON u.id = j.value"
+
+let USAGE_ROWS_CHUNK : Int = 500
+
+/// Each named call's `(output, gen_ms)` as `usage` holds it, read before the writer's lock is taken: one statement for
+/// 500 ids, where looking each up under the lock reads the table's pages one call at a time while every writer waits.
+pub fn usage_rows_of(db : sql_db::Db, ids : Array[String]) -> Result[Map[String, (Double, Double)], String] {
+  let out : Map[String, (Double, Double)] = Map::new()
+  let mut i = 0
+  while i < ids.length() {
+    let end = if i + USAGE_ROWS_CHUNK < ids.length() { i + USAGE_ROWS_CHUNK } else { ids.length() }
+    let chunk : Array[base_codec::Json] = []
+    for k in i..<end {
+      chunk.push(base_codec::json_str(ids[k]))
+    }
+    let rows = match db.all(USAGE_ROWS_OF_SQL, [base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(chunk)))]) {
+      Ok(r) => r
+      Err(e) => return Err(e.message)
+    }
+    for r in rows {
+      match text_of(row_field(r, "id")) {
+        Some(id) => out.set(id, (num_or_zero(row_field(r, "output")), num_or_zero(row_field(r, "gen_ms"))))
+        None => ()
+      }
+    }
+    i = end
+  }
+  Ok(out)
+}
+
+fn num_or_zero(v : base_codec::Json) -> Double {
+  match num_of(v) {
+    Some(d) => d
+    None => 0.0
+  }
+}
+
+/// What the calls of `writes` from the `from`th call of the `at`th on hold in `usage`, with the `PRAGMA data_version`
+/// read before them: unchanged under the writer's lock, no other connection wrote since, and the rows read stand.
+fn usage_seen_from(db : sql_db::Db, writes : Array[Write], at : Int, from : Int) -> Result[(Int64, Map[String, (Double, Double)]), String] {
+  let ver = match db.data_version() {
+    Ok(v) => v
+    Err(e) => return Err(e.message)
+  }
+  let ids : Array[String] = []
+  let named : Map[String, Bool] = Map::new()
+  for wi in at..<writes.length() {
+    let w = writes[wi]
+    if w.file.session is None {
+      continue
+    }
+    for ci in (if wi == at { from } else { 0 })..<w.calls.length() {
+      let (c, _) = w.calls[ci]
+      if !named.contains(c.id) {
+        named.set(c.id, true)
+        ids.push(c.id)
+      }
+    }
+  }
+  match usage_rows_of(db, ids) {
+    Ok(m) => Ok((ver, m))
+    Err(e) => Err(e)
+  }
+}
+
+/// Writes the calls of one file from its `from`th, then its position. `seen`: each call's row as read before the lock
+/// (`usage_seen_from`), kept as the calls are written (None: each looked up here). Once `spent` says the lock was held
+/// for its budget with calls still to write, it stops after a call written, notes what it wrote of the contexts and
+/// answers the next call's index, leaving the file's position as it was: a process ending before the rest is written
+/// reads them again from there, each written call found by its id.
 pub fn record_calls(
   db : sql_db::Db,
   compact : Bool,
@@ -685,32 +813,29 @@ pub fn record_calls(
   calls : Array[(Call, For)],
   min_new_at : Option[Double],
   on_change : (Double) -> Unit,
-) -> Result[Int, String] {
+  from : Int,
+  seen : Option[Map[String, (Double, Double)]],
+  spent : () -> Bool,
+) -> Result[(Int, Option[Int]), String] {
   let mut added = 0
+  let mut stopped : Option[Int] = None
   let recent : Array[(Call, For)] = []
   match session_opt {
     Some(session) => {
       let mut seeded = false
       let mut snapshot : Option[Snapshot] = None
       let insert_sql = if compact { INSERT_COMPACT_SQL } else { INSERT_PLAIN_SQL }
-      for i in 0..<calls.length() {
+      for i in from..<calls.length() {
         let (c, of) = calls[i]
-        let was : Option[(Double, Double)] = match db_one(db, "SELECT output, gen_ms FROM usage WHERE id = ?", [base_codec::json_str(c.id)]) {
-          Ok(Some(r)) =>
-          Some(
-            (
-              match num_of(row_field(r, "output")) {
-                Some(v) => v
-                None => 0.0
-              },
-              match num_of(row_field(r, "gen_ms")) {
-                Some(v) => v
-                None => 0.0
-              },
-            ),
-          )
-          Ok(None) => None
-          Err(e) => return Err(e)
+        let was : Option[(Double, Double)] = match seen {
+          Some(rows) => rows.get(c.id)
+          None => {
+            match db_one(db, "SELECT output, gen_ms FROM usage WHERE id = ?", [base_codec::json_str(c.id)]) {
+              Ok(Some(r)) => Some((num_or_zero(row_field(r, "output")), num_or_zero(row_field(r, "gen_ms"))))
+              Ok(None) => None
+              Err(e) => return Err(e)
+            }
+          }
         }
         match was {
           None => {
@@ -749,16 +874,19 @@ pub fn record_calls(
           Some(_) => true
           None => false
         }
-        if is_existing && compact {
-          match db.run(
-            UPDATE_COMPACT_SQL,
+        if is_existing {
+          // (grows a call: past days' totals tell it, `sql_db::usage_15m_hist_gen` stays)
+          match db.run_usage_monotonic_at(
+            UPDATE_GROWN_SQL,
             [base_codec::json_num(c.output), base_codec::json_str(c.id), base_codec::json_num(c.gen_ms)],
+            quarter_of_at(c.at),
           ) {
             Ok(_) => ()
             Err(e) => return Err(e.message)
           }
         } else {
-          match db.run(
+          // (adds a call of calls > 0: past days' totals tell it)
+          match db.run_usage_monotonic_at(
             insert_sql,
             [
               base_codec::json_str(c.id),
@@ -782,10 +910,22 @@ pub fn record_calls(
               opt_num(c.window),
               base_codec::json_num(c.gen_ms),
             ],
+            quarter_of_at(c.at),
           ) {
             Ok(_) => ()
             Err(e) => return Err(e.message)
           }
+        }
+        // (the row as the statement left it: what the next call of the same id reads)
+        match seen {
+          Some(rows) => {
+            let now = match was {
+              Some((o, g)) => (if c.output > o { c.output } else { o }, if c.gen_ms > g { c.gen_ms } else { g })
+              None => (c.output, c.gen_ms)
+            }
+            rows.set(c.id, now)
+          }
+          None => ()
         }
         if !is_existing {
           added = added + 1
@@ -794,6 +934,10 @@ pub fn record_calls(
           }
         }
         on_change(c.at)
+        if i + 1 < calls.length() && spent() {
+          stopped = Some(i + 1)
+          break
+        }
       }
       if recent.length() > 0 {
         match note_contexts(db, session, runtime, recent, snapshot) {
@@ -804,16 +948,26 @@ pub fn record_calls(
     }
     None => ()
   }
+  if stopped is Some(_) {
+    return Ok((added, stopped))
+  }
   match db.run(
     UPSERT_USAGE_FILE_SQL,
     [path, session_col, offset, model, cutoff, anchor, speed],
   ) {
-    Ok(_) => Ok(added)
+    Ok(_) => Ok((added, None))
     Err(e) => Err(e.message)
   }
 }
 
-fn record_one(db : sql_db::Db, schema : Schema, w : Write) -> Result[Int, String] {
+fn record_one(
+  db : sql_db::Db,
+  schema : Schema,
+  w : Write,
+  from : Int,
+  seen : Option[Map[String, (Double, Double)]],
+  spent : () -> Bool,
+) -> Result[(Int, Option[Int]), String] {
   let compact = match schema.has_compact(db) {
     Ok(v) => v
     Err(e) => return Err(e)
@@ -838,27 +992,198 @@ fn record_one(db : sql_db::Db, schema : Schema, w : Write) -> Result[Int, String
         w.changed.value = at
       }
     },
+    from,
+    seen,
+    spent,
   )
 }
 
-/// Write a batch of `Write`s in a single `BEGIN IMMEDIATE` transaction via `Db::tx_err`.
+/// `record_all_paced` with the default pace (`TxPace::new`).
 pub fn record_all(db : sql_db::Db, schema : Schema, writes : Array[Write]) -> Result[Array[Int], String] {
-  if writes.length() == 0 {
-    return Ok([])
+  record_all_paced(db, schema, writes, TxPace::new())
+}
+
+/// Write a batch of `Write`s, each transaction `BEGIN IMMEDIATE` via `Db::tx_err`: one for the batch while it holds the
+/// writer's lock within `pace.budget_ms`, the rest in the next after `pace.on_yield` once past it (between two files,
+/// or within one's calls, its position saved only with its last). The rows it looks at are read before each takes the
+/// lock (`usage_seen_from`), and looked up under it only when another connection wrote between. Answers how many calls
+/// each `Write` added; on an error the transactions already committed stay, their calls found by id when read again.
+pub fn record_all_paced(db : sql_db::Db, schema : Schema, writes : Array[Write], pace : TxPace) -> Result[Array[Int], String] {
+  let out : Array[Int] = []
+  for _ in writes {
+    out.push(0)
   }
-  db.tx_err(
-    fn(tx_db : sql_db::Db) -> Result[Array[Int], String] {
-      let out : Array[Int] = []
-      for i in 0..<writes.length() {
-        match record_one(tx_db, schema, writes[i]) {
-          Ok(n) => out.push(n)
-          Err(e) => return Err(e)
+  let mut at = 0
+  let mut from = 0
+  while at < writes.length() {
+    let (ver, seen) = match usage_seen_from(db, writes, at, from) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let at0 = at
+    let from0 = from
+    let next = db.tx_err(
+      fn(tx_db : sql_db::Db) -> Result[(Int, Int), String] {
+        let start = pace.now()
+        let rows = match tx_db.data_version() {
+          Ok(v) => if v == ver { Some(seen) } else { None }
+          Err(e) => return Err(e.message)
         }
+        let spent = fn() -> Bool { pace.spent(start) }
+        let mut wi = at0
+        let mut ci = from0
+        while wi < writes.length() {
+          let (n, stopped) = match record_one(tx_db, schema, writes[wi], ci, rows, spent) {
+            Ok(r) => r
+            Err(e) => return Err(e)
+          }
+          out[wi] = out[wi] + n
+          match stopped {
+            Some(next_call) => return Ok((wi, next_call))
+            None => ()
+          }
+          wi = wi + 1
+          ci = 0
+          if wi < writes.length() && spent() {
+            return Ok((wi, 0))
+          }
+        }
+        Ok((wi, 0))
+      },
+      fn(e : sql_db::SqlError) -> String { e.message },
+    )
+    match next {
+      Ok((w, c)) => {
+        at = w
+        from = c
       }
-      Ok(out)
-    },
-    fn(e : sql_db::SqlError) -> String { e.message },
-  )
+      Err(e) => return Err(e)
+    }
+    if at < writes.length() {
+      pace.rest()
+    }
+  }
+  Ok(out)
+}
+
+/// How many calls' times one transaction of `record_timed` keeps at most (`counter.pion`'s `WRITE_BATCH`).
+let TIMED_BATCH : Int = 64
+
+/// Each call's time (`(id, at, gen_ms)`, `Counter::timed_again`) kept where its row has none as large, then `speed` as
+/// the file's at `upto`, answering the earliest call whose time changed (`+inf`: none). Up to `TIMED_BATCH` calls a
+/// transaction, those whose row already has their time left out as read before its lock (taken anyway when another
+/// connection wrote since: the statement itself keeps a larger time), and the file's speed with the last; one holding
+/// the lock past `pace.budget_ms` commits, and the rest go in the next after `pace.on_yield`.
+pub fn record_timed(
+  db : sql_db::Db,
+  timed : Array[(String, Double, Double)],
+  saved_speed : String,
+  path : String,
+  was_path : String,
+  upto : Double,
+  pace : TxPace,
+) -> Result[Double, String] {
+  let mut earliest = 1.0 / 0.0
+  let mut i = 0
+  while true {
+    let end = if i + TIMED_BATCH < timed.length() { i + TIMED_BATCH } else { timed.length() }
+    let is_last = end >= timed.length()
+    let ver = match db.data_version() {
+      Ok(v) => v
+      Err(e) => return Err(e.message)
+    }
+    let ids : Array[String] = []
+    for j in i..<end {
+      let (id, _, _) = timed[j]
+      ids.push(id)
+    }
+    let rows = match usage_rows_of(db, ids) {
+      Ok(r) => r
+      Err(e) => return Err(e)
+    }
+    let todo : Array[Int] = []
+    for j in i..<end {
+      let (id, _, gen_ms) = timed[j]
+      match rows.get(id) {
+        Some((_, had)) => if had < gen_ms { todo.push(j) }
+        None => ()
+      }
+    }
+    if todo.length() == 0 && !is_last {
+      i = end
+      continue
+    }
+    let batch_start = i
+    let batch_res = db.tx_err(
+      fn(tx_db : sql_db::Db) -> Result[(Double, Int), String] {
+        let start = pace.now()
+        let fresh = match tx_db.data_version() {
+          Ok(v) => v == ver
+          Err(e) => return Err(e.message)
+        }
+        let list : Array[Int] = if fresh { todo } else { [] }
+        if !fresh {
+          for j in batch_start..<end {
+            list.push(j)
+          }
+        }
+        let mut batch_earliest = 1.0 / 0.0
+        for k in 0..<list.length() {
+          let (id, at, gen_ms) = timed[list[k]]
+          // (its timing alone, which no usage group reads)
+          let changed = match tx_db.run_usage_monotonic_at(
+            "UPDATE usage SET gen_ms = ?2, gen_output = CASE WHEN ?2 > 0 THEN output ELSE 0 END WHERE id = ?1 AND gen_ms < ?2",
+            [base_codec::json_str(id), base_codec::json_num(gen_ms)],
+            quarter_of_at(at),
+          ) {
+            Ok(n) => n
+            Err(e) => return Err(e.message)
+          }
+          if changed > 0 && at < batch_earliest {
+            batch_earliest = at
+          }
+          if k + 1 < list.length() && pace.spent(start) {
+            return Ok((batch_earliest, list[k + 1]))
+          }
+        }
+        if is_last {
+          match tx_db.run(
+            "UPDATE usage_files SET speed = ?1 WHERE (path = ?2 OR path = ?3) AND offset = ?4",
+            [
+              base_codec::json_str(saved_speed),
+              base_codec::json_str(path),
+              base_codec::json_str(was_path),
+              base_codec::json_num(upto),
+            ],
+          ) {
+            Ok(_) => ()
+            Err(e) => return Err(e.message)
+          }
+        }
+        Ok((batch_earliest, end))
+      },
+      fn(e : sql_db::SqlError) -> String { e.message },
+    )
+    let next = match batch_res {
+      Ok((be, next)) => {
+        if be < earliest {
+          earliest = be
+        }
+        next
+      }
+      Err(e) => return Err(e)
+    }
+    if next < end {
+      pace.rest()
+      i = next
+      continue
+    }
+    if is_last {
+      break
+    }
+    i = end
+  }
+  Ok(earliest)
 }
 
 pub struct CounterFile {

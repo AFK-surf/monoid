@@ -1,0 +1,126 @@
+// `client.wake` and a station taken for offline (`sync`'s `OFFLINE_RETRY_MS`, wake.pion `wake_station`): the UI merely
+// back (0.5 s, 30 s or 160 s away; no network change, no retry, no station named) dials no station waiting out
+// `OFFLINE_RETRY_MS`, while a retry, a changed network, a wake of that station or an absence of `OFFLINE_RETRY_MS`
+// dials it at once, and a station on its short backoff is dialled at once by any wake, as ever. Every check panics,
+// so it holds in release builds alike.
+
+fn d284r_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("d284 runtime wake: " + msg)
+  }
+}
+
+fn d284r_station() -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<64 {
+    sb.write_string("d")
+  }
+  IT_WS1 + "/" + sb.to_string()
+}
+
+/// A wire whose every stream fails at once, its dials counted.
+fn d284r_transport(dials : Array[Int]) -> sync::StationTransport {
+  sync::StationTransport::{
+    request_k: fn(
+      _m : String,
+      _p : String,
+      _h : Array[(String, String)],
+      _b : Bytes,
+      k : (effect::Exit[sync::HttpReply]) -> Unit,
+    ) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+    stream_k: fn(
+      _p : String,
+      _h : Array[(String, String)],
+      _on_chunk : (Bytes) -> Unit,
+      k : (effect::Exit[Unit]) -> Unit,
+    ) -> Unit {
+      dials[0] = dials[0] + 1
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+}
+
+/// The station attached on that wire, its stream begun as a running core begins it (`ClientCore::start`).
+fn d284r_attach(h : Harness, sess : RuntimeSession, st : String, dials : Array[Int]) -> Unit {
+  sess.core.attach_station_transport(st, d284r_transport(dials), workspace=IT_WS1)
+  match sess.core.station_events(st) {
+    Some(ev) => if !ev.is_running() { ev.start(sess.core.rt) }
+    None => panic("d284 runtime wake: no stream for the station attached")
+  }
+  let _ = h.rt.run_ready()
+  d284r_must(dials[0] >= 1, "dialled at start")
+}
+
+fn d284r_wait(sess : RuntimeSession, st : String) -> Int {
+  match sess.core.station_events(st) {
+    Some(ev) => match ev.connection_state() {
+      sync::ConnectionState::Reconnecting(d) => d
+      _ => -1
+    }
+    None => -2
+  }
+}
+
+/// The station's misses run on, each backoff waited out, till it waits `OFFLINE_RETRY_MS`.
+fn d284r_offline(h : Harness, sess : RuntimeSession, st : String) -> Unit {
+  for _ in 0..<40 {
+    let d = d284r_wait(sess, st)
+    if d == sync::OFFLINE_RETRY_MS {
+      return
+    }
+    d284r_must(d > 0, "waits between misses: " + d.to_string())
+    let _ = h.rt.advance(d)
+  }
+  panic("d284 runtime wake: never came to OFFLINE_RETRY_MS")
+}
+
+fn d284r_wake(h : Harness, sess : RuntimeSession, id : Int, params : String) -> Unit {
+  send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"client.wake\",\"params\":" + params + "}")
+}
+
+test "d284 runtime: the UI merely back dials no offline station; a retry, network, its own wake or a long absence does" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let st = d284r_station()
+  let dials : Array[Int] = [0]
+  d284r_attach(h, sess, st, dials)
+  d284r_offline(h, sess, st)
+  let n = dials[0]
+  d284r_wake(h, sess, 2840, "{\"away\":500}")
+  d284r_wake(h, sess, 2841, "{\"away\":30000}")
+  d284r_wake(h, sess, 2842, "{\"away\":160000}")
+  let _ = h.rt.advance(2000)
+  d284r_must(dials[0] == n, "no dial on the UI back: " + (dials[0] - n).to_string())
+  d284r_must(d284r_wait(sess, st) == sync::OFFLINE_RETRY_MS, "still waiting OFFLINE_RETRY_MS")
+  let mut id = 2850
+  for params in [
+    "{\"away\":0,\"retry\":true}",
+    "{\"away\":1000,\"network\":true}",
+    "{\"away\":1000,\"station\":\"" + st + "\"}",
+    "{\"away\":600000}",
+  ] {
+    let before = dials[0]
+    d284r_wake(h, sess, id, params)
+    d284r_must(dials[0] == before + 1, params + " dials at once: " + (dials[0] - before).to_string())
+    // (it misses again: back to its slow wait)
+    d284r_offline(h, sess, st)
+    d284r_wake(h, sess, id + 1, "{\"away\":30000}")
+    d284r_must(dials[0] == before + 1, "and a plain wake after it dials nothing")
+    id += 2
+  }
+}
+
+test "d284 runtime: a station on its short backoff is dialled at once by the UI back" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let st = d284r_station()
+  let dials : Array[Int] = [0]
+  d284r_attach(h, sess, st, dials)
+  let d = d284r_wait(sess, st)
+  d284r_must(d > 0 && d < sync::OFFLINE_RETRY_MS, "a short backoff: " + d.to_string())
+  let n = dials[0]
+  d284r_wake(h, sess, 2860, "{\"away\":5000}")
+  d284r_must(dials[0] == n + 1, "dialled at once: " + (dials[0] - n).to_string())
+}

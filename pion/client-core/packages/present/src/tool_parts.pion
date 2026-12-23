@@ -235,6 +235,13 @@ fn tp_output(text : String, red : Bool) -> base_codec::Json {
   }
 }
 
+/// A picture a read gave back as bytes the transcript does not keep (`Showing binary file of type image/png`): the file it
+/// read by `path` as the call named it, for the client to peek at its station (`filePeek`), `shown` as it is said, its
+/// `mime` where the runtime said it.
+fn tp_image(path : String, mime : String) -> base_codec::Json {
+  tp_obj([("kind", tp_s("image")), ("path", tp_s(path)), ("shown", tp_s(clean_path(path))), ("mime", tp_s(mime))])
+}
+
 fn tp_markdown(text : String) -> base_codec::Json {
   tp_obj([("kind", tp_s("markdown")), ("text", tp_s(text))])
 }
@@ -956,6 +963,9 @@ let g_tp_showing : regex::Regex = ts_re("(?:^|\\r?\\n)(?:" + TP_TRUNCATED + "Cre
 
 let g_tp_lead_newlines : regex::Regex = ts_re("^\\n+")
 
+// Antigravity's read of a picture: its type alone, the bytes handed to the model and kept nowhere.
+let g_tp_binary_image : regex::Regex = ts_re("^Showing binary file of type (image/[A-Za-z0-9.+_-]+)$")
+
 let g_tp_created : regex::Regex = ts_re("(?:^|\\r?\\n)Created At:" + TS_S + "*" + TS_NS + "+\\r?\\nCompleted At:" + TS_S + "*" + TS_NS + "+(?:\\r?\\n)+")
 
 let g_tp_agy_edit : regex::Regex = ts_re("^Made [0-9]+ replacements? in " + TS_DOT + "+ starting at line ([0-9]+) \\(\\+([0-9]+)/-([0-9]+) lines\\)\\." + TS_S + "*$")
@@ -1049,6 +1059,26 @@ fn tp_read_lines(text : String, numbered : regex::Regex) -> Option[String] {
   Some(out.join("\n"))
 }
 
+/// Calls that read a picture into the model (Codex's, Antigravity's, Gemini's): what they give back is not the picture.
+let TP_IMAGE_STEPS : Array[String] = ["view_image", "read_image", "ViewImage"]
+
+/// What a call that read a picture shows: the picture, peeked at by its path; words given beside it after it.
+fn tp_image_parts(a : base_codec::Json, result : String, words : String) -> Option[Array[base_codec::Json]] {
+  let path = match tp_first_str(a, ["file_path", "target_file", "path", "Path", "file", "AbsolutePath"]) {
+    Some(p) => if js_trim(p).length() > 0 { js_trim(p) } else { return None }
+    None => return None
+  }
+  let mime = match ts_group(g_tp_binary_image, js_trim(words), 1) {
+    Some(m) => m
+    None => ""
+  }
+  let parts = [tp_image(path, mime)]
+  if mime.length() == 0 && js_trim(words).length() > 0 {
+    parts.push(tp_output(tp_clean_terminal(result), false))
+  }
+  Some(parts)
+}
+
 let TP_FILE_STEPS : Array[String] = [
   "Read", "Edit", "Write", "MultiEdit", "NotebookRead", "NotebookEdit", "read", "edit", "write", "read_file", "edit_file", "write_file", "search_replace",
 ]
@@ -1122,6 +1152,16 @@ fn tp_links(text : String) -> String {
 /// `toolResult`: what a call gave back.
 pub fn tool_result_parts(name : String, call : String, result : String, failed : Bool, lang : String) -> Result[Array[base_codec::Json], String] {
   let file_step = tp_in(TP_FILE_STEPS, name) || name.starts_with("File ")
+  if !failed && tp_in(TP_IMAGE_STEPS, name) {
+    match tp_parse(call) {
+      Some(a) if tp_is_args(Some(a)) =>
+      match tp_image_parts(a, result, g_tp_stripped.replace(result, "")) {
+        Some(parts) => return Ok(parts)
+        None => ()
+      }
+      _ => ()
+    }
+  }
   if js_trim(result).length() == 0 {
     return Ok(if !failed && file_step { [] } else { [tp_none(tp_say(lang, "web-main.tool.noOutput", []))] })
   }
@@ -1160,6 +1200,12 @@ pub fn tool_result_parts(name : String, call : String, result : String, failed :
   }
   let stripped = g_tp_stripped.replace(result, "")
   let agy_read_body = g_tp_lead_newlines.replace(g_tp_showing.replace_all(stripped, "\n"), "")
+  if !failed && is_args && (name == "Read" || name == "read" || name == "read_file" || name.starts_with("File ")) && g_tp_binary_image.is_match(js_trim(stripped)) {
+    match tp_image_parts(a, result, stripped) {
+      Some(parts) => return Ok(parts)
+      None => ()
+    }
+  }
   if !failed && (name == "Read" || name == "NotebookRead" || name == "read_file" || name.starts_with("File ")) {
     let read = match tp_read_lines(result, g_tp_numbered) {
       Some(r) => Some(r)

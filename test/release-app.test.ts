@@ -23,7 +23,6 @@ test("the staged Mac release builds without website packages and hands over only
   command("python3", `
 [ "$1" = .github/mac_signing.py ] && [ "$2" = run ] && [ "$3" = -- ]
 [ -z "\${UNSIGNED:-}" ]
-[ "$(cat "$STILLFAIL_POSTHOG")" = '{"project":"test"}' ]
 if [ "\${FAIL_SIGN:-}" = 1 ]; then exit 7; fi
 shift 3
 export MAC_SIGN_IDENTITY='Developer ID Application: test'
@@ -37,13 +36,13 @@ if [ "$1" = --beta ]; then suffix=-beta; channel=beta/; shift; fi
 [ "$1" = desktop ]
 mkdir -p "$RELEASE_DIR/desktop" "$RELEASE_DIR/mac/$channel"
 printf signed > "$RELEASE_DIR/desktop/$product$suffix-0.1.7232-arm64-mac.zip"
-[ -n "\${MBUI_SKIP_DMG:-}" ] || printf signed-dmg > "$RELEASE_DIR/desktop/$product$suffix-0.1.7232-arm64-mac.dmg"
+[ -n "\${STILLFAIL_SKIP_DMG:-}" ] || printf signed-dmg > "$RELEASE_DIR/desktop/$product$suffix-0.1.7232-arm64-mac.dmg"
 printf feed > "$RELEASE_DIR/mac/\${channel}latest.json"
 [ "\${INCOMPLETE:-}" = 1 ] || [ "$product" != stillfail ] || printf legacy > "$RELEASE_DIR/desktop/stillfail$suffix-mac.yml"
 `);
   const run = (out: string, args: string[] = [], extra: Record<string, string> = {}) => spawnSync("sh", [".github/release-desktop.sh", ...args, "--out", out], {
     cwd: dir, encoding: "utf8", env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`,
-      RUNNER_TEMP: join(dir, "tmp"), POSTHOG_JSON: '{"project":"test"}', UNSIGNED: "1", CLOUDFLARE_API_TOKEN: "", ...extra },
+      RUNNER_TEMP: join(dir, "tmp"), UNSIGNED: "1", CLOUDFLARE_API_TOKEN: "", ...extra },
   });
   for (const stable of [false, true]) {
     const out = join(dir, stable ? "stable" : "beta");
@@ -55,9 +54,9 @@ printf feed > "$RELEASE_DIR/mac/\${channel}latest.json"
     assert.deepEqual(readdirSync(join(dir, "tmp")), [], "the signing configuration is removed after staging");
   }
   // monoid's: its own names, no Electron feed (it never had an Electron app)
-  // MBUI_SKIP_DMG=1 omits the DMG without failing artifact checks
+  // STILLFAIL_SKIP_DMG=1 omits the DMG without failing artifact checks
   const skipOut = join(dir, "skip-dmg");
-  const skipped = run(skipOut, [], { MBUI_SKIP_DMG: "1" });
+  const skipped = run(skipOut, [], { STILLFAIL_SKIP_DMG: "1" });
   assert.equal(skipped.status, 0, skipped.stderr);
   assert.equal(readFileSync(join(skipOut, "desktop/stillfail-beta-0.1.7232-arm64-mac.zip"), "utf8"), "signed");
   assert.equal(existsSync(join(skipOut, "desktop/stillfail-beta-0.1.7232-arm64-mac.dmg")), false);

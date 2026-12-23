@@ -66,8 +66,8 @@ test "P1-1/P1-2/P1-3/P1-8/P2-2 pure validators enforce permissions, borrowed pau
   debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))]))])).is_ok(), "valid env profile accepted")
 
   // P1-5: workspace visibility covers withheld (owned) and share.workspaces (borrowed).
-  let home_v = host_mesh::Viewer::{ sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
-  let joined_v = host_mesh::Viewer::{ sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "w2", device: "d2", home: false, lock_base: None, lock_proof: None }
+  let home_v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let joined_v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "w2", device: "d2", home: false, lock_base: None, lock_proof: None }
   let p_withheld = base_codec::json_obj([("id", base_codec::json_str("p1")), ("withheld", base_codec::json_arr([base_codec::json_str("w1")]))])
   debug_assert(!profile_allowed_in_pace(p_withheld, home_v, "w1"), "withheld hides owned profile from w1")
   let p_borrowed = base_codec::json_obj([("id", base_codec::json_str("b1")), ("share", base_codec::json_obj([("borrowed", base_codec::json_bool(true)), ("workspaces", base_codec::json_arr([base_codec::json_str("w2")]))]))])
@@ -78,12 +78,13 @@ test "P1-1/P1-2/P1-3/P1-8/P2-2 pure validators enforce permissions, borrowed pau
   debug_assert(qm.get("q") == Some("hello world") && qm.get("limit") == Some("10") && qm.get("archived") == Some("true"), "query parsed")
 }
 
-test "P1-5/P2-1/P2-2 pace v1/v2+sinceRev distinct hour/quarter buckets, real machine_stats, and priority validation" {
-  let dir = "/tmp/sf-slice2-ddl-test-" + station_sys::random_hex(6).unwrap_or("t")
+test "P1-5/P2-1/P2-2 pace v1/v2+sinceRev distinct hour/quarter buckets, real machine_stats, and priority validation" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-slice2-ddl-test-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let _ = t.exec(station_store::core_schema_ddl() + "ALTER TABLE usage ADD COLUMN gen_ms INTEGER NOT NULL DEFAULT 0; ALTER TABLE usage ADD COLUMN gen_output INTEGER NOT NULL DEFAULT 0;")?
+    let _ = t.exec(station_store::core_schema_ddl())?
     let _ = t.run(
       "INSERT INTO sessions(key, connect, runtime, profile, scope, workspace, token, created_by, created_at, last_active_at, ws) VALUES('s_w1', 'chat', 'claude', 'p1', 'chat', ?1, 'tok1', 'alice@example.com', 1000, 1000, 'w1')",
       [base_codec::json_str(dir)],
@@ -145,7 +146,8 @@ test "P1-5/P2-1/P2-2 pace v1/v2+sinceRev distinct hour/quarter buckets, real mac
   db.close()
 }
 
-test "model cache: a viewer's own workspace alone, prices by the model's key, and deltas of what a rev held" {
+test "model cache: a viewer's own workspace alone, prices by the model's key, and deltas of what a rev held" (w : World) {
+  station_sys::set_world(w)
   // Prices: a model however spelled is priced by its key (usage.ts `price`).
   debug_assert(catalog_price4_in(None, "anthropic/claude-opus-5.5") == Some((4.0, 20.0, 0.2, 5.0)), "anthropic/claude-opus-5.5 priced as claude-opus-5-5")
   debug_assert(catalog_price4_in(None, "claude-opus-5-5[1m]") == Some((4.0, 20.0, 0.2, 5.0)), "a context in brackets")
@@ -165,7 +167,7 @@ test "model cache: a viewer's own workspace alone, prices by the model's key, an
     None => panic("a tier with no entry of its own is priced")
   }
   // Scope: an account two workspaces share says to each only its own calls.
-  let dir = "/tmp/sf-cache-scope-test-" + station_sys::random_hex(6).unwrap_or("t")
+  let dir = station_sys::tmpdir() + "/sf-cache-scope-test-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }) { Ok(_) => (); Err(e) => panic("ddl failed: " + e.message) }
@@ -233,7 +235,8 @@ test "model cache: a viewer's own workspace alone, prices by the model's key, an
   debug_assert(seen.0 == 3L && seen.1 == 3L, "the snapshot's: " + seen.0.to_string() + ", " + seen.1.to_string())
   debug_assert(calls_now() == 6L, "and the next read sees it")
   // Deterministic verification of `uc_step_session_observed` warm lockless retry & single in-lock fallback:
-  // 1) First mismatch (unrelated table write bumps PRAGMA main.data_version) releases zero-write tx and retries
+  // 1) First mismatch (a call of the session's own written between the snapshot and the write; an unrelated table's
+  //    write alone is written as made, usage_cache_incremental_test.pion) releases zero-write tx and retries
   //    locklessly — verified by a second zero-timeout connection acquiring BEGIN IMMEDIATE during attempt 1.
   match other.exec("CREATE TABLE IF NOT EXISTS unrelated_noise (k INTEGER PRIMARY KEY, v TEXT)") { Ok(_) => (); Err(e) => panic(e.message) }
   let other_nowait = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -247,6 +250,10 @@ test "model cache: a viewer's own workspace alone, prices by the model's key, an
       match other.run("INSERT OR REPLACE INTO unrelated_noise (k, v) VALUES (1, 'tick-0')", []) {
         Ok(_) => ()
         Err(e) => panic("noise tick-0: " + e.message)
+      }
+      match other.run("INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, context) VALUES ('c_retry_1', 1190000, 's9', 'shared', 'claude', 'anthropic/claude-opus-5.5', 10, 40000, 0, 0, 1, 40000)", []) {
+        Ok(_) => ()
+        Err(e) => panic("usage c_retry_1: " + e.message)
       }
     } else if attempt == 1 {
       // Acquire BEGIN IMMEDIATE with wait_ms=0 and roll back without committing so data_version does not change.
@@ -297,9 +304,9 @@ test "model cache: a viewer's own workspace alone, prices by the model's key, an
     Ok(Some(r)) => debug_assert(sql_int64_col(r, "n") == 0L, "s9 cleaned after fallback")
     _ => panic("dirty after double mismatch")
   }
-  // c1..c3 (each calls=2 after UPDATE) + c_retry_0 + c_fb_0 + c_fb_1 + c_fb_2 = 6 + 4 = 10 calls in usage_cache_15m.
+  // c1..c3 (each calls=2 after UPDATE) + c_retry_0 + c_retry_1 + c_fb_0 + c_fb_1 + c_fb_2 = 6 + 5 = 11 calls in usage_cache_15m.
   match db.first("SELECT SUM(calls) AS n FROM usage_cache_15m WHERE session = 's9'", []) {
-    Ok(Some(r)) => debug_assert(sql_int64_col(r, "n") == 10L, "fallback must include latest concurrent inserts, got " + sql_int64_col(r, "n").to_string())
+    Ok(Some(r)) => debug_assert(sql_int64_col(r, "n") == 11L, "fallback must include latest concurrent inserts, got " + sql_int64_col(r, "n").to_string())
     _ => panic("calls after double mismatch")
   }
   other_nowait.close()
@@ -340,8 +347,9 @@ test "model cache: a viewer's own workspace alone, prices by the model's key, an
   debug_assert(prop(pace_v2_answer(v1(1L, 1L), "not-a-rev"), "delta") is Null, "a rev not ours: whole")
 }
 
-test "keep_check_and_quota_at merges check+quota into one write and skips unchanged columns" {
-  let dir = "/tmp/sf-profile-status-batch-" + station_sys::random_hex(6).unwrap_or("t")
+test "keep_check_and_quota_at merges check+quota into one write and skips unchanged columns" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-profile-status-batch-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("open db: " + e.message) }
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }) {
@@ -405,8 +413,9 @@ test "keep_check_and_quota_at merges check+quota into one write and skips unchan
 
 // A local check kept again with the same answer carries its new time (Node `keepCheck`'s `anew`: a person who asked
 // to check again reads it as when the account was checked). Only a borrowed profile's host answer is deduplicated.
-test "keep_profile_check_at keeps a check that says the same again with its new checkedAt" {
-  let dir = "/tmp/sf-profile-check-anew-" + station_sys::random_hex(6).unwrap_or("t")
+test "keep_profile_check_at keeps a check that says the same again with its new checkedAt" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-profile-check-anew-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("open db: " + e.message) }
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }) {

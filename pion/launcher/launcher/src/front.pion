@@ -1,0 +1,58 @@
+import "json"
+
+struct Front {
+  id : Int
+  input : Int
+  socket : String
+  streams : Int
+  started : Int64
+  mut due : Int64
+  mut misses : Int
+  mut connection : Child
+}
+
+fn absent(due : Int64) -> Front {
+  Front::{
+    id : 0,
+    input : -1,
+    socket : "",
+    streams : 0,
+    started : never,
+    due : due,
+    misses : 0,
+    connection : vacant()
+  }
+}
+
+fn valid_modes(csv : String) -> Bool {
+  let mut i = 0
+  while i < csv.length() {
+    let c = csv.code_unit_at(i)
+    if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 95 || c == 44 || c == 45) { return false }
+    i = i + 1
+  }
+  i > 0
+}
+
+fn mesh_supported(s : String) -> Bool {
+  let mut flat = ascii_lower(s)
+  // ECMAScript whitespace, as in the reader's capabilities grammar.
+  for cp in [9, 10, 11, 12, 13, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279] {
+    let b = StringBuilder()
+    b.write_char(cp.unsafe_to_char())
+    flat = flat.replace(b.to_string(), " ")
+  }
+  for word in flat.split(" ") {
+    if word.starts_with("modes:") {
+      let csv = word.slice(6, word.length())
+      if valid_modes(csv) { return listed(csv, "mesh") }
+    }
+  }
+  false
+}
+
+fn retry_delay(base : Int64, step : Int) -> Int64 {
+  if base >= 3600000L { base } else {
+    earlier(3600000L, base * (1L << (if step < 16 { step } else { 16 })))
+  }
+}

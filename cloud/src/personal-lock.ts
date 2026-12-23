@@ -1,8 +1,5 @@
 // A person's own lock as still.fail cloud coordinates it: one linear chain per account, of the devices that person
-// signs with. Once latched (`cas: true` or `replace`), the cloud serializes writes via strict linear CAS so chains do
-// not fork and a second genesis never silently overwrites an active lock, while still never being trusted for safety:
-// every entry must be signed by a device on the lock (`personFold`), and devices and stations verify entries locally
-// and pin monotonically.
+// signs with. Devices and stations verify the signatures locally and pin the chain monotonically.
 import { type Entry, entryHash, personChain, personFold } from "../../shared/lock.ts";
 import { preservesRevocations } from "../../shared/revocations.ts";
 import type { LockHead } from "./types.ts";
@@ -29,13 +26,10 @@ export class PersonalLockRefused extends Error {
 
 export type PersonalState = {
   entries: PersonalEntry[];
-  /** True once this account has latched into strict linear CAS mode (`cas: true` or `replace`). */
-  strict: boolean;
 };
 
 export type ExtendPersonalResult = {
   entries: PersonalEntry[];
-  strict: boolean;
   changed: boolean;
   replaced: boolean;
 };
@@ -168,27 +162,14 @@ function tryReconcile(sub: string, kept: PersonalEntry[], adding: PersonalEntry[
   return win;
 }
 
-/**
- * Coordinates a personal lock write against `state`:
- * - Strict mode (`state.strict || opts.cas || opts.replace !== undefined`):
- *   - `seq === 0`: starts when empty, matches active idempotently, or replaces active ONLY when
- *     `opts.replace === activeGenesis`. Otherwise throws `409 lock_exists` (`conflict: true`).
- *   - `seq > 0` (or same-genesis continuation): strictly linear CAS against `state.entries`. Stale entries on an old
- *     replaced root or forked sequence return `409 lock_conflict` (`conflict: true`) without flipping active roots.
- * - `opts.reconcile` (only where the strict linear append fails on a kept chain): a same-root branch that the rules'
- *   fork choice prefers over the kept one (`tryReconcile`) replaces it; anything else is the same 409 as without it.
- * - Legacy pre-CAS mode (`!state.strict && !opts.cas && opts.replace === undefined`):
- *   - Keeps backward-compatible behavior for un-updated clients before the account latches (`seq === 0` overwrite for
- *     old `restart()`, `409 lock_refused` on non-matching `seq > 0`).
- */
+/** Replace a live root only by an explicit match. Only the rules can settle a same-root fork. */
 export function coordinatePersonal(
   sub: string,
   state: PersonalState,
   raw: unknown,
-  opts: { cas?: boolean; replace?: string; reconcile?: boolean } = {},
+  opts: { replace?: string; reconcile?: boolean } = {},
 ): ExtendPersonalResult {
   const adding = parseAdding(raw);
-  const strict = state.strict || opts.cas === true || opts.replace !== undefined || opts.reconcile === true;
   const kept = state.entries;
   const keptRoot = kept.length > 0 ? hashOf(kept[0]!) : null;
   const baseSeq = adding[0]!.seq;
@@ -200,49 +181,25 @@ export function coordinatePersonal(
     } catch {
       throw new PersonalLockRefused(409, "lock_refused");
     }
-    if (keptRoot === null) {
-      if (checkPersonFold(adding, sub).retired === true) {
-        throw new PersonalLockRefused(409, "lock_refused");
+    if (keptRoot !== inRoot) {
+      if (keptRoot !== null && opts.replace !== keptRoot && !(opts.replace === undefined && isRetiredPersonal(kept))) {
+        throw new PersonalLockRefused(409, "lock_exists", true);
       }
-      return { entries: adding, strict, changed: true, replaced: false };
+      if (checkPersonFold(adding, sub).retired === true) throw new PersonalLockRefused(409, "lock_refused");
+      return { entries: adding, changed: true, replaced: keptRoot !== null };
     }
-    if (keptRoot === inRoot) {
-      const linear = tryLinearAppend(sub, kept, adding);
-      if (linear !== null) {
-        return { entries: linear.entries, strict, changed: linear.changed, replaced: false };
-      }
-      const settled = opts.reconcile === true ? tryReconcile(sub, kept, adding, keptRoot) : null;
-      if (settled !== null) return { entries: settled, strict, changed: true, replaced: false };
-      throw new PersonalLockRefused(409, strict ? "lock_conflict" : "lock_refused", strict);
-    }
-    if (!strict) {
-      if (checkPersonFold(adding, sub).retired === true) {
-        throw new PersonalLockRefused(409, "lock_refused");
-      }
-      return { entries: adding, strict: false, changed: true, replaced: true };
-    }
-    const keptRetired = isRetiredPersonal(kept);
-    if ((typeof opts.replace === "string" && opts.replace === keptRoot) || (keptRetired && (opts.replace === undefined || opts.replace === keptRoot))) {
-      if (checkPersonFold(adding, sub).retired === true) {
-        throw new PersonalLockRefused(409, "lock_refused");
-      }
-      return { entries: adding, strict: true, changed: true, replaced: true };
-    }
-    throw new PersonalLockRefused(409, "lock_exists", true);
   }
 
   const linear = tryLinearAppend(sub, kept, adding);
-  if (linear !== null) {
-    return { entries: linear.entries, strict, changed: linear.changed, replaced: false };
-  }
+  if (linear !== null) return { ...linear, replaced: false };
   const settled = opts.reconcile === true && keptRoot !== null ? tryReconcile(sub, kept, adding, keptRoot) : null;
-  if (settled !== null) return { entries: settled, strict, changed: true, replaced: false };
-  throw new PersonalLockRefused(409, strict ? "lock_conflict" : "lock_refused", strict);
+  if (settled !== null) return { entries: settled, changed: true, replaced: false };
+  throw new PersonalLockRefused(409, "lock_conflict", true);
 }
 
 /** Convenience wrapper for unit tests and direct strict linear CAS calls. */
 export function extendPersonal(sub: string, kept: PersonalEntry[], raw: unknown, replace?: string): ExtendPersonalResult {
-  return coordinatePersonal(sub, { entries: kept, strict: true }, raw, { cas: true, replace });
+  return coordinatePersonal(sub, { entries: kept }, raw, { replace });
 }
 
 /**

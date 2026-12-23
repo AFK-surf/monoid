@@ -1,26 +1,368 @@
-// The station's whole shared list may fail in passing (sync.ts #sharedWhole).
+// The station's whole shared list may fail in passing (sync.ts #sharedWhole), and the same-stream
+// health recovery and `/sessions` list share the same bounded retry discipline.
 import "effect"
 
-fn ClientCore::read_shared_list(self : ClientCore, sync : SyncScheduler, epoch : Int, attempt : Int = 0) -> Unit {
+fn retryable_shared_fence_error(err : effect::EffectError) -> Bool {
+  match err {
+    effect::EffectError::Custom(why) => match why {
+      "shared_read_epoch_changed" | "admitted_cred_epoch_stale" | "cred_epoch_changed" | "transport_epoch_changed" | "auth_stale" => true
+      _ => false
+    }
+    _ => false
+  }
+}
+
+fn ClientCore::read_shared_list(
+  self : ClientCore,
+  sync : SyncScheduler,
+  epoch : Int,
+  attempt : Int = 0,
+  followup : Int = 0,
+  on_done : Option[() -> Unit] = None,
+) -> Unit {
   let ev = sync.events
-  let fence = sync.shared_read_fence()
-  let stream = ev.stream_no()
-  let priority = if attempt == 0 { effect::priority_shown() } else { effect::priority_background() }
+  let transport_epoch = sync.transport_epoch
+  ev.handoff.shared_retry_gen += 1L
+  ev.handoff.shared_read_transport_epoch = transport_epoch
+  ev.handoff.shared_read_live_epoch = ev.live_epoch()
+  let retry_gen = ev.handoff.shared_retry_gen
+  let priority = if attempt == 0 && followup == 0 { effect::priority_shown() } else { effect::priority_background() }
+  let finish = fn() -> Unit {
+    match on_done {
+      Some(cb) => cb()
+      None => ()
+    }
+  }
   let _ = self.rt.fork_quiet_named("shared-list:" + sync.station, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
     sync.fetch_snapshot_k(priority, fn(answer : effect::Exit[Int]) -> Unit {
       ev.heard_shared_snapshot(epoch, answer is effect::Exit::Succeeded(_))
-      match answer {
-        effect::Exit::Failed(effect::EffectError::IoError(why)) if why.starts_with("shared list:") && attempt < 5 => {
-          // timer: retry a transient shared-list failure in the background, under the original read fence.
-          effect::sleep_k(retry_after_ms(attempt), fn(ex : effect::Exit[Unit]) -> Unit {
-            if ex is effect::Exit::Succeeded(_) && !ev.stopped && ev.stream_no() == stream && ev.heard_epoch() == epoch && sync.shared_read_fence() == fence {
-              self.read_shared_list(sync, epoch, attempt=attempt + 1)
-            }
-            done(ex)
-          })
-        }
-        _ => done(effect::Exit::Succeeded(()))
+      // Clear in-flight confirmation dedup as soon as this HTTP attempt finishes, never holding it across backoff sleep.
+      finish()
+      let delay = match answer {
+        effect::Exit::Failed(effect::EffectError::IoError(why)) if why.starts_with("shared list:") => retry_after_ms(attempt)
+        effect::Exit::Failed(err) if retryable_shared_fence_error(err) => 100 << attempt
+        effect::Exit::Interrupted => 100 << attempt
+        _ => 0
       }
+      if delay == 0 && followup < 5 && answer is effect::Exit::Succeeded(_) &&
+      !ev.stopped && !ev.shared_list_read && !ev.marks_pending && !ev.has_staged_shared() &&
+      sync.transport_epoch == transport_epoch &&
+      ev.live_epoch() == ev.handoff.shared_read_live_epoch && ev.heard_epoch() == epoch &&
+      ev.handoff.shared_retry_gen == retry_gen &&
+      ev.state is ConnectionState::Connected && (ev.shared_refetch || ev.handoff.restored_shared_pending) &&
+      self.is_station_admitted_for_pending(sync.station) && self.can_read_station(sync.station) {
+        self.read_shared_list(sync, epoch, attempt=0, followup=followup + 1)
+      } else if delay > 0 && attempt < 5 {
+        let _ = self.rt.fork_quiet_named("shared-list-retry:" + sync.station, fn(rdone : (effect::Exit[Unit]) -> Unit) -> Unit {
+          // timer: retry a transient shared-list failure in the background, on the same stream with a fresh read fence.
+          effect::sleep_k(delay, fn(ex : effect::Exit[Unit]) -> Unit {
+            if ex is effect::Exit::Succeeded(_) && !ev.stopped &&
+            sync.transport_epoch == transport_epoch &&
+            ev.live_epoch() == ev.handoff.shared_read_live_epoch &&
+            ev.heard_epoch() == epoch && ev.handoff.shared_retry_gen == retry_gen &&
+            ev.state is ConnectionState::Connected && (ev.shared_refetch || ev.heard_owes("chats") || ev.handoff.restored_shared_pending) &&
+            self.is_station_admitted_for_pending(sync.station) && self.can_read_station(sync.station) {
+              self.read_shared_list(sync, epoch, attempt=attempt + 1, followup=0)
+            }
+            rdone(ex)
+          })
+        })
+      }
+      done(effect::Exit::Succeeded(()))
     })
   })
+}
+
+/// Whether station `st` may start a history catch-up round now (`station_read_open` and its permissions not waiting
+/// after a boundary, `station_confirm_pending`). When blocked, clears
+/// any stale catching/list barrier without paying owed `threads`/`sessions` cursor lists.
+fn ClientCore::history_can_start(self : ClientCore, st : String) -> Bool {
+  if self.station_read_open(st) && !self.station_confirm_pending(st) {
+    return true
+  }
+  match self.station_events(st) {
+    Some(ev) => {
+      let ep = ev.heard_epoch()
+      ev.heard_list_read("threads", ep, false)
+      ev.heard_list_read("sessions", ep, false)
+    }
+    None => ()
+  }
+  match self.history.links.get(st) {
+    Some(link) => {
+      link.lists_turn += 1
+      link.lists_left = 0
+      link.lists_came = false
+      if link.catching.is_some() {
+        link.catching = None
+        self.fresh_link(st)
+        self.history_told(station=st)
+      }
+    }
+    None => ()
+  }
+  false
+}
+
+fn ClientCore::history_lists_stand(self : ClientCore, st : String, f : HistoryFence) -> Bool {
+  match self.history.links.get(st) {
+    Some(link) => {
+      let now = self.history_fence(st, link.sweep)
+      now.acct == f.acct && now.epoch == f.epoch && now.station_epoch == f.station_epoch && now.ws == f.ws && now.gen == f.gen &&
+      self.history_stands(st, now)
+    }
+    None => false
+  }
+}
+
+/// Complete a retry of `/threads` or `/sessions`: while the sibling initial list is still in flight
+/// (`lists_left > 0`), only mark `lists_came = true` so `listed` runs `history_start` + `history_tally` once both settle.
+fn ClientCore::history_retry_succeeded(self : ClientCore, st : String, turn : Int) -> Unit {
+  match self.history.links.get(st) {
+    Some(link) if link.lists_turn == turn && link.lists_left > 0 => link.lists_came = true
+    _ => self.history_start(st)
+  }
+}
+
+/// Read `/sessions` for `history_lists` and retry transient 5xx/transport failures under the same
+/// logical connection epoch, paying `"sessions"` once it succeeds and invoking `listed` only once.
+fn ClientCore::read_sessions_list(
+  self : ClientCore,
+  st : String,
+  f : HistoryFence,
+  turn : Int,
+  heard_epoch : Int,
+  attempt : Int,
+  listed : (Bool) -> Unit,
+) -> Unit {
+  let (live_epoch, retry_gen) = match self.station_events(st) {
+    Some(ev) => {
+      ev.handoff.sessions_retry_gen += 1L
+      (ev.live_epoch(), ev.handoff.sessions_retry_gen)
+    }
+    None => (0L, 0L)
+  }
+  self.sessions_read(st, done=Some(fn(ok : Bool) -> Unit {
+    let stands = self.history_lists_stand(st, f) && (match self.history.links.get(st) { Some(l) => l.lists_turn == turn; None => false })
+    let mut retry = false
+    let mut same_epoch = false
+    match self.station_events(st) {
+      Some(ev) if stands && !ev.stopped && ev.live_epoch() == live_epoch && ev.heard_epoch() == heard_epoch => {
+        same_epoch = true
+        ev.heard_list_read("sessions", heard_epoch, ok)
+        retry = !ok && ev.handoff.sessions_retryable && attempt < HISTORY_RETRIES &&
+        ev.handoff.sessions_retry_gen == retry_gen &&
+        ev.connection_state() is ConnectionState::Connected
+      }
+      _ => ()
+    }
+    if attempt == 0 {
+      listed(ok)
+    } else if ok && same_epoch {
+      self.history_retry_succeeded(st, turn)
+    }
+    if retry {
+      let _ = self.rt.fork_quiet_named("sessions-list-retry:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        // timer: retry a transient `/sessions` list failure under the history retry cadence.
+        effect::sleep_k(retry_after_ms(attempt), fn(ex : effect::Exit[Unit]) -> Unit {
+          let can_retry = match (self.station_events(st), self.history.links.get(st)) {
+            (Some(ev), Some(link)) =>
+            !ev.stopped && ev.live_epoch() == live_epoch && ev.heard_epoch() == heard_epoch &&
+            ev.handoff.sessions_retry_gen == retry_gen && ev.heard_owes("sessions") &&
+            ev.connection_state() is ConnectionState::Connected && link.lists_turn == turn &&
+            self.history_lists_stand(st, f)
+            _ => false
+          }
+          if ex is effect::Exit::Succeeded(_) && can_retry {
+            self.read_sessions_list(st, f, turn, heard_epoch, attempt + 1, listed)
+          }
+          done(ex)
+        })
+      })
+    }
+  }))
+}
+
+/// Consume and run a coalesced `chats:<st>` confirm refresh once no request is in flight and the
+/// stream is `Connected`. Preserves valid demand across transient `Reconnecting` blips and drops it
+/// when the stream epoch, reading epoch, or admission no longer stands.
+fn ClientCore::drain_confirmed_chats_rerun(
+  self : ClientCore,
+  station : String,
+  ws : String,
+  sy : SyncScheduler,
+  ev : StationEvents,
+) -> Unit {
+  let (want_live, want_heard) = match ev.handoff.confirm_refresh_rerun {
+    Some(pair) => pair
+    None => return
+  }
+  if ev.stopped || ev.live_epoch() != want_live || ev.heard_epoch() != want_heard ||
+  !self.is_station_admitted_for_pending(station) {
+    ev.handoff.confirm_refresh_rerun = None
+    return
+  }
+  if ev.handoff.confirm_refresh_active.is_some() || !(ev.connection_state() is ConnectionState::Connected) {
+    return
+  }
+  ev.handoff.confirm_refresh_rerun = None
+  let resource_key = "chats:" + station
+  if self.membership.has_pending_auth_confirm(ws) && !self.can_read_station_key(station, resource_key) {
+    let _ = self.ensure_confirmed_station_refresh_started(station, resource_key)
+  } else if ev.cursor.busy() || ev.heard_owes("chats") || ev.heard_owes("marks") {
+    self.schedule_marks_read(station, sy, [], [], true, at_once=true)
+    self.read_shared_list(sy, want_heard)
+    ev.read_overview_again()
+  }
+}
+
+/// Resume any owed snapshot lists or pending marks/overview that were dropped while the same live
+/// stream temporarily transitioned through `Reconnecting` (e.g. mesh `healthChange(false)` -> `true`).
+fn ClientCore::recover_station_link(
+  self : ClientCore,
+  station : String,
+  target_ws : String,
+  sync : SyncScheduler,
+  events : StationEvents,
+) -> Unit {
+  if events.stopped || !self.is_station_admitted_for_pending(station) {
+    return
+  }
+  self.drain_confirmed_chats_rerun(station, target_ws, sync, events)
+  self.recover_station_reads(station, sync, events, lists=true)
+}
+
+/// What a station's stream owes once its permissions stand (`station_confirm_pending` false): its marks, shared list,
+/// owed `threads`/`sessions` lists (`lists`; a caller reading them through `history_stream_opened` passes false) and
+/// its overview.
+fn ClientCore::recover_station_reads(
+  self : ClientCore,
+  station : String,
+  sync : SyncScheduler,
+  events : StationEvents,
+  lists~ : Bool,
+) -> Unit {
+  if self.station_confirm_pending(station) {
+    return
+  }
+  if events.marks_pending && events.marks_retry.is_none() {
+    let marks_busy = match self.marks_wanted.get(station) {
+      Some(mw) => !mw.gone && mw.in_flight
+      None => false
+    }
+    if !marks_busy {
+      self.schedule_marks_read(station, sync, [], [], true, at_once=true)
+    }
+  }
+  let epoch = events.heard_epoch()
+  if (events.shared_refetch || events.heard_owes("chats") || events.handoff.restored_shared_pending) && !events.shared_list_read {
+    self.read_shared_list(sync, epoch)
+  }
+  if lists && events.heard_owes("threads") {
+    let link = self.history_link(station)
+    let f = self.history_fence(station, link.sweep)
+    if self.history_lists_stand(station, f) {
+      self.read_threads_list(station, f, link.lists_turn, Some(epoch), 1, fn(_ : Bool) -> Unit {})
+    }
+  }
+  if lists && events.heard_owes("sessions") {
+    let link = self.history_link(station)
+    let f = self.history_fence(station, link.sweep)
+    let active_same = match events.handoff.sessions_active {
+      Some((_, le, he, a_fence, _)) => le == events.live_epoch() && he == epoch && self.tr_stands(station, a_fence)
+      None => false
+    }
+    if !active_same && self.history_lists_stand(station, f) {
+      self.read_sessions_list(station, f, link.lists_turn, epoch, 1, fn(_ : Bool) -> Unit {})
+    }
+  }
+  if events.handoff.overview_pending {
+    events.resume_overview_confirmation()
+  }
+}
+
+fn ClientCore::on_station_connected(
+  self : ClientCore,
+  station : String,
+  target_ws : String,
+  sync : SyncScheduler,
+  events : StationEvents,
+) -> Unit {
+  let rt = self.rt
+  let local_outbox = self.local_outbox
+  local_outbox.set_online(true)
+  let resumed = events.last_stream_resumed()
+  let pending_auth = self.membership.has_pending_auth_confirm(target_ws)
+  let chats_confirmed_resume = pending_auth &&
+  self.can_read_station_key(station, "chats:" + station) &&
+  !events.cursor.busy() &&
+  !events.heard_owes("chats") &&
+  !events.heard_owes("marks") &&
+  events.shared_viewer.is_some()
+  let can_resume = resumed &&
+  self.is_station_admitted_for_pending(station) &&
+  ((!pending_auth && !events.heard_needs_refresh()) || chats_confirmed_resume)
+  if can_resume {
+    let was_restored = events.take_restored()
+    if was_restored {
+      events.handoff.restored_shared_pending = true
+    }
+    // (the same three `StationEvents::marks_read_cause` says, in its order, on the stream's span)
+    if was_restored || events.shared_viewer.is_none() || events.marks_pending {
+      self.schedule_marks_read(station, sync, [], [], true, at_once=true)
+    }
+    let same_epoch_in_flight = events.shared_list_read && events.handoff.shared_read_transport_epoch == sync.transport_epoch
+    if events.handoff.restored_shared_pending || events.shared_refetch {
+      if same_epoch_in_flight {
+        events.handoff.shared_read_live_epoch = events.live_epoch()
+      } else {
+        self.read_shared_list(sync, events.heard_epoch())
+      }
+    }
+    // (its stream went on from where the device was: what changed of its locks meanwhile it tells again, so its
+    // lock is read again only where this run's read of it did not stand, views/lock.ts `resumed`)
+    if !self.lock_station_read_stands(station) && self.workspace_lock_read_wanted(target_ws, station) {
+      sync.schedule_lock_refresh(rt)
+    }
+    local_outbox.flush_station_offline(rt, station)
+    self.retry_failed_chat_peeks_for_station(station)
+    self.retry_failed_linked_meta_for_station(station)
+    self.station_stream_opened(station, resumed=true, restored=was_restored)
+    self.client_reports.fresh.opening.remove(station)
+    if self.live {
+      self.fresh_link(station, resumed=Some(true))
+    }
+    return
+  }
+  // (its lists read afresh as the stream opens: where the device is written down again once they are, `snapshot`)
+  self.client_reports.begin_station_read(station)
+  let heard_epoch = events.heard_reading()
+  let mut snapshot_started = false
+  if self.is_station_admitted_for_pending(station) {
+    if pending_auth && !self.can_read_station_key(station, "chats:" + station) {
+      snapshot_started = self.ensure_confirmed_station_refresh_started(station, "chats:" + station)
+    } else {
+      self.schedule_marks_read(station, sync, [], [], true, at_once=true)
+      self.read_shared_list(sync, heard_epoch)
+      events.read_overview_again()
+      snapshot_started = true
+    }
+  } else {
+    events.heard_list_read("chats", heard_epoch, false)
+    events.heard_list_read("marks", heard_epoch, false)
+  }
+  if !snapshot_started {
+    events.handoff.opening_missed_pending = false
+  }
+  if self.workspace_lock_read_wanted(target_ws, station) {
+    sync.schedule_lock_refresh(rt)
+  }
+  local_outbox.flush_station_offline(rt, station)
+  self.invalidate_all_chat_peeks_for_station(station)
+  self.retry_failed_linked_meta_for_station(station)
+  self.station_stream_opened(station)
+  self.client_reports.fresh.opening.remove(station)
+  if self.live {
+    self.fresh_link(station, resumed=Some(false))
+  }
 }

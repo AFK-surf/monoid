@@ -111,6 +111,7 @@ fn cw_told(core : ClientCore) -> Unit {
   }
   for told in core.station_tally_refresh(st, t, chat_subs) {
     match told {
+      ChatRefresh::All(name) => core.refresh_topic_out(name)
       ChatRefresh::Topic(name, only) => core.refresh_topic_out(name, include=only)
       ChatRefresh::Made(sent) => {
         for one in sent {

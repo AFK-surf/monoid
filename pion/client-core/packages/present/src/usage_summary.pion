@@ -97,6 +97,9 @@ fn us_place_name(place : String, lang : String, brand : String) -> String {
   if place == "weixin" {
     return i18n::tr(lang, "core-views.usage.summary.weixin")
   }
+  if place == "telegram" {
+    return i18n::tr(lang, "core-views.usage.summary.telegram")
+  }
   place
 }
 

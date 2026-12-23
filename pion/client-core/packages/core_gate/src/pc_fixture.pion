@@ -1,0 +1,183 @@
+// The same account reached by its profile and by key in a workspace grown along one axis at a time.
+import "base_codec"
+
+let PC_ID : String = "claude-maple-0"
+let PC_MAPLE : String = "ws/maple"
+let DETAIL_BYTES : Int = 8192
+let TOPIC_BYTES : Int = 32768
+let PC_DIMS : Array[(String, Int, Int)] = [("stations", 5, 50), ("entities", 20, 200), ("members", 10, 100), ("width", 1024, 262144)]
+
+struct PcFixture {
+  stations : Array[base_codec::Json]
+  now : Int64
+  schema : String
+  dir : String
+}
+
+fn put_field(j : base_codec::Json, k : String, v : base_codec::Json) -> Unit { base_codec::json_obj_set(fields(j), k, v) }
+fn pc_by_id(xs : Array[base_codec::Json], id : String) -> base_codec::Json { by_field(xs, "id", js(id)) }
+fn pc_overview(xs : Array[base_codec::Json], id : String) -> base_codec::Json { j_get(pc_by_id(xs, id), "overview") }
+
+fn unrelated(cedar : base_codec::Json, i : Int) -> Result[base_codec::Json, String] {
+  let s = decoded(encoded(cedar))?
+  let tag = "u" + i.to_string()
+  let id = "cedar-" + tag
+  put_field(s, "id", js(id))
+  put_field(s, "name", js("Cedar " + i.to_string()))
+  put_field(s, "online", jb(true))
+  let o = j_get(s, "overview")
+  for p in get_arr(o, "profiles") {
+    put_field(p, "id", js(j_s(p, "id") + "-" + tag))
+    if j_s(p, "email") != "" { put_field(p, "email", js(tag + "." + j_s(p, "email"))) }
+    let share = j_get(p, "share")
+    if share is base_codec::Json::Obj(_) { put_field(p, "share",
+      jobj([("id", js(j_s(share, "id") + "-" + tag)), ("role", js("host")), ("host", js(id)), ("users", jarr([]))])) }
+    let used : Array[base_codec::Json] = []
+    for c in get_str_arr(p, "usedBy") { used.push(js(c + "-" + tag)) }
+    put_field(p, "usedBy", jarr(used))
+  }
+  for c in get_arr(o, "connects") { put_field(c, "id", js(j_s(c, "id") + "-" + tag)) }
+  Ok(s)
+}
+
+fn workspace_of(f : PcFixture, dim : String, n : Int) -> Result[Array[base_codec::Json], String] {
+  let xs = as_arr(decoded(encoded(jarr(f.stations)))?)
+  let cedar = pc_by_id(xs, "cedar")
+  if dim == "stations" || dim == "events" {
+    let out : Array[base_codec::Json] = []
+    for s in xs { if dim == "stations" || out.length() < n { out.push(s) } }
+    let start = if dim == "stations" { 0 } else { out.length() }
+    for i in start..<n { out.push(unrelated(cedar, i)?) }
+    return Ok(out)
+  }
+  let o = pc_overview(xs, "maple")
+  let profiles = get_arr(o, "profiles")
+  let connects = get_arr(o, "connects")
+  let mut lone = jobj([])
+  for p in profiles {
+    if !(j_get(p, "share") is base_codec::Json::Obj(_)) && j_s(p, "id") != PC_ID { lone = p
+      break }
+  }
+  if dim == "entities" {
+    for i in 0..<n {
+      let k = i.to_string()
+      let c = connects[0]
+      profiles.push(patch(lone, [("id", js(j_s(lone, "id") + "-e" + k)), ("email", js("e" + k + "@acme.dev")), ("name", js(j_s(lone, "name") + " " + k))]))
+      connects.push(patch(c, [("id", js(j_s(c, "id") + "-e" + k)), ("name", js(j_s(c, "name") + " " + k))]))
+    }
+  } else if dim == "members" {
+    let host = pc_by_id(profiles, PC_ID)
+    let share = j_get(host, "share")
+    for i in 0..<n {
+      let s = unrelated(cedar, 1000 + i)?
+      let link = jobj([("id", j_get(share, "id")), ("role", js("user")), ("host", js("maple")), ("reachable", jb(true))])
+      let copy = patch(host, [("id", js("copy-" + i.to_string())), ("share", link), ("serves", jb(true)), ("usedBy", jarr([]))])
+      put_field(j_get(s, "overview"), "profiles", jarr([copy]))
+      xs.push(s)
+      get_arr(share, "users").push(j_get(s, "id"))
+      if j_get(share, "allow") is base_codec::Json::Arr(_) { get_arr(share, "allow").push(j_get(s, "id")) }
+    }
+  } else if dim == "width" {
+    put_field(o, "agentEnv", jarr([jobj([("name", js("WIDE")), ("value", js(repeat_str("x", n)))])]))
+    put_field(lone, "notes", js(repeat_str("y", n)))
+  } else {
+    return Err("unknown dimension " + dim)
+  }
+  Ok(xs)
+}
+
+fn address(s : base_codec::Json) -> String { "ws/" + j_s(s, "id") }
+
+fn pc_db(f : PcFixture, xs : Array[base_codec::Json], path : String) -> Result[GateSql, String] {
+  let db = GateSql::open(path)?
+  db.exec(f.schema)?
+  for s in xs {
+    let _ = db.run("INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)",
+      [js(address(s)), js(encoded(j_get(s, "overview")))])?
+  }
+  Ok(db)
+}
+
+fn pc_open(gs : GateSql, xs : Array[base_codec::Json], now : Int64) -> Result[ViewWorkSession, String] {
+  let who = jobj([("sub", js("s1")), ("email", js("me@x.com"))])
+  let ws = jobj([("id", js("ws")), ("name", js("Acme"))])
+  let me = jobj([("user", patch(who, [("name", js("Me"))])), ("workspaces", jarr([patch(ws, [("role", js("owner"))])])), ("relay_urls", jarr([]))])
+  let s = vw_open(gs, patch(who, [("workspace", js("ws")), ("station", js(PC_MAPLE)), ("openAccount", jb(true)), ("startMs", ji64(now)), ("me", me)]))?
+  let stations : Array[base_codec::Json] = []
+  for a in xs {
+    let _ = s.send("attachStation", attach(address(a), "ws", j_b(a, "online")))?
+    stations.push(jobj([("id", j_get(a, "id")), ("name", j_get(a, "name")), ("online", j_get(a, "online")), ("joined", jb(true))]))
+  }
+  let view = patch(ws, [("rev", ji(1)), ("members", jarr([patch(who, [("role", js("owner"))])])), ("stations", jarr(stations))])
+  let _ = s.send("cloudWorkspace", jobj([("value", view)]))?
+  Ok(s)
+}
+
+fn pc_topic(name : String) -> base_codec::Json { jobj([("topic", js(name)), ("scope", js("ws"))]) }
+fn pc_target(name : String, id : String) -> base_codec::Json { patch(pc_topic(name), [("station", js(PC_MAPLE)), ("id", js(id))]) }
+fn detail() -> base_codec::Json { pc_target("profileDetail", PC_ID) }
+fn with_cursor(t : base_codec::Json, cursor : base_codec::Json) -> base_codec::Json {
+  if cursor is base_codec::Json::Null || base_codec::json_eq(cursor, js("")) { t } else { patch(t, [("cursor", cursor)]) }
+}
+
+fn window(rows : Int, cursor : base_codec::Json) -> base_codec::Json { with_cursor(patch(pc_topic("profiles"), [("rows", ji(rows))]), cursor) }
+
+struct PcRead {
+  count : GateCount
+  values : Array[base_codec::Json]
+  others : Int
+}
+
+fn PcRead::first(self : PcRead) -> base_codec::Json { self.values[0] }
+fn PcRead::last(self : PcRead) -> base_codec::Json { self.values[self.values.length() - 1] }
+
+fn pc_read(s : ViewWorkSession, t : base_codec::Json) -> Result[PcRead, String] {
+  let id = s.id()
+  s.gs.measure(j_s(t, "topic"))
+  let frames = s.wire(jobj([("id", ji(id)), ("subscribe", t)]))?
+  let count = s.gs.measured()
+  let values : Array[base_codec::Json] = []
+  let mut others = 0
+  for f in frames {
+    if j_i(f, "id") != id { others += 1 }
+    else if has(f, "value") { values.push(j_get(f, "value")) }
+  }
+  if values.length() == 0 { return Err("no answer for " + encoded(t) + " " + encoded(jarr(frames))) }
+  Ok(PcRead::{ count, values, others })
+}
+
+fn wire_size(v : base_codec::Json) -> Int { encoded(v).to_bytes().length() }
+
+fn pc_cost(r : PcRead) -> base_codec::Json {
+  let c = r.count
+  let v = r.first()
+  let cost = jobj([("statements", ji(c.statements)), ("rows", ji(c.rows)), ("bytes", ji(c.bytes)), ("writes", ji(c.writes)), ("vm", ji(c.vm)),
+    ("wire", ji(wire_size(v))), ("others", ji(r.others)), ("values", ji(r.values.length()))])
+  if j_get(v, "items") is base_codec::Json::Arr(_) {
+    let items : Array[base_codec::Json] = []
+    for item in get_arr(v, "items") { items.push(omit(item, "where")) }
+    put_field(cost, "wireBut", ji(wire_size(patch(v, [("items", jarr(items))]))))
+    put_field(cost, "items", ji(items.length()))
+    put_field(cost, "said", ji(items.length() + get_arr(v, "machineLogins").length()))
+  }
+  cost
+}
+
+fn pc_cursor(s : ViewWorkSession, key : base_codec::Json) -> Result[base_codec::Json, String] {
+  let mut cursor = base_codec::json_null()
+  for _ in 0..<101 {
+    let page = pc_read(s, window(200, cursor))?.first()
+    let items = get_arr(page, "items")
+    for i in 0..<items.length() {
+      if base_codec::json_eq(j_get(items[i], "key"), key) {
+        if i == 0 { return Ok(cursor) }
+        let upto = pc_read(s, window(i, cursor))?.first()
+        ensure(has(upto, "cursor"), "window before account")?
+        return Ok(j_get(upto, "cursor"))
+      }
+    }
+    ensure(has(page, "cursor"), "account outside list")?
+    cursor = j_get(page, "cursor")
+  }
+  Err("too many windows")
+}

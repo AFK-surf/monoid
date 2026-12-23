@@ -1,0 +1,217 @@
+// What the jobs' chats memo keeps across writes on real SQLite: a remote task's owner key asks nothing, and a job keyed
+// by its chat's session keeps its answer over the chat's own activity while it is the one listed chat of that session.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn lsm_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("long_jobs_session_memo: " + msg)
+  }
+}
+
+/// A listed chat `id` of `session` on `OR_ST`, titled `title`.
+fn lsm_chat(id : String, session : String, title : String) -> base_codec::Json {
+  let doc = j_set_field(cmt_payload(id, [], []), "session", base_codec::json_str(session))
+  j_set_field(doc, "title", base_codec::json_str(title))
+}
+
+fn lsm_core(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  let core = or_core(rt, sh, name)
+  let _ = ctu_upsert(core, OR_ST, lsm_chat("c-1", "chat:c-1", "One"))
+  let _ = ctu_upsert(core, OR_ST, lsm_chat("c-2", "chat:c-2", "Two"))
+  core
+}
+
+fn lsm_found(core : ClientCore, key : String) -> String {
+  match core.job_chats("longJobs").of(OR_ST, key) {
+    Some((id, title, archived, _, _)) => id + "|" + title.unwrap_or("-") + "|" + (if archived { "a" } else { "l" })
+    None => "none"
+  }
+}
+
+fn lsm_kept(core : ClientCore, key : String) -> Bool {
+  core.job_chats_memo.found.contains(job_chat_key(OR_ST, key))
+}
+
+test "long jobs session memo: a remote task's owner key reads, keeps and asks nothing" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = lsm_core(rt, sh, "lsm-remote")
+  let remote = "remote:ws:ws/b:chat:c-1"
+  let at = sh.ran.length()
+  let jc = core.job_chats("longJobs")
+  jc.want(OR_ST, remote)
+  jc.read()
+  lsm_must(jc.of(OR_ST, remote).is_none(), "none found")
+  lsm_must(jc.of(OR_ST, remote).is_none(), "none found again")
+  lsm_must(sh.ran.length() == at, "no statement, got " + (sh.ran.length() - at).to_string())
+  lsm_must(!jc.has_asked(), "no chat asked")
+  lsm_must(core.job_chats_memo.found.length() == 0, "nothing kept")
+  // (beside a chat asked: only that one read, the owner's key in no statement)
+  let mixed = core.job_chats("longJobs")
+  mixed.want(OR_ST, remote)
+  mixed.want(OR_ST, "c-1")
+  mixed.read()
+  lsm_must(jcm_named_reads(sh, at) == 1 && jcm_agent_reads(sh, at) == 0, "one listed read")
+  for i in at..<sh.ran.length() {
+    lsm_must(!sh.ran[i].contains("remote:"), "owner key read: " + sh.ran[i])
+  }
+  lsm_must(mixed.of(OR_ST, "c-1") is Some(c) && c.0 == "c-1", "the chat found")
+  lsm_must(core.job_chats_memo.found.length() == 1 && lsm_kept(core, "c-1"), "only the chat kept")
+  sh.dispose()
+}
+
+test "long jobs session memo: the one listed chat of a session holds over its own activity, with no statement" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = lsm_core(rt, sh, "lsm-holds")
+  lsm_must(lsm_found(core, "chat:c-1") == "c-1|One|l", "found by session")
+  lsm_must(core.job_chats_memo.found.get(job_chat_key(OR_ST, "chat:c-1")) is Some(e) && e.by_session, "the one of its session")
+  let _ = jcm_refreshed(core)
+  // (a message: its activity, unread and preview move; its title, creator, session and mine do not)
+  let base = lsm_chat("c-1", "chat:c-1", "One")
+  let said = j_set_field(cmt_payload("c-1", [], [], last_active=5000L, preview="new message", unread=true), "session", base_codec::json_str("chat:c-1"))
+  jc_put(core, j_set_field(said, "title", base_codec::json_str("One")))
+  lsm_must(lsm_kept(core, "chat:c-1"), "kept over its activity")
+  lsm_must(!jcm_refreshed(core).contains("longJobs"), "longJobs not made again")
+  let at = sh.ran.length()
+  lsm_must(lsm_found(core, "chat:c-1") == "c-1|One|l", "same answer")
+  lsm_must(sh.ran.length() == at, "no statement")
+  // (its place moving: it is the one candidate)
+  jc_put(core, j_set_field(base, "lastActiveAt", base_codec::json_int(9000)))
+  lsm_must(lsm_kept(core, "chat:c-1"), "kept over its place")
+  // (another chat's write naming neither its id nor its session leaves it)
+  jc_put(core, j_set_field(lsm_chat("c-2", "chat:c-2", "Two"), "preview", base_codec::json_str("x")))
+  lsm_must(lsm_kept(core, "chat:c-1"), "kept over another chat")
+  // (a row told neither way may have taken its session: let go of, read again as a cold read finds it)
+  let _ = lsm_found(core, "c-2")
+  let gen = core.db.table_generation("chat")
+  let _ = ctu_upsert(core, OR_ST, lsm_chat("c-9", "chat:c-9", "Nine"))
+  let after = core.db.table_generation("chat")
+  core.opened_chats_committed(OR_ST, [RowTold::{ opened: None, id: "c-9", before: None, after: None, counts: None }], gen, after, ArchivedTold::{ touched: false, all: false, keys: [] }, (gen, after))
+  lsm_must(!lsm_kept(core, "chat:c-1"), "a row told neither way lets it go")
+  lsm_must(lsm_kept(core, "c-2"), "one found by its id is kept")
+  lsm_must(lsm_found(core, "chat:c-1") == "c-1|One|l", "read anew")
+  sh.dispose()
+}
+
+test "long jobs session memo: its title, creator, mine, session or archive let it go and read it anew" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = lsm_core(rt, sh, "lsm-moves")
+  let base = lsm_chat("c-1", "chat:c-1", "One")
+  let creator = ljf_parse("{\"email\":\"lin@example.com\"}")
+  let cases : Array[(String, base_codec::Json, String)] = [
+    ("title", j_set_field(base, "title", base_codec::json_str("Renamed")), "c-1|Renamed|l"),
+    ("creator", j_set_field(j_set_field(base, "title", base_codec::json_str("Renamed")), "creator", creator), "c-1|Renamed|l"),
+    ("mine", j_set_field(j_set_field(j_set_field(base, "title", base_codec::json_str("Renamed")), "creator", creator), "mine", base_codec::json_bool(true)), "c-1|Renamed|l"),
+  ]
+  for c in cases {
+    let _ = lsm_found(core, "chat:c-1")
+    lsm_must(lsm_kept(core, "chat:c-1"), "kept before " + c.0)
+    jc_put(core, c.1)
+    lsm_must(!lsm_kept(core, "chat:c-1"), c.0 + " lets it go")
+    lsm_must(jcm_refreshed(core).contains("longJobs"), c.0 + " makes longJobs again")
+    lsm_must(lsm_found(core, "chat:c-1") == c.2, c.0 + " read anew")
+  }
+  // (its session moved away: it is no longer what the key names)
+  let _ = lsm_found(core, "chat:c-1")
+  jc_put(core, j_set_field(cases[2].1, "session", base_codec::json_str("chat:elsewhere")))
+  lsm_must(!lsm_kept(core, "chat:c-1"), "session moved lets it go")
+  lsm_must(lsm_found(core, "chat:c-1") == "none", "names none now")
+  // (its record saying it archived: let go of, read again as a cold read finds it)
+  jc_put(core, j_set_field(cases[2].1, "session", base_codec::json_str("chat:c-1")))
+  lsm_must(lsm_found(core, "chat:c-1") == "c-1|Renamed|l", "named again")
+  jc_put(core, j_set_field(j_set_field(cases[2].1, "session", base_codec::json_str("chat:c-1")), "archived", ljf_parse("{\"at\":2}")))
+  lsm_must(!lsm_kept(core, "chat:c-1"), "archive lets it go")
+  let arch = lsm_found(core, "chat:c-1")
+  let named = match store::chat_named_many(core.db, [(OR_ST, "chat:c-1")], false, columns_only=true) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let cold = match named.get(OR_ST + "\u{1}chat:c-1") {
+    Some(n) => n.id + "|" + n.title.unwrap_or("-") + "|" + (if n.archived { "a" } else { "l" })
+    None => "none"
+  }
+  lsm_must(arch == cold, "after its archive, as a cold read: " + arch + " / " + cold)
+  sh.dispose()
+}
+
+test "long jobs session memo: a chat taking the key as its id or session lets it go, and one of several is never held" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = lsm_core(rt, sh, "lsm-race")
+  // (a listed chat by the key's id comes before any of its session)
+  let _ = lsm_found(core, "chat:c-1")
+  jc_put(core, lsm_chat("chat:c-1", "other-session", "ById"))
+  lsm_must(!lsm_kept(core, "chat:c-1"), "a chat by its id lets it go")
+  lsm_must(lsm_found(core, "chat:c-1") == "chat:c-1|ById|l", "the chat by its id wins")
+  // (another chat of the same session: two candidates, each by its place)
+  let _ = lsm_found(core, "chat:c-2")
+  lsm_must(lsm_kept(core, "chat:c-2"), "one of its session kept")
+  let rival = j_set_field(lsm_chat("c-0", "chat:c-2", "Rival"), "lastActiveAt", base_codec::json_int(1))
+  jc_put(core, rival)
+  lsm_must(!lsm_kept(core, "chat:c-2"), "another of its session lets it go")
+  let two = lsm_found(core, "chat:c-2")
+  let named = match store::chat_named_many(core.db, [(OR_ST, "chat:c-2")], false, columns_only=true) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  lsm_must(named.get(OR_ST + "\u{1}chat:c-2") is Some(n) && two.starts_with(n.id + "|"), "as chat_named_many orders them: " + two)
+  lsm_must(core.job_chats_memo.found.get(job_chat_key(OR_ST, "chat:c-2")) is Some(e) && !e.by_session, "not the one of its session")
+  // (two candidates: any write of the winner lets it go, its place could move it behind)
+  let doc = if two.starts_with("c-0|") { rival } else { lsm_chat("c-2", "chat:c-2", "Two") }
+  jc_put(core, j_set_field(doc, "preview", base_codec::json_str("moved")))
+  lsm_must(!lsm_kept(core, "chat:c-2"), "one of several is never held")
+  sh.dispose()
+}
+
+test "long jobs session memo: answers match chat_named_many key by key, with and without the indexes ready" {
+  for ready in [true, false] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let core = lsm_core(rt, sh, "lsm-parity-" + ready.to_string())
+    let _ = ctu_upsert(core, OR_ST, lsm_chat("c-3", "chat:c-3", "Three"))
+    let _ = ctu_upsert(core, OR_ST, j_set_field(lsm_chat("c-4", "chat:c-3", "Four"), "lastActiveAt", base_codec::json_int(1)))
+    let _ = ctu_upsert(core, OR_ST, j_set_field(lsm_chat("c-5", "chat:c-5", "Five"), "archived", ljf_parse("{\"at\":2}")))
+    let _ = ctu_upsert(core, OR_ST, j_set_field(lsm_chat("chat:c-5", "x", "ArchivedById"), "archived", ljf_parse("{\"at\":2}")))
+    if !ready { core.db.indexes_later.set("chat_session", true) }
+    lsm_must(store::job_creator_ready(core.db) == ready, "readiness")
+    let keys = ["c-1", "chat:c-1", "chat:c-3", "chat:c-5", "c-5", "chat:none", "remote:ws:ws/b:chat:c-1"]
+    let pairs : Array[(String, String)] = []
+    for k in keys { pairs.push((OR_ST, k)) }
+    let named = match store::chat_named_many(core.db, pairs, false, columns_only=true) {
+      sql::SqlResult::Ok(m) => m
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let jc = core.job_chats("longJobs")
+    for k in keys { jc.want(OR_ST, k) }
+    jc.read()
+    for k in keys {
+      let want = match named.get(OR_ST + "\u{1}" + k) {
+        Some(n) => Some((n.id, n.title, n.archived, n.mine))
+        None => None
+      }
+      let got = match jc.of(OR_ST, k) {
+        Some((id, title, archived, mine, _)) => Some((id, title, archived, mine))
+        None => None
+      }
+      lsm_must(got == want, "key " + k + " ready " + ready.to_string())
+    }
+    let sole = core.job_chats_memo.found
+    lsm_must(sole.get(job_chat_key(OR_ST, "chat:c-1")) is Some(e) && e.by_session, "sole by session")
+    lsm_must(sole.get(job_chat_key(OR_ST, "chat:c-3")) is Some(e) && !e.by_session, "two of its session")
+    lsm_must(sole.get(job_chat_key(OR_ST, "c-1")) is Some(e) && !e.by_session, "by its id")
+    lsm_must(sole.get(job_chat_key(OR_ST, "chat:c-5")) is Some(e) && !e.by_session, "archived")
+    lsm_must(!sole.contains(job_chat_key(OR_ST, "remote:ws:ws/b:chat:c-1")), "owner key not kept")
+    if ready {
+      let plan = jc_plan(core.db, store::sql_chat_job_fallback_many())
+      lsm_must(plan.contains("COVERING INDEX chat_named_id") && plan.contains("COVERING INDEX chat_session"), plan)
+    }
+    sh.dispose()
+  }
+}

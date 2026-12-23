@@ -1,11 +1,17 @@
 import "codec"
 import "collections"
 import "dmath"
+import "settings"
+import "sf"
 import "sfbase"
+import "signals"
 import "ui"
+import "utf16"
 
-// Stations overview (stations_overview.mbt) and station detail workspace memberships with workspace owners
-// (station_node.mbt, station_rig.mbt): verified at both narrow and wide widths.
+// Stations overview (stations_overview.pion: the status strip, what needs a person and what is done of it in place,
+// the machines at work and the last seven days, what is shared with other workspaces, the fleet and its scheduling) and station detail workspace memberships with workspace owners
+// (station_node.mbt, station_rig.mbt): verified at both narrow and wide widths, on settings' fleet of nineteen
+// (fleet_fixture.pion) and on synthetic lists.
 
 ///|
 test "selected station overview tab shows its workspaces and workspace owners directly" {
@@ -37,41 +43,12 @@ test "tasks-only rig detail page shows its workspaces and workspace owners" {
 }
 
 ///|
-test "stations overview page lists every station with its workspaces and workspace owners, and opens station detail on tap" {
-  for case in page_cases {
-    let (w, platform) = case
-    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let t = setting_tester(.StationsOverview, w, platform=platform, mode="settings-stations")
-    if !(t.find("概览") is Some(_)) { panic("assertion failed at stations_overview_wbtest.mbt:39: " + at) }
-    if !(t.find("查看当前 workspace 中每台 station 的在线状态、所属 workspace 以及各 workspace 的 owner。") is Some(_)) { panic("assertion failed at stations_overview_wbtest.mbt:40: " + at) }
-    if !(t.find("Willow") is Some(_)) { panic("assertion failed at stations_overview_wbtest.mbt:41: " + at) }
-    if !(t.find("Apple M1 Pro") is Some(_)) { panic("assertion failed: expected station hardware identity on overview: " + at) }
-    let cpu_chips = collections::arr_filter(t.words(), fn(wd) { wd.0 == "CPU" && wd.5 > 0.0 })
-    if !(cpu_chips.length() == 1) { panic("assertion failed: expected exactly 1 CPU chip (online Willow only, not offline Maple): " + at) }
-    if !(t.find("内存") is Some(_)) { panic("assertion failed: expected compact memory chip on overview: " + at) }
-    if !(t.find("磁盘") is Some(_)) { panic("assertion failed: expected compact disk chip on overview: " + at) }
-    if !(t.find("星火工作室") is Some(_)) { panic("assertion failed at stations_overview_wbtest.mbt:42: " + at) }
-    if !(t.find("主 workspace · 当前 · Owner: 林深 (lin@spark.test)") is Some(_)) { panic("assertion failed at stations_overview_wbtest.mbt:43: " + at) }
-    if !(t.find("个人") is Some(_)) { panic("assertion failed at stations_overview_wbtest.mbt:44: " + at) }
-    let faults = t.audit()
-    if !(faults.is_empty()) { panic("assertion failed at stations_overview_wbtest.mbt:46: " + at + ": " + faults.join(" | ")) }
-    // Actually tap Willow's station row and verify it opens station detail.
-    (match tap_words(t, "Willow") { Ok(v) => v, Err(e) => panic((e).to_string()) })
-    t.run_for(ui::move_most_ms)
-    if !(sfbase::app.nav.top() == sfbase::Page::Setting(.Station("ws1/st1"))) { panic("assertion failed at stations_overview_wbtest.mbt:50: " + at + ": tapping station row opens its detail route") }
-    if !(t.find("查看当前 workspace 中每台 station 的在线状态、所属 workspace 以及各 workspace 的 owner。") is Option::None) { panic("assertion failed at stations_overview_wbtest.mbt:51: " + at + ": left overview page") }
-    let after_faults = t.audit()
-    if !(after_faults.is_empty()) { panic("assertion failed at stations_overview_wbtest.mbt:53: " + at + " after tap: " + after_faults.join(" | ")) }
-  }
-}
-
-///|
 test "narrow stations list includes overview entry leading to stations overview" {
   let t = setting_tester(.Stations, 390.0, platform=2, mode="settings-stations")
   if !(t.find("概览") is Some(_)) { panic("assertion failed at stations_overview_wbtest.mbt:60: expected true") }
   (match tap_words(t, "概览") { Ok(v) => v, Err(e) => panic((e).to_string()) })
   t.run_for(ui::move_most_ms)
-  if !(t.find("查看当前 workspace 中每台 station 的在线状态、所属 workspace 以及各 workspace 的 owner。") is Some(_)) { panic("assertion failed at stations_overview_wbtest.mbt:63: expected true") }
+  if !(t.find("处理异常、查看机器负载与容量，以及跨 workspace 共享。") is Some(_)) { panic("assertion failed at stations_overview_wbtest.mbt:63: expected true") }
   let faults = t.audit()
   if !(faults.is_empty()) { panic("assertion failed at stations_overview_wbtest.mbt:65: " + faults.join(" | ")) }
 }
@@ -122,8 +99,824 @@ test "older cloud unavailable memberships shows explicit unavailable notice inst
   if !(faults_st.is_empty()) { panic("assertion failed at stations_overview_wbtest.mbt:128: " + faults_st.join(" | ")) }
 
   let t_ov = setting_tester(.StationsOverview, 390.0, platform=2, mode="settings-stations", over=over)
+  // (the shared block stands under the workload's charts and the board: down the page, as the station page's above)
+  scrolled_to(t_ov, 390.0, msg)
   if !(t_ov.find(msg) is Some(_)) { panic("assertion failed at stations_overview_wbtest.mbt:131: expected true") }
   if !(t_ov.find("Owner:") is Option::None) { panic("assertion failed at stations_overview_wbtest.mbt:132: expected true") }
   let faults_ov = t_ov.audit()
   if !(faults_ov.is_empty()) { panic("assertion failed at stations_overview_wbtest.mbt:134: " + faults_ov.join(" | ")) }
+}
+
+///|
+fn so_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+///|
+fn so_num(n : Int) -> codec::Json {
+  codec::Json::Number(n.to_double(), Option::None)
+}
+
+///|
+/// A full station of a synthetic list: `online` (None: not said), its chats at work (None: not said), its disk's
+/// percent left (None: no meters), and more fields.
+fn so_st(id : String, online : Option[Bool], running : Option[Int], disk_left : Option[Int], more? : Array[(String, codec::Json)]) -> codec::Json {
+  let fields : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/" + id)), ("id", codec::Json::String(id)), ("name", codec::Json::String(id))]
+  match online {
+    Some(b) => fields.push(("online", if b { codec::Json::True } else { codec::Json::False }))
+    Option::None => ()
+  }
+  match disk_left {
+    Some(left) => {
+      let level = if 100 - left >= 90 { "red" } else if 100 - left >= 75 { "amber" } else { "ok" }
+      let meter = so_obj([("short", codec::Json::String("磁盘")), ("left", so_num(left)), ("level", codec::Json::String(level)), ("big", codec::Json::String("21.1")), ("unit", codec::Json::String("GB")), ("remaining", codec::Json::String("剩 21.1 G"))])
+      fields.push(("host", so_obj([("os", codec::Json::String("Ubuntu 24.04")), ("meters", codec::Json::Array([meter]))])))
+    }
+    Option::None => ()
+  }
+  match running {
+    Some(n) => fields.push(("overview", so_obj([("counts", so_obj([("running", so_num(n))]))])))
+    Option::None => ()
+  }
+  match more {
+    Some(m) => fields.extend(m)
+    Option::None => ()
+  }
+  so_obj(fields)
+}
+
+///|
+/// A Source whose topic `name` reads as `f` makes of what the fixture says of it.
+fn so_topic_over(name : String, f : (Option[codec::Json]) -> Option[codec::Json]) -> (sfbase::Source) -> sfbase::Source {
+  fn(base : sfbase::Source) -> sfbase::Source {
+    sfbase::Source::{ ..base, topic_read: fn(n, params) {
+      let snap = base.topic(n, params).get().snapshot()
+      if n == name {
+        sfbase::Topic::{ ..snap, value: f(snap.value) }
+      } else {
+        snap
+      }
+    } }
+  }
+}
+
+///|
+/// The fixture's workspace view with `key` set to `v` (none: taken out).
+fn so_view_with(key : String, v : Option[codec::Json]) -> (sfbase::Source) -> sfbase::Source {
+  so_topic_over("workspace", fn(value) {
+    match value {
+      Some(codec::Json::Object(m)) => {
+        let copy = collections::ordered_map_new()
+        collections::ordered_map_each(m, fn(k, x) { if k != key { copy.set(k, x) } })
+        match v {
+          Some(x) => copy.set(key, x)
+          Option::None => ()
+        }
+        Some(codec::Json::Object(copy))
+      }
+      other => other
+    }
+  })
+}
+
+///|
+/// A Source that notes every topic read through it (its name and what it was given), then reads it as `base` does.
+fn so_reads_over(seen : signals::Ref[Array[(String, codec::Json)]]) -> (sfbase::Source) -> sfbase::Source {
+  fn(base : sfbase::Source) -> sfbase::Source {
+    sfbase::Source::{ ..base, topic_read: fn(n, params) {
+      seen.v.push((n, codec::Json::Object(params)))
+      base.topic(n, params).get().snapshot()
+    } }
+  }
+}
+
+///|
+/// A Source that notes every call made through it (its name and what it was given), then makes it as `base` does.
+fn so_calls_over(seen : signals::Ref[Array[(String, codec::Json)]]) -> (sfbase::Source) -> sfbase::Source {
+  fn(base : sfbase::Source) -> sfbase::Source {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      seen.v.push((name, params))
+      (base.call)(name, params, done)
+    } }
+  }
+}
+
+///|
+/// A rig of a synthetic list: `reached` (None: not said), whether it is this person's, its disk's percent left where it
+/// says its machine's (None: it says none), and more fields.
+fn so_rig(id : String, reached : Option[Bool], disk_left : Option[Int], more? : Array[(String, codec::Json)]) -> codec::Json {
+  let fields : Array[(String, codec::Json)] = [("id", codec::Json::String(id)), ("name", codec::Json::String(id)), ("vouched", codec::Json::True)]
+  match reached {
+    Some(b) => fields.push(("reached", if b { codec::Json::True } else { codec::Json::False }))
+    Option::None => ()
+  }
+  match disk_left {
+    Some(left) => {
+      let level = if 100 - left >= 90 { "red" } else if 100 - left >= 75 { "amber" } else { "ok" }
+      let meter = so_obj([("short", codec::Json::String("磁盘")), ("left", so_num(left)), ("level", codec::Json::String(level)), ("big", codec::Json::String("32.4")), ("unit", codec::Json::String("GB")), ("remaining", codec::Json::String("剩 32.4 G"))])
+      fields.push(("host", so_obj([("os", codec::Json::String("Ubuntu 22.04")), ("meters", codec::Json::Array([meter]))])))
+    }
+    Option::None => ()
+  }
+  match more {
+    Some(m) => fields.extend(m)
+    Option::None => ()
+  }
+  so_obj(fields)
+}
+
+///|
+/// The jobs of a synthetic `longJobs`: at work and queued by machine (`st` an address's id), services and watches.
+fn so_jobs_view(running : Array[String], queued : Array[String], services : Int, watches : Int) -> codec::Json {
+  let job = fn(st : String) { so_obj([("station", codec::Json::String("ws1/" + st))]) }
+  let group = fn(key : String, jobs : Array[codec::Json]) { so_obj([("key", codec::Json::String(key)), ("jobs", codec::Json::Array(jobs))]) }
+  so_obj([("groups", codec::Json::Array([group("jobs", collections::arr_map(running, job)), group("queued", collections::arr_map(queued, job)), group("services", collections::arr_makei(services, fn(_) { job("s") })), group("watches", collections::arr_makei(watches, fn(_) { job("w") }))]))])
+}
+
+///|
+test "stations overview strip: machines online with every state not up, rigs by their reach, chats at work and idle" {
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  if !(so_station_state(Some(so_obj([("online", codec::Json::True)]))) == "up") { panic("up") }
+  if !(so_station_state(Some(so_obj([("online", codec::Json::True), ("reconnecting", codec::Json::True)]))) == "reconnecting") { panic("reconnecting") }
+  if !(so_station_state(Some(so_obj([("online", codec::Json::False)]))) == "offline") { panic("offline") }
+  if !(so_station_state(Some(so_obj([]))) == "unknown") { panic("unknown") }
+  if !(so_rig_reach(Some(so_obj([("reached", codec::Json::True)]))) == "up") { panic("rig up") }
+  if !(so_rig_reach(Some(so_obj([("vouched", codec::Json::True)]))) == "unknown") { panic("rig unknown") }
+  let stations = [
+    so_st("a", Some(true), Some(28), None, more=[("acceptAutoChats", codec::Json::True)]),
+    so_st("b", Some(true), Some(9), None, more=[("acceptAutoChats", codec::Json::False)]),
+    so_st("f", Some(true), Some(0), None),
+    so_st("g", Some(false), None, None),
+    so_st("h", Some(true), None, None),
+  ]
+  let rigs = [so_rig("r1", Some(true), None), so_rig("r2", None, None)]
+  let g = so_glance(stations, rigs)
+  if !(g.full_up == 4 && g.full_total == 5 && g.rig_up == 1 && g.rig_total == 2) { panic("counts: \{g.full_up}/\{g.full_total} \{g.rig_up}/\{g.rig_total}") }
+  if !(g.sub == "1 台离线、1 台状态未知") { panic("sub: " + g.sub) }
+  if !(g.auto_on == 1 && g.auto_of == 4) { panic("auto") }
+  // (h says no chats: not counted as idle, never 0)
+  if !(g.running == 37 && g.said && g.active == 2 && g.idle == 1) { panic("running: \{g.running} \{g.active} \{g.idle}") }
+  if !(so_running_sub(g) == "2 台运行、1 台空闲") { panic("running sub: " + so_running_sub(g)) }
+  let calm = so_glance([so_st("x", Some(true), Some(0), None)], [])
+  if !(calm.sub == "全部在线" && so_running_sub(calm) == "当前空闲") { panic("calm") }
+  if !(so_running_sub(so_glance([so_st("x", Some(true), None, None)], [])) == "") { panic("unsaid") }
+  let mixed = so_glance([so_st("u", Some(true), Some(0), None), so_st("r", Some(true), Some(0), None, more=[("reconnecting", codec::Json::True)]), so_st("o", Some(false), None, None)], [so_rig("q", Some(false), None)])
+  if !(mixed.full_up == 1 && mixed.sub == "2 台离线、1 台重连中") { panic("mixed: " + mixed.sub) }
+}
+
+///|
+test "stations overview jobs: counted from longJobs mine and others', by machine; jobs at work never said idle" {
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  let group = fn(key : String, sts : Array[String]) { so_obj([("key", codec::Json::String(key)), ("jobs", codec::Json::Array(collections::arr_map(sts, fn(st) { so_obj([("station", codec::Json::String("ws1/" + st))]) })))]) }
+  let view = so_obj([
+    ("groups", codec::Json::Array([group("jobs", ["a", "a", "b"]), group("queued", ["b"]), group("services", ["a", "c"]), group("watches", ["c"])])),
+    ("otherGroups", codec::Json::Array([group("jobs", ["c", "r1"])])),
+  ])
+  let j = so_jobs(Some(view))
+  if !(j.said && j.running == 5 && j.queued == 1 && j.services == 2 && j.watches == 1) { panic("counts") }
+  if !(so_jobs_on(j, "ws1/a") == (2, 0) && so_jobs_on(j, "ws1/b") == (1, 1) && so_jobs_on(j, "ws1/r1") == (1, 0) && so_jobs_on(j, "ws1/z") == (0, 0)) { panic("by machine") }
+  if !(so_jobs_sub(j) == "1 个排队") { panic("sub queued") }
+  if !(so_jobs_said(j) == "5 个运行、1 个排队、2 个服务、1 个定时") { panic("said: " + so_jobs_said(j)) }
+  if so_jobs(Option::None).said || so_jobs_sub(so_jobs(Option::None)) != "" { panic("unanswered") }
+  // (at work, nothing queued, no service or watch: how many run, never 当前空闲)
+  let busy = so_jobs(Some(so_jobs_view(["a", "b", "c"], [], 0, 0)))
+  if !(so_jobs_sub(busy) == "3 个运行") { panic("running said idle: " + so_jobs_sub(busy)) }
+  if !(so_jobs_sub(so_jobs(Some(so_jobs_view([], [], 2, 0)))) == "2 个服务") { panic("services") }
+  if !(so_jobs_sub(so_jobs(Some(so_jobs_view([], [], 0, 3)))) == "3 个定时") { panic("watches") }
+  let none = so_jobs(Some(so_obj([("groups", codec::Json::Array([]))])))
+  if !(so_jobs_sub(none) == "当前空闲" && so_jobs_said(none) == "当前空闲") { panic("idle") }
+}
+
+///|
+test "stations overview board: every machine up a row, the rest by name; five sorts; its work, meters and bars as said" {
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  let stations = [
+    so_st("a", Some(true), Some(3), Some(60)),
+    so_st("b", Some(true), Some(9), Some(5)),
+    so_st("c", Some(true), Some(0), None),
+    so_st("gone", Some(false), None, None),
+    so_st("d", Some(true), Some(0), None),
+  ]
+  let rigs = [so_rig("r1", Some(true), Some(7)), so_rig("r2", Some(false), None)]
+  let job = fn(st : String) { so_obj([("station", codec::Json::String("ws1/" + st))]) }
+  let group = fn(key : String, sts : Array[String]) { so_obj([("key", codec::Json::String(key)), ("jobs", codec::Json::Array(collections::arr_map(sts, job)))]) }
+  let j = so_jobs(Some(so_obj([("groups", codec::Json::Array([group("jobs", ["a", "a", "r1", "r1", "r1", "r1"]), group("queued", ["a"]), group("services", ["c"]), group("watches", [])]))])))
+  let (rows, down) = so_board(stations, rigs, j, "ws1")
+  let names = fn(rs : Array[SoBoardRow]) { collections::arr_map(rs, fn(r) { r.name }).join(",") }
+  if !(names(rows) == "a,b,c,d,r1" && down == ["gone", "r2"]) { panic("rows: " + names(rows) + " down " + down.join(",")) }
+  if !(rows[4].rig && rows[4].jobs == 4 && rows[0].chats == 3 && rows[0].jobs == 2 && rows[0].queued == 1 && rows[2].svc == 1) { panic("work") }
+  // (对话 / 任务: all at work, the most first or, the other way, the least; 磁盘: the most taken first or the least, those
+  // that say none last either way; CPU none said: the list's order; 机器: by name, either way; none: as it opens)
+  let by = fn(col : String, desc : Bool) { names(so_board_sorted(rows, Some(sf::TableSort::{ col: col, dir: if desc { sf::SortDir::Desc } else { sf::SortDir::Asc } }))) }
+  let sorts = [("work", true, "b,a,r1,c,d"), ("work", false, "c,d,r1,a,b"), ("disk", true, "b,r1,a,c,d"), ("disk", false, "a,r1,b,c,d"), ("cpu", true, "a,b,c,d,r1"), ("cpu", false, "a,b,c,d,r1"), ("name", false, "a,b,c,d,r1"), ("name", true, "r1,d,c,b,a")]
+  for x in sorts {
+    if !(by(x.0, x.1) == x.2) { panic("by " + x.0 + (if x.1 { " desc: " } else { " asc: " }) + by(x.0, x.1)) }
+  }
+  if !(names(so_board_sorted(rows, Option::None)) == "b,a,r1,c,d") { panic("unsorted: " + names(so_board_sorted(rows, Option::None))) }
+  if !(so_board_work(rows[0]) == "3 对话  2 任务  1 排队" && so_board_work(rows[4]) == "4 任务" && so_board_work(rows[2]) == "空闲") { panic("work said: " + so_board_work(rows[0])) }
+  // (the disk as its meter says it: what is left, its level)
+  match rows[1].disk {
+    Some(g) => if !(g.used == 95.0 && g.level == 2 && so_gauge_said(Some(g), 2) == "21.1G 剩") { panic("disk: " + so_gauge_said(Some(g), 2)) }
+    Option::None => panic("b's disk")
+  }
+  if !(rows[2].disk is Option::None && so_gauge_said(Option::None, 2) == "—" && so_board_said(rows[2]) == "未上报资源") { panic("unsaid") }
+  // (CPU as in use, however the device says it)
+  let cpu = so_obj([("short", codec::Json::String("CPU")), ("left", so_num(38)), ("level", codec::Json::String("ok")), ("big", codec::Json::String("38")), ("unit", codec::Json::String("%"))])
+  match so_gauge(Some(cpu), 0) {
+    Some(g) => if !(g.fig == "62%" && g.used == 62.0 && g.level == 0) { panic("cpu: " + g.fig) }
+    Option::None => panic("cpu none")
+  }
+  // (a bar: its groove, then each share one after another, none of nothing, never past its end)
+  let rects = so_bar_rects([(0.5, 1L), (0.0, 3L), (0.25, 2L)], 100.0, 9L)
+  if !(rects.length() == 3 && rects[0].color == 9L && rects[1].w == 50.0 && rects[2].x == 50.0 && rects[2].w == 25.0) { panic("bar") }
+  let over = so_bar_rects([(0.8, 1L), (0.8, 2L)], 100.0, 9L)
+  if !(over.length() == 3 && over[2].x + over[2].w == 100.0) { panic("bar past its end") }
+  if !(so_bar_rects([], 100.0, 9L).length() == 1) { panic("groove alone") }
+}
+
+///|
+test "stations overview systems: macOS, Windows, Linux by its names, FreeBSD, else 其他; a machine shared twice counted once" {
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  let os = fn(o : String) { so_system(Some(so_obj([("host", so_obj([("os", codec::Json::String(o))]))]))) }
+  if !(os("macOS 26.2") == "macOS" && os("Windows 11 Pro") == "Windows" && os("Ubuntu 24.04") == "Linux" && os("Arch Linux") == "Linux" && os("NixOS 25.05") == "Linux" && os("FreeBSD 14") == "FreeBSD" && os("Haiku R1") == "其他" && os("") == "") { panic("systems") }
+  let e = fn(id : String) { so_obj([("id", codec::Json::String(id)), ("workspaces", codec::Json::Array([so_obj([]), so_obj([])]))]) }
+  if !(so_shared_count([e("a"), e("a"), e("b")], ["a", "b"]) == 2) { panic("dedupe") }
+}
+
+///|
+test "stations overview needs-attention: requests first and answered in place, a machine at its worst, the releases in one row" {
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  let away = so_obj([("key", codec::Json::String("away")), ("level", codec::Json::String("red")), ("text", codec::Json::String("离线：在该机器上打开 still.fail 即可重新连接"))])
+  let stations = [
+    so_st("ok", Some(true), Some(1), Some(60)),
+    // (short of disk and held by safe mode: one row, the worse)
+    so_st("held", Some(true), Some(4), Some(5), more=[("blocked", codec::Json::String("等待同步安全模式"))]),
+    so_st("full", Some(true), Some(28), Some(5), more=[("acceptAutoChats", codec::Json::True)]),
+    so_st("paused", Some(true), Some(2), Some(6), more=[("acceptAutoChats", codec::Json::False)]),
+    so_st("tight", Some(true), Some(0), Some(20)),
+    so_st("gone", Some(false), None, None, more=[("problems", codec::Json::Array([away]))]),
+    so_st("upd", Some(false), None, None, more=[("problems", codec::Json::Array([so_obj([("key", codec::Json::String("updating")), ("text", codec::Json::String("正在更新"))])]))]),
+  ]
+  let ask = fn(id : String) { so_obj([("id", codec::Json::String(id)), ("status", codec::Json::String("pending")), ("station", codec::Json::String("ws1/ok")), ("title", codec::Json::String("跑测试")), ("reason", codec::Json::String("在 arm64 上跑")), ("by", codec::Json::String("ana@example.com")), ("timeoutKind", codec::Json::String("fixed")), ("timeoutSeconds", so_num(3600))]) }
+  let rigs = [
+    so_rig("mine", Some(true), None, more=[("mine", codec::Json::True), ("requests", codec::Json::Array([ask("q1"), ask("q2"), so_obj([("id", codec::Json::String("q3")), ("status", codec::Json::String("allowed"))])]))]),
+    so_rig("theirs", Some(true), None, more=[("requests", codec::Json::Array([ask("q4"), ask("q5")]))]),
+    so_rig("gpu", Some(true), Some(7)),
+    so_obj([("id", codec::Json::String("new")), ("name", codec::Json::String("new")), ("vouched", codec::Json::False)]),
+    so_rig("win", Some(false), None),
+    so_rig("farm", None, None),
+  ]
+  let updates = Some(so_obj([("labelText", codec::Json::String("2 台 station 有新版本")), ("items", codec::Json::Array([
+    so_obj([("station", codec::Json::String("ws1/a")), ("name", codec::Json::String("Ash")), ("state", codec::Json::String("offered")), ("canUpdate", codec::Json::True)]),
+    so_obj([("station", codec::Json::String("ws1/p")), ("name", codec::Json::String("Pine")), ("state", codec::Json::String("failed")), ("canUpdate", codec::Json::True)]),
+    so_obj([("station", codec::Json::String("ws1/c")), ("name", codec::Json::String("Cedar")), ("state", codec::Json::String("updating"))]),
+  ]))]))
+  let jobs = so_jobs(Some(so_jobs_view(["gpu", "gpu"], [], 0, 0)))
+  let a = so_attention(stations, rigs, updates, "ws1", false, jobs)
+  let names = collections::arr_map(a, fn(x) { x.name })
+  if !(names == ["mine", "mine", "theirs", "held", "full", "paused", "tight", "gpu", "gone", "new", "win", "2 台 station 有新版本"]) { panic("order: " + names.join(",")) }
+  // (this person's rig: a row a chat waiting, answered in place; another's: one row a rig, its count)
+  if !(a[0].act == 1 && a[0].req == "q1" && a[0].rig_id == "mine" && a[1].req == "q2" && a[0].tag == "借用待批") { panic("mine") }
+  if !(a[0].note.starts_with("跑测试：在 arm64 上跑。由 ana@example.com 发起，")) { panic("request note: " + a[0].note) }
+  if !(a[2].act == 0 && a[2].n == 2 && a[2].note == "2 条借用请求等待批准") { panic("theirs") }
+  if !(a[3].kind == 1 && a[3].bad && a[3].note == "等待同步安全模式") { panic("held") }
+  // (short of room: paused in place where it takes new chats; one that takes none says so)
+  if !(a[4].kind == 2 && a[4].bad && a[4].note == "磁盘剩余 21.1 GB（5%）" && a[4].tag == "28 对话" && a[4].act == 2) { panic("full: " + a[4].note + " / " + a[4].tag) }
+  if !(a[5].act == 0 && a[5].tag == "2 对话" && a[5].note == "磁盘剩余 21.1 GB（6%）、已暂停接单") { panic("paused: " + a[5].note) }
+  if !(a[6].kind == 2 && !a[6].bad && a[6].tag == "" && a[6].act == 0) { panic("tight amber, no chats") }
+  // (a rig that says its machine's: short of disk like a station, its jobs in its tag)
+  if !(a[7].rig && a[7].kind == 2 && a[7].bad && a[7].note == "磁盘剩余 32.4 GB（7%）" && a[7].tag == "2 任务") { panic("rig short: " + a[7].note + " / " + a[7].tag) }
+  if !(a[8].kind == 3 && a[8].bad && a[8].value == "" && a[8].note != "") { panic("gone") }
+  if !(a[9].rig && !a[9].bad && a[10].bad && a[10].address == "ws1/win") { panic("rigs") }
+  if !(a[11].address == "" && a[11].note == "Ash、Pine" && a[11].value == "1 台更新失败" && a[11].bad && a[11].act == 3 && a[11].n == 2) { panic("releases: " + a[11].note + " " + a[11].value) }
+  if !(so_attn_sub(a) == "4 条待批、1 台被拦截") { panic("sub: " + so_attn_sub(a)) }
+  if !(so_attn_sub(collections::arr_filter(a, fn(x) { x.kind >= 2 })) == "4 台资源告急、3 台连接异常") { panic("sub short: " + so_attn_sub(collections::arr_filter(a, fn(x) { x.kind >= 2 }))) }
+  // (keys stable while a figure moves: the same disk a little fuller keeps every row and key)
+  let moved = [so_st("full", Some(true), Some(29), Some(4), more=[("acceptAutoChats", codec::Json::True)])]
+  if !(so_attention(moved, [], Option::None, "ws1", false, jobs)[0].key == so_attention([stations[2]], [], Option::None, "ws1", false, jobs)[0].key) { panic("key moved with a figure") }
+  // (all well: nothing, 全部正常)
+  let well = so_attention([stations[0]], [rigs[5]], Some(so_obj([("items", codec::Json::Array([]))])), "ws1", false, jobs)
+  if !(well.is_empty() && so_attn_sub(well) == "全部正常") { panic("all well") }
+}
+
+///|
+test "stations overview cross-workspace groups: by other workspace's name and owners, this one left out, a repeat kept" {
+  let ws = fn(name : String, home : Bool, here : Bool, owner : String) {
+    so_obj([("workspace_name", codec::Json::String(name)), ("home", if home { codec::Json::True } else { codec::Json::False }), ("here", if here { codec::Json::True } else { codec::Json::False }), ("owners", codec::Json::Array([so_obj([("name", codec::Json::String(owner)), ("email", codec::Json::String(owner + "@example.com"))])]))])
+  }
+  let entries = [
+    so_obj([("id", codec::Json::String("s1")), ("workspaces", codec::Json::Array([ws("Here", true, true, "lin"), ws("Lab", false, false, "zhou")]))]),
+    so_obj([("id", codec::Json::String("s2")), ("workspaces", codec::Json::Array([ws("Lab", true, false, "zhou"), ws("Here", false, true, "lin")]))]),
+    // (another workspace of the same name, other owners: another group)
+    so_obj([("id", codec::Json::String("s3")), ("workspaces", codec::Json::Array([ws("Here", true, true, "lin"), ws("Lab", false, false, "ana")]))]),
+    so_obj([("id", codec::Json::String("s4")), ("workspaces", codec::Json::Array([ws("Here", true, true, "lin")]))]),
+    // (not this workspace's now: left out)
+    so_obj([("id", codec::Json::String("gone")), ("workspaces", codec::Json::Array([ws("Here", true, true, "lin"), ws("Lab", false, false, "zhou")]))]),
+  ]
+  let name_of = fn(id : String) { if id == "gone" { Option::None } else { Some(SoCrossRow::{ key: "station/ws1/" + id, address: "ws1/" + id, name: utf16::to_upper(id), emoji: "", icon: "", rig: false, home: false, console_only: false, console_managed: false }) } }
+  let gs = so_cross_groups(entries, name_of)
+  if !(gs.length() == 2) { panic("groups \{gs.length()}") }
+  if !(gs[0].name == "Lab" && gs[0].owners == "zhou (zhou@example.com)" && collections::arr_map(gs[0].rows, fn(r) { r.name }) == ["S1", "S2"]) { panic("lab zhou") }
+  if !(gs[0].rows[1].home && !gs[0].rows[0].home) { panic("home") }
+  if !(gs[1].owners == "ana (ana@example.com)" && gs[1].rows.length() == 1) { panic("lab ana") }
+  if !(collections::arr_map(gs[0].rows, fn(r) { r.key }) == ["station/ws1/s1", "station/ws1/s2"]) { panic("row keys by machine") }
+  if !(so_shared_count(entries, ["s1", "s2", "s3", "s4"]) == 3) { panic("shared count") }
+}
+
+///|
+/// Every word drawn as the page is scrolled down from `from` (scrolled_to's) until `until` is drawn: what a list made
+/// only as it comes into view says, a block at a time.
+fn so_seen_down(t : ui::Tester, w : Double, from : String, until : String) -> collections::OrderedMap[String, Bool] {
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  scrolled_to(t, w, from)
+  let x = w / 2.0
+  for _ in 0..<40 {
+    for item in t.words() {
+      seen.set(item.0, true)
+    }
+    if seen.contains(until) {
+      break
+    }
+    t.move_to(x, 450.0)
+    t.wheel(x, 450.0, 300.0)
+  }
+  seen
+}
+
+///|
+/// Whether `words` is drawn in what so_seen_down saw (in a node's words, as Tester::find finds it).
+fn so_seen_has(seen : collections::OrderedMap[String, Bool], words : String) -> Bool {
+  let found = signals::ref_new(false)
+  collections::ordered_map_each(seen, fn(k, _) { if k.contains(words) { found.v = true } })
+  found.v
+}
+
+///|
+test "stations overview on a fleet of nineteen: the strip, the workload's charts, every machine on the board, what needs a person, then the rest" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let t = setting_tester(.StationsOverview, w, platform=platform, mode="settings-stations-overview-fleet")
+    for words in ["概览", "在线机器", "17", "1 台离线、1 台状态未知", "运行中对话", "61", "10 台运行、2 台空闲", "后台任务", "2 个排队", "需处理", "1 条待批、3 台资源告急"] {
+      if t.find(words) is Option::None { panic(at + ": no " + words + ": " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
+    }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
+    if !(t.corner_faults() == []) { panic(at + ": corners") }
+    // (the workload's three charts, on the page's own span, with its way to 用量)
+    for words in ["集群负载与资源趋势", "并行与整机资源", "7 天", "30 天", "用量", "并行任务", "整机 CPU", "整机内存"] {
+      scrolled_to(t, w, words)
+      if t.find(words) is Option::None { panic(at + ": no " + words) }
+    }
+    // (the board: every machine up, its work and meters, then the others by name and every job; a block of it made
+    // only as it comes into view, so read down it as it scrolls by, from its heading to its jobs)
+    let board = so_seen_down(t, w, "任务与资源大盘", "15 个运行、2 个排队、5 个服务、3 个定时")
+    for words in ["任务与资源大盘", "17 台在线", "对话 / 任务", "CPU", "内存", "磁盘", "28 对话  5 任务  1 排队", "21.1G", "142G", "Willow", "Maple", "Cedar", "forge-01", "lab-gpu", "Birch", "Ash", "Juniper", "Pine", "Alder", "Hazel", "Spruce", "build-box", "gpu-01", "arm-runner", "win-ci", "render-node", "未上报资源", "离线 / 未核对（2 台）：Rowan、test-farm-7", "15 个运行、2 个排队、5 个服务、3 个定时"] {
+      if !so_seen_has(board, words) { panic(at + ": no " + words) }
+    }
+    if w >= 1000.0 {
+      for words in ["机器", "21.1G 剩", "62%"] {
+        if !so_seen_has(board, words) { panic(at + ": wide: no " + words) }
+      }
+    } else if w < 700.0 {
+      for words in ["磁盘 21.1G", "CPU 62%", "内存 142G"] {
+        if !so_seen_has(board, words) { panic(at + ": narrow: no " + words) }
+      }
+    }
+    // (what needs a person, under the board, each to be handled where it stands)
+    for words in ["arm-runner", "借用待批", "拒绝", "允许", "磁盘剩余 21.1 GB（5%）", "28 对话", "暂停接单", "lab-gpu", "磁盘剩余 39.3 GB（6%）、已暂停接单", "gpu-01", "磁盘剩余 32.4 GB（7%）", "2 任务", "Rowan", "2 台 station 有新版本", "Ash、Pine", "全部更新"] {
+      scrolled_to(t, w, words)
+      if t.find(words) is Option::None { panic(at + ": no " + words) }
+    }
+    scrolled_to(t, w, "跨 workspace 共享")
+    for words in ["跨 workspace 共享", "7 台", "个人", "Owner: 林深 (lin@spark.test)", "willow-lab", "开源实验室", "客户交付组"] {
+      scrolled_to(t, w, words)
+      if t.find(words) is Option::None { panic(at + ": no " + words) }
+    }
+    for words in ["其余 12 台机器仅属于当前 workspace", "集群与调度", "完整站平台分布", "macOS 6 台、Linux 4 台、Windows 2 台、1 台未上报", "自动分配新对话", "8 / 12 台在线完整站开启", "任务机共享", "2 台免批准、4 台按次审批、3 条借用生效"] {
+      scrolled_to(t, w, words)
+      if t.find(words) is Option::None { panic(at + ": no " + words) }
+    }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic(at + " scrolled: " + faults.join(" | ")) }
+    if !(t.corner_faults() == []) { panic(at + " scrolled: corners") }
+    (match tap_words(t, "自动分配新对话") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::app.nav.top() == sfbase::Page::Setting(.Scheduling)) { panic(at + ": policy row") }
+  }
+  // (the jobs' figure and row: 后台任务)
+  let t = setting_tester(.StationsOverview, 1280.0, platform=0, mode="settings-stations-overview-fleet")
+  (match tap_words(t, "2 个排队") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(.Jobs)) { panic("the jobs' figure opens 后台任务") }
+  let t = setting_tester(.StationsOverview, 1280.0, platform=0, mode="settings-stations-overview-fleet")
+  scrolled_to(t, 1280.0, "15 个运行、2 个排队、5 个服务、3 个定时")
+  (match tap_words(t, "15 个运行、2 个排队、5 个服务、3 个定时") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(.Jobs)) { panic("the jobs' row opens 后台任务") }
+  // (a machine's row opens its page)
+  let t = setting_tester(.StationsOverview, 1280.0, platform=0, mode="settings-stations-overview-fleet")
+  scrolled_to(t, 1280.0, "28 对话  5 任务  1 排队")
+  (match tap_words(t, "28 对话  5 任务  1 排队") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(.Station("ws1/st4"))) { panic("forge-01's row opens its page") }
+  // (用量 at the charts' head opens that page)
+  let t = setting_tester(.StationsOverview, 1280.0, platform=0, mode="settings-stations-overview-fleet")
+  scrolled_to(t, 1280.0, "用量")
+  (match tap_words(t, "用量") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(.Usage)) { panic("用量 opens 用量") }
+  // (a dialog of the releases where one is given: the row calls it)
+  let called = signals::ref_new(0)
+  so_test_open_updates.v = Some(fn() { called.v += 1 })
+  let t = setting_tester(.StationsOverview, 1280.0, platform=0, mode="settings-stations-overview-fleet")
+  scrolled_to(t, 1280.0, "2 台 station 有新版本")
+  (match tap_words(t, "2 台 station 有新版本") { Ok(v) => v, Err(e) => { so_test_open_updates.v = Option::None; panic((e).to_string()) } })
+  t.run_for(ui::move_most_ms)
+  so_test_open_updates.v = Option::None
+  if !(called.v == 1) { panic("open_updates called \{called.v}") }
+  // (a station's row there opens its page: lab-gpu)
+  let t = setting_tester(.StationsOverview, 1280.0, platform=0, mode="settings-stations-overview-fleet")
+  scrolled_to(t, 1280.0, "磁盘剩余 39.3 GB（6%）、已暂停接单")
+  (match tap_words(t, "磁盘剩余 39.3 GB（6%）、已暂停接单") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(.Station("ws1/st5"))) { panic("lab-gpu's row opens its page") }
+  // (Birch under 开源实验室 opens its page)
+  let t = setting_tester(.StationsOverview, 1280.0, platform=0, mode="settings-stations-overview-fleet")
+  scrolled_to(t, 1280.0, "开源实验室")
+  let lab = collections::arr_filter(t.words(), fn(e) { e.0 == "开源实验室" })
+  if lab.is_empty() { panic("开源实验室 missing") }
+  let birch = collections::arr_filter(t.words(), fn(e) { e.0 == "Birch" && e.2 > lab[0].2 && e.5 > 0.5 })
+  if birch.is_empty() { panic("Birch under 开源实验室 missing") }
+  let (_, bx, by, bw, bh, _) = birch[0]
+  t.tap(bx + bw / 2.0, by + bh / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(.Station("ws1/st6"))) { panic("Birch opens ws1/st6") }
+}
+
+///|
+/// The words `words` drawn highest on the page, shown, tapped (a segment over a column's head of the same words).
+fn so_tap_top(t : ui::Tester, words : String) -> Unit {
+  let seen = collections::arr_filter(t.words(), fn(x) { x.0 == words && x.5 > 0.5 })
+  if seen.is_empty() { panic("no " + words) }
+  let top = collections::arr_fold(seen, seen[0], fn(a, x) { if x.2 < a.2 { x } else { a } })
+  let (_, x, y, bw, bh, _) = top
+  t.tap(x + bw / 2.0, y + bh / 2.0)
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+/// The board's head in view from down the board: its title near the top, its heads under it on the screen whatever
+/// its height (up until its title is made again, scrolled_to going only down where it finds nothing).
+fn so_to_board(t : ui::Tester, w : Double) -> Unit {
+  t.move_to(w / 2.0, 450.0)
+  for _ in 0..<40 {
+    match t.find("任务与资源大盘") {
+      Option::None => t.wheel(w / 2.0, 450.0, -300.0)
+      Some((_, y)) if y < 40.0 => t.wheel(w / 2.0, 450.0, -160.0)
+      Some((_, y)) if y > 240.0 => t.wheel(w / 2.0, 450.0, 160.0)
+      _ => break
+    }
+  }
+}
+
+///|
+/// Where `name` is drawn down the page (shown), the first such.
+fn so_y_of(t : ui::Tester, name : String) -> Double {
+  match collections::arr_iter(t.words()).find_first(fn(x) { x.0 == name && x.5 > 0.0 }) {
+    Some(x) => x.2
+    Option::None => panic("no " + name)
+  }
+}
+
+///|
+test "stations overview workload and board: 30 天 asks the core again and the charts follow; the board's heads sort it, pressed again the other way" {
+  for case in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    let (w, h, platform) = case
+    let at = dmath::format_double_shortest(w)
+    let seen = signals::ref_new([])
+    let t = setting_tester(.StationsOverview, w, platform=platform, mode="settings-stations-overview-fleet", h=h, over=so_reads_over(seen))
+    scrolled_to(t, w, "30 天")
+    if !(t.find("10/23") is Option::None) { panic(at + ": a month's tick on 7 days") }
+    so_tap_top(t, "30 天")
+    t.run_for(ui::move_most_ms)
+    if !(collections::arr_any(seen.v, fn(x) { x.0 == "usageWorkload" && settings::number(Some(x.1), "days") == 30.0 })) { panic(at + ": 30 days never asked") }
+    if t.find("10/23") is Option::None { panic(at + ": the month's ticks: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic(at + " 30 days: " + faults.join(" | ")) }
+    // (as it opens, 对话 / 任务 the most first: forge-01 at the top, Juniper next)
+    scrolled_to(t, w, "任务与资源大盘")
+    scrolled_to(t, w, "Juniper")
+    if !(so_y_of(t, "forge-01") < so_y_of(t, "Juniper") && so_y_of(t, "Juniper") < so_y_of(t, "Birch")) { panic(at + ": by work") }
+    // (CPU: the busiest first; pressed again, the idlest first, win-ci that says none still last)
+    so_to_board(t, w)
+    so_tap_top(t, "CPU")
+    scrolled_to(t, w, "gpu-01")
+    if !(so_y_of(t, "gpu-01") < so_y_of(t, "forge-01")) { panic(at + ": by CPU") }
+    so_to_board(t, w)
+    so_tap_top(t, "CPU")
+    scrolled_to(t, w, "forge-01")
+    if !(so_y_of(t, "forge-01") < so_y_of(t, "gpu-01") && so_y_of(t, "gpu-01") < so_y_of(t, "win-ci")) { panic(at + ": by CPU, the least first") }
+    // (磁盘: the fullest first)
+    so_to_board(t, w)
+    so_tap_top(t, "磁盘")
+    scrolled_to(t, w, "forge-01")
+    if !(so_y_of(t, "forge-01") < so_y_of(t, "lab-gpu") && so_y_of(t, "lab-gpu") < so_y_of(t, "gpu-01") && so_y_of(t, "gpu-01") < so_y_of(t, "Willow")) { panic(at + ": by disk") }
+    // (对话 / 任务 again: the most first; pressed again, the least: Juniper just before forge-01, last)
+    so_to_board(t, w)
+    so_tap_top(t, "对话 / 任务")
+    scrolled_to(t, w, "Juniper")
+    if !(so_y_of(t, "forge-01") < so_y_of(t, "Juniper")) { panic(at + ": by work again") }
+    so_to_board(t, w)
+    so_tap_top(t, "对话 / 任务")
+    scrolled_to(t, w, "forge-01")
+    if !(so_y_of(t, "Juniper") < so_y_of(t, "forge-01")) { panic(at + ": by work, the least first") }
+    // (机器, wide: by name, A to Z whatever its case)
+    if w >= 1000.0 {
+      so_to_board(t, w)
+      so_tap_top(t, "机器")
+      scrolled_to(t, w, "Alder")
+      if !(so_y_of(t, "Alder") < so_y_of(t, "arm-runner") && so_y_of(t, "arm-runner") < so_y_of(t, "Ash") && so_y_of(t, "Ash") < so_y_of(t, "Birch")) { panic(at + ": by name") }
+    }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic(at + " sorted: " + faults.join(" | ")) }
+    if !(t.corner_faults() == []) { panic(at + " sorted: corners") }
+  }
+}
+
+///|
+test "stations overview in place: a request allowed and denied, a station paused, the releases updated, each call as its own page makes it" {
+  for allow in [true, false] {
+    let seen : signals::Ref[Array[(String, codec::Json)]] = signals::ref_new([])
+    let t = setting_tester(.StationsOverview, 1280.0, platform=0, mode="settings-stations-overview-fleet", over=so_calls_over(seen))
+    let words = if allow { "允许" } else { "拒绝" }
+    scrolled_to(t, 1280.0, words)
+    (match tap_words(t, words) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    t.run_for(ui::move_most_ms)
+    let calls = collections::arr_filter(seen.v, fn(c) { c.0 == "rig.decide" })
+    if !(calls.length() == 1) { panic(words + ": rig.decide \{calls.length()}: " + collections::arr_map(seen.v, fn(c) { c.0 }).join(",")) }
+    let p = Some(calls[0].1)
+    if !(settings::text(p, "station") == "ws1/st6" && settings::text(p, "request") == "r-9" && settings::flag(p, "allow") == allow) { panic(words + ": params") }
+    if allow {
+      if !(settings::text(p, "timeoutKind") == "fixed" && settings::number(p, "timeoutSeconds") == 28800.0) { panic("allow: its time") }
+      let ask = settings::field(p, "ask")
+      if !(settings::text(ask, "rig") == "cc33" && settings::text(ask, "name") == "arm-runner" && settings::text(ask, "session") == "s-c9" && settings::text(ask, "chat") == "CHAT/9" && settings::text(ask, "by") == "ana@example.com") { panic("allow: ask") }
+    }
+    // (pressed in place: the page stays; answered, its row goes)
+    if !(sfbase::app.nav.top() == sfbase::Page::Setting(.StationsOverview)) { panic(words + ": left the page") }
+    if !(t.find("借用待批") is Option::None) { panic(words + ": request still shown") }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic(words + ": " + faults.join(" | ")) }
+  }
+  // (forge-01, short of disk and taking new chats: paused in place, then says so)
+  let seen : signals::Ref[Array[(String, codec::Json)]] = signals::ref_new([])
+  let t = setting_tester(.StationsOverview, 1280.0, platform=0, mode="settings-stations-overview-fleet", over=so_calls_over(seen))
+  scrolled_to(t, 1280.0, "暂停接单")
+  (match tap_words(t, "暂停接单") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t.run_for(ui::move_most_ms)
+  let calls = collections::arr_filter(seen.v, fn(c) { c.0 == "autoChats.save" })
+  if !(calls.length() == 1 && settings::text(Some(calls[0].1), "station") == "ws1/st4" && settings::field(Some(calls[0].1), "enabled") is Some(codec::Json::False)) { panic("pause: " + collections::arr_map(seen.v, fn(c) { c.0 }).join(",")) }
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(.StationsOverview)) { panic("pause: left the page") }
+  if t.find("磁盘剩余 21.1 GB（5%）、已暂停接单") is Option::None { panic("pause: not said") }
+  // (the releases: each one that can be updated asked, in place)
+  let seen : signals::Ref[Array[(String, codec::Json)]] = signals::ref_new([])
+  let t = setting_tester(.StationsOverview, 1280.0, platform=0, mode="settings-stations-overview-fleet", over=so_calls_over(seen))
+  scrolled_to(t, 1280.0, "全部更新")
+  (match tap_words(t, "全部更新") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t.run_for(ui::move_most_ms)
+  let ups = collections::arr_map(collections::arr_filter(seen.v, fn(c) { c.0 == "software.update" }), fn(c) { settings::text(Some(c.1), "station") + "/" + settings::text(Some(c.1), "id") })
+  if !(ups == ["ws1/st7/station", "ws1/st9/station"]) { panic("update all: " + ups.join(",")) }
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(.StationsOverview)) { panic("update all: left the page") }
+  // (one who does not manage the workspace pauses none)
+  let member = so_topic_over("workspace", fn(v) {
+    match v {
+      Some(codec::Json::Object(m)) => {
+        let copy = collections::ordered_map_new()
+        collections::ordered_map_each(m, fn(k, x) { copy.set(k, x) })
+        copy.set("role", codec::Json::String("member"))
+        Some(codec::Json::Object(copy))
+      }
+      other => other
+    }
+  })
+  let t = setting_tester(.StationsOverview, 1280.0, platform=0, mode="settings-stations-overview-fleet", over=member)
+  scrolled_to(t, 1280.0, "磁盘剩余 21.1 GB（5%）")
+  if !(collections::arr_filter(t.words(), fn(x) { x.0 == "暂停接单" }).is_empty()) { panic("a member pauses") }
+}
+
+///|
+test "stations overview all well: no needs-attention block, 全部正常; none shared: one quiet line says so" {
+  let healthy = so_topic_over("stations", fn(v) {
+    match v {
+      Some(codec::Json::Array(a)) => Some(codec::Json::Array(collections::arr_filter(a, fn(st) { settings::text(Some(st), "id") == "st1" || settings::text(Some(st), "id") == "st2" })))
+      other => other
+    }
+  })
+  let no_rigs = so_topic_over("rigs", fn(_) { Some(so_obj([("rigs", codec::Json::Array([]))])) })
+  let no_updates = so_topic_over("stationUpdates", fn(_) { Some(so_obj([("items", codec::Json::Array([])), ("labelText", codec::Json::String(""))])) })
+  let none_shared = so_view_with("station_memberships", Some(codec::Json::Array([])))
+  let over = fn(s : sfbase::Source) { none_shared(no_updates(no_rigs(healthy(s)))) }
+  let t = setting_tester(.StationsOverview, 390.0, platform=2, mode="settings-stations-overview-fleet", over=over)
+  if t.find("全部正常") is Option::None { panic("全部正常 not said") }
+  if !(collections::arr_filter(t.words(), fn(x) { x.0 == "需处理" }).length() == 1) { panic("needs-attention block shown with nothing to do") }
+  scrolled_to(t, 390.0, "全部 2 台机器仅属于当前 workspace")
+  if t.find("全部 2 台机器仅属于当前 workspace") is Option::None { panic("none shared said: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
+  let faults = t.audit()
+  if !(faults.is_empty()) { panic(faults.join(" | ")) }
+}
+
+///|
+test "stations overview edges: every machine shared says nothing of the rest; rigs alone show no full stations' rows" {
+  let only_willow = so_topic_over("stations", fn(v) {
+    match v {
+      Some(codec::Json::Array(a)) => Some(codec::Json::Array(collections::arr_filter(a, fn(st) { settings::text(Some(st), "id") == "st1" })))
+      other => other
+    }
+  })
+  let no_rigs = so_topic_over("rigs", fn(_) { Some(so_obj([("rigs", codec::Json::Array([]))])) })
+  let t = setting_tester(.StationsOverview, 390.0, platform=2, mode="settings-stations-overview-fleet", over=fn(s) { no_rigs(only_willow(s)) })
+  if t.find("完整站在线") is Option::None { panic("no rigs: full stations' figure") }
+  scrolled_to(t, 390.0, "集群与调度")
+  if t.find("个人") is Option::None { panic("Willow's other workspace") }
+  if !(collections::arr_filter(t.words(), fn(x) { x.0.contains("仅属于当前 workspace") }).is_empty()) { panic("a rest of none said") }
+  let no_stations = so_topic_over("stations", fn(_) { Some(codec::Json::Array([])) })
+  let t = setting_tester(.StationsOverview, 390.0, platform=2, mode="settings-stations-overview-fleet", over=no_stations)
+  scrolled_to(t, 390.0, "任务机共享")
+  if t.find("任务机共享") is Option::None { panic("rigs' row") }
+  if !(t.find("完整站平台分布") is Option::None && t.find("自动分配新对话") is Option::None) { panic("full stations' rows with none") }
+  let faults = t.audit()
+  if !(faults.is_empty()) { panic(faults.join(" | ")) }
+}
+
+///|
+test "stations overview for a member: no cross-workspace block, the machines from elsewhere and why the rest is not shown" {
+  let member = so_topic_over("workspace", fn(v) {
+    match v {
+      Some(codec::Json::Object(m)) => {
+        let copy = collections::ordered_map_new()
+        collections::ordered_map_each(m, fn(k, x) { copy.set(k, x) })
+        copy.set("role", codec::Json::String("member"))
+        Some(codec::Json::Object(copy))
+      }
+      other => other
+    }
+  })
+  let t = setting_tester(.StationsOverview, 1280.0, platform=0, mode="settings-stations-overview-fleet", over=member)
+  scrolled_to(t, 1280.0, "集群与调度")
+  if !(t.find("跨 workspace 共享") is Option::None) { panic("member sees the cross-workspace block") }
+  for words in ["来自其他 workspace", "Birch", "开源实验室", "Hazel", "客户交付组", "仅 workspace 管理员可查看跨 workspace 所属详情"] {
+    scrolled_to(t, 1280.0, words)
+    if t.find(words) is Option::None { panic("member: no " + words) }
+  }
+  let faults = t.audit()
+  if !(faults.is_empty()) { panic(faults.join(" | ")) }
+}
+
+///|
+test "stations overview at 320, 390, 768 and 1280, at 1.3x and in English: nothing past its edge, audits clean" {
+  for case in [(320.0, 568.0, 2), (390.0, 844.0, 2), (768.0, 1024.0, 2), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = case
+    for lang in ["zh", "en"] {
+      for scale in [1.0, 1.3] {
+        let at = "\{dmath::format_double_shortest(w)} \{lang} \{dmath::format_double_shortest(scale)}x"
+        let t = setting_tester(.StationsOverview, w, platform=platform, mode="settings-stations-overview-fleet", h=h)
+        sf::set_language(Some(lang))
+        t.set_font_scale(scale)
+        t.draw()
+        t.run_for(ui::move_most_ms)
+        if lang == "en" && t.find("Machines online") is Option::None { sf::set_language(Option::None); panic(at + ": en") }
+        for step in 0..<14 {
+          for item in t.words() {
+            let (words, x, _, bw, _, alpha) = item
+            if alpha > 0.5 && (x < -1.0 || x + bw > w + 1.0) {
+              sf::set_language(Option::None)
+              panic(at + " step \{step}: past its edge: " + words)
+            }
+          }
+          let faults = t.audit()
+          if !(faults.is_empty()) { sf::set_language(Option::None); panic(at + " step \{step}: " + faults.join(" | ")) }
+          if !(t.corner_faults() == []) { sf::set_language(Option::None); panic(at + " step \{step}: corners") }
+          t.move_to(w / 2.0, h / 2.0)
+          t.wheel(w / 2.0, h / 2.0, h * 0.6)
+          t.run_for(ui::move_most_ms)
+        }
+        sf::set_language(Option::None)
+      }
+    }
+  }
+}
+
+///|
+test "stations overview in Comma's look at 390 and 1280: the strip a card as the others are, corners on its scale, audits clean" {
+  for case in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = case
+    let at = "comma \{dmath::format_double_shortest(w)}"
+    // (the look set once the tester is made, its resets (ui::on_reset's, the look's put back) done, before its page is
+    // made: as the app's frame sets it)
+    let t = setting_tester(.StationsOverview, w, platform=platform, mode="settings-stations-overview-fleet", h=h, host=fn(_) { sf::set_comma_look(true) })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !sf::comma_look_now() { panic(at + ": not in Comma's look") }
+    for step in 0..<10 {
+      let faults = t.audit()
+      if !(faults.is_empty()) { sf::set_comma_look(false); panic(at + " step \{step}: " + faults.join(" | ")) }
+      let corners = t.corner_faults()
+      if !(corners == []) { sf::set_comma_look(false); panic(at + " step \{step}: corners: " + corners.join(" | ")) }
+      // (scrolled from the page's edge, past its cards: a row lit under the hand is the hover's own test, not this one's)
+      t.move_to(w - 6.0, h / 2.0)
+      t.wheel(w - 6.0, h / 2.0, h * 0.6)
+      t.run_for(ui::move_most_ms)
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "stations overview as another workspace comes into view under it: none of the last one's charts while the new one's are not said" {
+  // (ws2: the same machines as ws1, read as ws1's, but its workload never answered)
+  let ws2 = fn(base : sfbase::Source) -> sfbase::Source {
+    sfbase::Source::{ ..base, topic_read: fn(n, params) {
+      let asked = collections::ordered_map_new()
+      for kv in params.to_array() {
+        asked.set(kv.0, if kv.1 == codec::Json::String("ws2") { codec::Json::String("ws1") } else { kv.1 })
+      }
+      let snap = base.topic(n, asked).get().snapshot()
+      if n == "usageWorkload" && params.get("scope") == Some(codec::Json::String("ws2")) {
+        sfbase::Topic::{ ..snap, value: Option::None }
+      } else {
+        snap
+      }
+    } }
+  }
+  for case in [(1280.0, 0), (390.0, 2)] {
+    let (w, platform) = case
+    let at = dmath::format_double_shortest(w)
+    so_test_ws.set("")
+    let t = setting_tester(.StationsOverview, w, platform=platform, mode="settings-stations-overview-fleet", over=ws2)
+    scrolled_to(t, w, "整机 CPU")
+    if t.find("整机 CPU") is Option::None { so_test_ws.set(""); panic(at + ": ws1's charts not drawn") }
+    so_test_ws.set("ws2")
+    t.run_for(ui::move_most_ms)
+    let left = collections::arr_filter(["集群负载与资源趋势", "并行与整机资源", "整机 CPU", "整机内存", "最忙 2 小时 94.1 核"], fn(x) { !(t.find(x) is Option::None) })
+    so_test_ws.set("")
+    if !left.is_empty() { panic(at + ": ws1's charts on ws2: " + left.join(", ")) }
+    // (ws2's own machines still on the board)
+    scrolled_to(t, w, "forge-01")
+    if t.find("forge-01") is Option::None { panic(at + ": ws2's board") }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
+  }
+}
+
+///|
+test "stations overview with no machine up: no heads to sort by, only who is down and every job" {
+  let only_rowan = so_topic_over("stations", fn(v) {
+    match v {
+      Some(codec::Json::Array(a)) => Some(codec::Json::Array(collections::arr_filter(a, fn(st) { settings::text(Some(st), "id") == "st10" })))
+      other => other
+    }
+  })
+  let no_rigs = so_topic_over("rigs", fn(_) { Some(so_obj([("rigs", codec::Json::Array([]))])) })
+  for case in [(1280.0, 0), (390.0, 2)] {
+    let (w, platform) = case
+    let at = dmath::format_double_shortest(w)
+    // (machines up: the heads 对话 / 任务 and 磁盘 are there, words whole as the check below reads them)
+    let up = setting_tester(.StationsOverview, w, platform=platform, mode="settings-stations-overview-fleet")
+    scrolled_to(up, w, "任务与资源大盘")
+    for words in ["对话 / 任务", "磁盘"] {
+      if !collections::arr_any(up.words(), fn(x) { x.0 == words }) { panic(at + ": machines up, no " + words) }
+    }
+    let t = setting_tester(.StationsOverview, w, platform=platform, mode="settings-stations-overview-fleet", over=fn(s) { no_rigs(only_rowan(s)) })
+    scrolled_to(t, w, "任务与资源大盘")
+    scrolled_to(t, w, "离线 / 未核对（1 台）：Rowan")
+    if t.find("离线 / 未核对（1 台）：Rowan") is Option::None { panic(at + ": who is down: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
+    // (each a node's words whole: CPU and 内存 are in the workload's charts too)
+    for words in ["机器", "对话 / 任务", "CPU", "内存", "磁盘"] {
+      if collections::arr_any(t.words(), fn(x) { x.0 == words }) { panic(at + ": " + words + " with no machine up") }
+    }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
+  }
+}
+
+test "shared station warnings never list external workspace names or IDs" {
+  let warning = so_obj([
+    ("station", settings::str("atlas")),
+    ("shared_count", codec::Json::Number(3.0, None)),
+    ("workspaces", codec::Json::Array([
+      so_obj([("id", settings::str("ws1")), ("name", settings::str("Studio"))]),
+      so_obj([("name", settings::str("Hidden"))]),
+      so_obj([("id", settings::str("")), ("name", settings::str("Secret"))]),
+    ])),
+  ])
+  if !so_mixed_stations([warning]).contains("atlas") { panic("external membership shown") }
+  let summary = so_warning_names([warning])
+  if summary != "Studio · " + sfbase::fill("web-pages.stations.orgExternal", [("count", "2")]) {
+    panic(summary)
+  }
 }

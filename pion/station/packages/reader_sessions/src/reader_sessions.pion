@@ -307,6 +307,7 @@ pub fn SessionsApp::close(self : SessionsApp) -> Unit {
 
 fn SessionsApp::maybe_rotate_gen(self : SessionsApp, prev_epoch : Int) -> Unit {
   if self.actors.gen().counters.epoch != prev_epoch {
+    let prev_root = self.remote.state.root
     self.sub.clear()
     self.jobs.state.reset()
     self.live.state.retire()
@@ -320,6 +321,9 @@ fn SessionsApp::maybe_rotate_gen(self : SessionsApp, prev_epoch : Int) -> Unit {
       self.agents,
       self.fmt_num,
     )
+    if prev_root != "" {
+      remote.state.root = prev_root
+    }
     self.sub = sub
     self.jobs = jobs
     self.live = live
@@ -414,14 +418,21 @@ pub fn run_sessions_with_host(
 }
 
 /// Production `--sessions <n> --data <dir> [--sep <sep>]` entrypoint (`reader/main.mbt:1252-1253`).
-pub fn run_sessions(data_dir : String, sep : String) -> Int {
+pub fn run_sessions(world : World, data_dir : String, sep : String) -> Int {
   let shell_dir = data_dir + "/shell"
   if !host_shim::start(shell_dir, true) {
     let _ = host_shim::write_stderr_line("the shell did not start")
     return 1
   }
-  let host = sessions_core::SessionHost::live()
-  let code = run_sessions_with_host(host, sep)
+  let worker = sessions_remote::DedupWorker::new()
+  let transport = worker.transport(sessions_core::HostTransport::live())
+  let host = sessions_core::SessionHost::new(effect::Runtime::live(transport.now_ms), transport)
+  let mut code = 1
+  scope(world, fn(s : Scope) -> Unit {
+    worker.start(s)
+    code = run_sessions_with_host(host, sep)
+    worker.stop()
+  })
   host_shim::stop()
   code
 }

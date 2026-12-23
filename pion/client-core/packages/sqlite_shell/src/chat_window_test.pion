@@ -1,0 +1,514 @@
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "store"
+
+fn window_ok[T](result : sql::SqlResult[T]) -> T {
+  match result {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+test "visible windows bound ties, hidden and unselected rows and keep the full SQL order" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("windows")
+  let db = window_ok(store::open_account_db(s.sh, "windows")).db
+  window_ok(db.exec(
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<10000) " +
+    "INSERT INTO chat(station,id,archived,ord,pinned_at,last_active,mine,json) " +
+    "SELECT CASE i%4 WHEN 0 THEN 'other/a' WHEN 1 THEN 'ws/c' WHEN 2 THEN 'ws/a' ELSE 'ws/b' END, " +
+    "printf('%05d',i),0,(i*37%71)/3.0,CASE WHEN i%7<>0 THEN 100 END,42,i%3," +
+    "CASE i%11 WHEN 1 THEN '{\"hidden\":true}' WHEN 2 THEN '{\"opener\":{\"led\":true}}' ELSE '{}' END FROM seq"
+  ))
+  let stations = ["ws/b","ws/a","ws/b"]
+  for mine in [false,true] {
+    for n in [1,30,90,512] {
+      let q = store::ChatWindowQuery::{ stations: stations, mine: mine, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: n }
+      check_visible(db, q, false)
+    }
+  }
+  db.close()
+  s.dispose()
+}
+
+// Compare every column with the original ordered query, independent of the prefix, counts and merge.
+fn check_visible(db : sql::Sql, q : store::ChatWindowQuery, with_counts : Bool, missing~ : Option[String] = None) -> Unit {
+  let stmt = if q.mine { store::sql_chat_window_mine() } else { store::sql_chat_window() }
+  let expected = window_ok(db.all(stmt, params=[
+    base_codec::json_str(store::in_order(q.stations)),
+    base_codec::json_int(if q.mine { 1 } else { 0 }),
+    base_codec::json_int(0), base_codec::json_int(0),
+    base_codec::json_str(store::keyed_apart(q.apart_threads)),
+    base_codec::json_str(store::keyed_apart(q.apart_sessions)),
+    base_codec::json_int(q.limit),
+  ]))
+  let f = store::chat_list_filter_none()
+  let counts : Map[String, (Int, Int)] = Map::new()
+  if with_counts { window_ok(store::read_chat_counts(db, q, f, counts)) }
+  match missing { Some(station) => counts.remove(station); None => () }
+  let _ = window_ok(sql::meter(db.shell, take=true))
+  let actual = window_ok(store::query_chat_window_filtered(db, q, f, counts=if with_counts { Some(counts) } else { None }))
+  must(actual.length() == expected.length(), "length")
+  for i in 0..<actual.length() {
+    let a = actual[i]
+    let r = expected[i]
+    must(
+      a.station == sql::col_text(r, 0) && a.archived == sql::col_int(r, 1) && a.id == sql::col_text(r, 2) &&
+      a.pinned_at == sql::col_opt_int64(r, 3) && a.last_active == sql::col_int64(r, 4) && a.ord == sql::col_double(r, 5),
+      "row " + i.to_string()
+    )
+  }
+  let m = window_ok(sql::meter(db.shell, take=true))
+  let mut steps = 0
+  match base_codec::json_get(m, "entries") {
+    Some(base_codec::Json::Arr(entries)) => {
+      for e in entries {
+        steps += sql::col_int([base_codec::json_get(e, "steps").unwrap_or(base_codec::json_null())], 0)
+      }
+    }
+    _ => panic("missing meter")
+  }
+  must(steps > 0 && steps < q.limit * 250 + 1000, "steps " + steps.to_string())
+}
+
+test "visible windows use exact counts, skip empty stations and switch only after the index commits" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let first = window_ok(store::open_account_db(s.sh, "upgrade")).db
+  window_ok(first.exec(
+    "DROP INDEX chat_visible; " +
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<90) " +
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,json) " +
+    "SELECT CASE i%2 WHEN 0 THEN 'a' ELSE 'b' END, i,0,i%3,i,i,100,42,1,'{}' FROM seq"
+  ))
+  first.close()
+  let db = window_ok(store::open_account_db(s.sh, "upgrade")).db
+  let q = store::ChatWindowQuery::{ stations: ["b","a"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 90 }
+  must(db.indexes_later.contains("chat_visible"), "deferred")
+  check_visible(db, q, true)
+  must(store::maint_chat_index(db, None, "chat_visible") is store::MaintStepped::More(false), "built")
+  must(!db.indexes_later.contains("chat_visible"), "available")
+  for n in [89,90,91] {
+    let from = s.ran.length()
+    check_visible(db, store::ChatWindowQuery::{ ..q, limit: n }, true)
+    must(s.ran.length() - from == 3, "reference, counts and a single window query")
+  }
+  let stations = q.stations.copy()
+  for i in 0..<198 { stations.push("empty" + i.to_string()) }
+  let from = s.ran.length()
+  check_visible(db, store::ChatWindowQuery::{ ..q, stations: stations, limit: 30 }, true)
+  must(s.ran.length() - from < 16, "no call per empty station")
+  for i in 0..<40 {
+    let n = (i * 41 + 17) % 91 + 1
+    window_ok(db.exec("UPDATE chat SET mine = (thread * 17 + " + i.to_string() + ") % 3, last_active = (thread * 13 + " + n.to_string() + ") % 9, pinned_at = CASE WHEN thread % 4 = 0 THEN thread % 5 END"))
+    check_visible(db, store::ChatWindowQuery::{
+      ..q, mine: i % 2 == 0, limit: n,
+      apart_threads: if i % 3 == 0 { ["b\u{01}3"] } else { [] },
+      apart_sessions: if i % 5 == 0 { ["a\u{01}4"] } else { [] },
+    }, true)
+  }
+  db.close()
+  s.dispose()
+}
+
+test "visible windows resume a tied boundary in station order even with the prefix reversed" {
+  let rt = effect::Runtime::new()
+  let s = SqliteShell::new(rt)
+  s.seed_empty_account("ties")
+  // SQLite promises no order for the outer SELECT. Reverse only the bounded prefix, never the reference.
+  let prefixes = [0]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let got = s.answer(op, args)
+      if op == "sql.all" && s.ran[s.ran.length()-1].contains("ord, hidden, led FROM chat INDEXED BY") {
+        prefixes[0] += 1
+        match got {
+          shell::AskResult::Ok(base_codec::Json::Arr(rows)) => {
+            let reversed : Array[base_codec::Json] = []
+            for i in 0..<rows.length() { reversed.push(rows[rows.length()-1-i]) }
+            return shell::AskResult::Ok(base_codec::json_arr(reversed))
+          }
+          _ => ()
+        }
+      }
+      got
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = window_ok(store::open_account_db(sh, "ties")).db
+  window_ok(db.exec(
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<10000) " +
+    "INSERT INTO chat(station,id,archived,ord,pinned_at,last_active,mine,json) " +
+    "SELECT CASE WHEN i=1 THEN 'ws/c' WHEN i=2 OR i BETWEEN 4 AND 7 THEN 'ws/b' ELSE 'ws/a' END," +
+    "printf('%05d',i),0,i%7,NULL,CASE WHEN i=1 THEN 102 WHEN i<=3 THEN 101 ELSE 42 END," +
+    "CASE WHEN i<=7 THEN 1 ELSE i%3 END,'{}' FROM seq"
+  ))
+  for pin in ["NULL","100"] {
+    window_ok(db.exec("UPDATE chat SET pinned_at=" + pin))
+    for mine in [false,true] {
+      for n in [1,2,3,4,30,90,512] {
+        let q = store::ChatWindowQuery::{ stations: ["ws/b","ws/a","ws/c"], mine: mine, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: n }
+        let from = s.ran.length()
+        prefixes[0] = 0
+        check_visible(db, q, true)
+        let calls = s.ran.length() - from - 2 // reference and counts
+        let expected = if n == 1 || n == 3 { 1 } else if n <= 4 { 2 } else { 3 }
+        must(prefixes[0] == 1 && calls == expected, "boundary calls " + calls.to_string())
+      }
+    }
+  }
+  db.close()
+  s.dispose()
+}
+
+test "visible windows skip stations without the boundary key only after a miss" {
+  let rt = effect::Runtime::new()
+  let s = SqliteShell::new(rt)
+  s.seed_empty_account("sparse_ties")
+  let hits = [0]
+  let limited = [false]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let got = s.answer(op, args)
+      if op == "sql.all" && s.ran[s.ran.length()-1].contains("SELECT k.value FROM json_each") {
+        limited[0] = s.ran[s.ran.length()-1].contains("LIMIT")
+        match got {
+          shell::AskResult::Ok(base_codec::Json::Arr(rows)) => { hits[0] += rows.length() }
+          _ => ()
+        }
+      }
+      got
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = window_ok(store::open_account_db(sh, "sparse_ties")).db
+  window_ok(db.exec(
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<10000) " +
+    "INSERT INTO chat(station,id,archived,ord,last_active,mine,json) " +
+    "SELECT CASE WHEN i<200 THEN 'ws/'||i ELSE 'ws/hot' END,printf('%05d',i),0,i%7," +
+    "CASE WHEN i<199 THEN 41 ELSE 42 END,CASE WHEN i<200 THEN 1 ELSE i%3 END,'{}' FROM seq"
+  ))
+  for front in [false,true] {
+    let stations : Array[String] = []
+    if front { stations.push("ws/hot") }
+    for i in 1..<200 { stations.push("ws/" + i.to_string()) }
+    stations.push("ws/199")
+    stations.push("ws/hot")
+    for mine in [false,true] {
+      let q = store::ChatWindowQuery::{ stations: stations, mine: mine, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 90 }
+      let from = s.ran.length()
+      check_visible(db, q, false)
+      let calls = s.ran.length() - from - 1
+      let expected = if front { 2 } else { 5 }
+      must(calls == expected, "sparse calls " + calls.to_string())
+      let matched = if front { 0 } else { 2 }
+      must(hits[0] == matched, "sparse hits")
+      hits[0] = 0
+    }
+  }
+  // 89 earlier rows leave one slot. All 199 remaining stations have that boundary key.
+  window_ok(db.exec("UPDATE chat SET last_active=42 WHERE station!='ws/1'"))
+  window_ok(db.exec("UPDATE chat SET last_active=43,mine=1 WHERE id BETWEEN '00200' AND '00288'"))
+  let dense : Array[String] = []
+  for i in 1..<200 { dense.push("ws/" + i.to_string()) }
+  dense.push("ws/hot")
+  for mine in [false,true] {
+    for n in [90,287,288,289,512] {
+      let q = store::ChatWindowQuery::{ stations: dense, mine: mine, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: n }
+      check_visible(db, q, false)
+      let want = if n-89 < 199 { n-89 } else { 199 }
+      must(hits[0] == want, "dense hits " + hits[0].to_string())
+      must(limited[0] == (199 > n-89), "limit only when fewer slots than stations")
+      hits[0] = 0
+    }
+  }
+  db.close()
+  s.dispose()
+}
+
+test "visible windows read the whole selection only when exact counts fit" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("direct")
+  let db = window_ok(store::open_account_db(s.sh, "direct")).db
+  window_ok(db.exec(
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<90) " +
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,json) " +
+    "SELECT CASE i%2 WHEN 0 THEN 'ws/a' ELSE 'ws/b' END,printf('%05d',i),0,i%3,i,i," +
+    "CASE WHEN i<=44 THEN 100 END,42,1,'{}' FROM seq"
+  ))
+  for mine in [false,true] {
+    for stations in [["ws/a","ws/b","ws/a","ws/empty"],["ws/b","ws/a","ws/b","ws/empty"]] {
+      for n in [89,90,91] {
+        for mode in ["both","missing","none","single","thread","session"] {
+          let q = store::ChatWindowQuery::{
+            stations: if mode == "single" { ["ws/a","ws/a","ws/empty"] } else { stations },
+            mine: mine, hidden: 0, watching: false, limit: n,
+            apart_threads: if mode == "thread" { ["ws/a\u{01}2"] } else { [] },
+            apart_sessions: if mode == "session" { ["ws/b\u{01}3"] } else { [] },
+          }
+          let from = s.ran.length()
+          check_visible(db, q, mode != "none", missing=if mode == "missing" { Some("ws/b") } else { None })
+          let mut direct = 0
+          for i in from..<s.ran.length() {
+            if s.ran[i].contains("json_each(?1) k CROSS JOIN chat c INDEXED BY chat_visible") {
+              must(s.ran[i].contains("LIMIT ?2"), "bounded selection")
+              direct += 1
+            }
+          }
+          // (a row kept apart is left out of the counts and of the same one read)
+          let want = if (mode == "both" && n >= 90) || ((mode == "thread" || mode == "session") && n >= 89) { 1 } else { 0 }
+          must(direct == want, "read all only with complete counts " + mode + " " + n.to_string() + " " + direct.to_string())
+        }
+      }
+    }
+  }
+  db.close()
+  s.dispose()
+}
+
+test "window growth: per-station cursors preserve the full order across pins, ties, skew and empty stations" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("visible-growth")
+  let db = window_ok(store::open_account_db(s.sh, "visible-growth")).db
+  let f = store::chat_list_filter_none()
+  for kind in ["mixed", "ties", "skew", "one"] {
+    let station = match kind {
+      "skew" => "CASE WHEN i < 280 THEN 'a' ELSE 'b' END"
+      "one" => "'a'"
+      _ => "CASE i%3 WHEN 0 THEN 'b' WHEN 1 THEN 'a' ELSE 'c' END"
+    }
+    window_ok(db.exec("DELETE FROM chat; WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<360) " +
+      "INSERT INTO chat(station,id,archived,ord,pinned_at,last_active,mine,json) SELECT " + station +
+      ",printf('%05d',i),0,(i%7)/3.0,CASE WHEN i<=14 THEN 100 END," +
+      (if kind == "ties" { "42" } else { "500-i" }) + ",i%3,'{}' FROM seq"))
+    for mine in [true, false] {
+      let stations = if kind == "one" { ["a"] } else { ["c", "a", "b", "empty"] }
+      let q = store::ChatWindowQuery::{ stations, mine, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 3 }
+      let counts : Map[String, (Int, Int)] = Map::new()
+      window_ok(store::read_chat_counts(db, q, f, counts))
+      let mut prefix = window_ok(store::query_chat_window_filtered(db, q, f, counts=Some(counts)))
+      let mut sought = false
+      for n in [25, 50, 100, 150, 200, 400] {
+        let next = store::ChatWindowQuery::{ ..q, limit: n }
+        let from = s.ran.length()
+        let grown = window_ok(store::query_chat_window_filtered(db, next, f, counts=Some(counts), prefix=Some(prefix)))
+        for i in from..<s.ran.length() {
+          if s.ran[i].contains("last_active <= ?2") {
+            sought = true
+            must(!s.ran[i].contains("OFFSET"), "seek by key")
+          }
+        }
+        let full = window_ok(store::query_chat_window_filtered(db, next, f, counts=Some(counts)))
+        must(grown.length() == full.length(), kind + " length")
+        for i in 0..<full.length() {
+          let a = grown[i]
+          let b = full[i]
+          must(a.station == b.station && a.id == b.id && a.archived == b.archived && a.pinned_at == b.pinned_at &&
+            a.last_active == b.last_active && a.ord == b.ord, kind + " row " + i.to_string())
+        }
+        prefix = grown
+      }
+      must(sought, kind + " reached the cursor")
+    }
+  }
+  db.close()
+  s.dispose()
+}
+
+fn keyset_reads(s : SqliteShell, from : Int) -> Array[String] {
+  let out : Array[String] = []
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains("AND pinned_at IS NULL AND last_active <= ?") && !s.ran[i].contains("chat_visible") { out.push(s.ran[i]) }
+  }
+  out
+}
+
+fn same_windows(got : Array[store::ChatWindowRow], want : Array[store::ChatWindowRow], what : String) -> Unit {
+  must(got.length() == want.length(), what + " length " + got.length().to_string() + " " + want.length().to_string())
+  for i in 0..<want.length() {
+    let a = got[i]
+    let b = want[i]
+    must(a.station == b.station && a.id == b.id && a.archived == b.archived && a.pinned_at == b.pinned_at &&
+      a.last_active == b.last_active && a.ord == b.ord, what + " row " + i.to_string())
+  }
+}
+
+fn window_growth_setup(name : String) -> (SqliteShell, sql::Sql) {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account(name)
+  let db = window_ok(store::open_account_db(s.sh, name)).db
+  // Eight stations of this workspace (`place` against their names' order), four of another and a thin one; pins, times
+  // tied in threes and by the dozen, hidden rows, sub-chats and both mine values.
+  window_ok(db.exec(
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<3000) " +
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,json) " +
+    "SELECT CASE WHEN i%40=7 THEN 'thin/t'||(i%3) WHEN i%5=0 THEN 'other/o'||(i%4) ELSE 'ws/s'||(i%8) END," +
+    "printf('%05d',i),CASE WHEN i%53=0 THEN 1 ELSE 0 END,(i*37%11)/3.0,i,'x'||i," +
+    "CASE WHEN i%97=0 THEN 900+i%4 END,CASE WHEN i BETWEEN 600 AND 660 THEN 5000 ELSE 1000000-(i/3)*1000 END,i%3=1," +
+    "CASE i%13 WHEN 1 THEN '{\"hidden\":true}' WHEN 2 THEN '{\"opener\":{\"led\":true}}' ELSE '{}' END FROM seq"
+  ))
+  // (an account's database as it stands once its window indexes are made whole: `chat_recent` covering)
+  window_ok(db.exec(store::sql_ensure_chat_window_indexes()))
+  (s, db)
+}
+
+fn window_growth_seeded_range(s : SqliteShell, db : sql::Sql, from_seed : Int, to_seed : Int) -> Unit {
+  let f = store::chat_list_filter_none()
+  let dense = ["ws/s5","ws/s1","ws/s7","ws/s0","ws/s3","ws/s6","ws/s2","ws/s4","ws/s9"]
+  let mut seeded = 0
+  // Each seed replaces all three sort/filter inputs. Group equal mine masks so the
+  // counts triggers need not move 2,000 rows each time. End on the same seed for
+  // the sparse and deferred-index checks that use the final contents.
+  let seeds : Array[Int] = []
+  for offset in 0..<3 {
+    for seed in from_seed..<to_seed {
+      if seed % 3 == (to_seed + offset) % 3 { seeds.push(seed) }
+    }
+  }
+  for seed in seeds {
+    let spread = [3, 40, 400, 3000][seed % 4]
+    let id = "(CAST(id AS INTEGER) + " + seed.to_string() + ")"
+    let mine = id + " % 3 = 0"
+    let pin = "CASE WHEN " + id + " % " + (seed % 5 * 40 + 23).to_string() + " = 0 THEN 900 + CAST(id AS INTEGER) % 3 END"
+    // Only changed flags need the counts triggers. Every row still gets its new time.
+    window_ok(db.exec("UPDATE chat SET pinned_at = " + pin + ", mine = " + mine +
+      " WHERE pinned_at IS NOT (" + pin + ") OR mine IS NOT (" + mine + ")"))
+    window_ok(db.exec("UPDATE chat SET last_active = 1000000 - ((CAST(id AS INTEGER) * " + (seed * 7 + 3).to_string() + ") % " +
+      spread.to_string() + ") * 1000"))
+    let order : Array[String] = []
+    for i in 0..<dense.length() { order.push(dense[(i * 5 + seed) % dense.length()]) }
+    let q = store::ChatWindowQuery::{
+      stations: order, mine: seed % 3 == 1, hidden: 0, watching: false, limit: seed % 29 + 2,
+      apart_threads: if seed % 7 == 3 { ["ws/s2\u{01}" + (seed * 11).to_string()] } else { [] },
+      apart_sessions: [],
+    }
+    let counts : Map[String, (Int, Int)] = Map::new()
+    window_ok(store::read_chat_counts(db, q, f, counts))
+    let density = store::WindowDensity::new()
+    let mut prefix = window_ok(store::query_chat_window_filtered(db, q, f, counts=Some(counts), density=Some(density)))
+    let mut n = q.limit
+    for step in 0..<4 {
+      n += (seed * 13 + step * 17) % 45 + 1
+      let next = store::ChatWindowQuery::{ ..q, limit: n }
+      let from = s.ran.length()
+      let grown = window_ok(store::query_chat_window_filtered(db, next, f, counts=Some(counts), prefix=Some(prefix), density=Some(density)))
+      seeded += keyset_reads(s, from).length()
+      same_windows(grown, window_ok(store::query_chat_window_filtered(db, next, f, counts=Some(counts))), "seed " + seed.to_string() + " " + n.to_string())
+      prefix = grown
+    }
+  }
+  must(seeded >= (to_seed - from_seed), "seeded lists read on by key " + seeded.to_string())
+}
+
+test "window growth reads many stations' rows after the prefix by key, or merges where the list is sparse" {
+  let (s, db) = window_growth_setup("keyset-growth")
+  let f = store::chat_list_filter_none()
+  let dense = ["ws/s5","ws/s1","ws/s7","ws/s0","ws/s3","ws/s6","ws/s2","ws/s4","ws/s9"]
+  let few = ["ws/s5","ws/s1","ws/s7"]
+  let thin = ["thin/t2","thin/t0","thin/t1"]
+  let mut keyset = 0
+  for stations in [dense, few, thin] {
+    for mine in [false, true] {
+      for apart in [0, 1, 2] {
+        let q = store::ChatWindowQuery::{
+          stations, mine, hidden: 0, watching: false, limit: 30,
+          apart_threads: if apart == 1 { ["ws/s1\u{01}9", "ws/s5\u{01}21"] } else { [] },
+          apart_sessions: if apart == 2 { ["ws/s3\u{01}x11", "thin/t1\u{01}x47"] } else { [] },
+        }
+        let counts : Map[String, (Int, Int)] = Map::new()
+        window_ok(store::read_chat_counts(db, q, f, counts))
+        let density = store::WindowDensity::new()
+        let mut prefix = window_ok(store::query_chat_window_filtered(db, q, f, counts=Some(counts), density=Some(density)))
+        let what = stations[0] + "+" + stations.length().to_string() + " " + mine.to_string() + " " + apart.to_string()
+        // (the thin stations' mine rows fit one window, read whole by their counts)
+        must(density.sparse == (stations[0] == "thin/t2" && !mine), what + " sparse at first " + density.sparse.to_string())
+        for n in [60, 90, 120, 330, 1200] {
+          let next = store::ChatWindowQuery::{ ..q, limit: n }
+          let from = s.ran.length()
+          let sparse = density.sparse
+          let grown = window_ok(store::query_chat_window_filtered(db, next, f, counts=Some(counts), prefix=Some(prefix), density=Some(density)))
+          let reads = keyset_reads(s, from)
+          // (never with three stations a seek each merges, nor once the list read sparse; rows kept apart never merge)
+          if (stations.length() < 4 && apart == 0) || sparse { must(reads.length() == 0, what + " no keyset " + n.to_string()) }
+          must(reads.length() <= 1, what + " one statement")
+          for r in reads {
+            let unbound : Array[base_codec::Json] = []
+            for _ in 0..<(if apart > 0 { 6 } else { 4 }) { unbound.push(base_codec::json_null()) }
+            let plan = window_ok(db.all("EXPLAIN QUERY PLAN " + r, params=unbound))
+            let mut covering = false
+            let details : Array[String] = []
+            for row in plan { details.push(sql::col_text(row, 3)) }
+            for row in plan {
+              let detail = sql::col_text(row, 3)
+              must(!detail.contains("TEMP B-TREE") && !detail.starts_with("SCAN chat"), what + " plan " + detail)
+              if detail.contains("USING COVERING INDEX " + (if mine { "chat_mine" } else { "chat_recent" })) { covering = true }
+            }
+            must(covering, what + " covering " + details.join(" | "))
+            keyset += 1
+          }
+          same_windows(grown, window_ok(store::query_chat_window_filtered(db, next, f, counts=Some(counts))), what + " " + n.to_string())
+          prefix = grown
+        }
+      }
+    }
+  }
+  must(keyset >= 18, "dense lists read on by key " + keyset.to_string())
+  db.close()
+  s.dispose()
+}
+
+test "window growth seeded 0..16: times tied, pins, mine and shuffled stations read on by key" {
+  let (s, db) = window_growth_setup("keyset-growth-s0")
+  window_growth_seeded_range(s, db, 0, 16)
+  db.close()
+  s.dispose()
+}
+
+test "window growth seeded 16..32: times tied, pins, mine and shuffled stations read on by key" {
+  let (s, db) = window_growth_setup("keyset-growth-s1")
+  window_growth_seeded_range(s, db, 16, 32)
+  db.close()
+  s.dispose()
+}
+
+test "window growth seeded 32..48: shuffled stations, sparse fallback and deferred index" {
+  let (s, db) = window_growth_setup("keyset-growth-s2")
+  let f = store::chat_list_filter_none()
+  let dense = ["ws/s5","ws/s1","ws/s7","ws/s0","ws/s3","ws/s6","ws/s2","ws/s4","ws/s9"]
+  window_growth_seeded_range(s, db, 32, 48)
+  // A list not known sparse that reads too few rows on merges, and its next pages merge at once.
+  let q = store::ChatWindowQuery::{ stations: ["thin/t2","thin/t0","thin/t1","other/o1"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 30 }
+  let counts : Map[String, (Int, Int)] = Map::new()
+  window_ok(store::read_chat_counts(db, q, f, counts))
+  let prefix = window_ok(store::query_chat_window_filtered(db, q, f, counts=Some(counts)))
+  let density = store::WindowDensity::new()
+  let next = store::ChatWindowQuery::{ ..q, limit: 60 }
+  let from = s.ran.length()
+  let grown = window_ok(store::query_chat_window_filtered(db, next, f, counts=Some(counts), prefix=Some(prefix), density=Some(density)))
+  must(keyset_reads(s, from).length() == 1 && density.sparse, "tried once and learned sparse")
+  same_windows(grown, window_ok(store::query_chat_window_filtered(db, next, f, counts=Some(counts))), "thin merged")
+  let again = s.ran.length()
+  let more = store::ChatWindowQuery::{ ..q, limit: 90 }
+  let grown2 = window_ok(store::query_chat_window_filtered(db, more, f, counts=Some(counts), prefix=Some(grown), density=Some(density)))
+  must(keyset_reads(s, again).length() == 0, "sparse merges at once")
+  same_windows(grown2, window_ok(store::query_chat_window_filtered(db, more, f, counts=Some(counts))), "thin merged again")
+  // An index not made yet is never named.
+  let dq = store::ChatWindowQuery::{ ..q, stations: dense }
+  let dcounts : Map[String, (Int, Int)] = Map::new()
+  window_ok(store::read_chat_counts(db, dq, f, dcounts))
+  let dprefix = window_ok(store::query_chat_window_filtered(db, dq, f, counts=Some(dcounts)))
+  db.indexes_later.set("chat_recent", true)
+  let later = s.ran.length()
+  let dn = store::ChatWindowQuery::{ ..dq, limit: 60 }
+  let dgrown = window_ok(store::query_chat_window_filtered(db, dn, f, counts=Some(dcounts), prefix=Some(dprefix), density=Some(store::WindowDensity::new())))
+  must(keyset_reads(s, later).length() == 0, "no keyset before chat_recent is made")
+  db.indexes_later.remove("chat_recent")
+  same_windows(dgrown, window_ok(store::query_chat_window_filtered(db, dn, f, counts=Some(dcounts))), "later merged")
+  db.close()
+  s.dispose()
+}

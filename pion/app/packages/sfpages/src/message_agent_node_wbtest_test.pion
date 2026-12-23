@@ -307,3 +307,41 @@ test "an agent's message with no line of its at work before it: its picture ther
   // (its words revealed from that moment, varied by its seq)
   if !(agent_out_reveal(p, sfbase::Message::{ ..ag_msg("links"), seq: 42.0 }) == (500.0, 42)) { panic("assert_eq failed at message_agent_node_wbtest.mbt:379") }
 }
+
+///|
+test "a joined standalone approval card renders its card without repeating the agent's header" {
+  let make = fn(joined : Bool) {
+    sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(10.0, Option::None)),
+      ("thread", codec::Json::Number(7.0, Option::None)),
+      ("ts", codec::Json::String("ts10")),
+      ("authorKind", codec::Json::String("agent")),
+      ("author", codec::Json::String("codex")),
+      ("text", codec::Json::String("")),
+      ("joined", if joined { codec::Json::True } else { codec::Json::False }),
+      ("by", codec::Json::Object(collections::ordered_map_from_array([
+        ("name", codec::Json::String("Codex")),
+        ("agent", codec::Json::String("s-c1")),
+      ]))),
+      ("card", codec::Json::Object(collections::ordered_map_from_array([
+        ("type", codec::Json::String("options")),
+        ("vaultAsk", codec::Json::Object(collections::ordered_map_from_array([
+          ("name", codec::Json::String("deploy key")),
+          ("reason", codec::Json::String("部署要用")),
+        ]))),
+      ]))),
+      ("createdAt", codec::Json::Number(10.0, Option::None)),
+      ("time", sffixture::ago("1 分钟前", "2026-11-11 21:07")),
+    ])))
+  }
+  let standalone = ag_new_row(760.0, fn() { make(false) })
+  standalone.run_for(ui::move_most_ms)
+  if !(standalone.find("Codex") is Some(_)) { panic("standalone approval card should show agent name") }
+  if !(standalone.find("deploy key") is Some(_)) { panic("standalone approval card should show card content") }
+  let joined_t = ag_new_row(760.0, fn() { make(true) })
+  joined_t.run_for(ui::move_most_ms)
+  if !(joined_t.find("Codex") is Option::None) { panic("joined approval card must omit duplicate agent header") }
+  if !(joined_t.find("deploy key") is Some(_)) { panic("joined approval card must still render card content") }
+  let faults = audit_but_card_marks(joined_t)
+  if !(faults == []) { panic("joined approval card layout faults: " + faults.join(" | ")) }
+}

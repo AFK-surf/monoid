@@ -59,7 +59,7 @@ fn FollowBackoff::timeout_ms(self : FollowBackoff, now : Int64) -> Int {
 
 fn memory_agent_home(w : World, data : String) -> String {
   let agent = match read_json(w, data + "/config.json") { Ok(c) => match base_codec::json_get(c, "agentHome") { Some(Str(a)) if a != "" => a; _ => "agent" }; Err(_) => "agent" }
-  if agent.starts_with("/") { agent } else { data + "/" + agent }
+  station_sys::resolve_under(data, agent)
 }
 
 // The directories followed under `root`, by where they are in it ("" the home itself), up to `most`.

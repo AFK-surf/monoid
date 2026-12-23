@@ -26,8 +26,18 @@ test "Station transfer imports threads before enabling Hub and rolls back on ref
           reply(Err(HubConnectFault::{ error: protocol::CoreError::{ code: "duplicate", message: "duplicate" }, refused: true }))
           "connect.upsert" => reply(Ok(hub_test_json("{\"revision\":4}")))
           "connect.admin" => {
-            hub_must(j_str(json, "action") == "importThreads", "provider thread import")
-            reply(Ok(base_codec::Json::Null))
+            let action = j_str(json, "action")
+            if action == "importThreads" {
+              reply(Ok(base_codec::Json::Null))
+            } else if action == "importRoutes" {
+              let routes = present::cj_arr(hub_field(json, "params"), "routes")
+              let timeout_ms = j_int64(json, "timeoutMs")
+              hub_must(timeout_ms == 18000L && timeout_ms < 30000L, "importRoutes uses 18000ms timeout below 30000ms")
+              hub_must(routes.length() == 1 && j_str(routes[0], "station") == "st1", "batched thread route")
+              reply(Ok(base_codec::Json::Null))
+            } else {
+              panic("unexpected connect.admin action: " + action)
+            }
           }
           "connect.route" => {
             hub_must(j_str(json, "station") == "st1", "thread route")
@@ -50,7 +60,7 @@ test "Station transfer imports threads before enabling Hub and rolls back on ref
     hub_move_in(io, "local", fn(r : Result[base_codec::Json, HubConnectFault]) {
       complete.push(match r { Ok(json) => j_str(json, "id") == "shared"; Err(_) => false })
     })
-    let prefix = ["prepare", "connect.list", "connect.upsert", "connect.admin", "connect.route", "connect.upsert"]
+    let prefix = ["prepare", "connect.list", "connect.upsert", "connect.admin", "connect.admin", "connect.upsert"]
     if reject { prefix.push("abort"); prefix.push("connect.delete") }
     else { prefix.push("finish") }
     hub_must(steps == prefix && complete == [!reject], "transfer and rollback sequence")
@@ -69,6 +79,8 @@ test "Station transfer skips retired non-source station routes but aborts when s
         match method {
           "connect.list" => reply(Ok(hub_test_json("{\"connects\":[]}")))
           "connect.upsert" => reply(Ok(hub_test_json("{\"revision\":7}")))
+          "connect.admin" if j_str(json, "action") == "importRoutes" =>
+          reply(Err(HubConnectFault::{ error: protocol::CoreError::{ code: "unsupported", message: "unsupported" }, refused: true }))
           "connect.route" if j_bool(json, "read") => reply(Ok(hub_test_json("{\"found\":false,\"station\":null,\"revision\":0}")))
           "connect.route" => {
             let st = j_str(json, "station")
@@ -236,4 +248,199 @@ test "Hub connector resume can abort on the Station without a Hub socket" {
   let _ = rt.run_ready()
   let replies = core.drain_pending_wire_events()
   hub_must(replies.length() == 1 && replies[0].0 == "{\"id\":1,\"ok\":null}", "abort completes without a Hub")
+}
+
+test "Station transfer abort waits for migrating lease release before retrying station abort" {
+  let rt = effect::Runtime::new()
+  let steps : Array[String] = []
+  let outcomes : Array[String] = []
+  let mut list_calls = 0
+  let mut abort_calls = 0
+  let io = HubConnectIo::{
+    lang: "en",
+    hub: fn(method, fields, reply) {
+      let json = base_codec::json_obj(fields)
+      steps.push(method)
+      match method {
+        "connect.list" => {
+          list_calls += 1
+          if list_calls == 1 {
+            reply(Ok(hub_test_json("{\"connects\":[]}")))
+          } else {
+            // list_calls == 2 (hub_wait_stopped attempt 0): lease still held.
+            // list_calls == 3 (after 250ms advance): lease released.
+            let held = list_calls < 3
+            let row = base_codec::json_obj([
+              ("connectId", base_codec::json_str("shared")),
+              ("revision", base_codec::json_int(4)),
+              ("enabled", base_codec::json_bool(false)),
+              ("leaseHeld", base_codec::json_bool(held)),
+            ])
+            reply(Ok(base_codec::json_obj([("connects", base_codec::json_arr([row]))])))
+          }
+        }
+        "connect.upsert" => reply(Ok(hub_test_json("{\"revision\":4}")))
+        "connect.admin" => {
+          hub_must(j_str(json, "action") == "importRoutes", "expected importRoutes")
+          let timeout_ms = j_int64(json, "timeoutMs")
+          hub_must(timeout_ms == 18000L && timeout_ms < 30000L, "importRoutes timeoutMs is 18000 (< 30000)")
+          reply(Err(HubConnectFault::{ error: protocol::CoreError::{ code: "unavailable", message: "import routes timed out" }, refused: false }))
+        }
+        "connect.delete" => {
+          hub_must(j_int64(json, "expectedRev") == 4L, "delete uses staged revision")
+          hub_must(j_bool(json, "cleanup"), "delete sets cleanup=true")
+          reply(Ok(base_codec::Json::Null))
+        }
+        _ => panic("unexpected Hub call: " + method)
+      }
+    },
+    station: fn(_id, phase, _body, reply) {
+      steps.push(phase)
+      if phase == "prepare" {
+        reply(Ok(hub_test_json("{\"id\":\"shared\",\"token\":\"demo\",\"config\":{},\"threads\":[{\"channel\":\"C1\",\"threadTs\":\"1.1\",\"station\":\"st1\"}]}")))
+      } else if phase == "abort" {
+        abort_calls += 1
+        if abort_calls == 1 {
+          reply(Err(HubConnectFault::{ error: protocol::CoreError::{ code: "conflict", message: "hub lease still held" }, refused: true }))
+        } else {
+          reply(Ok(base_codec::Json::Null))
+        }
+      } else {
+        panic("unexpected Station phase: " + phase)
+      }
+    },
+  }
+  let _ = rt.fork(fn(end : (effect::Exit[Unit]) -> Unit) {
+    hub_move_in(io, "local", fn(r : Result[base_codec::Json, HubConnectFault]) {
+      match r {
+        Ok(_) => outcomes.push("ok")
+        Err(e) => outcomes.push(e.error.code + ":" + e.error.message)
+      }
+      end(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  hub_must(abort_calls == 1 && outcomes.length() == 0, "waiting for migrating lease to release before retrying abort")
+  rt.advance(250)
+  hub_must(abort_calls == 2, "station abort retried once after lease release")
+  hub_must(steps == ["prepare", "connect.list", "connect.upsert", "connect.admin", "abort", "connect.list", "connect.list", "abort", "connect.delete"], "full lease-wait abort recovery sequence")
+  hub_must(outcomes == ["unavailable:import routes timed out"], "surfaces original importRoutes error")
+}
+
+test "Station transfer abort retries immediately when Hub lease already cleared at same revision" {
+  let steps : Array[String] = []
+  let outcomes : Array[String] = []
+  let mut list_calls = 0
+  let mut abort_calls = 0
+  let io = HubConnectIo::{
+    lang: "en",
+    hub: fn(method, fields, reply) {
+      let json = base_codec::json_obj(fields)
+      steps.push(method)
+      match method {
+        "connect.list" => {
+          list_calls += 1
+          if list_calls == 1 {
+            reply(Ok(hub_test_json("{\"connects\":[]}")))
+          } else {
+            let row = base_codec::json_obj([
+              ("connectId", base_codec::json_str("shared")),
+              ("revision", base_codec::json_int(4)),
+              ("enabled", base_codec::json_bool(false)),
+              ("leaseHeld", base_codec::json_bool(false)),
+            ])
+            reply(Ok(base_codec::json_obj([("connects", base_codec::json_arr([row]))])))
+          }
+        }
+        "connect.upsert" => reply(Ok(hub_test_json("{\"revision\":4}")))
+        "connect.admin" =>
+        reply(Err(HubConnectFault::{ error: protocol::CoreError::{ code: "unavailable", message: "import routes timed out" }, refused: false }))
+        "connect.delete" => {
+          hub_must(j_int64(json, "expectedRev") == 4L, "delete uses staged revision 4")
+          hub_must(j_bool(json, "cleanup"), "delete sets cleanup=true")
+          reply(Ok(base_codec::Json::Null))
+        }
+        _ => panic("unexpected Hub call: " + method)
+      }
+    },
+    station: fn(_id, phase, _body, reply) {
+      steps.push(phase)
+      if phase == "prepare" {
+        reply(Ok(hub_test_json("{\"id\":\"shared\",\"token\":\"demo\",\"config\":{},\"threads\":[{\"channel\":\"C1\",\"threadTs\":\"1.1\",\"station\":\"st1\"}]}")))
+      } else if phase == "abort" {
+        abort_calls += 1
+        if abort_calls == 1 {
+          reply(Err(HubConnectFault::{ error: protocol::CoreError::{ code: "conflict", message: "hub lease still held" }, refused: true }))
+        } else {
+          reply(Ok(base_codec::Json::Null))
+        }
+      } else {
+        panic("unexpected Station phase: " + phase)
+      }
+    },
+  }
+  hub_move_in(io, "local", fn(r : Result[base_codec::Json, HubConnectFault]) {
+    match r {
+      Ok(_) => outcomes.push("ok")
+      Err(e) => outcomes.push(e.error.code + ":" + e.error.message)
+    }
+  })
+  hub_must(abort_calls == 2, "station abort retried immediately once lease already cleared")
+  hub_must(steps == ["prepare", "connect.list", "connect.upsert", "connect.admin", "abort", "connect.list", "abort", "connect.delete"], "immediate retry and cleanup without timer advance")
+  hub_must(outcomes == ["unavailable:import routes timed out"], "surfaces original importRoutes error")
+}
+
+test "Station transfer abort refuses to retry or delete when Hub revision changed" {
+  for lease_held in [false, true] {
+    let steps : Array[String] = []
+    let outcomes : Array[String] = []
+    let mut list_calls = 0
+    let mut abort_calls = 0
+    let io = HubConnectIo::{
+      lang: "en",
+      hub: fn(method, _fields, reply) {
+        steps.push(method)
+        match method {
+          "connect.list" => {
+            list_calls += 1
+            if list_calls == 1 {
+              reply(Ok(hub_test_json("{\"connects\":[]}")))
+            } else {
+              let row = base_codec::json_obj([
+                ("connectId", base_codec::json_str("shared")),
+                ("revision", base_codec::json_int(5)),
+                ("enabled", base_codec::json_bool(false)),
+                ("leaseHeld", base_codec::json_bool(lease_held)),
+              ])
+              reply(Ok(base_codec::json_obj([("connects", base_codec::json_arr([row]))])))
+            }
+          }
+          "connect.upsert" => reply(Ok(hub_test_json("{\"revision\":4}")))
+          "connect.admin" =>
+          reply(Err(HubConnectFault::{ error: protocol::CoreError::{ code: "unavailable", message: "import routes timed out" }, refused: false }))
+          _ => panic("unexpected Hub call: " + method)
+        }
+      },
+      station: fn(_id, phase, _body, reply) {
+        steps.push(phase)
+        if phase == "prepare" {
+          reply(Ok(hub_test_json("{\"id\":\"shared\",\"token\":\"demo\",\"config\":{},\"threads\":[{\"channel\":\"C1\",\"threadTs\":\"1.1\",\"station\":\"st1\"}]}")))
+        } else if phase == "abort" {
+          abort_calls += 1
+          reply(Err(HubConnectFault::{ error: protocol::CoreError::{ code: "conflict", message: "station abort refused" }, refused: true }))
+        } else {
+          panic("unexpected Station phase: " + phase)
+        }
+      },
+    }
+    hub_move_in(io, "local", fn(r : Result[base_codec::Json, HubConnectFault]) {
+      match r {
+        Ok(_) => outcomes.push("ok")
+        Err(e) => outcomes.push(e.error.code)
+      }
+    })
+    hub_must(abort_calls == 1, "station abort is not retried when Hub revision advanced")
+    hub_must(steps == ["prepare", "connect.list", "connect.upsert", "connect.admin", "abort", "connect.list"], "no second abort or connect.delete on changed revision")
+    hub_must(outcomes == ["hub_connector_changed"], "surfaces hub_connector_changed")
+  }
 }

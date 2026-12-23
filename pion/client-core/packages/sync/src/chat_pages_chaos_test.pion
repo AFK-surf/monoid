@@ -8,8 +8,6 @@ import "prop"
 import "protocol"
 import "sql"
 
-let CHAOS_PAGES_SEEDS : Int = 25
-
 /// The station's `/events` stream; one opened from `since=` resumes there while the station `resumes`, else says
 /// `missed`.
 fn chaos_pages_stream(st : ChaosStation) -> StationEventStream {
@@ -68,7 +66,7 @@ fn chaos_pages_transport(st : ChaosStation) -> StationTransport {
         chaos_reply(st, 1, effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST /batch\"}".to_bytes() }), k)
         return
       }
-      if m == "GET" && path == "/threads" && !st.offline {
+      if m == "GET" && path == "/threads?archived=0&page=" && !st.offline {
         // (every thread the station holds, each with how far it goes)
         let rows : Array[String] = []
         for th in st.entries.keys() {
@@ -200,9 +198,9 @@ fn chaos_pages_pump(core : ClientCore, rt : effect::Runtime, ms : Int, step~ : I
 }
 
 /// A message shown both as the station's and still in the outbox (two bubbles of one send), or twice among the messages.
-fn chaos_pages_dup(v : base_codec::Json, what : String) -> Option[String] {
+fn chaos_pages_dup(v : base_codec::Json, shown : Array[(Int, String)], what : String) -> Option[String] {
   let texts : Map[String, Int] = Map::new()
-  for m in chaos_pages_shown(v) {
+  for m in shown {
     if m.1.starts_with("m ") {
       match texts.get(m.1) {
         Some(n) => return Some(what + ": '" + m.1 + "' shown twice (seq " + n.to_string() + " and " + m.0.to_string() + ")")
@@ -348,6 +346,7 @@ struct PgRun {
   core : ClientCore
   emitted : Array[String]
   view : ChaosPagesView
+  mut shown : Array[(Int, String)]
   mut next_id : Int
 }
 
@@ -379,7 +378,7 @@ fn pg_start(seed : Int, start_last : Int, held : Bool) -> PgRun {
   chaos_pages_pump(core, rt, 200)
   let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + stn + "\",\"thread\":7}}")
   chaos_pages_pump(core, rt, 2000)
-  PgRun::{ st, rt, core, emitted, view: ChaosPagesView::{ cur: None, upto: 0 }, next_id: 100 }
+  PgRun::{ st, rt, core, emitted, view: ChaosPagesView::{ cur: None, upto: 0 }, shown: [], next_id: 100 }
 }
 
 /// One step: whatever the topic shows after it, never a duplicate, never out of order, never what the station has
@@ -411,13 +410,17 @@ fn PgRun::step(self : PgRun, c : PgCmd, i : Int) -> Option[prop::PropFailure] {
   }
   self.next_id += 1
   let server_last = match st.entries.get(7) { Some(x) => x.length(); None => 0 }
+  // With no new frame the last value is unchanged. Check it against the station after every command.
+  let received = self.view.upto < self.emitted.length()
   match chaos_pages_last_value(self.view, self.emitted) {
     Some(v) => {
-      match chaos_pages_check(st, chaos_pages_shown(v), server_last, false, "step " + i.to_string()) {
+      if received { self.shown = chaos_pages_shown(v) }
+      let shown = self.shown
+      match chaos_pages_check(st, shown, server_last, false, "step " + i.to_string()) {
         Some(e) => return Some(prop::failure(PG_SHOWN, e, step_index=i))
         None => ()
       }
-      match chaos_pages_dup(v, "step " + i.to_string()) {
+      match chaos_pages_dup(v, shown, "step " + i.to_string()) {
         Some(e) => return Some(prop::failure(PG_ONE_BUBBLE, e, step_index=i))
         None => ()
       }
@@ -439,9 +442,12 @@ fn PgRun::settle(self : PgRun) -> Option[prop::PropFailure] {
   chaos_pages_pump(core, rt, 70000, step=500)
   for _ in 0..<4 {
     let failed : Array[String] = []
-    for m in core.local_outbox.queued_messages {
+    for m in core.local_outbox.queued_messages.values() {
       if m.state == "failed" && !m.final_failed { failed.push(m.client_key) }
     }
+    // (nothing failed and nothing left to send: with the station healed and its fates cleared nothing fails again,
+    // so the rounds after it would pump on to no change)
+    if failed.length() == 0 && core.local_outbox.queued_messages.length() == 0 { break }
     for ck in failed {
       self.next_id += 1
       chaos_pages_call(core, self.next_id, "chat.retry", "{\"station\":\"" + stn + "\",\"thread\":7,\"id\":\"" + ck + "\"}")
@@ -461,7 +467,7 @@ fn PgRun::settle(self : PgRun) -> Option[prop::PropFailure] {
     Some(e) => return Some(prop::failure(PG_SETTLED, e))
     None => ()
   }
-  match chaos_pages_dup(v, "settled") {
+  match chaos_pages_dup(v, shown, "settled") {
     Some(e) => return Some(prop::failure(PG_ONE_BUBBLE, e))
     None => ()
   }
@@ -494,14 +500,46 @@ fn pg_replay(cmds : Array[PgCmd]) -> Option[prop::PropFailure] {
   run.settle()
 }
 
-test "chat pages chaos: paging vs live entries, late pages, stream drops (25 cases)" {
-  prop::check_commands("chat pages chaos", prop::config(CHAOS_PAGES_SEEDS, max_shrink_steps=150), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 40, false, 0, false) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+test "chat pages chaos: paging vs live entries, late pages, stream drops (seeds 1..9)" {
+  prop::check_commands("chat pages chaos", prop::config(9, max_shrink_steps=150, first_seed=1), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 40, false, 0, false) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
 }
 
-test "chat pages chaos: held latest page, missed resumes (25 cases)" {
-  prop::check_commands("chat pages chaos held", prop::config(CHAOS_PAGES_SEEDS, max_shrink_steps=150), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 40, true, 50, false) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+test "chat pages chaos: paging vs live entries, late pages, stream drops (seeds 10..17)" {
+  prop::check_commands("chat pages chaos", prop::config(8, max_shrink_steps=150, first_seed=10), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 40, false, 0, false) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
 }
 
-test "chat pages chaos: person sends while paging, faults on sends (25 cases)" {
-  prop::check_commands("chat pages chaos sends", prop::config(CHAOS_PAGES_SEEDS, max_shrink_steps=150), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 50, rng.chance(0.5), 30, true) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+test "chat pages chaos: paging vs live entries, late pages, stream drops (seeds 18..25)" {
+  prop::check_commands("chat pages chaos", prop::config(8, max_shrink_steps=150, first_seed=18), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 40, false, 0, false) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+}
+
+test "chat pages chaos: held latest page, missed resumes (seeds 1..9)" {
+  prop::check_commands("chat pages chaos held", prop::config(9, max_shrink_steps=150, first_seed=1), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 40, true, 50, false) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+}
+
+test "chat pages chaos: held latest page, missed resumes (seeds 10..17)" {
+  prop::check_commands("chat pages chaos held", prop::config(8, max_shrink_steps=150, first_seed=10), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 40, true, 50, false) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+}
+
+test "chat pages chaos: held latest page, missed resumes (seeds 18..25)" {
+  prop::check_commands("chat pages chaos held", prop::config(8, max_shrink_steps=150, first_seed=18), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 40, true, 50, false) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+}
+
+test "chat pages chaos: person sends while paging, faults on sends (seeds 1..5)" {
+  prop::check_commands("chat pages chaos sends", prop::config(5, max_shrink_steps=150, first_seed=1), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 50, rng.chance(0.5), 30, true) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+}
+
+test "chat pages chaos: person sends while paging, faults on sends (seeds 6..10)" {
+  prop::check_commands("chat pages chaos sends", prop::config(5, max_shrink_steps=150, first_seed=6), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 50, rng.chance(0.5), 30, true) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+}
+
+test "chat pages chaos: person sends while paging, faults on sends (seeds 11..15)" {
+  prop::check_commands("chat pages chaos sends", prop::config(5, max_shrink_steps=150, first_seed=11), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 50, rng.chance(0.5), 30, true) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+}
+
+test "chat pages chaos: person sends while paging, faults on sends (seeds 16..20)" {
+  prop::check_commands("chat pages chaos sends", prop::config(5, max_shrink_steps=150, first_seed=16), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 50, rng.chance(0.5), 30, true) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+}
+
+test "chat pages chaos: person sends while paging, faults on sends (seeds 21..25)" {
+  prop::check_commands("chat pages chaos sends", prop::config(5, max_shrink_steps=150, first_seed=21), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 50, rng.chance(0.5), 30, true) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
 }

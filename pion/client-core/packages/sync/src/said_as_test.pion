@@ -1,5 +1,4 @@
-// `said_in` (`ClientCore::said_as`): a station's refusal by the key of its code, as the TypeScript core's `e.coded.key`
-// matchers (`views/vault.ts` `requestGone`, `memberNotInLock`, `rootMissingRefusal`, `views/xshare.ts` `otherShared`).
+// `said_in` (`ClientCore::said_as`): a station's refusal by the whole sentence its code is said as.
 
 let SAID_LANGS : Array[String] = ["zh", "zh-TW", "en", "ja", "ko"]
 
@@ -20,7 +19,10 @@ test "said_in is true for the key a station's refusal carries, in every language
     "station.refused.vault.signerGone",
     "station.refused.vault.personalKeyDeviceGone",
     "station.refused.vault.personalSignerGone",
+    "station.refused.vault.personalLockRetired",
     "station.refused.xshare.otherShared",
+    "station.refused.xshare.notItself",
+    "station.refused.xshare.updateApp",
   ]
   for lang in SAID_LANGS {
     for key in keys {

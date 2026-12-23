@@ -39,20 +39,29 @@ pub fn row_words(online : Bool, name : String, link : base_codec::Json, lang : S
   RowWords::{ offline: None, updating: false, reconnecting }
 }
 
-/// `#moveFailedRow`: a row of a station whose overview's move part is `moves`, with the latest failed or refused move
-/// of its session (`moveFailed`) where one is not let be (`dismissed_at`) and it is not moving now; else the row as it
-/// is.
-pub fn move_failed_row(row : base_codec::Json, moves : base_codec::Json, named : (String) -> String, dismissed_at : (String) -> Double) -> base_codec::Json {
-  let failed = match cl_get(moves, "failed") {
-    Some(base_codec::Json::Arr(xs)) => if xs.length() == 0 { return row } else { base_codec::Json::Arr(xs) }
-    _ => return row
-  }
+/// `#moveFailedRow`: a row of a station whose overview's move part is `moves`, with its chat going to another station
+/// now (`moving`, as a list says it: `moving_of` brief, else as a move of it asked here says it, `asked` of its session),
+/// or else the latest failed or refused move of its session (`moveFailed`) where one is not let be (`dismissed_at`);
+/// else the row as it is.
+pub fn move_failed_row(row : base_codec::Json, moves : base_codec::Json, named : (String) -> String, dismissed_at : (String) -> Double, lang : String = "en", offline : Bool = false, checking : Bool = false, asked : Option[(String) -> Option[base_codec::Json]] = None) -> base_codec::Json {
   let session = match cl_str(row, "session") {
     Some(s) => if s == "" { return row } else { s }
     None => return row
   }
-  if moving_of(cl_get(moves, "chats").unwrap_or(base_codec::Json::Null), [session], named, "en").is_some() {
-    return row
+  match moving_of(cl_get(moves, "chats").unwrap_or(base_codec::Json::Null), [session], named, lang, offline=offline, brief=true, checking=checking) {
+    Some(m) => return cl_with(row, "moving", m)
+    None => ()
+  }
+  match asked {
+    Some(f) => match f(session) {
+      Some(m) => return cl_with(row, "moving", m)
+      None => ()
+    }
+    None => ()
+  }
+  let failed = match cl_get(moves, "failed") {
+    Some(base_codec::Json::Arr(xs)) => if xs.length() == 0 { return row } else { base_codec::Json::Arr(xs) }
+    _ => return row
   }
   match move_failed_of(failed, [session], named, dismissed_at) {
     Some(mf) => cl_with(row, "moveFailed", mf)
@@ -68,6 +77,8 @@ pub struct StationTroubleIn {
   pub online : Bool
   pub link : base_codec::Json
   pub read : Bool
+  /// Safe mode on and this station (a whole one, not a rig) not named by it (`stationsGuard`'s `protects`).
+  pub unprotected : Bool
 }
 
 pub fn StationTroubleIn::list_state(s : StationTroubleIn) -> String {
@@ -77,7 +88,8 @@ pub fn StationTroubleIn::list_state(s : StationTroubleIn) -> String {
   } else if link_state == "error" {
     "error"
   } else if s.read {
-    if link_state == "reconnecting" { "connecting" } else { "online" }
+    // (rows read, its link coming back or still being opened: connecting, never counted up)
+    if link_state == "reconnecting" || link_state == "connecting" { "connecting" } else { "online" }
   } else {
     "connecting"
   }
@@ -205,8 +217,10 @@ pub fn chats_trouble(stations : Array[StationTroubleIn], lang : String, app_keys
         Some("station") => troubles.push(("incompatible", i18n::tr(lang, "core-views.station.incompatible_named", [("name", s.name)]), None, s.address))
         _ => troubles.push(("error", i18n::tr(lang, "core-views.station.unreachable", [("name", s.name)]), None, s.address))
       }
-    } else if state == "connecting" && s.read {
+    } else if state == "connecting" && s.read && cl_str(s.link, "state") == Some("reconnecting") {
       troubles.push(("reconnecting", i18n::tr(lang, "core-views.station.reconnecting", [("name", s.name)]), None, s.address))
+    } else if state == "online" && s.unprotected {
+      troubles.push(("unprotected", i18n::tr(lang, "core-views.station.unprotected", [("name", s.name)]), None, s.address))
     }
   }
   if unknown_runtimes.length() > 0 {
@@ -231,7 +245,7 @@ pub fn chats_trouble(stations : Array[StationTroubleIn], lang : String, app_keys
     return Some(base_codec::json_obj(fs))
   }
   let mut worst = "offline"
-  for w in ["error", "offline", "reconnecting", "incompatible"] {
+  for w in ["error", "offline", "reconnecting", "incompatible", "unprotected"] {
     let mut found = false
     for t in troubles {
       if t.0 == w {

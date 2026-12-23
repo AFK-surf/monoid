@@ -1,3 +1,4 @@
+import "station_sys"
 // Top-level production parity tests for ReadIndexBuilder + member_reads::answer_read_at_with_cancel
 // handover gating, cancel sharing, and legacy store index orchestration:
 // - station/test/notice-last-bounded.test.ts
@@ -9,9 +10,6 @@
 // - station/test/legacy-said-store.test.ts
 // - station/test/legacy-edits-store.test.ts
 // - station/test/legacy-login-store.test.ts
-// - station/test/legacy-decision-session-dropped.test.ts
-// - station/test/legacy-decision-session-store.test.ts
-// - station/test/legacy-decision-time-store.test.ts
 
 import "base_codec"
 import "builders_core"
@@ -27,7 +25,8 @@ import "readops_views"
 import "sql_db"
 import "station_store"
 
-test "rihc parity(notice-last-bounded & notice-legacy-edits-bounded): turnNotices handover, cancel sharing, INSERT OR REPLACE invalidation, and native edits index" {
+test "rihc parity(notice-last-bounded & notice-legacy-edits-bounded): turnNotices handover, cancel sharing, INSERT OR REPLACE invalidation, and native edits index" (w : World) {
+  station_sys::set_world(w)
   let dir = rihc_dir("notice-last")
   let path = dir + "/stillfail.db"
   let db = rihc_open_db(path)
@@ -73,7 +72,8 @@ test "rihc parity(notice-last-bounded & notice-legacy-edits-bounded): turnNotice
   rihc_rm(dir)
 }
 
-test "rihc parity(old-turn-count-startup): turn_counts handover gate, cancel sharing, identical-timestamp EXPLAIN, and catch-up resume" {
+test "rihc parity(old-turn-count-startup): turn_counts handover gate, cancel sharing, identical-timestamp EXPLAIN, and catch-up resume" (w : World) {
+  station_sys::set_world(w)
   let dir = rihc_dir("turn-counts")
   let path = dir + "/stillfail.db"
   let db = rihc_open_db(path)
@@ -121,7 +121,8 @@ test "rihc parity(old-turn-count-startup): turn_counts handover gate, cancel sha
   rihc_rm(dir)
 }
 
-test "rihc parity(outflow-index-reader): outflowChats handover gate, abandoned cancel, and shared background preparation" {
+test "rihc parity(outflow-index-reader): outflowChats handover gate, abandoned cancel, and shared background preparation" (w : World) {
+  station_sys::set_world(w)
   let dir = rihc_dir("outflow-idx")
   let path = dir + "/stillfail.db"
   let db = rihc_open_db(path)
@@ -171,7 +172,8 @@ test "rihc parity(outflow-index-reader): outflowChats handover gate, abandoned c
   rihc_rm(dir)
 }
 
-test "rihc parity(legacy-closed-index-store & legacy-people-since-store): handover + cancel sharing via ReadIndexBuilder" {
+test "rihc parity(legacy-closed-index-store & legacy-people-since-store): handover + cancel sharing via ReadIndexBuilder" (w : World) {
+  station_sys::set_world(w)
   let dir = rihc_dir("closed-people")
   let path = dir + "/stillfail.db"
   let db = rihc_open_db(path)
@@ -261,7 +263,8 @@ fn rihc_said_known(db : sql_db::Db, thread : Int64) -> Int64 {
   }
 }
 
-test "rihc parity(legacy-said-store & legacy-edits-store & legacy-login-store): recursive_triggers ON/OFF 180-step said-state trigger parity + handover" {
+test "rihc parity(legacy-said-store & legacy-edits-store & legacy-login-store): recursive_triggers ON/OFF 180-step said-state trigger parity + handover" (w : World) {
+  station_sys::set_world(w)
   for recursive in [false, true] {
     let tag = if recursive { "leg-said-rec-on" } else { "leg-said-rec-off" }
     let dir = rihc_dir(tag)
@@ -359,47 +362,8 @@ test "rihc parity(legacy-said-store & legacy-edits-store & legacy-login-store): 
   }
 }
 
-test "rihc parity(legacy-decision-session-dropped, legacy-decision-session-store & legacy-decision-time-store): startup pre-enqueue completes pending decision backfills after handover" {
-  let dir = rihc_dir("leg-decision")
-  let path = dir + "/stillfail.db"
-  let db = rihc_open_db(path)
-  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','s1','claude','cc','/w','s1',1,1,'w1')", []).is_ok(), "s1")
-  debug_assert(db.run("INSERT INTO decision_checks(id,session,created_at,result) VALUES(1,'s1',100,'answered')", []).is_ok(), "dc1")
-  debug_assert(db.run("INSERT INTO decision_checks(id,session,created_at,result) VALUES(2,'s1',200,'answered')", []).is_ok(), "dc2")
-  // Install pending legacy_decision_time and legacy_decision_session tables (complete=0) so
-  // startup pre-enqueue (`startup_preenqueue_keys()`) MUST drive both to complete=1 after handover.
-  debug_assert(
-    db.exec(
-      "DROP INDEX IF EXISTS decision_checks_session;" +
-      "CREATE TABLE legacy_decision_time_meta(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, complete INTEGER NOT NULL, cursor INTEGER, end_id INTEGER);" +
-      "INSERT INTO legacy_decision_time_meta(id,version,complete,cursor,end_id) VALUES(1,1,0,NULL,2);" +
-      "CREATE TABLE legacy_decision_time(id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, session TEXT NOT NULL);" +
-      "CREATE TABLE legacy_decision_session_meta(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, complete INTEGER NOT NULL, cursor INTEGER, end_id INTEGER);" +
-      "INSERT INTO legacy_decision_session_meta(id,version,complete,cursor,end_id) VALUES(1,1,0,NULL,2);" +
-      "CREATE TABLE legacy_decision_session(id INTEGER PRIMARY KEY, session TEXT NOT NULL);" +
-      "CREATE INDEX legacy_decision_session_by_session ON legacy_decision_session(session);"
-    ).is_ok(),
-    "seed pending legacy decision tables",
-  )
-  let parent = host_runtime::CancelToken::new()
-  let b = ReadIndexBuilder::new(path, parent, handover_open=false)
-  // Drive the real production startup pre-enqueue path (NOT manual try_register_waiter).
-  b.enqueue_keys(startup_preenqueue_keys())
-  debug_assert(rihc_drain(b, db) == 0, "handover gate holds startup DecisionTime & DecisionSession")
-  b.release_handover()
-  debug_assert(rihc_drain(b, db) >= 2, "startup pre-enqueue runs DecisionTime & DecisionSession after handover")
-  let dt_complete = match db.first("SELECT complete FROM legacy_decision_time_meta WHERE id=1", []) { Ok(Some(r)) => int_column(r, "complete"); _ => -1L }
-  let ds_complete = match db.first("SELECT complete FROM legacy_decision_session_meta WHERE id=1", []) { Ok(Some(r)) => int_column(r, "complete"); _ => -1L }
-  let dt_rows = match db.first("SELECT COUNT(*) AS c FROM legacy_decision_time", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
-  let ds_rows = match db.first("SELECT COUNT(*) AS c FROM legacy_decision_session", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
-  debug_assert(dt_complete == 1L && dt_rows == 2L, "startup pre-enqueue must complete legacy_decision_time: complete=" + dt_complete.to_string() + " rows=" + dt_rows.to_string())
-  debug_assert(ds_complete == 1L && ds_rows == 2L, "startup pre-enqueue must complete legacy_decision_session: complete=" + ds_complete.to_string() + " rows=" + ds_rows.to_string())
-  b.stop()
-  db.close()
-  rihc_rm(dir)
-}
-
-test "rihc parity(outflow-index-reader): single in-flight request survives real SQLITE_BUSY worker drop, fails fast on fatal attach error, and nearby exports reuse one worker" {
+test "rihc parity(outflow-index-reader): single in-flight request survives real SQLITE_BUSY worker drop, fails fast on fatal attach error, and nearby exports reuse one worker" (w : World) {
+  station_sys::set_world(w)
   // 1) Real SQLITE_BUSY worker drop mid-request: a concurrent writer holds an exclusive lock on stillfail.db
   //    so the worker's first outflow step hits real SQLITE_BUSY (closing & dropping its DB connection while
   //    keeping the single in-flight waiter pending); once the lock releases, the worker re-attaches and

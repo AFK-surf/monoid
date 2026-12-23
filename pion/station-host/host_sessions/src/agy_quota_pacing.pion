@@ -1,0 +1,194 @@
+// station/src/accounts/index.ts: serialize local Antigravity usage reads and stagger provider polls.
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_common"
+import "station_sys"
+
+fn crypto_rand_unit() -> Double {
+  match station_sys::random_bytes(4) {
+    Ok(b) if b.length() == 4 => {
+      let b0 = (b[0].to_int() & 255).to_int64()
+      let b1 = (b[1].to_int() & 255).to_int64()
+      let b2 = (b[2].to_int() & 255).to_int64()
+      let b3 = (b[3].to_int() & 255).to_int64()
+      let v = (b0 << 24L) | (b1 << 16L) | (b2 << 8L) | b3
+      v.to_double() / 4294967296.0
+    }
+    _ => 0.5
+  }
+}
+
+// CheckAny and CheckAnyByPerson share the local agy quota slot even when the
+// catalog succeeds. A worker can fall back to /usage on an empty catalog, so
+// concurrent catalog checks could otherwise start several CLI probes at once.
+struct AgyQuotaLane {
+  mut active : Option[ProfileJob]
+  urgent : station_common::FifoQueue[ProfileJob]
+  waiting : station_common::FifoQueue[ProfileJob]
+  due : Map[String,Int64]
+}
+
+fn AgyQuotaLane::new() -> AgyQuotaLane {
+  AgyQuotaLane::{active:None,urgent:station_common::FifoQueue::new(),waiting:station_common::FifoQueue::new(),due:Map::new()}
+}
+
+fn AgyQuotaLane::promote(self : AgyQuotaLane, id : String) -> Unit {
+  self.waiting.retain(fn(job : ProfileJob) -> Bool {
+    match job.work {
+      QuotaAny(jid,_,_,_) if jid == id => { self.urgent.push(job); false }
+      _ => true
+    }
+  })
+}
+
+fn local_agy_subscription(p : base_codec::Json) -> Bool {
+  field(p,"runtime") == "agy" && field(prop(p,"access"),"kind") == "subscription" && !is_borrowed(p)
+}
+
+fn ProfileDoor::agy_work(self : ProfileDoor, work : ProfileWork) -> Bool {
+  let (id,text) = match work {
+    QuotaAny(id,text,_,_) => (id,text)
+    CheckAny(id,text,_,_,_,_,_) => (id,text)
+    CheckAnyByPerson(id,text,_,_,_,_,_) => (id,text)
+    _ => return false
+  }
+  if text == "" { return match profile_from_config(None,self.data,id) { Some(p) => local_agy_subscription(p); None => false } }
+  match base_codec::json_parse(text) { Ok(p) => local_agy_subscription(p); Err(_) => false }
+}
+
+fn ProfileDoor::submit_agy(self : ProfileDoor, work : ProfileWork, ask : Option[host_mesh::MemberAsk]) -> Bool {
+  let lane = self.tokens.agy
+  // Background jobs also need unique tokens. Refused carries only the token.
+  self.next += 1L
+  let token = self.next
+  match ask { Some(a) => self.asks.set(token,a); None => () }
+  let job = ProfileJob::{work:work,data:self.data,stop:self.stop,box:self.box,share:self.share,ask:token}
+  if lane.active.is_some() {
+    if ask.is_some() { lane.urgent.push(job) } else { lane.waiting.push(job) }
+    return true
+  }
+  if self.pool.submit(Profile(job)) { lane.active = Some(job); return true }
+  let _ = self.asks.remove(token)
+  false
+}
+
+fn agy_next_due_with(now : Int64, base : Int64, unit : Double) -> Int64 {
+  now + base + agy_sample(unit,90001L) - 45000L
+}
+
+fn agy_next_due(now : Int64, unit : Double) -> Int64 {
+  agy_next_due_with(now,QUOTA_EVERY_MS,unit)
+}
+
+fn ProfileDoor::fail_agy_job(self : ProfileDoor, db : sql_db::Db, job : ProfileJob, now : Int64, status : Int, words : String) -> Unit {
+  answer_refused(self.asker(job.ask),status,words)
+  for f in self.tokens.check_followers(job.ask) { answer_refused(Some(f),status,words) }
+  match job.work {
+    QuotaAny(id,_,ticket,_) => {
+      if self.tokens.quota_in_flight.get(id) == Some(ticket) {
+        let _ = self.tokens.quota_in_flight.remove(id)
+      }
+      // Changing the login clears the ticket before the queued job can settle its borrowers.
+      self.settle_lent_health_for(db,id,false,now)
+      for a in self.tokens.take_quota_waiters(ticket) { answer_refused(Some(a),status,words) }
+    }
+    CheckAnyByPerson(id,_,_,ticket,_,_,_) => { let _ = self.tokens.finish_check(id,ticket,now) }
+    CheckAny(id,_,_,ticket,_,_,_) => {
+      let _ = self.tokens.finish_check(id,ticket,now)
+      let br = self.tokens.borrowed
+      if br.local_recheck.get(id) == Some(ticket) {
+        let _ = br.local_recheck.remove(id)
+        br.lent_gate.recheck_unanswered.set(id,true)
+        self.settle_lent_health_for(db,id,true,now)
+      }
+    }
+    _ => ()
+  }
+}
+
+fn ProfileDoor::release_agy(self : ProfileDoor, db : sql_db::Db, token : Int64, now : Int64, refusal : Option[(Int,String)], read~ : Bool = false) -> Unit {
+  let lane = self.tokens.agy
+  let job = match lane.active { Some(j) if j.ask == token => j; _ => return }
+  lane.active = None
+  match refusal {
+    Some((status,words)) => self.fail_agy_job(db,job,now,status,words)
+    None => match job.work {
+      QuotaAny(id,_,ticket,_) => if self.tokens.quota_current(id,ticket) {
+        if self.quota_polling_paused(db,id) { let _ = lane.due.remove(id) }
+        else { lane.due.set(id,agy_next_due_with(now,self.tokens.quota_backoff_delay(id),crypto_rand_unit())) }
+      }
+      CheckAny(id,_,_,_,_,_,_) => if read {
+        if self.quota_polling_paused(db,id) { let _ = lane.due.remove(id) }
+        else { lane.due.set(id,agy_next_due_with(now,self.tokens.quota_backoff_delay(id),crypto_rand_unit())) }
+      }
+      CheckAnyByPerson(id,_,_,_,_,_,_) => if read {
+        if self.quota_polling_paused(db,id) { let _ = lane.due.remove(id) }
+        else { lane.due.set(id,agy_next_due_with(now,self.tokens.quota_backoff_delay(id),crypto_rand_unit())) }
+      }
+      _ => ()
+    }
+  }
+  while true {
+    let next = match lane.urgent.pop() { Some(j) => j; None => match lane.waiting.pop() { Some(j) => j; None => return } }
+    let stale = match next.work {
+      QuotaAny(id,_,ticket,_) => !self.tokens.quota_current(id,ticket)
+      _ => false
+    }
+    if stale {
+      self.fail_agy_job(db,next,now,409,failover_words_for(None,self.data).tr("station.profile.changedRecheck",[]))
+      continue
+    }
+    if self.pool.submit(Profile(next)) { lane.active = Some(next); return }
+    self.fail_agy_job(db,next,now,503,"the station is busy; try again shortly")
+  }
+}
+
+fn AgyQuotaLane::earliest(self : AgyQuotaLane, limit : Int64) -> Int64 {
+  let mut at = limit
+  for id in self.due.keys() { if self.due[id] < at { at = self.due[id] } }
+  at
+}
+
+// A sleeping station may wake with several expired slots. Spread them over a new
+// window together with new accounts. A single wake keeps its original deadline.
+fn TokenQuotas::plan_agy_round(self : TokenQuotas, ps : Array[base_codec::Json], now : Int64, regular : Bool, random : () -> Double, skip~ : (String) -> Bool = fn(_ : String) -> Bool { false }) -> Unit {
+  let due = self.agy.due
+  let enabled : Map[String,Bool] = Map::new()
+  for p in ps {
+    let id = field(p,"id")
+    if local_agy_subscription(p) && !(prop(p,"enabled") is Bool(false)) && !skip(id) { enabled.set(id,true) }
+  }
+  let gone : Array[String] = []
+  for id in due.keys() { if !enabled.contains(id) { gone.push(id) } }
+  for id in gone { let _ = due.remove(id) }
+  let batch : Array[String] = []
+  for id in enabled.keys() {
+    let ready = match due.get(id) { Some(at) => at <= now; None => regular && !self.quota_backed_off(id,now) }
+    if ready {
+      let _ = due.remove(id)
+      if !self.quota_in_flight.contains(id) { batch.push(id) }
+    }
+  }
+  if batch.length() == 1 { due.set(batch[0],now) }
+  else { agy_stagger(due,batch,now,random) }
+}
+
+fn agy_sample(unit : Double, limit : Int64) -> Int64 {
+  let value = (unit * limit.to_double()).to_int64()
+  if value >= limit { limit - 1L } else { value }
+}
+
+fn agy_stagger(due : Map[String,Int64], ids : Array[String], now : Int64, random : () -> Double) -> Unit {
+  let n = ids.length()
+  if n == 0 { return }
+  let slot = if n.to_int64() > QUOTA_EVERY_MS { 1L } else { QUOTA_EVERY_MS / n.to_int64() }
+  for i in 0..<n {
+    let j = i + agy_sample(random(),(n - i).to_int64()).to_int()
+    let id = ids[j]
+    ids[j] = ids[i]
+    ids[i] = id
+    let offset = if i == 0 { 0L } else { slot * i.to_int64() + agy_sample(random(),slot) }
+    due.set(id,now + offset)
+  }
+}

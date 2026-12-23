@@ -1,0 +1,58 @@
+import "sql_db"
+
+// Both readers use the actor's connection. Never keep the version or the upper
+// bound past this turn. Read the version first so a racing commit remains visible.
+struct CardShownTick {
+  mut dv : Option[Int64]
+  mut tip : Option[Int64]
+}
+
+fn CardShownTick::new() -> CardShownTick {
+  CardShownTick::{ dv: None, tip: None }
+}
+
+fn tick_has_version(tick : Option[CardShownTick]) -> Bool {
+  match tick { Some(t) => t.dv is Some(_); None => false }
+}
+
+fn tick_data_version(db : sql_db::Db, tick : Option[CardShownTick]) -> Result[Int64, sql_db::SqlError] {
+  if tick is Some(t) && t.dv is Some(v) { return Ok(v) }
+  let v = slack_data_version(db)?
+  if tick is Some(t) { t.dv = Some(v) }
+  Ok(v)
+}
+
+fn tick_entries_tip(db : sql_db::Db, tick : Option[CardShownTick]) -> Result[Int64, sql_db::SqlError] {
+  if tick is Some(t) && t.tip is Some(v) { return Ok(v) }
+  let v = match db.first("SELECT COALESCE(MAX(rowid), 0) AS m FROM entries", [])? {
+    Some(r) => slack_int(r, "m")
+    None => 0L
+  }
+  if tick is Some(t) { t.tip = Some(v) }
+  Ok(v)
+}
+
+fn look_cards_shown(
+  w : Option[World],
+  db : sql_db::Db,
+  data : String,
+  pool : WaitPool,
+  answered : SlackAnswered,
+  waits : WaitPool,
+  slack : SlackCardsShown,
+  telegram : TelegramCardsShown,
+  seq : Int64,
+  now : Int64,
+  limit~ : Int = 500,
+  plane~ : Option[host_mesh::PlaneInbox] = None,
+  stop~ : Option[host_runtime::CancelToken] = None,
+) -> Unit {
+  let _ = drain_pending_slack_press(pool, w=w)
+  let tick = CardShownTick::new()
+  slack.look_with_limit(w, db, data, pool, answered, transport_seq=seq, now_ms=now, limit=limit, tick=Some(tick), plane=plane, stop=stop)
+  telegram.look_with_limit(db, data, pool, waits, transport_seq=seq, now_ms=now, limit=limit, tick=Some(tick))
+  // If only Telegram was due, let Slack consume its result too. Never retry an error here.
+  if slack.dv_throttled && tick.dv is Some(_) {
+    slack.look_with_limit(w, db, data, pool, answered, transport_seq=seq, now_ms=now, limit=limit, tick=Some(tick), plane=plane, stop=stop)
+  }
+}

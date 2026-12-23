@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "motion"
 import "settings"
@@ -44,7 +45,7 @@ pub struct RowOf {
 pub struct Shown {
   pub src : sfbase::Source
   pub b : Browse
-  pub row_of : (sfbase::DriveAt, () -> sfbase::DvEntry) -> RowOf
+  pub row_of : (sfbase::DriveAt, () -> core_bus::TypedDriveEntry) -> RowOf
   pub drop_on : (sfbase::DriveAt) -> Option[sfbase::DriveAt]
   pub clear : () -> Unit
   pub write : () -> Bool
@@ -81,7 +82,7 @@ fn drive_row_menu(key : String, items : Array[Option[sf::MenuItem]], from : sf::
 /// column's, a chat's 文件 tab's: less in, the size alone), at a tree's `depth` (a folder with its disclosure, open
 /// as `expanded` says, `on_toggle` as it is pressed), in columns (`column`: the folder open beside, `along`, marked, a
 /// › at its end).
-pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : () -> sfbase::DvEntry, compact? : Bool, depth? : Int, expanded? : () -> Bool, on_toggle? : () -> Unit, column? : Bool, along? : () -> Bool) -> Unit {
+pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : () -> core_bus::TypedDriveEntry, compact? : Bool, depth? : Int, expanded? : () -> Bool, on_toggle? : () -> Unit, column? : Bool, along? : () -> Bool) -> Unit {
   let compact = match compact { Some(v) => v, None => false }
   let expanded = match expanded { Some(v) => v, None => fn() { false } }
   let on_toggle = match on_toggle { Some(v) => v, None => fn() { } }
@@ -174,7 +175,7 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
           if finger() { (row.open)() } else { (row.press)() }
         }
       }, selected=row.chosen, expanded?=if tree && dir { Some(expanded) } else { Option::None }, in_node=true, fn(g) {
-        sf::row_presses_node(g, .By(fn() { if sf::more_held() { sf::row_corner } else { row_round } }), fn() {
+        sf::row_presses_node(g, .By(fn() { if sf::comma_look_now() { sf::comma_control_corner } else if sf::more_held() { sf::row_corner } else { row_round } }), fn() {
           if signals::untracked(live) {
             if finger() { (row.open)() } else { (row.press)() }
           }
@@ -395,7 +396,7 @@ fn mark_size(compact : Bool) -> Double {
 ///|
 /// A name changed in place (NameField) in `parent`: the library's name changed in place (@sf.inline_rename_node), the
 /// name but its extension picked (browse_rename_start picks it); ⏎ or leaving it keeps it, esc leaves it as it was.
-fn name_field_node(parent : view::View, b : Browse, e : () -> sfbase::DvEntry, row : RowOf) -> Unit {
+fn name_field_node(parent : view::View, b : Browse, e : () -> core_bus::TypedDriveEntry, row : RowOf) -> Unit {
   sf::inline_rename_node(parent, b.rename_field(), signals::untracked(e).name, sf::t("web-pages.drive.rename"), fn(words) { (row.rename)(Some(words)) }, fn() { (row.rename)(Option::None) }, frame=fn(box) { sf::style_node(box, fn() { name_field_box() }, in_row=true, loc="src/sfpages/drive_row_node.pion@stillfail") }, loc="src/sfpages/drive_row_node.pion@stillfail")
   |> ignore
 }

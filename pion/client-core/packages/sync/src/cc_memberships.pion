@@ -184,10 +184,10 @@ fn ClientCore::read_memberships(self : ClientCore, address : String) -> Unit {
           ),
         ])
         self.memberships.failures.remove(address)
-        let _ = store::put_workspace_pref(self.db, ws, mb_record_key(address), base_codec::json_stringify(held))
+        let _ = self.put_workspace_pref_soon_staged(ws, mb_record_key(address), base_codec::json_stringify(held))
       } else if status == 404 {
         self.memberships.failures.remove(address)
-        let _ = store::put_workspace_pref(self.db, ws, mb_record_key(address), "{\"old\":true}")
+        let _ = self.put_workspace_pref_soon_staged(ws, mb_record_key(address), "{\"old\":true}")
       } else {
         self.memberships.failures.set(address, self.station_refusal(status, said).message)
       }
@@ -235,14 +235,18 @@ fn ClientCore::memberships_station_back(self : ClientCore, st : String) -> Unit 
 /// list the TypeScript core kept beside the view left as the commit left it, and the same `rev` again no hint of a
 /// peer's change (a station read only where never read or what it is shown with changed, `views/memberships.ts`).
 pub fn ClientCore::memberships_workspace_committed(self : ClientCore, ws : String, from_full_read : Bool = true, same_rev_hint : Bool = false) -> Unit {
+  if from_full_read && self.folder_lanes.length() > 0 { self.folders_carry_all(ws,None) }
+  self.chat_page_reads.deps.changed("workspace:" + ws)
   // (a rename shown at once let go of where the cloud's view says it)
   self.ws_renames_known(ws)
+  // (a machine added by a code, waiting to be listed before it is signed for)
+  self.station_pair_listed(ws)
   // (the stations no longer of a workspace's view: what notices heard of them forgotten, `attention.ts`)
   self.notices_keep()
   // (the view committed whole is the cloud's word now: a list the TypeScript core kept beside an older view of it, as
   // `db/docs.ts` `putWorkspace` keeps it, would otherwise outlive it)
   if from_full_read && self.can_read_workspace(ws) {
-    let _ = store::delete_workspace_pref(self.db, ws, "station_memberships")
+    let _ = self.delete_workspace_pref_soon(ws, "station_memberships")
   }
   let rev = match self.mb_workspace(ws) {
     Some(v) => match base_codec::json_get(v, "rev") {

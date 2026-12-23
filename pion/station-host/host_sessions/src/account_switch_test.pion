@@ -1,3 +1,4 @@
+import "station_sys"
 // account_switch.pion: a session put on another account or runtime as accounts.ts writes it, its runtime session kept
 // and recorded with the account it ran on, so its next start goes on afresh (told to read back) by what is on disk,
 // across a restart too.
@@ -21,7 +22,8 @@ fn as_afresh(db : sql_db::Db, owner : TurnOwner) -> (Bool, String) {
   (note is Some(n) && n.contains("This is a new conversation") && n.contains("session_history"), rsid)
 }
 
-test "an account switch keeps the runtime session: the next start goes on afresh, after a restart too; back on its own, it resumes" {
+test "an account switch keeps the runtime session: the next start goes on afresh, after a restart too; back on its own, it resumes" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, _) = as_db("profile")
   // (only while still on the account it left, not pinned: a switch another made first is not made again)
   debug_assert(switch_session_profile(db, "s-open", as_row(db), "cc2", from=Some("other")) is Ok(0), "not on that account: left")
@@ -40,7 +42,8 @@ test "an account switch keeps the runtime session: the next start goes on afresh
   debug_assert(!back && back_id == "rs-1", "resumed on its own runtime session")
 }
 
-test "a runtime switch writes the row as setSessionRuntime does, and records the runtime session it leaves" {
+test "a runtime switch writes the row as setSessionRuntime does, and records the runtime session it leaves" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, dir) = as_db("runtime")
   let cfg = match base_codec::json_parse("{\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"home\":\"" + dir + "/cx\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}]}") { Ok(j) => j; Err(e) => panic(e) }
   debug_assert(switch_session_runtime(db, cfg, "s-open", as_row(db), "codex", "cx", 20L, from=Some("cc")) is Ok(1), "switched")
@@ -61,7 +64,8 @@ test "a runtime switch writes the row as setSessionRuntime does, and records the
   debug_assert(sql_db::row_val(as_row(db), "fast") is Null && int_column(as_row(db), "context") == 500000L, "agy: no Fast, its cap kept")
 }
 
-test "a runtime session is recorded as it opens, and before it does, so none leaves its history's chain" {
+test "a runtime session is recorded as it opens, and before it does, so none leaves its history's chain" (w : World) {
+  station_sys::set_world(w)
   let (db, owner, _) = as_db("opening")
   debug_assert(db.run("DELETE FROM runtime_sessions", []).is_ok(), "none recorded")
   // (before a process opens: recorded with no account said, what was said kept)
@@ -80,7 +84,8 @@ test "a runtime session is recorded as it opens, and before it does, so none lea
 
 // Every write of a session's account or runtime is station_store's (session_switch.pion), and every record of a runtime
 // session it ran in (`ran_in`): no source of the host writes them another way.
-test "no host source writes a session's account or runtime, or a runtime session, but through station_store" {
+test "no host source writes a session's account or runtime, or a runtime session, but through station_store" (w : World) {
+  station_sys::set_world(w)
   let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
   let host = root + "/pion/station-host"
   let found : Array[String] = []
@@ -115,7 +120,8 @@ test "no host source writes a session's account or runtime, or a runtime session
 // cap_queue.pion's own way (one of the three that put a session on another account before its turn): a session whose
 // account is full goes on another, its runtime session kept, its next start afresh by what is on disk, after a restart
 // too.
-test "a session moved off a full account before its turn starts afresh on the other, after a restart too" {
+test "a session moved off a full account before its turn starts afresh on the other, after a restart too" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-switch-cap-" + station_sys::random_hex(6).unwrap_or("t")
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
   let cfg = "{\"language\":\"zh\",\"profiles\":[" +
@@ -145,7 +151,8 @@ test "a session moved off a full account before its turn starts afresh on the ot
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "a runtime switch its guard lets write nothing leaves nothing: no runtime session recorded, its context noted kept" {
+test "a runtime switch its guard lets write nothing leaves nothing: no runtime session recorded, its context noted kept" (w : World) {
+  station_sys::set_world(w)
   let (db, _, dir) = as_db("runtime-none")
   let cfg = match base_codec::json_parse("{\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"home\":\"" + dir + "/cx\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}]}") { Ok(j) => j; Err(e) => panic(e) }
   debug_assert(db.run("DELETE FROM runtime_sessions WHERE session_key='s-open'", []).is_ok(), "no runtime session recorded yet")

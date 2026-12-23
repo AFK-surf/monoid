@@ -117,7 +117,8 @@ fn wq_json_arr_eq(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> B
   base_codec::json_stringify(base_codec::json_arr(a)) == base_codec::json_stringify(base_codec::json_arr(b))
 }
 
-test "parity(read-tail): readops_local::tail_read incremental Claude chunks, cut lines, Codex chain, rewrite, and carried state" {
+test "parity(read-tail): readops_local::tail_read incremental Claude chunks, cut lines, Codex chain, rewrite, and carried state" (w : World) {
+  host_shim::set_world(w)
   let dir = wq_tmp_dir("read-tail")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let db = mb_c_db()
@@ -326,10 +327,12 @@ test "parity(recover-waits-index): builders_legacy::recovery_step bounded batche
 test "parity(resource-chats-read): readops_views::resource_chats bounded SQLite seeks over 2000 unrelated sessions" {
   let db = mb_c_db()
   debug_assert(db.tx_err(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<2000 {
-      let k = "other-" + i.to_string()
-      let _ = tx.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,created_at,last_active_at) VALUES(?1,'chat','thread','claude','default','.',?2,'another-workspace',1,1)", [base_codec::json_str(k), base_codec::json_str("tok-" + i.to_string())])?
-    }
+    let _ = tx.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 2000) " +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,created_at,last_active_at) " +
+      "SELECT 'other-' || i,'chat','thread','claude','default','.','tok-' || i,'another-workspace',1,1 FROM seq",
+      [],
+    )?
     let _ = tx.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,created_at,last_active_at) VALUES('mine','chat','thread','claude','default','.','tok-mine','my-workspace',1,1)", [])?
     let _ = tx.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,created_at,last_active_at) VALUES('mine-titled','chat','thread','claude','default','.','tok-mt','my-workspace',1,1)", [])?
     let _ = tx.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,created_at,last_active_at) VALUES('private','chat','thread','claude','default','.','tok-priv','another-workspace',1,1)", [])?
@@ -416,7 +419,8 @@ fn wq_sandbox_lookup(db : sql_db::Db, names : Array[String]) -> Result[Option[Ma
   )
 }
 
-test "parity(sandbox-name-index): builders_legacy sandbox_enable/disable/step dual-conn, 300-step LCG fuzz, rollback, tie-break, version guard, and single-snapshot" {
+test "parity(sandbox-name-index): builders_legacy sandbox_enable/disable/step dual-conn, 300-step LCG fuzz, rollback, tie-break, version guard, and single-snapshot" (w : World) {
+  host_shim::set_world(w)
   // 1. Dual-connection WAL mode with recursive_triggers OFF and ON.
   for rec in [false, true] {
     let dir = wq_tmp_dir("sbx-idx")

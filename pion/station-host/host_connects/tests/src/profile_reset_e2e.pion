@@ -143,7 +143,7 @@ fn test_check_profile_full_recheck_e2e(w : World, base : String) -> Result[Unit,
   if listener < 0 { return Err("tcp_listen recheck") }
   let port = tcp_local_port(w, listener)
   let origin = "http://127.0.0.1:" + port.to_string()
-  let asked : Channel[String] = Channel::new(8)
+  let asked : Channel[String] = Channel::new(16)
   let old_path = env_get(w, "PATH").unwrap_or("/usr/bin:/bin")
   let new_path = bin + ":" + old_path
   let _ = setenv("PATH".as_cstr(), new_path.as_cstr(), 1)
@@ -159,15 +159,17 @@ fn test_check_profile_full_recheck_e2e(w : World, base : String) -> Result[Unit,
   let srv_stop = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      // 1) recheck=false: GET /v1/models -> 200, GET /api/oauth/profile -> 200 (live Ultra tier)
-      // 2) recheck=true (400): GET /v1/models -> 200, POST /v1/oauth/token -> 400 (login, no profile call)
-      // 3) recheck=true (503): GET /v1/models -> 200, POST /v1/oauth/token -> 503, GET /api/oauth/profile -> 503
+      // 1) recheck=false: GET /v1/models -> 200, GET /api/oauth/profile -> 200 (live Ultra tier), GET /api/oauth/account/settings -> 200 (already false)
+      // 2) recheck=true (400): GET /v1/models -> 200, POST /v1/oauth/token -> 400 (login, no profile/settings call)
+      // 3) recheck=true (503): GET /v1/models -> 200, POST /v1/oauth/token -> 503, GET /api/oauth/profile -> 503, GET /api/oauth/account/settings -> 503
       let answers = [
         (200, "{\"data\":[{\"id\":\"claude-opus-5-5\"}]}"),
         (200, "{\"organization\":{\"organization_type\":\"claude_max\",\"rate_limit_tier\":\"default_claude_max_20x\",\"plan_display_name\":\"Ultra\"}}"),
+        (200, "{\"grove_enabled\":false}"),
         (200, "{\"data\":[{\"id\":\"claude-opus-5-5\"}]}"),
         (400, "{\"error\":\"invalid_grant\"}"),
         (200, "{\"data\":[{\"id\":\"claude-opus-5-5\"}]}"),
+        (503, "{\"error\":\"unavailable\"}"),
         (503, "{\"error\":\"unavailable\"}"),
         (503, "{\"error\":\"unavailable\"}"),
       ]
@@ -376,6 +378,7 @@ fn test_parallel_oauth_lock_and_cli_quota_e2e(w : World, base : String) -> Resul
 
 pub fn run_profile_reset(w : World, base : String) -> Result[Unit, String] {
   test_codex_reset_launch(w, base)?
+  test_codex_catalog_e2e(w, base)?
   test_claude_renewal(w, base)?
   test_check_profile_full_recheck_e2e(w, base)?
   test_parallel_oauth_lock_and_cli_quota_e2e(w, base)?

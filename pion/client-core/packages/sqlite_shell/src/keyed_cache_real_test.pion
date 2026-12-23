@@ -1,0 +1,294 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn kc_must(ok : Bool, message : String) -> Unit {
+  if !ok { panic("keyed cache: " + message) }
+}
+
+fn kc_read(c : store::DbKeyedCache[Option[String]], db : sql::Sql) -> Option[String] {
+  window_ok(c.get_or_try(db, "kc", fn() { store::get_meta(db, "kc") }))
+}
+
+test "keyed cache: watched writes including raw SQL invalidate, unrelated writes keep hits" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("kc-writes")
+  let db = window_ok(store::open_account_db(s.sh, "kc-writes")).db
+  let c : store::DbKeyedCache[Option[String]] = store::DbKeyedCache::new(["meta"])
+  kc_must(kc_read(c, db).is_none(), "absent")
+  window_ok(store::put_meta(db, "kc", "first"))
+  kc_must(kc_read(c, db) == Some("first"), "insert")
+  let _ = window_ok(db.run("DELETE FROM chat WHERE id='unused'"))
+  let hit = c.get_or_try(db, "kc", fn() -> sql::SqlResult[Option[String]] { panic("unrelated write") })
+  kc_must(window_ok(hit) == Some("first"), "hit")
+  let _ = window_ok(db.run("UPDATE meta SET value='second' WHERE key='kc'"))
+  kc_must(kc_read(c, db) == Some("second"), "raw update")
+  let _ = window_ok(db.run("DELETE FROM meta WHERE key='kc'"))
+  kc_must(kc_read(c, db).is_none(), "raw delete")
+  db.close()
+  s.dispose()
+}
+
+test "keyed cache: a lost commit invalidates both lookups and incremental spans" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("kc-loss")
+  let db = window_ok(store::open_account_db(s.sh, "kc-loss")).db
+  let c : store::DbKeyedCache[Option[String]] = store::DbKeyedCache::new(["meta"])
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  let losses = db.soon_rollback_count()
+  let _ = window_ok(db.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("INSERT INTO meta (key, value) VALUES ('kc', 'pending')")
+  }))
+  kc_must(kc_read(c, db) == Some("pending") && c.entries.contains("kc"), "pending")
+  let g = store::DbGuard::new(["meta"])
+  let _ = g.settle(db)
+  let before = db.table_generation("meta")
+  s.fail_commits = 1
+  kc_must(db.flush_soon() is sql::SqlResult::Err(_) && db.soon_rollback_count() == losses + 1L, "commit failed")
+  kc_must(!g.advance(db, [before], [db.table_generation("meta")]) && !g.is_valid(), "loss despite matching span")
+  kc_must(kc_read(c, db).is_none(), "rolled back")
+  db.close()
+  s.dispose()
+}
+
+test "keyed cache: unverified, read-only and closed handles bypass, errors retry" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = window_ok(sql::Sql::open(s.sh, "kc-handles"))
+  let strict : store::DbKeyedCache[Int] = store::DbKeyedCache::new(["meta"])
+  let loose : store::DbKeyedCache[Int] = store::DbKeyedCache::new(["meta"], require_trusted=false)
+  let mut calls = 0
+  let load = fn() -> sql::SqlResult[Int] { calls += 1; sql::SqlResult::Ok(calls) }
+  kc_must(window_ok(strict.get_or_try(db, "k", load)) == 1 && strict.entries.length() == 0, "unverified")
+  kc_must(window_ok(loose.get_or_try(db, "k", load)) == 2 && loose.get("k") == Some(2), "loose")
+  kc_must(loose.get_or_try(db, "bad", fn() { db.run("DELETE FROM missing_table") }) is sql::SqlResult::Err(_), "error")
+  kc_must(loose.get("bad").is_none() && window_ok(loose.get_or_try(db, "bad", load)) == 3, "retry")
+  db.set_read_only(true)
+  for c in [strict, loose] {
+    let _ = window_ok(c.get_or_try(db, "k", load))
+    kc_must(c.entries.length() == 0, "read only")
+  }
+  db.set_read_only(false)
+  db.close()
+  for c in [strict, loose] {
+    let _ = window_ok(c.get_or_try(db, "k", load))
+    kc_must(c.entries.length() == 0, "closed")
+  }
+  kc_must(calls == 7, "all bypass reads ran")
+  s.dispose()
+}
+
+test "keyed cache: switching and reopening handles, FIFO after removal and reinsertion" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let a = window_ok(sql::Sql::open(s.sh, "kc-a"))
+  let b = window_ok(sql::Sql::open(s.sh, "kc-b"))
+  let c : store::DbKeyedCache[Int] = store::DbKeyedCache::new(["meta"], max_entries=3, require_trusted=false)
+  kc_must(c.settle(a), "first")
+  c.put("a", 1)
+  kc_must(a.id != b.id && c.settle(b) && c.get("a").is_none(), "switch")
+  c.put("b", 2)
+  b.close()
+  let again = window_ok(sql::Sql::open(s.sh, "kc-b"))
+  kc_must(again.id != b.id && c.settle(again) && c.get("b").is_none(), "reopen")
+  for k in ["a", "b", "p1"] { c.put(k, 1) }
+  c.put("a", 2)
+  c.put("p2", 3)
+  kc_must(c.get("a").is_none() && c.entries.length() == 3, "update retained order")
+  c.remove("p1")
+  c.put("p1", 4)
+  c.put("c", 5)
+  kc_must(c.get("b").is_none() && c.get("p1") == Some(4), "FIFO after remove")
+  c.forget_prefix("p")
+  kc_must(c.entries.length() == 1 && c.get("c") == Some(5), "prefix")
+  for i in 0..<20 {
+    c.put(i.to_string(), i)
+    kc_must(c.entries.length() <= 3, "bounded")
+  }
+  a.close()
+  again.close()
+  s.dispose()
+}
+
+test "keyed cache: refuse stale loads and require both ends of every generation span" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("kc-span")
+  let db = window_ok(store::open_account_db(s.sh, "kc-span")).db
+  let c : store::DbKeyedCache[Int] = store::DbKeyedCache::new(["meta"])
+  let read = c.get_or_try(db, "k", fn() -> sql::SqlResult[Int] {
+    window_ok(store::put_meta(db, "kc", "new"))
+    sql::SqlResult::Ok(1)
+  })
+  kc_must(window_ok(read) == 1 && c.entries.length() == 0, "write during read")
+  let g = store::DbGuard::new(["chat", "meta"])
+  let _ = g.settle(db)
+  let before = [db.table_generation("chat"), db.table_generation("meta")]
+  window_ok(store::delete_meta(db, "kc"))
+  let after = [db.table_generation("chat"), db.table_generation("meta")]
+  kc_must(g.advance(db, before, after) && g.is_current(db), "advanced")
+  kc_must(!g.advance(db, before, after) && !g.is_valid(), "stale start")
+  let _ = g.settle(db)
+  kc_must(!g.advance(db, after, before) && !g.is_valid(), "stale end")
+  db.close()
+  s.dispose()
+}
+
+test "keyed_cache hit checks the handle and watched writes before returning a value" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("kc-hit")
+  let db = window_ok(store::open_account_db(s.sh, "kc-hit")).db
+  let c : store::DbKeyedCache[Int] = store::DbKeyedCache::new(["meta"])
+  kc_must(c.hit(db, "k").is_none(), "cold")
+  c.put("k", 1)
+  kc_must(c.hit(db, "k") == Some(1), "warm")
+  let _ = window_ok(db.run("DELETE FROM meta WHERE key='k'"))
+  kc_must(c.hit(db, "k").is_none(), "write")
+  c.put("k", 2)
+  db.close()
+  kc_must(c.hit(db, "k").is_none(), "closed")
+  s.dispose()
+}
+
+fn kg_meta(db : sql::Sql) -> Int64 {
+  db.table_generation("meta")
+}
+
+fn kg_put(db : sql::Sql, key : String) -> Unit {
+  let _ = window_ok(db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, 'v')", [base_codec::Json::Str(key)]))
+}
+
+fn kg_open(s : SqliteShell, name : String) -> sql::Sql {
+  s.seed_empty_account(name)
+  window_ok(store::open_account_db(s.sh, name)).db
+}
+
+test "keyed_gen: a write moves its key alone, a preserve keeps every key" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kg_open(s, "kg-keys")
+  let g0 = kg_meta(db)
+  for k in ["a", "b", "c"] { kc_must(store::keyed_gen_sync(db, "kg", g0, k) == g0, "first " + k) }
+  kg_put(db, "a")
+  let g1 = kg_meta(db)
+  kc_must(g1 == g0 + 1L, "one statement")
+  store::keyed_gen_write(db, "kg", g0, g1, "a")
+  kc_must(store::keyed_gen_sync(db, "kg", g1, "a") == g1, "a moved")
+  kc_must(store::keyed_gen_sync(db, "kg", g1, "b") == g0 && store::keyed_gen_sync(db, "kg", g1, "c") == g0, "others kept")
+  kg_put(db, "z")
+  let g2 = kg_meta(db)
+  store::keyed_gen_preserve(db, "kg", g1, g2)
+  kc_must(store::keyed_gen_sync(db, "kg", g2, "a") == g1 && store::keyed_gen_sync(db, "kg", g2, "b") == g0, "preserved")
+  kc_must(store::keyed_gen_sync(db, "kg", g2, "new") == g2, "new key at the guard")
+  db.close()
+  s.dispose()
+}
+
+test "keyed_gen: raw writes and skipped steps fail closed, a span never falls" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kg_open(s, "kg-steps")
+  let g0 = kg_meta(db)
+  let _ = store::keyed_gen_sync(db, "kg", g0, "a")
+  let _ = store::keyed_gen_sync(db, "kg", g0, "b")
+  kg_put(db, "raw")
+  let g1 = kg_meta(db)
+  kc_must(store::keyed_gen_sync(db, "kg", g1, "a") == g1 && store::keyed_gen_sync(db, "kg", g1, "b") == g1, "raw write")
+  kg_put(db, "x")
+  kg_put(db, "y")
+  let g3 = kg_meta(db)
+  store::keyed_gen_write(db, "kg", g1, g3, "a")
+  kc_must(store::keyed_gen_step(db, "kg", g1, g3).is_none(), "two steps refused")
+  kc_must(store::keyed_gen_sync(db, "kg", g3, "b") == g3 && store::keyed_gen_sync(db, "kg", g3, "a") == g3, "two steps")
+  kg_put(db, "x")
+  kg_put(db, "y")
+  let g5 = kg_meta(db)
+  store::keyed_gen_write(db, "kg", g3, g5, "a", exact_step=false)
+  kc_must(store::keyed_gen_sync(db, "kg", g5, "a") == g5 && store::keyed_gen_sync(db, "kg", g5, "b") == g3, "many steps allowed")
+  kc_must(store::keyed_gen_step(db, "kg", g5, g3, exact_step=false).is_none(), "falling span")
+  kc_must(store::keyed_gen_sync(db, "kg", g5, "b") == g3, "kept after refusal")
+  db.close()
+  s.dispose()
+}
+
+test "keyed_gen: a trigger's abort and a lost deferred commit make every key again" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kg_open(s, "kg-rollback")
+  let _ = window_ok(db.exec("CREATE TEMP TRIGGER kg_abort BEFORE INSERT ON meta WHEN new.key = 'boom' BEGIN SELECT RAISE(ABORT, 'boom'); END"))
+  let g0 = kg_meta(db)
+  let _ = store::keyed_gen_sync(db, "kg", g0, "a")
+  let _ = store::keyed_gen_sync(db, "kg", g0, "b")
+  let tx = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let before = kg_meta(db)
+    match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('a', 'v')") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    store::keyed_gen_write(db, "kg", before, kg_meta(db), "a")
+    b.run("INSERT INTO meta (key, value) VALUES ('boom', 'v')")
+  })
+  kc_must(tx is sql::SqlResult::Err(_), "trigger aborted")
+  let g1 = kg_meta(db)
+  kc_must(store::keyed_gen_sync(db, "kg", g1, "a") == g1 && store::keyed_gen_sync(db, "kg", g1, "b") == g1, "rolled back")
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  let before = kg_meta(db)
+  let _ = window_ok(db.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('a', 'pending')")
+  }))
+  let pending = kg_meta(db)
+  store::keyed_gen_write(db, "kg", before, pending, "a", exact_step=false)
+  kc_must(store::keyed_gen_sync(db, "kg", pending, "b") == g1, "pending write kept b")
+  s.fail_commits = 1
+  kc_must(db.flush_soon() is sql::SqlResult::Err(_), "commit failed")
+  let lost = kg_meta(db)
+  kc_must(lost > pending, "loss moved the generation")
+  kc_must(store::keyed_gen_sync(db, "kg", lost, "a") == lost && store::keyed_gen_sync(db, "kg", lost, "b") == lost, "lost commit")
+  db.close()
+  s.dispose()
+}
+
+test "keyed_gen: read-only and closed handles keep and move nothing" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kg_open(s, "kg-handles")
+  let g0 = kg_meta(db)
+  let _ = store::keyed_gen_sync(db, "kg", g0, "a")
+  db.set_read_only(true)
+  kc_must(store::keyed_gen_sync(db, "kg", g0 + 7L, "a") == g0 + 7L, "read-only answers the guard")
+  kc_must(store::keyed_gen_step(db, "kg", g0, g0 + 1L).is_none(), "read-only step")
+  store::keyed_gen_write(db, "kg", g0, g0 + 1L, "a")
+  db.set_read_only(false)
+  let g1 = kg_meta(db)
+  kc_must(g1 > g0 && store::keyed_gen_sync(db, "kg", g1, "a") == g1, "toggle made every key again")
+  db.close()
+  kc_must(store::keyed_gen_sync(db, "kg", 99L, "a") == 99L, "closed answers the guard")
+  kc_must(store::keyed_gen_step(db, "kg", g1, g1 + 1L).is_none() && db.row_caches.get("kg").is_none(), "closed keeps nothing")
+  s.dispose()
+}
+
+test "keyed_gen: station row maps stay bounded and a key let go of never falls" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kg_open(s, "kg-bounded")
+  let addr = fn(i : Int) -> String { "ws/st-" + i.to_string() }
+  let _ = store::station_overview_row_gen_sync(db, addr(0))
+  let _ = store::station_part_row_gen_sync(db, addr(0), false)
+  let st = db.table_generation("station")
+  let _ = window_ok(db.run("UPDATE station SET json = json WHERE address = 'none'"))
+  store::station_overview_row_written(db, addr(0), st)
+  let ov0 = store::station_overview_row_gen_sync(db, addr(0))
+  kc_must(ov0 == db.table_generation("station") + db.table_generation("station_profile") + store::overview_fields_gen(db), "overview written")
+  let sp = db.table_generation("station_part")
+  let _ = window_ok(db.run("UPDATE station_part SET brief = brief WHERE address = 'none'"))
+  store::station_part_row_written(db, addr(0), false, sp)
+  let sp0 = store::station_part_row_gen_sync(db, addr(0), false)
+  kc_must(sp0 == db.table_generation("station_part") && store::station_part_row_gen_sync(db, addr(1), false) == sp0, "part written")
+  for i in 1..<1200 {
+    let _ = store::station_overview_row_gen_sync(db, addr(i))
+    let _ = store::station_part_row_gen_sync(db, addr(i), false)
+    for name in ["station_overview_row_gen", "station_part_row_gen"] {
+      match db.row_caches.get(name) {
+        Some((_, map)) => kc_must(map.length() <= 1024, name + " bounded")
+        None => panic("keyed cache: " + name + " kept")
+      }
+    }
+  }
+  kc_must(store::station_overview_row_gen_sync(db, addr(0)) >= ov0, "overview never falls")
+  kc_must(store::station_part_row_gen_sync(db, addr(0), false) >= sp0, "part never falls")
+  db.close()
+  s.dispose()
+}

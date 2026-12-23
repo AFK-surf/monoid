@@ -1,0 +1,47 @@
+import "base_codec"
+
+test "choice health excludes stale models and keeps the bound account" {
+  let raw = #|{"profiles":[{"id":"old","access":{"kind":"api-provider"},"runtimes":["claude","pi"],"models":["opus-4.1","opus-5.5","opus-latest","claude-opus-5-5"],"check":{"state":"failed","detail":"401","modelEffortDefaults":{"claude":{"opus-5.5":"high"}}}},{"id":"live","runtimes":["agy"],"models":["claude-opus-5-5"],"share":{"role":"user","host":"away"},"check":{"state":"ok"}}]}
+  let ov = b6e3_cp_parse(raw)
+  let options = sourced_options(station_models(ov, 0L, "en"), ov, [], "en")
+  b6e3_cp_must(options.length() == 1, "only the healthy model remains")
+  let row = options[0]
+  b6e3_cp_must(base_codec::json_stringify(cj_at(row, "runtimes")) == "[\"agy\"]" && cj_string(row, "availability") == Some("borrowed"), "only the borrowed runtime")
+  b6e3_cp_must(cj_string(cj_arr(cj_at(row, "accounts"), "agy")[0], "id") == Some("live"), "healthy account")
+  let session = b6e3_cp_parse("{\"runtime\":\"claude\",\"profile\":\"old\",\"model\":\"opus-5.5\"}")
+  let (bound, count) = runnable_summary(ov, session, 0L, "en")
+  b6e3_cp_must(count == 1 && cj_string(bound, "id") == Some("old"), "keep the current account")
+  b6e3_cp_must(session_choices(ov, session, 0L, "en").is_empty(), "no stale session choices")
+  b6e3_cp_must(effort_default(ov, "claude", Some("opus-5.5"), None).is_none(), "no stale effort default")
+}
+
+test "choice health keeps unchecked and quota-blocked profiles" {
+  for extra in ["", ",\"check\":null", ",\"check\":{\"state\":\"unknown\"}", ",\"quota\":{\"state\":\"blocked\"}"] {
+    let ov = b6e3_cp_parse("{\"profiles\":[{\"id\":\"a\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]" + extra + "}]}")
+    b6e3_cp_must(station_models(ov, 0L, "en").length() == 1, "keep " + extra)
+  }
+}
+
+test "choice health agrees across lending and both borrow lists" {
+  let here = b6e3_cp_parse("{}")
+  let rows = [b6e3_cp_parse("{\"station\":\"w/a\",\"id\":\"a\"}"), b6e3_cp_parse("{\"station\":\"w/b\",\"id\":\"b\",\"online\":true,\"overview\":{}}")]
+  for state in ["ok", "failed", "login", "needs_login", "unknown"] {
+    let ov = b6e3_cp_parse("{\"sharing\":true,\"profiles\":[{\"id\":\"b\",\"access\":{\"kind\":\"subscription\"},\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"check\":{\"state\":\"" + state + "\"}}]}")
+    let stations = [
+      ChooseStation::{ station: "w/a", id: "a", name: "A", online: true, joined: false, unprotected: false, overview: here, emoji: None, icon: None },
+      ChooseStation::{ station: "w/b", id: "b", name: "B", online: true, joined: false, unprotected: false, overview: ov, emoji: None, icon: None },
+    ]
+    let read = fn(st : String) -> base_codec::Json { if st == "w/b" { ov } else { here } }
+    let offer = state == "ok" || state == "unknown"
+    b6e3_cp_must(station_lends(rows, "w/a", read) == offer, "lends " + state)
+    b6e3_cp_must(has_borrowable_options_lazy(stations, "w/a", here, [], None, read) == offer, "lazy " + state)
+    b6e3_cp_must(borrowable_options(stations, "w/a", [], None, 0L, "en").is_empty() != offer, "borrow " + state)
+  }
+}
+
+test "choice health keeps only transient failures selectable" {
+  for reason in ["auth", "config", "blocked", "other", "transient"] {
+    let check = b6e3_cp_parse("{\"state\":\"failed\",\"reason\":\"" + reason + "\"}")
+    b6e3_cp_must(unavailable_check_state(check).is_none() == (reason == "transient"), reason)
+  }
+}

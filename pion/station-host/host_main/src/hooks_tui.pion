@@ -235,7 +235,7 @@ fn run_repo_rules_hook_os() -> Int {
     sep: sep,
     windows: is_win,
     cwd: cwd,
-    home: station_sys::env_get("HOME"),
+    home: match station_sys::env_homedir() { "" => None; h => Some(h) },
     tmpdir: station_sys::tmpdir(),
     stillfail_repo_rules: station_sys::env_get("STILLFAIL_REPO_RULES"),
     exists: fn(path : String) -> Bool { station_sys::stat_raw(path).is_some() },

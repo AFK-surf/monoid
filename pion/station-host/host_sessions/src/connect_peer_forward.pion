@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_connects"
 import "host_mesh"
@@ -8,33 +9,95 @@ import "sql_db"
 // workspace bot-list broadcasts (`connect.bots`), aligning with Node
 // `station/src/connects/workspace.ts:675-743` and `station/src/connects/remote.ts:107-134`.
 
+// What a connect event's forwarding goes on to once its station answered, carried to the pool's thread as data (no
+// closure crosses a thread): a Feishu card's delivery told, a Slack press's card changed (the job for ok, the one for
+// not, its card's mark let go when not), a cap action's card changed (ok, stale or not, marked answered on the first
+// two; a Feishu one's by its message), or a Slack stop's ack.
+enum ForwardDone {
+  FeishuCard(String)
+  FeishuCap(String)
+  Press(WaitPool, SlackPressJob, SlackPressJob, Option[(SlackAnswered, String)])
+  Cap(WaitPool, SlackPressJob, SlackPressJob, SlackPressJob, SlackAnswered, String)
+  Ack(Option[Channel[Bool]])
+}
+
+// Its station took the event (`ok`) or not.
+fn ForwardDone::done(self : ForwardDone, ok : Bool) -> Unit {
+  match self {
+    FeishuCard(ts) => host_connects::feishu_card_delivery_done(ts, ok)
+    Press(pool, ok_job, err_job, answered) => {
+      if ok {
+        let _ = submit_slack_press_with_retry(pool, ok_job, answered)
+      } else {
+        match answered { Some((a, asked)) => a.drop(asked); None => () }
+        let _ = pool.submit(SlackPress(err_job))
+      }
+    }
+    Cap(_, _, _, _, _, _) | FeishuCap(_) => self.status(if ok { "ok" } else { "err" })
+    Ack(ack) => slack_stop_send_ack(ack, ok)
+  }
+}
+
+// What its station said of the event: "ok", "stale" or "err".
+fn ForwardDone::status(self : ForwardDone, status : String) -> Unit {
+  match self {
+    Cap(pool, ok_job, stale_job, err_job, answered, asked) => {
+      if status == "ok" {
+        answered.add(asked)
+        let _ = pool.submit(SlackPress(ok_job))
+      } else if status == "stale" {
+        answered.add(asked)
+        let _ = pool.submit(SlackPress(stale_job))
+      } else {
+        let _ = pool.submit(SlackPress(err_job))
+      }
+    }
+    FeishuCap(ts) => host_connects::feishu_cap_action_done(ts, status)
+    _ => self.done(status == "ok")
+  }
+}
+
 struct PeerConnectForward {
   plane : host_mesh::PlaneInbox
   stop : host_runtime::CancelToken
   workspace : String
   target : String
-  request : base_codec::Json
-  on_done : Option[(World, Bool) -> Unit]
+  // (as JSON text)
+  request : String
+  on_done : Option[ForwardDone]
+  on_status : Option[ForwardDone]
 }
 
 fn PeerConnectForward::run(self : PeerConnectForward, w : World) -> Unit {
   if host_runtime::cancelled(self.stop) {
-    match self.on_done { Some(cb) => cb(w, false); None => () }
+    match self.on_done { Some(d) => d.done(false); None => () }
+    match self.on_status { Some(d) => d.status("err"); None => () }
     return
   }
+  let request = match base_codec::json_parse(self.request) { Ok(v) => v; Err(_) => base_codec::json_null() }
   if self.target == station_mesh::HUB_PEER {
-    let ok = self.plane.connector_ask(self.stop, self.workspace, "connect.call", self.request).is_ok()
-    match self.on_done { Some(cb) => cb(w, ok); None => () }
+    let ok = self.plane.connector_ask(self.stop, self.workspace, "connect.call", request).is_ok()
+    match self.on_done { Some(d) => d.done(ok); None => () }
+    match self.on_status { Some(d) => d.status(if ok { "ok" } else { "err" }); None => () }
     return
   }
-  match self.plane.ask_cancel(self.stop, Some(self.workspace), self.target, self.request, None) {
+  match self.plane.ask_cancel(self.stop, Some(self.workspace), self.target, request, None) {
     Ok(ans) => {
-      let ok = peer_connect_forward_ok(Ok(ans.json()))
-      match self.on_done { Some(cb) => cb(w, ok); None => () }
+      let j = ans.json()
+      let ok = peer_connect_forward_ok(Ok(j))
+      match self.on_done { Some(d) => d.done(ok); None => () }
+      match self.on_status {
+        Some(d) => {
+          let st = field(j, "status")
+          d.status(if st == "stale" { "stale" } else if ok { "ok" } else { "err" })
+        }
+        None => ()
+      }
     }
     Err(e) => {
       io_eprintln(w, "connect.event forward to " + self.target + " failed: " + e)
-      match self.on_done { Some(cb) => cb(w, peer_connect_forward_ok(Err(e))); None => () }
+      match self.on_done { Some(d) => d.done(peer_connect_forward_ok(Err(e))); None => () }
+      match self.on_status { Some(d) => d.status("err"); None => () }
     }
   }
 }
@@ -44,7 +107,7 @@ struct PeerConnectBotsBroadcast {
   stop : host_runtime::CancelToken
   here : String
   workspace : String
-  bots : Array[String]
+  bots : ImmArray[String]
   bots_told : Mutex[Map[String, String]]
 }
 
@@ -68,9 +131,9 @@ fn PeerConnectBotsBroadcast::run(self : PeerConnectBotsBroadcast, _w : World) ->
   }
   // Match Node workspace.ts:687 `.catch(() => this.botsTold.delete(ws))`: retry on next event if any peer failed.
   if failed {
-    let m = self.bots_told.lock()
-    let _ = m.remove(self.workspace)
-    self.bots_told.unlock()
+    self.bots_told.with_lock(fn(m) {
+      let _ = m.remove(self.workspace)
+    })
   }
 }
 
@@ -129,26 +192,27 @@ fn maybe_broadcast_connect_bots(
   if ws == "" || here == "" { return }
   let bots = collect_local_workspace_bots(data, home_ws, connects, ws)
   let sig = bots.join("\n")
-  let m = remoting.bots_told.lock()
-  let prev = m.get(ws)
-  let skip = match prev {
-    Some(old) => old == sig
-    None => bots.length() == 0
-  }
-  if !skip { m.set(ws, sig) }
-  remoting.bots_told.unlock()
+  let skip = remoting.bots_told.with_lock(fn(m) {
+    let prev = m.get(ws)
+    let skip = match prev {
+      Some(old) => old == sig
+      None => bots.length() == 0
+    }
+    if !skip { m.set(ws, sig) }
+    skip
+  })
   if skip { return }
   if !connect_pool.submit(Job::PeerConnectBots(PeerConnectBotsBroadcast::{
     plane: p,
     stop,
     here,
     workspace: ws,
-    bots,
+    bots: bots.to_imm(),
     bots_told: remoting.bots_told,
   })) {
-    let m2 = remoting.bots_told.lock()
-    let _ = m2.remove(ws)
-    remoting.bots_told.unlock()
+    remoting.bots_told.with_lock(fn(m2) {
+      let _ = m2.remove(ws)
+    })
   }
 }
 
@@ -163,8 +227,66 @@ enum ConnectInboundRoute {
   ForwardFailed
 }
 
+/// The bot's id as the connect keeps it, for a connect not yet connected here (no live id): Node's `botUserId` of the
+/// kinds that name one in their entry (a Telegram bot's own id too).
+fn connect_kept_bot_id(entry : host_connects::LiveConnectConfig) -> String {
+  if entry.kind == "feishu" { entry.feishu_bot_open_id } else if entry.kind == "group" { entry.group_member_id } else if entry.kind == "telegram" { entry.telegram_bot_id } else { "" }
+}
+
+fn described_bind_without_profiles(raw : base_codec::Json) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = []
+  let rt = field(raw, "runtime")
+  if rt != "" { fs.push(("runtime", base_codec::json_str(rt))) }
+  let m = field(raw, "model")
+  if m != "" { fs.push(("model", base_codec::json_str(m))) }
+  let ef = field(raw, "effort")
+  if ef != "" { fs.push(("effort", base_codec::json_str(ef))) }
+  match hub_normalize_auto(prop(raw, "auto")) {
+    Some(a) => fs.push(("auto", a))
+    None => ()
+  }
+  base_codec::json_obj(fs)
+}
+
 /// Builds a Node `Described`-compatible `connect.event` payload (Node `connects/remote.ts:107-134`)
 /// so a Node `RemoteConnects.surface` consumes it directly with exact Slack/Feishu/Group capabilities.
+fn build_connect_described(
+  entry : host_connects::LiveConnectConfig,
+  ws : String,
+  bot_user_id : String,
+  surface_team : String,
+) -> base_codec::Json {
+  // (a connect not live here yet says the bot's id its entry keeps)
+  let bot_user_id = if bot_user_id == "" { connect_kept_bot_id(entry) } else { bot_user_id }
+  let parts = described_parts_of(entry, bot_user_id, surface_team)
+  let described_fields : Array[(String, base_codec::Json)] = [
+    ("kind", base_codec::json_str(entry.kind)),
+    ("workspace", base_codec::json_str(ws)),
+    ("mode", base_codec::json_str(if entry.mode != "" { entry.mode } else { "threads" })),
+    ("requireMention", base_codec::json_bool(entry.require_mention)),
+    ("bind", described_bind_without_profiles(entry.bind_json)),
+    ("botUserId", base_codec::json_str(bot_user_id)),
+  ]
+  // (a Telegram bot's id too, as Node's `describe` says it)
+  // A peer placing the next handoff needs the same station boundary as the host.
+  let allowed = connect_allowlist_of(entry)
+  if allowed.length() > 0 { described_fields.push(("stations",strs_json(allowed))) }
+  if parts.bot_id != "" { described_fields.push(("botId", base_codec::json_str(parts.bot_id))) }
+  described_fields.push(("botName", base_codec::json_str(parts.bot_name)))
+  described_fields.push(("identity", parts.identity))
+  let platform = if entry.kind == "feishu" && entry.feishu_domain == "lark" { "lark" } else { entry.kind }
+  described_fields.push(("platform", base_codec::json_str(platform)))
+  described_fields.push(("team", base_codec::json_str(parts.team)))
+  described_fields.push(("cards", base_codec::json_bool(true)))
+  described_fields.push(("loginCards", base_codec::json_bool(entry.kind == "slack")))
+  described_fields.push(("mention", parts.mention))
+  described_fields.push(("link", parts.link))
+  described_fields.push(("has", parts.has))
+  // (a Telegram surface has no `begin`)
+  if parts.begin_post { described_fields.push(("beginPost", base_codec::json_bool(true))) }
+  base_codec::json_obj(described_fields)
+}
+
 fn build_forward_connect_event(
   here : String,
   ws : String,
@@ -176,163 +298,8 @@ fn build_forward_connect_event(
   quoted_files_json : String = "",
 ) -> base_codec::Json {
   let (known_id, known_origin) = connect_known_of(entry.id, here)
-  let is_feishu = entry.kind == "feishu"
-  let is_group = entry.kind == "group"
-  let mention = if is_feishu {
-    base_codec::json_arr([base_codec::json_str("<at user_id=\""), base_codec::json_str("\"></at>")])
-  } else if is_group {
-    base_codec::json_arr([base_codec::json_str("@"), base_codec::json_str("")])
-  } else {
-    base_codec::json_arr([base_codec::json_str("<@"), base_codec::json_str(">")])
-  }
-  let link = if is_feishu || is_group { base_codec::json_null() } else { base_codec::json_str("<\u{1}|\u{2}>") }
-  let has_list : Array[base_codec::Json] = if is_feishu {
-    [
-      base_codec::json_str("cardEnded"),
-      base_codec::json_str("download"),
-      base_codec::json_str("userName"),
-      base_codec::json_str("working"),
-      base_codec::json_str("api"),
-      base_codec::json_str("userEmail"),
-      base_codec::json_str("userOf"),
-      base_codec::json_str("channelName"),
-      base_codec::json_str("places"),
-      base_codec::json_str("peopleIn"),
-      base_codec::json_str("begin"),
-      base_codec::json_str("edit"),
-      base_codec::json_str("history"),
-      base_codec::json_str("findNoticeInHistory"),
-      base_codec::json_str("findNoticeInHistoryV2"),
-    ]
-  } else if is_group {
-    [
-      base_codec::json_str("cardEnded"),
-      base_codec::json_str("download"),
-      base_codec::json_str("userName"),
-      base_codec::json_str("working"),
-      base_codec::json_str("channelName"),
-      base_codec::json_str("places"),
-      base_codec::json_str("peopleIn"),
-      base_codec::json_str("begin"),
-      base_codec::json_str("edit"),
-      base_codec::json_str("history"),
-      base_codec::json_str("findNoticeInHistory"),
-      base_codec::json_str("findNoticeInHistoryV2"),
-    ]
-  } else {
-    [
-      base_codec::json_str("cardEnded"),
-      base_codec::json_str("download"),
-      base_codec::json_str("userName"),
-      base_codec::json_str("working"),
-      base_codec::json_str("standsAt"),
-      base_codec::json_str("api"),
-      base_codec::json_str("userEmail"),
-      base_codec::json_str("userOf"),
-      base_codec::json_str("channelName"),
-      base_codec::json_str("places"),
-      base_codec::json_str("peopleIn"),
-      base_codec::json_str("begin"),
-      base_codec::json_str("edit"),
-      base_codec::json_str("history"),
-      base_codec::json_str("findNoticeInHistory"),
-      base_codec::json_str("findNoticeInHistoryV2"),
-    ]
-  }
-  let described = base_codec::json_obj([
-    ("kind", base_codec::json_str(entry.kind)),
-    ("workspace", base_codec::json_str(ws)),
-    ("mode", base_codec::json_str(if entry.mode != "" { entry.mode } else { "threads" })),
-    ("requireMention", base_codec::json_bool(entry.require_mention)),
-    ("bind", entry.bind_json),
-    ("botUserId", base_codec::json_str(bot_user_id)),
-    ("botName", base_codec::json_str(entry.name)),
-    ("identity", base_codec::json_null()),
-    ("platform", base_codec::json_str(entry.kind)),
-    ("team", base_codec::json_str(surface_team_of(ev.surface))),
-    ("cards", base_codec::json_bool(true)),
-    ("loginCards", base_codec::json_bool(entry.kind == "slack")),
-    ("mention", mention),
-    ("link", link),
-    ("has", base_codec::json_arr(has_list)),
-    ("beginPost", base_codec::json_bool(true)),
-  ])
-  let event_json = if ev.kind == "slack-edit" {
-    base_codec::json_obj([
-      ("type", base_codec::json_str("changed")),
-      ("channel", base_codec::json_str(ev.channel)),
-      ("threadTs", base_codec::json_str(ev.thread_ts)),
-      ("ts", base_codec::json_str(ev.message_ts)),
-      ("text", base_codec::json_str(ev.text)),
-    ])
-  } else if ev.kind == "group-stop" || ev.kind == "slack-stop" {
-    let local_at_json = if ev.kind == "slack-stop" {
-      let from_text = if ev.text.trim() != "" {
-        match base_codec::parse_int64_str(ev.text.trim()) {
-          Some(ms) if ms > 0L => Some(ms)
-          _ => None
-        }
-      } else {
-        None
-      }
-      match from_text {
-        Some(ms) => sql_db::int64_to_json(ms)
-        None => match host_connects::slack_stop_local_at_ms(ev.connect_id, ev.message_ts) {
-          Some(ms) => base_codec::json_int64(ms)
-          None => base_codec::json_null()
-        }
-      }
-    } else {
-      base_codec::json_null()
-    }
-    base_codec::json_obj([
-      ("type", base_codec::json_str("stop")),
-      ("channel", base_codec::json_str(ev.channel)),
-      ("threadTs", base_codec::json_str(ev.thread_ts)),
-      ("ts", base_codec::json_str(ev.message_ts)),
-      ("localAt", local_at_json),
-    ])
-  } else if ev.kind == "slack-login-code" {
-    base_codec::json_obj([
-      ("type", base_codec::json_str("loginCode")),
-      ("channel", base_codec::json_str(ev.channel)),
-      ("threadTs", base_codec::json_str(ev.thread_ts)),
-      ("ts", base_codec::json_str(ev.message_ts)),
-      ("user", base_codec::json_str(ev.author)),
-      ("code", base_codec::json_str(ev.text)),
-    ])
-  } else {
-    let msg_fields : Array[(String, base_codec::Json)] = [
-      ("channel", base_codec::json_str(ev.channel)),
-      ("ts", base_codec::json_str(ev.message_ts)),
-      ("threadTs", base_codec::json_str(ev.thread_ts)),
-      ("user", base_codec::json_str(ev.author)),
-      ("text", base_codec::json_str(ev.text)),
-      ("addressed", base_codec::json_bool(ev.is_mention)),
-    ]
-    if ev.explicit_runtime != "" || ev.explicit_model != "" {
-      msg_fields.push(("model", base_codec::json_obj([("runtime", base_codec::json_str(ev.explicit_runtime)), ("model", if ev.explicit_model != "" { base_codec::json_str(ev.explicit_model) } else { base_codec::json_null() })])))
-    }
-    if ev.files_json != "" {
-      match base_codec::json_parse(ev.files_json) {
-        Ok(Arr(fs)) if fs.length() > 0 => msg_fields.push(("files", base_codec::json_arr(fs)))
-        _ => ()
-      }
-    }
-    let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
-    if eff_quoted != "" { msg_fields.push(("quoted", base_codec::json_str(eff_quoted))) }
-    if quoted_text != "" { msg_fields.push(("quotedText", base_codec::json_str(quoted_text))) }
-    if quoted_files_json != "" {
-      match base_codec::json_parse(quoted_files_json) {
-        Ok(Arr(qfs)) if qfs.length() > 0 => msg_fields.push(("quotedFiles", base_codec::json_arr(qfs)))
-        _ => ()
-      }
-    }
-    base_codec::json_obj([
-      ("type", base_codec::json_str(if ev.kind == "slack-own-notice" || ev.kind == "slack-bot-notice" { "ownNotice" } else { "message" })),
-      ("message", base_codec::json_obj(msg_fields)),
-    ])
-  }
+  let described = build_connect_described(entry, ws, bot_user_id, surface_team_of(ev.surface))
+  let event_json = chat_event_of(ev, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json)
   base_codec::json_obj([
     ("method", base_codec::json_str("connect.event")),
     ("workspace", base_codec::json_str(ws)),
@@ -372,7 +339,7 @@ fn maybe_forward_connect_inbound(
   waits : WaitPool,
   stop : host_runtime::CancelToken,
   ev : host_connects::ConnectInboundEvent,
-  on_done : Option[(World, Bool) -> Unit] = None,
+  on_done : Option[ForwardDone] = None,
   quoted : String = "",
   quoted_text : String = "",
   quoted_files_json : String = "",
@@ -391,6 +358,8 @@ fn maybe_forward_connect_inbound(
   let route_id = match plugin { Some(id) => host_upkeep::plugin_route_id(ws, id); None => ev.connect_id }
   let is_message = ev.kind == "slack" || ev.kind == "feishu" || ev.kind == "group" || ev.kind == "plugin"
   if is_message && is_told_bot_notice(remoting.told_bots, ev.author, ev.text) {
+    // (another station's bot's notice: settled, nothing kept)
+    match ev.ack { Some(ch) => { let _ = ch.send(true) }; None => () }
     return ConnectInboundRoute::Handled
   }
   let entry = match (match plugin { Some(id) => Some(plugin_route_entry(ws, id)); None => local_connect_entry(data, ev.connect_id) }) {
@@ -400,7 +369,7 @@ fn maybe_forward_connect_inbound(
   if ev.channel == "" || ev.thread_ts == "" || here == "" || ws == "" { return ConnectInboundRoute::Local }
   let local_item = match local_override {
     Some(item) => item
-    None => PendingInboundItem::Direct(ev, on_done)
+    None => PendingInboundItem::Direct(ev, on_done, QuotedSnap::{ parent: quoted, text: quoted_text, files_json: quoted_files_json })
   }
   let rkey = thread_route_key(route_id, ev.channel, ev.thread_ts)
   // Fast check: if another route/pin for this exact (connect, channel, thread) is already in flight,
@@ -455,7 +424,7 @@ fn maybe_forward_connect_inbound(
     }
   }
   let live = live_bot_ids_by_connect(connects)
-  let bot_id = live.get(entry.id).unwrap_or(if entry.kind == "feishu" { entry.feishu_bot_open_id } else if entry.kind == "group" { entry.group_member_id } else { "" })
+  let bot_id = live.get(entry.id).unwrap_or("")
   let req = build_forward_connect_event(here, ws, entry, bot_id, ev, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json)
   match owner_box {
     Some(box) => {
@@ -489,10 +458,10 @@ fn maybe_forward_connect_inbound(
         is_message,
         is_mention: ev.is_mention,
         auto_mode: entry.starts_on_auto,
-        raw_allow,
+        raw_allow: raw_allow.to_imm(),
         route_key: rkey,
         routed_ts,
-        request: req,
+        request: base_codec::json_stringify(req),
         local_item,
         ev,
         on_done,
@@ -503,6 +472,12 @@ fn maybe_forward_connect_inbound(
         model: if ev.explicit_model != "" { ev.explicit_model } else { field(entry.bind_json, "model") },
         here_refused: "",
         plugins: remoting.plugins,
+        // (a pin not yet taken by its station, read where the thread has one: connect_route_intents.pion)
+        unconfirmed: needs_existing_route && route_intent_of(db, route_id, ev.channel, ev.thread_ts) == Some(target),
+        hand_to: "",
+        attempt: 0,
+        next: RouteNext::Single,
+        dropping: false,
       }))
       if route is ForwardFailed {
         let _ = thread_route_finish(rkey)
@@ -519,8 +494,9 @@ fn maybe_forward_connect_inbound(
         stop,
         workspace: ws,
         target,
-        request: req,
+        request: base_codec::json_stringify(req),
         on_done,
+        on_status: None,
       })
       let route = submit_routed_forward(connect_pool, waits, job)
       if route is ForwardFailed {
@@ -544,27 +520,28 @@ fn dispatch_connect_inbound_with_cb(
   waits : WaitPool,
   stop : host_runtime::CancelToken,
   ev : host_connects::ConnectInboundEvent,
-  on_done : Option[(World, Bool) -> Unit] = None,
+  on_done : Option[ForwardDone] = None,
+  // (the quoted message as it was filled in before this one waited behind its thread's route)
+  snap : QuotedSnap = QuotedSnap::none(),
 ) -> Bool {
   let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
   let card_ts = ev.message_ts
-  let cb : Option[(World, Bool) -> Unit] = match on_done {
+  let quoted = if snap.parent != "" { snap.parent } else { ev.quoted }
+  let cb : Option[ForwardDone] = match on_done {
     Some(_) => on_done
-    None => if is_feishu_card {
-      Some(fn(_w : World, ok : Bool) -> Unit { host_connects::feishu_card_delivery_done(card_ts, ok) })
-    } else {
-      None
-    }
+    None => if is_feishu_card { Some(ForwardDone::FeishuCard(card_ts)) } else { None }
   }
-  match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=cb, owner_box=Some(owner.box), groups=Some(owner.group_bridge), quoted=ev.quoted) {
+  match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=cb, owner_box=Some(owner.box), groups=Some(owner.group_bridge), quoted=quoted, quoted_text=snap.text, quoted_files_json=snap.files_json) {
     Handled => false
     ForwardFailed => {
-      match cb { Some(f) => f(w, false); None => () }
+      match cb { Some(d) => d.done(false); None => () }
+      // (a Telegram update no station took is not acked: it comes again)
+      match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
       false
     }
     Local => {
-      let v = handle_connect_inbound(Some(w), db, owner, ev)
-      match cb { Some(f) => f(w, v); None => () }
+      let v = handle_connect_inbound(Some(w), db, owner, ev, quoted=quoted, quoted_text=snap.text, quoted_files_json=snap.files_json)
+      match cb { Some(d) => d.done(v); None => () }
       v
     }
   }
@@ -577,26 +554,27 @@ fn feishu_quoted_inflight_key(ws : String, connect_id : String, channel : String
 }
 
 fn feishu_quoted_try_begin_inflight(key : String, ev : host_connects::ConnectInboundEvent) -> Bool {
-  let m = FEISHU_QUOTED_INFLIGHT.lock()
-  match m.get(key) {
-    Some(waiters) => {
-      waiters.push(ev)
-      FEISHU_QUOTED_INFLIGHT.unlock()
-      false
+  FEISHU_QUOTED_INFLIGHT.with_lock(fn(m) {
+    match m.get(key) {
+      Some(waiters) => {
+        waiters.push(ev)
+        false
+      }
+      None => {
+        m.set(key, [])
+        true
+      }
     }
-    None => {
-      m.set(key, [])
-      FEISHU_QUOTED_INFLIGHT.unlock()
-      true
-    }
-  }
+  })
 }
 
 fn feishu_quoted_finish_inflight(key : String) -> Array[host_connects::ConnectInboundEvent] {
-  let m = FEISHU_QUOTED_INFLIGHT.lock()
-  let waiters = m.get(key).unwrap_or([])
-  let _ = m.remove(key)
-  FEISHU_QUOTED_INFLIGHT.unlock()
+  let waiters : Array[host_connects::ConnectInboundEvent] = []
+  FEISHU_QUOTED_INFLIGHT.with_lock(fn(m) {
+    let batch = m.get(key).unwrap_or([])
+    let _ = m.remove(key)
+    for item in batch { waiters.push(item) }
+  })
   waiters
 }
 
@@ -641,7 +619,24 @@ fn FeishuQuotedFetchJob::run(self : FeishuQuotedFetchJob, w : World) -> Unit {
     Ok(pair) => pair
     Err(_) => ("", "")
   }
-  if self.box.send(Request::FeishuQuotedDone(self.inflight_key, self.ev, self.parent_id, q_text, q_files)) { wake() }
+  self.complete(q_text, q_files)
+}
+
+// The first event belongs to the job. Only events that joined the fetch are in the table.
+fn reject_feishu_quoted(key : String, ack : Option[Channel[Bool]]) -> Unit {
+  let waiters = feishu_quoted_finish_inflight(key)
+  close_inbound_ack(ack)
+  for ev in waiters { close_inbound_ack(ev.ack) }
+}
+
+fn FeishuQuotedFetchJob::complete(self : FeishuQuotedFetchJob, q_text : String, q_files : String) -> Unit {
+  let key = self.inflight_key
+  let ack = self.ev.ack
+  if self.box.send(Request::FeishuQuotedDone(key, self.ev, self.parent_id, q_text, q_files)) {
+    wake()
+  } else {
+    reject_feishu_quoted(key, ack)
+  }
 }
 
 fn finish_connect_inbound_with_quoted(
@@ -661,15 +656,13 @@ fn finish_connect_inbound_with_quoted(
 ) -> Bool {
   let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
   let card_ts = ev.message_ts
-  let on_done : Option[(World, Bool) -> Unit] = if is_feishu_card {
-    Some(fn(_w : World, ok : Bool) -> Unit { host_connects::feishu_card_delivery_done(card_ts, ok) })
-  } else {
-    None
-  }
+  let on_done : Option[ForwardDone] = if is_feishu_card { Some(ForwardDone::FeishuCard(card_ts)) } else { None }
   match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=on_done, quoted=parent_id, quoted_text=quoted_text, quoted_files_json=quoted_files_json, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
     Handled => false
     ForwardFailed => {
       if is_feishu_card { host_connects::feishu_card_delivery_done(card_ts, false) }
+      // (not taken: the platform gives it again)
+      match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
       false
     }
     Local => {
@@ -678,6 +671,13 @@ fn finish_connect_inbound_with_quoted(
       v
     }
   }
+}
+
+fn handle_telegram_pair(w : World, owner : TurnOwner, ev : host_connects::ConnectInboundEvent) -> Bool {
+  let ok = telegram_redeem(w, owner.data, ev)
+  match ev.ack { Some(ch) => { let _ = ch.send(ok) }; None => () }
+  if ok { owner.rooms.schedule_publish_overview() }
+  ok
 }
 
 /// Dispatches an inbound Slack/Feishu connect event, notifying `feishu_card_delivery_done` once
@@ -694,6 +694,13 @@ fn dispatch_connect_inbound(
   stop : host_runtime::CancelToken,
   ev : host_connects::ConnectInboundEvent,
 ) -> Bool {
+  // (a person not paired sends a Telegram connect's pairing code: no chat, so never a message of any thread)
+  if ev.kind == "telegram-pair" {
+    let _ = handle_telegram_pair(w, owner, ev)
+    return false
+  }
+  // (a Telegram message changed is an edit as a Slack one is)
+  let ev = if ev.kind == "telegram-edit" { host_connects::ConnectInboundEvent::{ ..ev, kind: "slack-edit" } } else { ev }
   // (a message of someone else's is the thread's newest now: where it stands goes under none of the bot's before it)
   if ev.kind == "slack" { slack_heard_other(Some(remoting.connect_stands), ev.connect_id, ev.channel, ev.thread_ts) }
   let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
@@ -732,12 +739,16 @@ fn dispatch_connect_inbound(
     }
     return finish_connect_inbound_with_quoted(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev, parent_id, "", "")
   }
-  dispatch_connect_inbound_with_cb(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev)
+  let snap = telegram_quoted_snap(ev)
+  dispatch_connect_inbound_with_cb(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev, snap=snap)
 }
 
 fn fail_pending_item_callback(w : World, pool : WaitPool, item : PendingInboundItem) -> Unit {
   match item {
-    PendingInboundItem::Direct(_, Some(cb)) => cb(w, false)
+    PendingInboundItem::Direct(ev, cb, _) => {
+      match cb { Some(d) => d.done(false); None => () }
+      match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
+    }
     PendingInboundItem::SlackLoginCode(slc) => { let _ = pool.submit(SlackPress(slc.err_job)) }
     _ => ()
   }
@@ -760,6 +771,8 @@ fn settle_connect_route_core(
   on_local : (PendingInboundItem) -> Bool,
   on_replay : (PendingInboundItem) -> Unit,
   on_fail : (PendingInboundItem) -> Unit,
+  // (the pin left marked not yet taken by its station: connect_route_intents.pion)
+  unsure : Bool = false,
 ) -> Unit {
   if pin_st != "" {
     match db.run(
@@ -779,14 +792,10 @@ fn settle_connect_route_core(
         return
       }
     }
+    // (taken by its station: the pin kept, its mark let go)
+    if !unsure { match route_intent_forget(db, cid, ch, tts) { Ok(_) => (); Err(e) => on_err(e) } }
   } else if drop_old && cid != "" {
-    match db.run(
-      "DELETE FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3",
-      [base_codec::json_str(cid), base_codec::json_str(ch), base_codec::json_str(tts)],
-    ) {
-      Ok(_) => ()
-      Err(e) => on_err("connect_threads pin delete failed for " + cid + "/" + ch + "/" + tts + ": " + e.message)
-    }
+    match route_pin_and_intent_drop(db, cid, ch, tts) { Ok(_) => (); Err(e) => on_err(e) }
   }
   match take_settled_local_item(route_key) {
     Some(item) => if on_local(item) { return }
@@ -817,6 +826,7 @@ fn settle_connect_route_in_actor(
   pin_st : String,
   drop_old : Bool,
   on_delivered : Option[(World) -> Unit] = None,
+  unsure : Bool = false,
 ) -> Unit {
   let notify_delivered = fn() -> Unit {
     match on_delivered { Some(f) => f(w); None => () }
@@ -834,20 +844,21 @@ fn settle_connect_route_in_actor(
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
     fn(item : PendingInboundItem) -> Bool {
       match item {
-        PendingInboundItem::Direct(ev, cb) => {
+        PendingInboundItem::Direct(ev, cb, snap) => {
           let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
           let card_ts = ev.message_ts
           let refused : Array[String] = []
-          let delivered = handle_connect_inbound(Some(w), db, owner, ev, refusal=Some(refused))
+          let quoted = if snap.parent != "" { snap.parent } else { ev.quoted }
+          let delivered = handle_connect_inbound(Some(w), db, owner, ev, quoted=quoted, quoted_text=snap.text, quoted_files_json=snap.files_json, refusal=Some(refused))
           if refused.length() > 0 {
-            if connect_placed_again(connect_pool, waits, placed, refused[0]) {
+            let again = fn(why : String) -> Bool { connect_placed_again(connect_pool, waits, placed, why) }
+            if connect_route_refused(owner, home_workspace(w, data), ev, refused[0], again) {
               io_eprintln(w, "connect.event: this station, where the scheduling policy placed connect " + ev.connect_id + "'s fresh chat, has no account for it; asking the policy again: " + refused[0])
               return true
             }
-            connect_refused_told(owner, home_workspace(w, data), ev, refused[0])
           }
           match cb {
-            Some(f) => f(w, delivered)
+            Some(d) => d.done(delivered)
             None => if is_feishu_card { host_connects::feishu_card_delivery_done(card_ts, delivered) }
           }
           if delivered { notify_delivered() }
@@ -857,7 +868,7 @@ fn settle_connect_route_in_actor(
         }
         PendingInboundItem::Group(gl) => {
           let made : Array[String] = []
-          match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~) {
+          match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~, on_rows=events_rows_sink(remoting.events), console_only=Some(effective_console_only(owner.borrow.share, data))) {
             Ok(true) => {
               for k in made { chat_made(owner, k, clock_now_ms(w)) }
               notify_delivered()
@@ -871,7 +882,7 @@ fn settle_connect_route_in_actor(
           }
         }
         PendingInboundItem::GroupEdit(ge) => {
-          match handle_group_local_edit(w, db, data, ge) {
+          match handle_group_local_edit(w, db, data, ge, events_rows_sink(remoting.events)) {
             Ok(_) => ()
             Err(e) => io_eprintln(w, e)
           }
@@ -887,8 +898,8 @@ fn settle_connect_route_in_actor(
     },
     fn(item : PendingInboundItem) -> Unit {
       match item {
-        PendingInboundItem::Direct(ev, cb) => {
-          if dispatch_connect_inbound_with_cb(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=cb) {
+        PendingInboundItem::Direct(ev, cb, snap) => {
+          if dispatch_connect_inbound_with_cb(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=cb, snap=snap) {
             notify_delivered()
           }
         }
@@ -913,7 +924,44 @@ fn settle_connect_route_in_actor(
       }
     },
     fn(item : PendingInboundItem) -> Unit { fail_pending_item_callback(w, connect_pool, item) },
+    unsure=unsure,
   )
+}
+
+/// A fresh conversation's station chosen by its route job (`Request::ConnectRouteChosen`): the thread pinned to it and
+/// marked not yet taken there in one transaction, then the job run again to hand it the message. Not written, nothing
+/// is handed and the platform is not told (it gives the message again); written but the job not run, the mark stays,
+/// so the message given again goes to that station.
+fn connect_route_chosen_in_actor(
+  w : World,
+  db : sql_db::Db,
+  connect_pool : WaitPool,
+  waits : WaitPool,
+  route_key : String,
+  cid : String,
+  ch : String,
+  tts : String,
+  station : String,
+  attempt : Int,
+  now : Int64,
+) -> Unit {
+  let job = match take_route_chosen_job(route_key) {
+    Some(j) if j.hand_to == station => j
+    _ => return
+  }
+  let failed = match route_intent_write(db, cid, ch, tts, station, attempt, now) {
+    Err(e) => Some(e)
+    Ok(_) => if submit_routed_forward(connect_pool, waits, Job::PeerConnectRoute(job)) is ForwardFailed { Some("connect.event hand-off to " + station + " dropped: both connect_pool and waits full") } else { None }
+  }
+  match failed {
+    Some(e) => {
+      io_eprintln(w, e)
+      job.told(w, false, false)
+      let _ = take_settled_local_job(route_key)
+      for item in thread_route_finish(route_key) { fail_pending_item_callback(w, connect_pool, item) }
+    }
+    None => ()
+  }
 }
 
 fn slack_call_post(
@@ -927,6 +975,7 @@ fn slack_call_post(
   text : String,
   files : Array[(String, String, Int64)],
   card_opt : Option[base_codec::Json],
+  partial_route_err~ : Bool = false,
 ) -> Result[(String, String, String, String), String] {
   // Phase 1 (Node slack/surface.ts:465-470): upload all attachments BEFORE posting text so
   // any upload refusal fails cleanly without sending duplicate chat.postMessage text.
@@ -935,7 +984,17 @@ fn slack_call_post(
   } else {
     []
   }
-  let mut first = ""; let mut card_ts = ""
+  let mut first = ""; let mut card_ts = ""; let mut sent_any = false
+  let wrap_err = fn(e : String) -> String {
+    if partial_route_err && first != "" {
+      let tts = if thread_ts != "" { thread_ts } else { first }
+      encode_relay_route_failed_err(channel, tts, first, e)
+    } else if first == "" && is_slack_definite_refusal_err(e) {
+      "connect_refused: " + e
+    } else {
+      e
+    }
+  }
   // (the thread's newest message of the bot's and the Markdown it shows: "" where it is a card or files, which says
   // where the thread stands itself)
   let mut last = ("", "")
@@ -948,14 +1007,19 @@ fn slack_call_post(
         asking = if parts.length() > 0 { parts[parts.length() - 1] } else { "" }
         for i in 0..<(parts.length() - 1) {
           let reply_at = if thread_ts != "" { thread_ts } else { first }
-          let ts = host_connects::slack_post_message(w, data, local, workspace, home_str, channel, reply_at, parts[i])?
+          sent_any = true
+          let ts = match host_connects::slack_post_message(w, data, local, workspace, home_str, channel, reply_at, parts[i]) {
+            Ok(t) => t
+            Err(e) => return Err(wrap_err(e))
+          }
           if first == "" { first = ts }
         }
       }
       let shown = slack_login_card_shown(w, data, local, workspace, home_str, channel, card)
       let blocks = slack_question_blocks(asking, card, host_upkeep::config_lang(w, data), shown=shown)
       let reply_at = if thread_ts != "" { thread_ts } else { first }
-      let ts = host_connects::slack_post_message(
+      sent_any = true
+      let ts = match host_connects::slack_post_message(
         w,
         data,
         local,
@@ -965,7 +1029,10 @@ fn slack_call_post(
         reply_at,
         if asking == "" { "…" } else { asking },
         blocks=Some(base_codec::json_arr(blocks)),
-      )?
+      ) {
+        Ok(t) => t
+        Err(e) => return Err(wrap_err(e))
+      }
       if first == "" { first = ts }; card_ts = ts
       last = (ts, "")
     }
@@ -978,7 +1045,8 @@ fn slack_call_post(
       for p in parts {
         let reply_at = if thread_ts != "" { thread_ts } else { first }
         let blocks = station_connects::slack_markdown_blocks(p)
-        let ts = host_connects::slack_post_message(
+        sent_any = true
+        let ts = match host_connects::slack_post_message(
           w,
           data,
           local,
@@ -988,24 +1056,31 @@ fn slack_call_post(
           reply_at,
           p,
           blocks=Some(base_codec::json_arr(blocks)),
-        )?
+        ) {
+          Ok(t) => t
+          Err(e) => return Err(wrap_err(e))
+        }
         if first == "" { first = ts }
         last = (ts, p)
       }
     }
   }
   if uploaded.length() > 0 {
-    let shared_ts = host_connects::slack_complete_external(w, data, local, workspace, home_str, channel, thread_ts, uploaded)?
+    sent_any = true
+    let shared_ts = match host_connects::slack_complete_external(w, data, local, workspace, home_str, channel, thread_ts, uploaded) {
+      Ok(t) => t
+      Err(e) => return Err(wrap_err(e))
+    }
     if first == "" { first = if shared_ts != "" { shared_ts } else { (host_shim::wall_ms() / 1000L).to_string() + ".000000" } }
     last = (shared_ts, "")
   }
-  if first == "" { return Err("nothing to post") }
+  if first == "" { return Err(if sent_any { "Slack post returned no ts" } else { "connect_refused: nothing to post" }) }
   Ok((first, last.0, last.1, card_ts))
 }
 
 fn connect_relay_via(data : String, local : String, kind : String, feishu_domain : String) -> Option[RelayVia] {
-  let raw = match station_sys::read_file_strict(data + "/config.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(_) => return None }
+  let raw = match host_native::config_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) { Ok(j) => j; Err(_) => return None }
     Err(_) => return None
   }
   match prop(raw, "connects") {
@@ -1013,7 +1088,7 @@ fn connect_relay_via(data : String, local : String, kind : String, feishu_domain
       for c in cs {
         if field(c, "id") == local {
           let vkind = if kind == "feishu" && feishu_domain == "lark" { "lark" } else { kind }
-          return Some(RelayVia::{ id: local, kind: vkind, entry: c })
+          return Some(RelayVia::{ id: local, kind: vkind, entry: c, route: RelayRoute::Local, remote_error: "" })
         }
       }
       None
@@ -1094,11 +1169,12 @@ fn slack_call_stands_at(
   let key = slack_stands_key(local, ch, tts)
   let (my_gen, was) = match stands {
     Some(mu) => {
-      let m = mu.lock()
-      let was = slack_lines(m.get(key).unwrap_or(""), 4)
-      let g1 = base_codec::parse_int64_str(was[0]).unwrap_or(0L) + 1L
-      m.set(key, g1.to_string())
-      mu.unlock()
+      let (was, g1) = mu.with_lock(fn(m) {
+        let was = slack_lines(m.get(key).unwrap_or(""), 4)
+        let g1 = base_codec::parse_int64_str(was[0]).unwrap_or(0L) + 1L
+        m.set(key, g1.to_string())
+        (was, g1)
+      })
       (g1, was)
     }
     None => (0L, [""])
@@ -1123,11 +1199,12 @@ fn slack_call_stands_at(
   let line = station_connects::slack_stands_text(kind, optional(field(st_arg, "words")), lang=slack_lang_code(host_upkeep::config_lang(w, data))).replace("\n", " ")
   let ours = match stands {
     Some(mu) => {
-      let m = mu.lock()
-      let cur = slack_lines(m.get(key).unwrap_or(""), 4)
-      let is_ours = base_codec::parse_int64_str(cur[0]).unwrap_or(0L) == my_gen
-      if is_ours { m.set(key, my_gen.to_string() + "\n" + ts + "\n" + line + "\n" + text) }
-      mu.unlock()
+      let is_ours = mu.with_lock(fn(m) {
+        let cur = slack_lines(m.get(key).unwrap_or(""), 4)
+        let is_ours = base_codec::parse_int64_str(cur[0]).unwrap_or(0L) == my_gen
+        if is_ours { m.set(key, my_gen.to_string() + "\n" + ts + "\n" + line + "\n" + text) }
+        is_ours
+      })
       is_ours
     }
     None => true
@@ -1195,12 +1272,12 @@ fn group_call_begin(
   kept : Array[(String, String, Int64)],
   card_opt : Option[base_codec::Json],
 ) -> Result[(String, String, String, Bool), String] {
-  let bridge = match groups { Some(b) => b; None => return Err("group connect " + local + " is not connected") }
+  let bridge = match groups { Some(b) => b; None => return Err("connect_refused: group connect " + local + " is not connected") }
   let topic = "t_" + station_sys::random_hex(8).unwrap_or("topic")
   let ttitle = if title.trim() != "" { title.trim() } else { "still.fail" }
   let treply : Channel[Result[Bool, String]] = Channel::new(1)
   if !bridge.send_outbound(local, host_connects::GroupOutboundCmd::OpenTopic(space, topic, ttitle, treply)) {
-    return Err("group connect " + local + " is not connected")
+    return Err("connect_refused: group connect " + local + " is not connected")
   }
   let opened = match treply.recv_timeout(host_connects::group_post_timeout_ms(w)) {
     Ok(Some(Ok(ok))) => ok
@@ -1208,8 +1285,16 @@ fn group_call_begin(
     _ => return Err("group worker timed out")
   }
   let tts = if opened { topic } else { space }
-  let ts = group_call_post(w, Some(bridge), local, workspace, space, tts, text, kept, card_opt)?
-  Ok((space, tts, ts, false))
+  let ts = match group_call_post(w, Some(bridge), local, workspace, space, tts, text, kept, card_opt) {
+    Ok(t) => t
+    Err(e) => {
+      if !opened && e == "group connect " + local + " is not connected" {
+        return Err("connect_refused: " + e)
+      }
+      return Err(e)
+    }
+  }
+  Ok((space, tts, ts, true))
 }
 
 fn group_call_edit(

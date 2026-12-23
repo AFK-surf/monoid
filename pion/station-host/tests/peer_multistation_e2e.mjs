@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { freePort } from "../../../station/test/free-port.ts";
 
 const { WebSocket, WebSocketServer } = createRequire(new URL("../../../station/package.json", import.meta.url))("ws");
 const binary = process.env.STILLFAIL_MB_STATION_BIN || process.argv[2];
@@ -39,13 +40,6 @@ async function listen(server, host = "127.0.0.1") {
   server.listen(0, host);
   await once(server, "listening");
   return server.address().port;
-}
-
-async function freePort() {
-  const s = createTcpServer();
-  const port = await listen(s, "127.0.0.1");
-  await new Promise((r) => s.close(r));
-  return port;
 }
 
 async function hasV6() {

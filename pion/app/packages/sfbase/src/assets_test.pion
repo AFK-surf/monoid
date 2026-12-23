@@ -2,6 +2,7 @@
 // Keeps `sfbase` decoupled from `sf_assets_native` while providing the vector strokes used by
 // `quota_chip_wbtest` and `sync_key_node_wbtest`.
 
+import "hostapi"
 import "sf"
 import "signals"
 
@@ -131,6 +132,102 @@ test "sfbase share face: a browser's files arriving after the first ask are stil
   ignore(share_face_given())
   check_sfbase_assets(ui::face_given(share_face), "share face given once both weights came")
   check_sfbase_assets(share_file_count() == 2, "both weights listed")
+  register_share_files(fn() { [] })
+  faces_reset()
+  ignore(tt)
+}
+
+test "sfbase own_code_preview does not poison own_code_face when code_face is empty, and loads once code_face arrives" {
+  let tt = ui::Tester::new(fn(_) { () }, w=320.0, h=200.0)
+  sf::reset_assets()
+  faces_reset()
+  ignore(own_code_preview())
+  check_sfbase_assets(!ui::face_given(own_code_face), "empty code_face must not mark own_code_face given")
+  sf::register_faces(fn() { "TTF-BYTES".to_bytes() })
+  ignore(own_code_preview())
+  check_sfbase_assets(ui::face_given(own_code_face), "arrived code_face marks own_code_face given")
+  sf::reset_assets()
+  ignore(register_sfbase_test_icons())
+  faces_reset()
+  ignore(tt)
+}
+
+test "sfbase give_default_code_face_if_unset gives default before prefs and never overwrites a custom code face" {
+  let tt = ui::Tester::new(fn(_) { () }, w=320.0, h=200.0)
+  sf::reset_assets()
+  faces_reset()
+  // 1. Before prefs: empty code_face is a no-op; once bytes arrive, face_code is given immediately
+  give_default_code_face_if_unset()
+  check_sfbase_assets(!ui::face_given(hostapi::face_code), "empty code_face does not mark face_code given")
+  sf::register_faces(fn() { "TTF-DEFAULT".to_bytes() })
+  give_default_code_face_if_unset()
+  check_sfbase_assets(ui::face_given(hostapi::face_code), "arrived code_face gives face_code when unset")
+  // 2. When a custom code face is already loaded (faces_in[face_code] non-empty), late default arrival is a no-op
+  faces_reset()
+  ui::face_clear(hostapi::face_code)
+  faces_in[hostapi::face_code] = "custom-mono"
+  give_default_code_face_if_unset()
+  check_sfbase_assets(!ui::face_given(hostapi::face_code), "non-empty faces_in[face_code] blocks default code face overwrite")
+  sf::reset_assets()
+  ignore(register_sfbase_test_icons())
+  faces_reset()
+  ui::face_clear(hostapi::face_code)
+  ignore(tt)
+}
+
+test "sfbase share_face_carried_ready reactively gates until both weights arrive" {
+  let tt = ui::Tester::new(fn(_) { () }, w=320.0, h=200.0)
+  faces_reset()
+  let regular = signals::ref_new("".to_bytes())
+  let semibold = signals::ref_new("".to_bytes())
+  let carried = fn() { [(regular.v, 400), (semibold.v, 600)] }
+  register_share_files(carried)
+  let ready = signals::computed(fn(_) { share_face_carried_ready() })
+  check_sfbase_assets(!ready.get(), "false when both share weights are empty")
+  regular.v = share_test_gz()
+  register_share_files(carried)
+  check_sfbase_assets(!ready.get(), "still false when only one share weight arrived")
+  mark_share_files_failed()
+  check_sfbase_assets(ready.get(), "true once mark_share_files_failed unlocks fallback export")
+  register_share_files(carried)
+  check_sfbase_assets(!ready.get(), "register_share_files resets failed flag while a weight is still missing")
+  semibold.v = share_test_gz()
+  register_share_files(carried)
+  check_sfbase_assets(ready.get(), "true once both share weights arrived")
+  register_share_files(fn() { [] })
+  check_sfbase_assets(ready.get(), "true when host supplies no carried share files")
+
+  // Order 1: 400 fails -> 600 arrives late (no register_share_files while partial) -> 400 retries and completes
+  regular.v = "".to_bytes()
+  semibold.v = "".to_bytes()
+  register_share_files(carried)
+  check_sfbase_assets(!ready.get(), "order 1 starts gated")
+  mark_share_files_failed()
+  check_sfbase_assets(ready.get(), "order 1 unlocked after 400 failure")
+  semibold.v = share_test_gz()
+  check_sfbase_assets(ready.get(), "order 1 stays unlocked when 600 arrives alone")
+  regular.v = share_test_gz()
+  register_share_files(carried)
+  ignore(share_face_given())
+  check_sfbase_assets(ready.get(), "order 1 ready after 400 retry completes both weights")
+  check_sfbase_assets(ui::face_given(share_face), "order 1 registers share face once both weights arrive")
+
+  // Order 2: 600 fails -> 400 arrives late (no register_share_files while partial) -> 600 retries and completes
+  faces_reset()
+  regular.v = "".to_bytes()
+  semibold.v = "".to_bytes()
+  register_share_files(carried)
+  check_sfbase_assets(!ready.get(), "order 2 starts gated")
+  mark_share_files_failed()
+  check_sfbase_assets(ready.get(), "order 2 unlocked after 600 failure")
+  regular.v = share_test_gz()
+  check_sfbase_assets(ready.get(), "order 2 stays unlocked when 400 arrives alone")
+  semibold.v = share_test_gz()
+  register_share_files(carried)
+  ignore(share_face_given())
+  check_sfbase_assets(ready.get(), "order 2 ready after 600 retry completes both weights")
+  check_sfbase_assets(ui::face_given(share_face), "order 2 registers share face once both weights arrive")
+
   register_share_files(fn() { [] })
   faces_reset()
   ignore(tt)

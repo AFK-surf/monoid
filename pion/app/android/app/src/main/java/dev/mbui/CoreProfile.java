@@ -13,6 +13,6 @@ final class CoreProfile {
     /** The core's JS sampled for {@code seconds}, its trace written to {@code path} then (logcat StillFailCore says so). */
     static native void sample(int seconds, String path);
 
-    /** {@code {calls: {op: [started, unanswered]}, handles: {kind: n}, sqls}} (client/shell's sf_shell_stats). */
+    /** {@code {calls: {op: [started, unanswered]}, handles: {kind: n}}} (client/shell's sf_shell_stats). */
     static native String shellStats();
 }

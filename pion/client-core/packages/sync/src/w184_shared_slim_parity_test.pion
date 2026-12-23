@@ -1,0 +1,664 @@
+// Wave 184 deterministic parity & regression tests:
+// - Scenario A: Isolated 36h answeredBy expiry comparison (both GET /events & POST /changed/shared send
+//   stillfail-shared-slim: 1; old slim leaks answeredBy -> unchanged=0, new slim strips it -> unchanged=100%).
+// - Scenario B: Isolated header asymmetry matrix ((true,false), (false,true), (true,true)) plus
+//   with_station_headers default/preview/override contract.
+// - Scenario C1: Same-transport EOF -> resumed advances live_epoch without duplicate read, adopts an in-flight
+//   503 onto the new live_epoch, and automatically retries after backoff.
+// - Scenario C2: attempt=4 success with shared_refetch flipped uses the independent followup budget.
+// - Scenario D1: In-flight POST /changed/shared satisfying NeedsList(N) is not aborted by marks 304
+//   (explicitly asserting marks_304_reqs == 1, marks_200_reqs == 0, and both Exit::Succeeded(_)).
+// - Scenario D2: Marks 304 mid-flight then POST /changed/shared 503 promotes NeedsList to > N, sets
+//   shared_refetch=true, and recovers via automatic retry without losing in-flight SSE or watermark.
+// - Scenario D3: In-flight GET /chats?shared=1&check=1 with marks 304 mid-flight then check=1 304 settles
+//   cleanly with zero POST /changed/shared or GET /chats?shared=1 refetch.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn w184_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("w184_shared_slim_parity_test failed: " + msg) }
+}
+
+fn w184_full_row(i : Int, rev : Int, with_answered : Bool) -> base_codec::Json {
+  let id = "sh-" + i.to_string()
+  let title = "Chat " + i.to_string() + " r" + rev.to_string()
+  let opened : Array[base_codec::Json] = []
+  for j in 0..<4 {
+    opened.push(base_codec::json_obj([
+      ("id", base_codec::json_str("child-" + i.to_string() + "-" + j.to_string())),
+      ("led", base_codec::json_bool(j < 2)),
+      ("active", base_codec::json_bool(j == 0)),
+      ("asks", base_codec::json_bool(j == 0 && i % 3 == 0)),
+    ]))
+  }
+  let card = base_codec::json_obj([
+    ("seq", base_codec::json_int(10 + i)),
+    ("card", base_codec::json_obj([
+      ("type", base_codec::json_str("options")),
+      ("options", base_codec::json_arr([
+        base_codec::json_obj([("label", base_codec::json_str("Approve"))]),
+        base_codec::json_obj([("label", base_codec::json_str("Hold"))]),
+      ])),
+    ])),
+    ("message", base_codec::json_obj([
+      ("text", base_codec::json_str("Please confirm action for item " + i.to_string())),
+      ("author", base_codec::json_str("chat:" + id)),
+      ("authorName", base_codec::json_str("Assistant")),
+      ("ts", base_codec::json_str("100." + i.to_string())),
+      ("seq", base_codec::json_int(10 + i)),
+      ("thread", base_codec::json_int(500 + i)),
+      ("attachments", base_codec::json_arr([])),
+    ])),
+    ("before", base_codec::json_arr([
+      base_codec::json_obj([("text", base_codec::json_str("prior context A"))]),
+      base_codec::json_obj([("text", base_codec::json_str("prior context B"))]),
+    ])),
+  ])
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(id)),
+    ("thread", base_codec::json_int(500 + i)),
+    ("title", base_codec::json_str(title)),
+    ("lastActiveAt", base_codec::json_int64(1797200000000L + i.to_int64())),
+    ("mineOf", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("lin@example.com"))])])),
+    ("named", base_codec::json_obj([("thread", base_codec::json_str(title))])),
+    ("said", base_codec::json_obj([("n", base_codec::json_int(10 + i)), ("author", base_codec::json_str("lin@example.com")), ("authorKind", base_codec::json_str("person"))])),
+    ("card", card),
+    ("decision", base_codec::json_obj([("seq", base_codec::json_int(10 + i)), ("before", base_codec::json_arr([]))])),
+    ("opened", base_codec::json_arr(opened)),
+  ]
+  if with_answered {
+    fields.push(("answeredBy", base_codec::json_arr([
+      base_codec::json_obj([
+        ("seq", base_codec::json_int(8 + i)),
+        ("at", base_codec::json_int64(1797199990000L)),
+        ("by", base_codec::json_obj([("id", base_codec::json_str("lin@example.com"))])),
+      ]),
+    ])))
+  }
+  base_codec::json_obj(fields)
+}
+
+fn w184_slim_row(row : base_codec::Json, strip_answered_by : Bool) -> base_codec::Json {
+  let fields = match row { base_codec::Json::Obj(fs) => fs; _ => return row }
+  let kept : Array[(String, base_codec::Json)] = []
+  let mut active = 0
+  let mut asking = 0
+  let mut opened_len = 0
+  let mut opened_val = base_codec::json_null()
+  let card = base_codec::json_get(row, "card").unwrap_or(base_codec::json_null())
+  let card_seq = match base_codec::json_get(card, "seq") {
+    Some(v) => Some(base_codec::json_stringify(v))
+    None => None
+  }
+  let card_has_obj = base_codec::json_get(card, "card") is Some(base_codec::Json::Obj(_))
+  let card_dismissed = j_bool(card, "dismissed")
+  for f in fields {
+    match f.0 {
+      "opened" | "openedCounts" | "openedDigest" | "answered" => {
+        if f.0 == "opened" {
+          opened_val = f.1
+          if f.1 is base_codec::Json::Arr(xs) {
+            opened_len = xs.length()
+            for item in xs {
+              if j_bool(item, "led") && j_bool(item, "active") {
+                active += 1
+                if j_bool(item, "asks") { asking += 1 }
+              }
+            }
+          }
+        }
+      }
+      "answeredBy" if strip_answered_by => ()
+      "decision" if card_has_obj && card_dismissed == j_bool(f.1, "dismissed") && match (card_seq, base_codec::json_get(f.1, "seq")) {
+        (Some(cs), Some(ds)) => cs == base_codec::json_stringify(ds)
+        _ => false
+      } => ()
+      "card" | "decision" | "need" => {
+        let ask_kept : Array[(String, base_codec::Json)] = []
+        if f.1 is base_codec::Json::Obj(af) {
+          for p in af {
+            if p.0 == "before" { continue }
+            if p.0 == "message" && p.1 is base_codec::Json::Obj(mf) {
+              let msg_kept : Array[(String, base_codec::Json)] = []
+              for mp in mf {
+                match mp.0 {
+                  "text" | "author" | "authorName" | "agentIdentity" | "ts" | "createdAt" | "editedAt" => msg_kept.push(mp)
+                  _ => ()
+                }
+              }
+              ask_kept.push(("message", base_codec::json_obj(msg_kept)))
+            } else {
+              ask_kept.push(p)
+            }
+          }
+        }
+        kept.push((f.0, base_codec::json_obj(ask_kept)))
+      }
+      _ => kept.push(f)
+    }
+  }
+  if opened_len > 0 {
+    kept.push(("openedCounts", base_codec::json_arr([base_codec::json_int(opened_len), base_codec::json_int(active), base_codec::json_int(asking)])))
+    kept.push(("openedDigest", base_codec::json_str(protocol::digest(opened_val))))
+  }
+  base_codec::json_obj(kept)
+}
+
+fn w184_changed_reply(body : Bytes, truth : Array[base_codec::Json]) -> (HttpReply, Int, Int) {
+  let parsed = match base_codec::json_parse(bytes_to_str(body)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return (HttpReply::{ status: 400, headers: [], body: "bad".to_bytes() }, 0, 0)
+  }
+  let held = base_codec::json_get(parsed, "held").unwrap_or(base_codec::json_obj([]))
+  let order : Array[base_codec::Json] = []
+  let rows : Array[base_codec::Json] = []
+  let mut unchanged = 0
+  for r in truth {
+    let id = j_str(r, "id")
+    let d = protocol::digest(r)
+    order.push(base_codec::json_str(id))
+    let got = match base_codec::json_get(held, id) {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    if got == d {
+      unchanged += 1
+    } else {
+      rows.push(r)
+    }
+  }
+  let rep = base_codec::json_obj([("order", base_codec::json_arr(order)), ("rows", base_codec::json_arr(rows))])
+  (HttpReply::{ status: 200, headers: [("etag", "e-w184"), ("stillfail-event", "w184.2")], body: base_codec::json_stringify(rep).to_bytes() }, unchanged, rows.length())
+}
+
+fn w184_project_scenario(
+  t1_with_answered : Bool,
+  t2_with_answered : Bool,
+  station_honors_sse_slim : Bool,
+  station_honors_post_slim : Bool,
+  strip_answered_by : Bool,
+) -> (Int, Int, Int, Int, Int) {
+  let n = 12
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = sd_db(sh, DK_ACCT)
+  let t1_full : Array[base_codec::Json] = []
+  let t1_slim : Array[base_codec::Json] = []
+  let t2_full : Array[base_codec::Json] = []
+  let t2_slim : Array[base_codec::Json] = []
+  for i in 0..<n {
+    let f1 = w184_full_row(i, 1, t1_with_answered)
+    t1_full.push(f1)
+    t1_slim.push(w184_slim_row(f1, strip_answered_by))
+    let f2 = w184_full_row(i, 1, t2_with_answered)
+    t2_full.push(f2)
+    t2_slim.push(w184_slim_row(f2, strip_answered_by))
+  }
+  let sse_headers : Array[Array[(String, String)]] = []
+  let post_headers : Array[Array[(String, String)]] = []
+  let sse_chunks : Array[(Bytes) -> Unit] = []
+  let whole_gets = [0]
+  let post_unchanged = [0]
+  let post_returned = [0]
+  let post_reply_bytes = [0]
+  let post_count = [0]
+  let tr = StationTransport::{
+    request_k: fn(m, p, h, b, k) {
+      if m == "GET" && p.starts_with("/chats?marks=1") {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "m1")], body: "{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[\"lin@example.com\"]}".to_bytes() }))
+      } else if m == "GET" && p == "/chats?shared=1" {
+        whole_gets[0] += 1
+        let body_rows = if header_said(h, SHARED_SLIM_HEADER) == Some("1") { t1_slim } else { t1_full }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "s1"), ("stillfail-event", "w184.1")], body: base_codec::json_stringify(base_codec::json_arr(body_rows)).to_bytes() }))
+      } else if m == "GET" && p == "/chats?shared=1&check=1" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "s1")], body: "{\"changed\":true}".to_bytes() }))
+      } else if m == "POST" && p == "/changed/shared" {
+        post_count[0] += 1
+        post_headers.push(h)
+        let truth = if station_honors_post_slim && header_said(h, SHARED_SLIM_HEADER) == Some("1") { t2_slim } else { t2_full }
+        let (rep, unchanged, returned) = w184_changed_reply(b, truth)
+        post_unchanged[0] = unchanged
+        post_returned[0] = returned
+        post_reply_bytes[0] = rep.body.length()
+        k(effect::Exit::Succeeded(rep))
+      } else if m == "GET" && p == "/overview" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"id\":\"st-w184\",\"name\":\"S\",\"online\":true}".to_bytes() }))
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+      }
+    },
+    stream_k: fn(_p, h, on_chunk, _k) {
+      sse_headers.push(h)
+      sse_chunks.push(on_chunk)
+      on_chunk("id: w184.1\nevent: made\ndata: {}\n\n".to_bytes())
+    },
+  }
+  let core = ClientCore::new("ws-w184", "ws-w184/st-1", rt, db, tr, fn() {})
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  core.events.start(rt)
+  let _ = rt.run_ready_while(fn() -> Bool { true })
+  w184_must(sse_headers.length() == 1 && header_said(sse_headers[0], SHARED_SLIM_HEADER) == Some("1"), "GET /events carries stillfail-shared-slim: 1")
+  w184_must(whole_gets[0] == 1, "initial whole GET")
+  let mut sse_bytes = 0
+  for i in 0..<n {
+    let wire_row = if station_honors_sse_slim && header_said(sse_headers[0], SHARED_SLIM_HEADER) == Some("1") { t1_slim[i] } else { t1_full[i] }
+    let frame = "id: w184.2\nevent: chat-shared\ndata: " + base_codec::json_stringify(wire_row) + "\n\n"
+    sse_bytes += frame.to_bytes().length()
+    (sse_chunks[0])(frame.to_bytes())
+  }
+  let _ = rt.run_ready_while(fn() -> Bool { true })
+  let saved = mt_rows(db, "SELECT json FROM chat WHERE id='sh-0'")[0][0]
+  if let base_codec::Json::Str(raw) = saved {
+    let j = cue_json(raw)
+    w184_must(!j_has(j, "answeredBy") && !j_has(j, "answered"), "saved chat.json drops answeredBy/answered")
+  }
+  mt_run(db, "DELETE FROM sync_tag WHERE station = 'ws-w184/st-1' AND kind = 'shared'")
+  let _ = pcb_ok(db.flush_soon())
+  let before_whole = whole_gets[0]
+  let sync = match core.station_sync("ws-w184/st-1") { Some(s) => s; None => panic("sync missing") }
+  let got_exit : Array[Option[effect::Exit[Int]]] = [None]
+  let _ = rt.fork_quiet_named("w184-post", fn(fk) {
+    sync.fetch_snapshot_k(effect::priority_shown(), fn(ex) {
+      got_exit[0] = Some(ex)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready_while(fn() -> Bool { true })
+  w184_must(got_exit[0] is Some(effect::Exit::Succeeded(_)), "POST /changed/shared succeeded")
+  w184_must(post_count[0] == 1 && header_said(post_headers[0], SHARED_SLIM_HEADER) == Some("1"), "POST /changed/shared ran once with stillfail-shared-slim: 1")
+  w184_must(whole_gets[0] == before_whole, "zero fallback GET /chats?shared=1")
+  core.stop()
+  db.close()
+  sh.dispose()
+  (post_unchanged[0], post_returned[0], post_reply_bytes[0], sse_bytes, n)
+}
+
+test "w184 scenario A: isolated 36h answeredBy expiry keeps 100% unchanged when slim strips answeredBy" {
+  // Both SSE and POST carry stillfail-shared-slim: 1 and honor slim projection; only answeredBy expires between T1 and T2.
+  let (new_unch, new_ret, new_bytes, new_sse, n) = w184_project_scenario(true, false, true, true, true)
+  w184_must(new_unch == n && new_ret == 0, "new slim must yield 100% unchanged across 36h expiry")
+  let (old_unch, old_ret, old_bytes, old_sse, _) = w184_project_scenario(true, false, true, true, false)
+  w184_must(old_unch == 0 && old_ret == n, "old slim leaking answeredBy must yield unchanged=0 across 36h expiry")
+  w184_must(new_bytes < old_bytes && new_sse < old_sse, "stripping answeredBy reduces both SSE and POST bytes")
+}
+
+test "w184 scenario B: header asymmetry matrix and with_station_headers defaults/overrides" {
+  // answeredBy already stripped; isolate (sse_slim, post_slim) asymmetry.
+  let (tf_unch, tf_ret, _, _, n) = w184_project_scenario(true, true, true, false, true)
+  w184_must(tf_unch == 0 && tf_ret == n, "(sse_slim=true, post_slim=false) must mismatch digests")
+  let (ft_unch, ft_ret, _, _, _) = w184_project_scenario(true, true, false, true, true)
+  w184_must(ft_unch == 0 && ft_ret == n, "(sse_slim=false, post_slim=true) must mismatch digests")
+  let (tt_unch, tt_ret, _, _, _) = w184_project_scenario(true, true, true, true, true)
+  w184_must(tt_unch == n && tt_ret == 0, "(sse_slim=true, post_slim=true) must hit 100% unchanged")
+  // Verify with_station_headers SSOT defaults, /preview/ exclusion, and caller override preservation.
+  let h_def = with_station_headers([], "/events", "0.1.9100")
+  w184_must(header_said(h_def, SHARED_SLIM_HEADER) == Some("1"), "default non-preview injects stillfail-shared-slim: 1")
+  let h_prev = with_station_headers([], "/preview/doc/1", "0.1.9100")
+  w184_must(header_said(h_prev, SHARED_SLIM_HEADER).is_none(), "/preview/ excludes stillfail-shared-slim")
+  let h_ovr = with_station_headers([("Stillfail-Shared-Slim", "0")], "/events", "0.1.9100")
+  w184_must(header_said(h_ovr, SHARED_SLIM_HEADER) == Some("0"), "explicit caller header preserved")
+}
+
+fn w184_make_connected_core(
+  rt : effect::Runtime,
+  sh : sqlite_shell::SqliteShell,
+  address : String,
+  station_id : String,
+  held : Array[(effect::Exit[HttpReply]) -> Unit],
+  posts : Array[Int],
+) -> (ClientCore, StationEvents, SyncScheduler) {
+  let db = sd_db(sh, DK_ACCT)
+  let tr = StationTransport::{
+    request_k: fn(m, p, _h, _b, k) {
+      if (m == "POST" && p == "/changed/shared") || (m == "GET" && p == "/chats?shared=1") {
+        posts[0] += 1
+        held.push(k)
+      } else if m == "GET" && p.starts_with("/chats?marks=1") {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"reads\":{},\"pins\":{},\"selves\":[\"lin@example.com\"],\"hidden\":[],\"muted\":[]}".to_bytes() }))
+      } else if p == "/threads?archived=0&page=" || p == "/sessions" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+      }
+    },
+    stream_k: fn(_p, _h, _c, _k) {},
+  }
+  let streams : Array[ResumedStreamOpen] = []
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+      streams.push(ResumedStreamOpen::{ path: p, on_headers, on_chunk, k })
+    },
+  }
+  let core = ClientCore::new(OPS_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"" + station_id + "\",\"name\":\"Studio\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+  core.start()
+  let _ = rt.run_ready()
+  (streams[0].on_headers)([("content-type", "text/event-stream")])
+  (streams[0].on_chunk)("id: abcd.1\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  while held.length() > 0 {
+    let f = match held.pop() { Some(f) => f; None => break }
+    f(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+    let _ = rt.run_ready()
+  }
+  let ev = core.events
+  let sync = match core.station_sync(address) { Some(s) => s; None => panic("missing station") }
+  (core, ev, sync)
+}
+
+test "w184 scenario C1: EOF -> resumed advances live_epoch without duplicate read and adopts 503 retry" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let address = OPS_WS + "/st-eof"
+  let held : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let posts = [0]
+  let (core, ev, sync) = w184_make_connected_core(rt, sh, address, "st-eof", held, posts)
+  let before = posts[0]
+  let old_live = ev.live_epoch()
+  let old_heard = ev.heard_epoch()
+  let old_tp = sync.transport_epoch
+  core.read_shared_list(sync, old_heard)
+  let _ = rt.run_ready()
+  w184_must(posts[0] == before + 1 && held.length() == 1 && ev.shared_list_read, "first read in flight")
+  // Real EOF -> resumed transition on the same transport_epoch advances live_epoch while preserving heard_epoch.
+  ev.end_live_stream()
+  ev.stream_numbered(handover=false)
+  w184_must(ev.live_epoch() > old_live && sync.transport_epoch == old_tp && ev.heard_epoch() == old_heard, "live_epoch advanced on same transport/heard")
+  ev.shared_refetch = false
+  ev.cursor.restored = true
+  ev.last_stream_resumed = true
+  core.on_station_connected(address, OPS_WS, sync, ev)
+  let _ = rt.run_ready()
+  w184_must(posts[0] == before + 1 && held.length() == 1 && ev.handoff.restored_shared_pending, "no duplicate read on same transport_epoch")
+  w184_must(ev.handoff.shared_read_live_epoch == ev.live_epoch(), "in-flight read adopted onto new live_epoch")
+  // Release the adopted in-flight read with 503; backoff retry must fire on the new live_epoch.
+  (held[0])(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+  let _ = rt.run_ready()
+  w184_must(!ev.shared_list_read && posts[0] == before + 1, "waiting for backoff before retry")
+  rt.advance(2100)
+  let _ = rt.run_ready()
+  w184_must(posts[0] == before + 2 && held.length() == 2, "503 retry fired on adopted new live_epoch")
+  (held[1])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+  let _ = rt.run_ready()
+  w184_must(!ev.shared_list_read && !ev.handoff.restored_shared_pending && !ev.shared_refetch, "settled cleanly after adopted retry")
+  core.stop()
+  sh.dispose()
+}
+
+test "w184 scenario C2: attempt=4 success with shared_refetch flipped uses independent followup budget" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let address = OPS_WS + "/st-follow"
+  let held : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let posts = [0]
+  let (core, ev, sync) = w184_make_connected_core(rt, sh, address, "st-follow", held, posts)
+  let before = posts[0]
+  let flip_after = [false]
+  core.read_shared_list(sync, ev.heard_epoch(), attempt=4, on_done=Some(fn() -> Unit {
+    if flip_after[0] { ev.shared_refetch = true }
+  }))
+  let _ = rt.run_ready()
+  w184_must(posts[0] == before + 1 && held.length() == 1, "attempt=4 read in flight")
+  flip_after[0] = true
+  (held[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+  let _ = rt.run_ready()
+  w184_must(posts[0] == before + 2 && held.length() == 2, "independent followup budget woke after attempt=4 success")
+  (held[1])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+  let _ = rt.run_ready()
+  w184_must(!ev.shared_list_read && !ev.shared_refetch, "followup settled cleanly")
+  core.stop()
+  sh.dispose()
+}
+
+test "w184 scenario D1: in-flight POST /changed/shared satisfying NeedsList(N) is not aborted by marks 304" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "w184-marks-304")
+  let ev = core.events
+  let base = [ses_shared_row(0, rev=1), ses_shared_row(1, rev=1)]
+  let truth = [ses_shared_row(0, rev=1), ses_shared_row(1, rev=2)]
+  b6c1_seed_baseline(ev, base)
+  let _ = pcb_ok(ev.db.flush_soon())
+  let marks_body = "{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[\"alice@example.com\"]}"
+  let marks_tag = ev.marks_sync_scope("alice@example.com")
+  match base_codec::json_parse(marks_body) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let _ = pcb_ok(ev.apply_marks_to_db(j, true, marks_tag=Some(("m-tag", marks_tag))))
+    }
+    _ => panic("marks json")
+  }
+  let held_post : Array[() -> Unit] = []
+  let whole_gets = [0]
+  let post_reqs = [0]
+  let marks_304_reqs = [0]
+  let marks_200_reqs = [0]
+  let tr = StationTransport::{
+    request_k: fn(m, p, h, b, k) {
+      if m == "POST" && p == "/changed/shared" {
+        post_reqs[0] += 1
+        held_post.push(fn() { k(effect::Exit::Succeeded(b6c1_station_changed_reply(b, truth, headers=[("etag", "s2"), ("stillfail-event", "abcd.10")]))) })
+      } else if m == "GET" && p == "/chats?shared=1" {
+        whole_gets[0] += 1
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "s2"), ("stillfail-event", "abcd.10")], body: base_codec::json_stringify(base_codec::json_arr(truth)).to_bytes() }))
+      } else if m == "GET" && p.starts_with("/chats?marks=1") {
+        let hit = header_said(h, "if-none-match") == Some("m-tag")
+        if hit { marks_304_reqs[0] += 1 } else { marks_200_reqs[0] += 1 }
+        k(effect::Exit::Succeeded(HttpReply::{ status: if hit { 304 } else { 200 }, headers: [("etag", "m-tag")], body: if hit { Bytes::new(0) } else { marks_body.to_bytes() } }))
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route\"}".to_bytes() }))
+      }
+    },
+    stream_k: fn(_p, _h, _c, _k) {},
+  }
+  let sy = SyncScheduler::new("ws", ev.station, ev, tr)
+  ev.marks_pending = true
+  let _ = pcb_ok(ev.apply_sse_batch([wire::Event::{ id: Some("abcd.10"), name: "chat-shared", data: base_codec::json_stringify(truth[1]) }]))
+  w184_must(ev.shared_events.contains("sh-1") && ev.woke.shared_unwritten is SharedUnwritten::InEvents, "pre-read event held")
+  let snap_exit : Array[Option[effect::Exit[Int]]] = [None]
+  let marks_exit : Array[Option[effect::Exit[Array[String]]]] = [None]
+  let _ = rt.fork_quiet_named("w184-snap", fn(fk) { sy.fetch_snapshot_k(effect::priority_shown(), fn(ex) { snap_exit[0] = Some(ex); fk(effect::Exit::Succeeded(())) }) })
+  let _ = rt.run_ready()
+  w184_must(post_reqs[0] == 1 && held_post.length() == 1 && ev.woke.shared_unwritten is SharedUnwritten::NeedsList(_), "POST in flight with NeedsList(N)")
+  let _ = rt.fork_quiet_named("w184-marks", fn(fk) { sy.fetch_marks_k(effect::priority_shown(), fn(ex) { marks_exit[0] = Some(ex); fk(effect::Exit::Succeeded(())) }) })
+  let _ = rt.run_ready()
+  w184_must(marks_304_reqs[0] == 1 && marks_200_reqs[0] == 0, "marks issued conditional 304")
+  w184_must(!ev.shared_refetch && !ev.marks_pending, "marks 304 did not set shared_refetch while POST satisfies NeedsList(N)")
+  (held_post[0])()
+  let _ = rt.run_ready_while(fn() -> Bool { true })
+  w184_must(snap_exit[0] is Some(effect::Exit::Succeeded(_)) && marks_exit[0] is Some(effect::Exit::Succeeded(_)), "both fibers succeeded")
+  w184_must(whole_gets[0] == 0, "0 fallback GET /chats?shared=1 after marks 304 during in-flight POST")
+  w184_must(ev.woke.shared_unwritten is SharedUnwritten::Unheld, "NeedsList(N) settled cleanly")
+  sh.dispose()
+}
+
+test "w184 scenario D2: marks 304 mid-flight then POST 503 promotes NeedsList(N+1) and recovers SSE" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let address = OPS_WS + "/st-d2"
+  let db = sd_db(sh, DK_ACCT)
+  let base = [ses_shared_row(0, rev=1), ses_shared_row(1, rev=1)]
+  let truth = [ses_shared_row(0, rev=1), ses_shared_row(1, rev=2)]
+  let marks_body = "{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[\"lin@example.com\"]}"
+  let post_mode = ["fail503"]
+  let post_reqs = [0]
+  let marks_304_reqs = [0]
+  let marks_200_reqs = [0]
+  let held_post : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let tr = StationTransport::{
+    request_k: fn(m, p, h, b, k) {
+      if m == "POST" && p == "/changed/shared" {
+        post_reqs[0] += 1
+        if post_mode[0] == "hold_then_503" {
+          held_post.push(k)
+        } else if post_mode[0] == "fail503" {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+        } else {
+          k(effect::Exit::Succeeded(b6c1_station_changed_reply(b, truth, headers=[("etag", "s2"), ("stillfail-event", "abcd.10")])))
+        }
+      } else if m == "GET" && p == "/chats?shared=1" {
+        let rows = if post_mode[0] == "ok" { truth } else { base }
+        let head = if post_mode[0] == "ok" { "abcd.10" } else { "abcd.1" }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "s1"), ("stillfail-event", head)], body: base_codec::json_stringify(base_codec::json_arr(rows)).to_bytes() }))
+      } else if m == "GET" && p.starts_with("/chats?marks=1") {
+        let hit = header_said(h, "if-none-match") == Some("m-tag")
+        if hit { marks_304_reqs[0] += 1 } else { marks_200_reqs[0] += 1 }
+        k(effect::Exit::Succeeded(HttpReply::{ status: if hit { 304 } else { 200 }, headers: [("etag", "m-tag")], body: if hit { Bytes::new(0) } else { marks_body.to_bytes() } }))
+      } else if p == "/threads?archived=0&page=" || p == "/sessions" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+      }
+    },
+    stream_k: fn(_p, _h, _c, _k) {},
+  }
+  let streams : Array[ResumedStreamOpen] = []
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(p, _h, on_headers, on_chunk, k) -> Unit {
+      streams.push(ResumedStreamOpen::{ path: p, on_headers, on_chunk, k })
+    },
+  }
+  let core = ClientCore::new(OPS_WS, address, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-d2\",\"name\":\"Studio\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(address, tr, workspace=OPS_WS, event_stream=Some(es))
+  core.start()
+  let _ = rt.run_ready()
+  (streams[0].on_headers)([("content-type", "text/event-stream")])
+  (streams[0].on_chunk)("id: abcd.1\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  let ev = core.events
+  let sync = match core.station_sync(address) { Some(s) => s; None => panic("missing station") }
+  mt_run(db, "DELETE FROM sync_tag WHERE station = ? AND kind = 'shared'", params=[base_codec::json_str(address)])
+  let _ = pcb_ok(db.flush_soon())
+  marks_304_reqs[0] = 0
+  marks_200_reqs[0] = 0
+  post_reqs[0] = 0
+  post_mode[0] = "hold_then_503"
+  ev.marks_pending = true
+  let _ = pcb_ok(ev.apply_sse_batch([wire::Event::{ id: Some("abcd.10"), name: "chat-shared", data: base_codec::json_stringify(truth[1]) }]))
+  w184_must(ev.shared_events.contains("sh-1") && ev.woke.shared_unwritten is SharedUnwritten::InEvents, "pre-read SSE held")
+  core.read_shared_list(sync, ev.heard_epoch())
+  let _ = rt.run_ready()
+  let gen_n = ev.shared_list_read_gen
+  w184_must(post_reqs[0] == 1 && held_post.length() == 1 && ev.woke.shared_unwritten is SharedUnwritten::NeedsList(_), "POST gen N in flight")
+  let marks_exit : Array[Option[effect::Exit[Array[String]]]] = [None]
+  let _ = rt.fork_quiet_named("w184-d2-marks", fn(fk) { sync.fetch_marks_k(effect::priority_shown(), fn(ex) { marks_exit[0] = Some(ex); fk(effect::Exit::Succeeded(())) }) })
+  let _ = rt.run_ready()
+  w184_must(marks_304_reqs[0] == 1 && marks_200_reqs[0] == 0 && marks_exit[0] is Some(effect::Exit::Succeeded(_)), "marks 304 succeeded mid-flight")
+  w184_must(!ev.shared_refetch && !ev.marks_pending, "marks 304 did not abort gen N")
+  // Fail the first POST attempt and its internal retries with 503 (leave task open so sleep_k is not torn down).
+  post_mode[0] = "fail503"
+  let fail_k = held_post[0]
+  let _ = rt.fork_quiet_named("w184-d2-503", fn(_fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fail_k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+  })
+  let _ = rt.run_ready()
+  rt.advance(150)
+  let _ = rt.run_ready()
+  rt.advance(250)
+  let _ = rt.run_ready()
+  rt.advance(450)
+  let _ = rt.run_ready()
+  let promoted = match ev.woke.shared_unwritten {
+    SharedUnwritten::NeedsList(need) => need
+    _ => -1L
+  }
+  w184_must(
+    ev.shared_refetch && promoted > gen_n,
+    "503 promoted NeedsList past N and set shared_refetch: need=" + promoted.to_string() +
+    " gen_n=" + gen_n.to_string() +
+    " refetch=" + ev.shared_refetch.to_string() +
+    " in_flight=" + ev.shared_list_read.to_string() +
+    " post_reqs=" + post_reqs[0].to_string() +
+    " held_flag=" + ev.heard_held().to_string(),
+  )
+  w184_must(ssw_heard(ev) != Some("abcd.10"), "persisted watermark held until recovery: " + ssw_heard(ev).unwrap_or("none"))
+  // Allow the scheduled read_shared_list retry to succeed and recover the held SSE event.
+  post_mode[0] = "ok"
+  rt.advance(2100)
+  let _ = rt.run_ready_while(fn() -> Bool { true })
+  let dig_rows = mt_rows_p(db, "SELECT digest FROM shared_sidecar WHERE id = 'sh-1'", [])
+  w184_must(dig_rows.length() == 1 && sql::col_text(dig_rows[0], 0) == "dig-1-2", "sh-1 recovered to rev=2")
+  w184_must(!ev.shared_refetch && ev.woke.shared_unwritten is SharedUnwritten::Unheld, "recovered cleanly")
+  w184_must(ssw_heard(ev) == Some("abcd.10"), "persisted watermark advanced after recovery: " + ssw_heard(ev).unwrap_or("none"))
+  core.stop()
+  sh.dispose()
+}
+
+test "w184 scenario D3: in-flight check=1 with marks 304 mid-flight then check=1 304 settles with 0 refetch" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "w184-check-304")
+  let ev = core.events
+  let base = [ses_shared_row(0, rev=1), ses_shared_row(1, rev=1)]
+  b6c1_seed_baseline(ev, base)
+  let _ = pcb_ok(sql::Burst::new(ev.db).in_tx(fn(b) { ev.mark_chats_listed_in_burst(b, true) }))
+  let marks_body = "{\"reads\":{},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[\"alice@example.com\"]}"
+  let marks_tag = ev.marks_sync_scope("alice@example.com")
+  match base_codec::json_parse(marks_body) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let _ = pcb_ok(ev.apply_marks_to_db(j, true, marks_tag=Some(("m-tag", marks_tag))))
+    }
+    _ => panic("marks json")
+  }
+  let shared_scope = ev.shared_sync_scope("alice@example.com", ["alice@example.com"])
+  mt_run(ev.db, store::sql_sync_tag_put(), params=[base_codec::json_str(ev.station), base_codec::json_str("shared"), base_codec::json_str("s-tag"), base_codec::json_str(shared_scope)])
+  let _ = pcb_ok(ev.db.flush_soon())
+  let held_check : Array[() -> Unit] = []
+  let check_reqs = [0]
+  let post_reqs = [0]
+  let whole_gets = [0]
+  let marks_304_reqs = [0]
+  let marks_200_reqs = [0]
+  let tr = StationTransport::{
+    request_k: fn(m, p, h, _b, k) {
+      if m == "GET" && p == "/chats?shared=1&check=1" {
+        check_reqs[0] += 1
+        w184_must(header_said(h, "if-none-match") == Some("s-tag"), "check=1 carries s-tag")
+        held_check.push(fn() { k(effect::Exit::Succeeded(HttpReply::{ status: 304, headers: [("etag", "s-tag"), ("stillfail-event", "abcd.10")], body: Bytes::new(0) })) })
+      } else if m == "POST" && p == "/changed/shared" {
+        post_reqs[0] += 1
+        k(effect::Exit::Succeeded(HttpReply::{ status: 500, headers: [], body: Bytes::new(0) }))
+      } else if m == "GET" && p == "/chats?shared=1" {
+        whole_gets[0] += 1
+        k(effect::Exit::Succeeded(HttpReply::{ status: 500, headers: [], body: Bytes::new(0) }))
+      } else if m == "GET" && p.starts_with("/chats?marks=1") {
+        let hit = header_said(h, "if-none-match") == Some("m-tag")
+        if hit { marks_304_reqs[0] += 1 } else { marks_200_reqs[0] += 1 }
+        k(effect::Exit::Succeeded(HttpReply::{ status: if hit { 304 } else { 200 }, headers: [("etag", "m-tag")], body: if hit { Bytes::new(0) } else { marks_body.to_bytes() } }))
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route\"}".to_bytes() }))
+      }
+    },
+    stream_k: fn(_p, _h, _c, _k) {},
+  }
+  let sy = SyncScheduler::new("ws", ev.station, ev, tr)
+  let snap_exit : Array[Option[effect::Exit[Int]]] = [None]
+  let marks_exit : Array[Option[effect::Exit[Array[String]]]] = [None]
+  let _ = rt.fork_quiet_named("w184-d3-snap", fn(fk) { sy.fetch_snapshot_k(effect::priority_shown(), fn(ex) { snap_exit[0] = Some(ex); fk(effect::Exit::Succeeded(())) }) })
+  let _ = rt.run_ready()
+  w184_must(check_reqs[0] == 1 && held_check.length() == 1, "check=1 in flight")
+  let _ = rt.fork_quiet_named("w184-d3-marks", fn(fk) { sy.fetch_marks_k(effect::priority_shown(), fn(ex) { marks_exit[0] = Some(ex); fk(effect::Exit::Succeeded(())) }) })
+  let _ = rt.run_ready()
+  w184_must(marks_304_reqs[0] == 1 && marks_200_reqs[0] == 0 && !ev.shared_refetch, "marks 304 left check=1 clean")
+  (held_check[0])()
+  let _ = rt.run_ready_while(fn() -> Bool { true })
+  w184_must(snap_exit[0] is Some(effect::Exit::Succeeded(_)) && marks_exit[0] is Some(effect::Exit::Succeeded(_)), "check=1 and marks 304 both succeeded")
+  w184_must(check_reqs[0] == 1 && post_reqs[0] == 0 && whole_gets[0] == 0 && !ev.shared_refetch, "zero unconditional refetch after check=1 304")
+  sh.dispose()
+}

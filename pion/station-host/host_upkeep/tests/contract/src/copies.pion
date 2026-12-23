@@ -12,7 +12,7 @@ let GEN : String = "mx6n7cah-7d340bd2"
 let BATCH : String = "0000000001-0000000002-8da28525.ndjson.zst"
 
 fn test_head(to : Int64, batches : Array[String], files : Map[String,Int64]) -> station_replica::Head {
-  station_replica::Head::{v:1,origin:ORIGIN,workspace:"w1",gen:GEN,name:"alpha",data_dir:"/d",made:to,to:to,batches:batches,files:files,transcript_files:None,transcript_manifest:None,partial:false,chats:1,messages:1,bytes:0L,runs:[]}
+  station_replica::Head::{light_files: None, v:1,origin:ORIGIN,workspace:"w1",gen:GEN,name:"alpha",data_dir:"/d",made:to,to:to,batches:batches,files:files,transcript_files:None,transcript_manifest:None,partial:false,chats:1,messages:1,bytes:0L,runs:[]}
 }
 
 // A head names only what is kept: refused before its batch, taken after, never one older.

@@ -1,3 +1,4 @@
+import "base_codec"
 import "crypto"
 import "host_connects"
 import "host_runtime"
@@ -24,11 +25,13 @@ struct NodeBuild {
 }
 
 /// A Node unpacked under `<data>/node/<dist>` for npm installs when the machine has no npm (`runtimes.ts` `OwnNode`).
+/// Global packages are installed under `global` (`<data>/node/global`), separate from `at`.
 struct OwnNode {
   version : String
   build : NodeBuild
   at : String
   bin : String
+  global : String
 }
 
 fn os_path_sep(os : String) -> String { if os == "win32" { "\\" } else { "/" } }
@@ -62,6 +65,40 @@ fn own_node_home_for(data : String, os : String) -> String {
   path_join_os(os_path_sep(os), data, "node")
 }
 
+/// `ownNodeGlobal(data)`: station-owned npm global prefix (`<data>/node/global`).
+fn own_node_global_for(data : String, os : String) -> String {
+  host_upkeep::own_node_global_for(data, os)
+}
+
+fn normalize_own_dir(p : String, os : String) -> String {
+  let mut s = p.replace("\\", "/")
+  while s.length() > 1 && s.ends_with("/") { s = s.slice(0, s.length() - 1) }
+  if os == "win32" { station_common::ascii_lower(s) } else { s }
+}
+
+/// Whether `dir` is a station-owned versioned Node directory (`<data>/node/node-v*`).
+fn is_own_node_dir(dir : String, data : String, os : String) -> Bool {
+  if data == "" { return false }
+  let home = normalize_own_dir(own_node_home_for(data, os), os)
+  let d = normalize_own_dir(dir, os)
+  let prefix = home + "/"
+  if !d.starts_with(prefix) { return false }
+  let rest = d.slice(prefix.length(), d.length())
+  rest.starts_with("node-v") && !rest.contains("/")
+}
+
+/// Whether `cmd_path` is a command inside a station-owned versioned Node directory (`<data>/node/node-v*`).
+fn is_own_node_command(cmd_path : String, node : Option[OwnNode], os : String) -> Bool {
+  match node {
+    None => false
+    Some(own) => {
+      let home = normalize_own_dir(dirname_of(own.at), os)
+      let c = normalize_own_dir(cmd_path, os)
+      c.starts_with(home + "/node-v")
+    }
+  }
+}
+
 /// `ownNode(data, version)` for an explicit platform target.
 fn own_node_for(data : String, version : String, os : String, arch : String, system_root : String) -> Option[OwnNode] {
   let v = version.trim()
@@ -70,7 +107,8 @@ fn own_node_for(data : String, version : String, os : String, arch : String, sys
   let sep = os_path_sep(os)
   let at = path_join_os(sep, own_node_home_for(data, os), build.dist)
   let bin = path_join_os(sep, at, build.bin)
-  Some(OwnNode::{ version: v, build: build, at: at, bin: bin })
+  let global = own_node_global_for(data, os)
+  Some(OwnNode::{ version: v, build: build, at: at, bin: bin, global: global })
 }
 
 /// Reads `<app>/NODE_VERSION` (trimmed), falling back to `DEFAULT_OWN_NODE_VERSION`.
@@ -86,7 +124,7 @@ fn own_node_version_in(app : String) -> String {
 
 /// `Updates.ownNodeSoon`: the station's own Node target for the current host and release.
 fn own_node_for_app(w : World, data : String, app : String) -> Option[OwnNode] {
-  let sys_root = env_get(w, "SystemRoot").unwrap_or("")
+  let sys_root = main_env_get(w, "SystemRoot").unwrap_or("")
   own_node_for(data, own_node_version_in(app), station_sys::os_name(), station_sys::arch_name(), sys_root)
 }
 
@@ -132,23 +170,26 @@ fn run_lines_cwd(
   if os == "win32" { "." } else { "/tmp" }
 }
 
+fn own_node_link_matches(target : String, data : String, os : String) -> Bool {
+  win_path_starts_under(target, own_node_home_for(data, os), os)
+}
+
 /// `removeOwnNodeLinks`: removes legacy symlinks in `<home>/.local/bin` pointing into `<data>/node/`, leaving
 /// everything else untouched.
 fn remove_own_node_links(home : String, data : String, os : String) -> Unit {
   if home == "" { return }
   let sep = os_path_sep(os)
   let bin = path_join_os(sep, path_join_os(sep, home, ".local"), "bin")
-  let own_prefix = own_node_home_for(data, os) + sep
   let names : Array[String] = ["node", "npm", "npx"]
   for k in station_drivers::runtime_kinds() {
-    if !(k is Acp) { names.push(kind_command(station_drivers::runtime_kind_to_str(k))) }
+    if !(k is Acp) && !(k is Mar) { names.push(kind_command(station_drivers::runtime_kind_to_str(k))) }
   }
   for name in names {
     let link = path_join_os(sep, bin, name)
     match station_sys::lstat_raw(link) {
       Some(raw) if raw.starts_with("link|") => {
         match station_sys::readlink(link) {
-          Some(target) if target.starts_with(own_prefix) => { let _ = station_sys::unlink(link) }
+          Some(target) if own_node_link_matches(target, data, os) => { let _ = station_sys::unlink(link) }
           _ => ()
         }
       }
@@ -236,6 +277,10 @@ fn install_own_node_with(
   remove_tree : (String, String) -> Result[Unit, String],
 ) -> Result[Unit, host_upkeep::Said] {
   let _ = lock.lock()
+  if host_runtime::cancelled(stop) {
+    lock.unlock()
+    return Err(host_upkeep::Said::Text("cancelled"))
+  }
   let res = place_own_node_with(stop, data, node, node_dist, os, on_progress, fetch_sums, download_archive, extract_archive, remove_tree)
   lock.unlock()
   res
@@ -282,7 +327,7 @@ fn install_own_node(
     },
   )
   match res {
-    Ok(_) => io_eprintln(w, "updates: Node installed for npm: " + node.at)
+    Ok(_) => host_upkeep::station_log_info(w, "updates", "Node installed for npm", [("at", base_codec::json_str(node.at))])
     Err(_) => ()
   }
   res
@@ -393,13 +438,27 @@ fn how_to_install_for_os(path : String, node : Option[OwnNode], kind : String, o
     }
     "kiro" => if os == "win32" { Plan::Unable("station.updates.kiroUnsupported", []) } else { how("/bin/sh", ["-c", "curl -fsSL https://cli.kiro.dev/install | bash"]) }
     "fx" => if os == "win32" { Plan::Unable("station.updates.fxUnsupported", []) } else { how("/bin/sh", ["-c", "curl -fsSL https://fx.sh/setup.sh | bash"]) }
+    "vibe" => match find_command(path, "uv") {
+      Some(uv) => how(uv.on_path, ["tool", "install", "mistral-vibe"])
+      None => Plan::Unable("station.updates.vibeNoUv", [])
+    }
     "devin" => devin_install_for_os(os)
-    "dsh" | "grok" => npm_install_for_os(path, node, ["install", "-g", kind_package(kind) + "@latest"], kind_name(kind), os)
+    "dsh" | "grok" | "qoder" | "qodercn" => npm_install_for_os(path, node, ["install", "-g", kind_package(kind) + "@latest"], kind_name(kind), os)
     "pi" => npm_install_for_os(path, node, ["install", "-g", "--ignore-scripts", kind_package(kind) + "@latest"], kind_name(kind), os)
     _ => {
       let args = ["install", "-g", "@openai/codex@latest"]
       match find_command_for_os(path, "npm", os) {
-        Some(npm) => how(npm.on_path, args)
+        Some(npm) => {
+          let out_args : Array[String] = []
+          for a in args { out_args.push(a) }
+          if is_own_node_command(npm.on_path, node, os) {
+            match node {
+              Some(own) => { out_args.push("--prefix"); out_args.push(own.global) }
+              None => ()
+            }
+          }
+          how(npm.on_path, out_args)
+        }
         None => {
           if os != "win32" {
             let script = "set -eu\ninstaller=$(curl -fsSL https://chatgpt.com/codex/install.sh)\nCODEX_NON_INTERACTIVE=1 sh -c \"$installer\" -- --release latest"
@@ -419,11 +478,21 @@ fn how_to_install(path : String, node : Option[OwnNode], kind : String) -> Plan 
   how_to_install_for_os(path, node, kind, station_sys::os_name())
 }
 
-/// `npmInstallSoon`: the machine's npm running `args`, else the station's own Node's npm (into `node.at` unless
+/// `npmInstallSoon`: the machine's npm running `args`, else the station's own Node's npm (into `own.global` unless
 /// `args` already gives `--prefix`), else why it cannot be from here.
 fn npm_install_for_os(path : String, node : Option[OwnNode], args : Array[String], name : String, os : String) -> Plan {
   match find_command_for_os(path, "npm", os) {
-    Some(npm) => how(npm.on_path, args)
+    Some(npm) => {
+      let out_args : Array[String] = []
+      for a in args { out_args.push(a) }
+      if !args.contains("--prefix") && is_own_node_command(npm.on_path, node, os) {
+        match node {
+          Some(own) => { out_args.push("--prefix"); out_args.push(own.global) }
+          None => ()
+        }
+      }
+      how(npm.on_path, out_args)
+    }
     None => match node {
       Some(own) => {
         let sep = os_path_sep(os)
@@ -432,7 +501,7 @@ fn npm_install_for_os(path : String, node : Option[OwnNode], args : Array[String
         for a in args { out_args.push(a) }
         if !args.contains("--prefix") {
           out_args.push("--prefix")
-          out_args.push(own.at)
+          out_args.push(own.global)
         }
         Plan::Do(How::{ program: prog, args: out_args.to_imm(), node: Some(own), no_update: None })
       }

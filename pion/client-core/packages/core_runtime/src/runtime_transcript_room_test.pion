@@ -100,13 +100,12 @@ fn rr_db(h : Harness) -> RrDb {
       }
       return Some(rows)
     }
-    if stmt == "SELECT kind, station, id FROM log_use WHERE evicted = 1" {
-      let rows : Array[base_codec::Json] = []
-      for k in d.evicted.keys() {
-        let parts = k.split("\n")
-        rows.push(base_codec::json_arr([base_codec::json_str("transcript"), base_codec::json_str(parts[0]), base_codec::json_str(parts[1])]))
-      }
-      return Some(rows)
+    // (one transcript's mark read by its key, `store::is_transcript_evicted`; no chat's messages marked so)
+    if stmt == "SELECT 1 FROM log_use WHERE kind = 'transcript' AND station = ? AND id = ? AND evicted = 1 LIMIT 1" {
+      return Some(if d.evicted.contains(sk) { [base_codec::json_arr([base_codec::json_int(1)])] } else { [] })
+    }
+    if stmt == "SELECT 1 FROM log_use WHERE kind = 'entry' AND evicted = 1 LIMIT 1" {
+      return Some([])
     }
     if stmt == "DELETE FROM transcript WHERE station = ? AND session = ?" {
       for k in d.held.keys() {
@@ -139,6 +138,24 @@ fn rr_db(h : Harness) -> RrDb {
       out.sort()
       out
     }
+    // (a part of a transcript let go of a step, `store::transcript_evict_chunk_in`)
+    if stmt == "SELECT i FROM transcript WHERE station = ? AND session = ? ORDER BY i LIMIT ?" {
+      let rows : Array[base_codec::Json] = []
+      for n in nums() {
+        if rows.length() < sql::col_int(p, 2) {
+          rows.push(base_codec::json_arr([base_codec::json_int(n)]))
+        }
+      }
+      return Some(rows)
+    }
+    if stmt == "DELETE FROM transcript WHERE station = ? AND session = ? AND i <= ?" {
+      for n in nums() {
+        if n <= sql::col_int(p, 2) {
+          d.held.remove(sk + "\n" + n.to_string())
+        }
+      }
+      return Some([base_codec::Json::Null])
+    }
     if stmt == "SELECT i FROM transcript WHERE station = ? AND session = ? ORDER BY i" {
       let rows : Array[base_codec::Json] = []
       for n in nums() {
@@ -152,6 +169,20 @@ fn rr_db(h : Harness) -> RrDb {
         if n >= sql::col_int(p, 2) && n <= sql::col_int(p, 3) {
           rows.push(base_codec::json_arr([base_codec::json_int(n)]))
         }
+      }
+      return Some(rows)
+    }
+    if stmt == "SELECT i FROM transcript WHERE station = ? AND session = ? AND i BETWEEN ? AND ? ORDER BY i DESC" {
+      let ns = nums()
+      let lo = sql::col_int(p, 2)
+      let hi = sql::col_int(p, 3)
+      let rows : Array[base_codec::Json] = []
+      let mut i = ns.length() - 1
+      while i >= 0 {
+        if ns[i] >= lo && ns[i] <= hi {
+          rows.push(base_codec::json_arr([base_codec::json_int(ns[i])]))
+        }
+        i -= 1
       }
       return Some(rows)
     }
@@ -189,8 +220,13 @@ fn rr_db(h : Harness) -> RrDb {
       }
       return Some(rows)
     }
-    if stmt == "INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)" {
-      d.held.set(sk + "\n" + sql::col_int(p, 2).to_string(), param_text(p, 3))
+    if stmt.starts_with("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES ") {
+      // One row or many, four parameters a row.
+      let mut at = 0
+      while at + 3 < p.length() {
+        d.held.set(param_text(p, at) + "\n" + param_text(p, at + 1) + "\n" + sql::col_int(p, at + 2).to_string(), param_text(p, at + 3))
+        at += 4
+      }
       return Some([base_codec::Json::Null])
     }
     None

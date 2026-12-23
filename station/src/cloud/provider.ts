@@ -40,6 +40,9 @@ export type ProviderSpec = {
   readonly pages: boolean;
   /// Its gateways' iroh ids may call the device tools (`comma/tools/1`).
   readonly tools: boolean;
+  /// Its notify takes a notice's `noticeCode` (the station's own words as a code, said in each device's language): still.fail
+  /// cloud does; Comma's validator is not ours to read, so a notice goes to it as it always did, without one.
+  readonly noticeCodes: boolean;
 };
 
 /// Which member credentials a station takes.
@@ -61,6 +64,7 @@ export const STILLFAIL: ProviderSpec = {
   feedback: true,
   pages: true,
   tools: false,
+  noticeCodes: true,
 };
 
 /// The Comma control plane (contract v1, §1–3, §6–7).
@@ -81,6 +85,7 @@ export const COMMA: ProviderSpec = {
   feedback: false,
   pages: false,
   tools: true,
+  noticeCodes: false,
 };
 
 export const specOf = (provider: Provider): ProviderSpec => (provider === "comma" ? COMMA : STILLFAIL);

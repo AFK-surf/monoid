@@ -4,7 +4,7 @@ import "station_store"
 
 // Parity tests for `station/test/move-reads-bounded.test.ts`:
 // verifies production `host_sessions/src/move_tool_plan.pion::{chats_in, moved_rows}` and
-// `station_store::{live_sessions_page_of_ws, chat_sessions_page_of_ws}` stay bounded across
+// `station_store::{owned_sessions_page_of_ws, chat_sessions_page_of_ws}` stay bounded across
 // 40 vs 400 unrelated workspace sessions, cross multi-page (>200) home and non-home boundaries
 // accurately without workspace leakage, and emit 0 full table `SCAN` in `EXPLAIN QUERY PLAN`.
 
@@ -92,7 +92,7 @@ fn mrb_measure_chats_in(unrelated : Int) -> (Int, Int) {
     steps += vm_steps
     observed.push((sql, params))
   }))
-  let live = chats_in(db, "home", "home")
+  let live = match chats_in(db, "home", "home") { Ok(xs) => xs; Err(e) => panic(e) }
   db.set_query_observer(None)
   // 4 NULL + 4 explicit 'home' (pending has handed_over row so excluded, 4 handed:home excluded).
   debug_assert(live.length() == 8, "chats_in expected 8 live home chats, got " + live.length().to_string())
@@ -170,8 +170,8 @@ test "move-reads-bounded parity: chats_in paginates >200 interleaved home sessio
   db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _rows : Int, _vm_steps : Int) -> Unit {
     observed.push((sql, params))
   }))
-  let got_home = chats_in(db, "home", "home")
-  let got_joined = chats_in(db, "home", "joined")
+  let got_home = match chats_in(db, "home", "home") { Ok(xs) => xs; Err(e) => panic(e) }
+  let got_joined = match chats_in(db, "home", "joined") { Ok(xs) => xs; Err(e) => panic(e) }
   db.set_query_observer(None)
 
   debug_assert(got_home.length() == 260, "expected 260 home chats across 2 pages, got " + got_home.length().to_string())

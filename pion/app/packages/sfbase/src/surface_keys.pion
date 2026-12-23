@@ -1,0 +1,95 @@
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+///|
+#derive(Eq)
+pub enum SurfaceLayer {
+  SidePanel
+  FullPage
+  FullTab
+  ModalOverlay
+}
+
+///|
+struct SurfaceEntry {
+  wid : Int
+  layer : () -> Option[SurfaceLayer]
+  sole : () -> Bool
+  act : (String) -> Bool
+  priority : Int
+}
+
+///|
+/// Sorted at mount time. A newer peer gets the first chance at the same priority.
+// monoid-process-global: Registrations span all windows. Dispatch filters by window id and each view removes its own entry on disposal.
+let surfaces : Array[SurfaceEntry] = []
+
+///|
+pub fn surface_register(n : view::View, layer : () -> Option[SurfaceLayer], sole : () -> Bool, act : (String) -> Bool, priority? : Int) -> Unit {
+  let entry = SurfaceEntry::{ wid: ui::reactive_window_id(), layer: layer, sole: sole, act: act, priority: priority.unwrap_or(0) }
+  let mut at = 0
+  while at < surfaces.length() && surfaces[at].priority > entry.priority {
+    at += 1
+  }
+  collections::arr_insert(surfaces, at, entry)
+  n.owns(fn() {
+    for i, item in surfaces {
+      if physical_equal(item, entry) {
+        collections::arr_remove(surfaces, i) |> ignore
+        break
+      }
+    }
+  }) |> ignore
+}
+
+///|
+/// Snapshot before dispatch since closing a page may dispose its registrations.
+/// Resolve occlusion before filtering for shortcuts a chat keeps for itself.
+fn surface_top(sole_only : Bool) -> Array[SurfaceEntry] {
+  let wid = ui::reactive_window_id()
+  let top : Array[SurfaceEntry] = []
+  let mut highest = 0
+  for entry in surfaces {
+    guard entry.wid == wid && (entry.layer)() is Some(layer) else { continue }
+    let rank = match layer {
+      SidePanel => 1
+      FullPage => 2
+      FullTab => 3
+      ModalOverlay => 4
+    }
+    if rank > highest {
+      highest = rank
+      top.clear()
+    }
+    if rank == highest && (!sole_only || (entry.sole)()) {
+      top.push(entry)
+    }
+  }
+  top
+}
+
+///|
+pub fn surface_act(action : String, sole_only? : Bool) -> Bool {
+  for entry in signals::untracked(fn() { surface_top(sole_only.unwrap_or(false)) }) {
+    if (entry.act)(action) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+pub fn surface_shown(sole_only? : Bool) -> Bool {
+  signals::untracked(fn() { !surface_top(sole_only.unwrap_or(false)).is_empty() })
+}
+
+///|
+/// A modal is the highest layer. It keeps unused find keys away from the chat.
+pub fn surface_modal_shown() -> Bool {
+  let wid = ui::reactive_window_id()
+  signals::untracked(fn() {
+    collections::arr_any(surfaces, fn(entry) { entry.wid == wid && (entry.layer)() == Some(.ModalOverlay) })
+  })
+}

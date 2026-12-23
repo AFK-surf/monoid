@@ -11,15 +11,13 @@ import { wall } from "../ops/fibers.ts";
 
 type Json = any;
 
-/// A permission group in plain words: the scopes and events it adds to the app.
-export type SlackGroup = { id: string; label: string; description: string; scopes: string[]; events: string[] };
+/// A permission group: the scopes and events it adds to the app.
+export type SlackGroup = { id: string; scopes: string[]; events: string[] };
 
-/// Permissions in plain words. Each group adds its scopes and events to the app; "base" is always on.
+/// Each group adds its scopes and events to the app; "base" is always on.
 export const SLACK_GROUPS: SlackGroup[] = [
   {
     id: "base",
-    label: "读取和回复消息",
-    description: "被 @ 或用 /sf 时收到消息，读取所在频道、私信和群聊的消息并回复，干活时在 thread 里显示进度。",
     scopes: [
       "app_mentions:read",
       "chat:write",
@@ -38,73 +36,55 @@ export const SLACK_GROUPS: SlackGroup[] = [
     ],
     events: ["agent_session_stopped", "app_mention", "message.channels", "message.groups", "message.im", "message.mpim"],
   },
-  { id: "public", label: "在没加入的公开频道发言", description: "不用先邀请，也能在公开频道回复。", scopes: ["chat:write.public", "channels:join"], events: [] },
-  { id: "dm", label: "主动发私信", description: "给人或多人开启私信对话。", scopes: ["im:write", "mpim:write"], events: [] },
-  { id: "customize", label: "用别的名字和头像发消息", description: "每条消息可以换显示名和头像。", scopes: ["chat:write.customize"], events: [] },
+  { id: "public", scopes: ["chat:write.public", "channels:join"], events: [] },
+  { id: "dm", scopes: ["im:write", "mpim:write"], events: [] },
+  { id: "customize", scopes: ["chat:write.customize"], events: [] },
   {
     id: "files",
-    label: "读写文件",
-    description: "读取消息里的附件，上传截图、日志等文件。",
     scopes: ["files:read", "files:write", "remote_files:read", "remote_files:write", "remote_files:share"],
     events: ["file_shared"],
   },
   {
     id: "reactions",
-    label: "表情回应、置顶和书签",
-    description: "用表情标记进度，置顶消息，管理频道书签。",
     scopes: ["reactions:read", "reactions:write", "pins:read", "pins:write", "bookmarks:read", "bookmarks:write"],
     events: ["reaction_added", "reaction_removed"],
   },
   {
     id: "channels",
-    label: "创建和管理频道",
-    description: "建频道、邀请成员，知道有人加入或新建频道。",
     scopes: ["channels:manage", "groups:write"],
     events: ["member_joined_channel", "channel_created"],
   },
   {
     id: "people",
-    label: "查看成员资料",
-    description: "读取邮箱、个人资料、用户组、工作区信息和自定义表情。",
     scopes: ["users:read.email", "users.profile:read", "usergroups:read", "team:read", "emoji:read"],
     events: [],
   },
   {
     id: "extras",
-    label: "链接预览、提醒和状态",
-    description: "展开链接、设置提醒、读取勿扰和通话状态。",
     scopes: ["links:read", "links:write", "reminders:read", "reminders:write", "dnd:read", "calls:read"],
     events: [],
   },
-  { id: "canvases", label: "读写 canvas", description: "新建、编辑和读取 canvas 文档，比如把方案、报告写成频道里的 canvas。", scopes: ["canvases:read", "canvases:write"], events: [] },
-  { id: "lists", label: "读写列表", description: "新建、编辑和读取 Slack 列表（Lists），比如维护任务清单。", scopes: ["lists:read", "lists:write"], events: [] },
+  { id: "canvases", scopes: ["canvases:read", "canvases:write"], events: [] },
+  { id: "lists", scopes: ["lists:read", "lists:write"], events: [] },
   {
     id: "topics",
-    label: "改频道话题和邀请成员",
-    description: "设置频道和私信的话题、用途，把人邀请进频道。",
     scopes: ["channels:write.invites", "channels:write.topic", "groups:write.invites", "groups:write.topic", "im:write.topic", "mpim:write.topic"],
     events: [],
   },
-  { id: "usergroups", label: "管理用户组和发起通话", description: "建用户组、改成员，发起和更新 Slack 通话。", scopes: ["usergroups:write", "calls:write"], events: [] },
+  { id: "usergroups", scopes: ["usergroups:write", "calls:write"], events: [] },
   // Real-time search: of its kinds only these three take a bot token (private channels and DMs need a person's).
   {
     id: "search",
-    label: "搜索消息、文件和成员",
-    description: "在公开频道里搜消息和文件、按名字找人，回答问题时自己找上下文。",
     scopes: ["search:read.public", "search:read.files", "search:read.users"],
     events: [],
   },
   {
     id: "connect",
-    label: "Slack Connect 跨组织频道",
-    description: "查看、发出和接受和别的公司共享频道的邀请。",
     scopes: ["conversations.connect:read", "conversations.connect:write", "conversations.connect:manage"],
     events: [],
   },
   {
     id: "more",
-    label: "状态和元数据",
-    description: "设置自己的在线状态，读取消息元数据和工作区设置，嵌入视频链接。",
     scopes: ["users:write", "metadata.message:read", "team.preferences:read", "links.embed:write"],
     events: [],
   },
@@ -442,7 +422,7 @@ export interface SlackService {
   setIcon(by: string, appId: string, picture: Uint8Array, mime: string): Promise<void>;
   /// An install's code, for its bot token and its workspace's name.
   exchangeInstallCode(clientId: string, clientSecret: string, code: string, redirectUri: string): Promise<[string, string | null]>;
-  verifyTokens(appToken: string, botToken: string, lang: Lang): Promise<[SlackIdentity | null, string[]]>;
+  verifyTokens(appToken: string, botToken: string | null, lang: Lang): Promise<[SlackIdentity | null, string[]]>;
 }
 
 /// A JSON value's shape, for the log: its keys, and of each string only its kind (an xapp-/xoxb-/… token, or text).
@@ -541,7 +521,7 @@ export class SlackApps implements SlackService {
     return exchangeInstallCode(this.client, clientId, clientSecret, code, redirectUri);
   }
 
-  verifyTokens(appToken: string, botToken: string, lang: Lang) {
+  verifyTokens(appToken: string, botToken: string | null, lang: Lang) {
     return verifySlackTokens(this.client, appToken, botToken, lang);
   }
 

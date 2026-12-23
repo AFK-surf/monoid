@@ -16,10 +16,13 @@ fn mr_running(prof : String, key : String) -> Running {
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t-" + key, thread_id: 1L, trigger_ts: "",
     opening: false,
+    direct_ack: 0,
+    compact: false,
   }
 }
 
-test "move-room: a spent session stays rather than move onto a nearly spent account in use, and moves once it is free" {
+test "move-room: a spent session stays rather than move onto a nearly spent account in use, and moves once it is free" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("move-room")
   let now = 1000000L
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }

@@ -8,8 +8,8 @@ import "mesh_wire"
 
 pub let REFUSED_CLOSE_MS : Int64 = 200.to_int64()
 pub let MAX_MESH_SCOPES : Int = 32
-pub let BACKUP_KEEP_ALIVE_MS : Int = 5000
-pub let BACKUP_IDLE_MS : Int = 15000
+pub let BACKUP_KEEP_ALIVE_MS : Int = 15000
+pub let BACKUP_IDLE_MS : Int = 45000
 
 pub struct Refusal {
   pub line : base_codec::Json

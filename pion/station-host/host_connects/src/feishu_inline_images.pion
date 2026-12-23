@@ -1,0 +1,497 @@
+import "http"
+
+// Inline Markdown image resolution and unreferenced image merging for Feishu
+// `chat_post` / `begin` (FB-182), 1:1 aligned with Node `station/src/feishu/cards.ts`
+// (`resolveFeishuImages`) and `station/src/sessions/local-links.ts` (`inlineImages`).
+
+pub struct FeishuUploadedAttachment {
+  path : String
+  name : String
+  msg_type : String
+  key_field : String
+  key : String
+}
+
+fn feishu_hex_digit(c : Int) -> Int {
+  if c >= 48 && c <= 57 { c - 48 }
+  else if c >= 65 && c <= 70 { c - 55 }
+  else if c >= 97 && c <= 102 { c - 87 }
+  else { -1 }
+}
+
+fn feishu_percent_decode_lossy(raw : String) -> String {
+  let bs = raw.to_bytes()
+  let n = bs.length()
+  let mut has_pct = false
+  for i in 0..<n {
+    if bs[i].to_int() == 37 {
+      has_pct = true
+      break
+    }
+  }
+  if !has_pct { return raw }
+  let out : Array[Int] = []
+  let mut i = 0
+  while i < n {
+    let b = bs[i].to_int()
+    if b == 37 && i + 2 < n {
+      let hi = feishu_hex_digit(bs[i + 1].to_int())
+      let lo = feishu_hex_digit(bs[i + 2].to_int())
+      if hi >= 0 && lo >= 0 {
+        out.push((hi << 4) | lo)
+        i = i + 3
+        continue
+      }
+    }
+    out.push(b)
+    i = i + 1
+  }
+  let bytes = Bytes::new(out.length())
+  for k in 0..<out.length() {
+    bytes[k] = out[k].to_byte()
+  }
+  bytes.to_string()
+}
+
+fn feishu_is_ascii_punct(c : Int) -> Bool {
+  (c >= 33 && c <= 47) ||
+  (c >= 58 && c <= 64) ||
+  (c >= 91 && c <= 96) ||
+  (c >= 123 && c <= 126)
+}
+
+fn feishu_unescape_md(raw : String) -> String {
+  let bs = raw.to_bytes()
+  let n = bs.length()
+  let mut has_bs = false
+  for i in 0..<n {
+    if bs[i].to_int() == 92 {
+      has_bs = true
+      break
+    }
+  }
+  if !has_bs { return raw }
+  let out : Array[Byte] = []
+  let mut i = 0
+  while i < n {
+    let c = bs[i].to_int()
+    if c == 92 && i + 1 < n && feishu_is_ascii_punct(bs[i + 1].to_int()) {
+      out.push(bs[i + 1])
+      i = i + 2
+    } else {
+      out.push(bs[i])
+      i = i + 1
+    }
+  }
+  let bytes = Bytes::new(out.length())
+  for k in 0..<out.length() {
+    bytes[k] = out[k]
+  }
+  bytes.to_string()
+}
+
+fn feishu_in_ranges(ranges : Array[(Int, Int)], idx : Int) -> Bool {
+  for r in ranges {
+    if idx >= r.0 && idx < r.1 { return true }
+  }
+  false
+}
+
+/// Finds fenced code blocks (` ``` ` / `~~~`) and inline code spans (`` `...` ``) as `[start, end)` byte ranges.
+fn feishu_code_ranges(text : String) -> Array[(Int, Int)] {
+  let blocks : Array[(Int, Int)] = []
+  let n = text.length()
+  let mut at = 0
+  let mut open_start = -1
+  let mut open_ch = 0
+  let mut open_len = 0
+  while at <= n {
+    let mut line_end = at
+    while line_end < n && text.code_unit_at(line_end) != 10 {
+      line_end = line_end + 1
+    }
+    // Check up to 3 leading spaces followed by >= 3 ` or ~.
+    let mut p = at
+    let mut spaces = 0
+    while p < line_end && spaces < 3 && text.code_unit_at(p) == 32 {
+      p = p + 1
+      spaces = spaces + 1
+    }
+    let mut fch = 0
+    let mut flen = 0
+    if p < line_end && (text.code_unit_at(p) == 96 || text.code_unit_at(p) == 126) {
+      fch = text.code_unit_at(p)
+      while p + flen < line_end && text.code_unit_at(p + flen) == fch {
+        flen = flen + 1
+      }
+    }
+    if flen >= 3 {
+      let rest_start = p + flen
+      if open_start < 0 {
+        // Backtick info string cannot contain backticks.
+        let mut bad_info = false
+        if fch == 96 {
+          for k in rest_start..<line_end {
+            if text.code_unit_at(k) == 96 { bad_info = true; break }
+          }
+        }
+        if !bad_info {
+          open_start = at
+          open_ch = fch
+          open_len = flen
+        }
+      } else if fch == open_ch && flen >= open_len {
+        let mut only_ws = true
+        for k in rest_start..<line_end {
+          let c = text.code_unit_at(k)
+          if c != 32 && c != 9 && c != 13 { only_ws = false; break }
+        }
+        if only_ws {
+          blocks.push((open_start, line_end))
+          open_start = -1
+          open_ch = 0
+          open_len = 0
+        }
+      }
+    }
+    if line_end >= n { break }
+    at = line_end + 1
+  }
+  if open_start >= 0 {
+    blocks.push((open_start, n))
+  }
+  // Inline code spans: a run of backticks to the next run of the exact same length.
+  let out : Array[(Int, Int)] = []
+  for r in blocks { out.push(r) }
+  let mut i = 0
+  while i < n {
+    let c = text.code_unit_at(i)
+    if c == 92 {
+      i = i + 2
+      continue
+    }
+    if c != 96 || feishu_in_ranges(blocks, i) {
+      i = i + 1
+      continue
+    }
+    let mut run_len = 0
+    while i + run_len < n && text.code_unit_at(i + run_len) == 96 {
+      run_len = run_len + 1
+    }
+    let mut close = -1
+    let mut j = i + run_len
+    while j < n {
+      if text.code_unit_at(j) == 96 {
+        let mut m = 0
+        while j + m < n && text.code_unit_at(j + m) == 96 {
+          m = m + 1
+        }
+        if m == run_len {
+          close = j
+          break
+        }
+        j = j + m
+      } else {
+        j = j + 1
+      }
+    }
+    if close < 0 {
+      i = i + run_len
+      continue
+    }
+    out.push((i, close + run_len))
+    i = close + run_len
+  }
+  out
+}
+
+fn feishu_closing_bracket(text : String, open : Int, code : Array[(Int, Int)]) -> Int {
+  let n = text.length()
+  let mut depth = 0
+  let mut i = open
+  while i < n {
+    let c = text.code_unit_at(i)
+    if c == 92 {
+      i = i + 2
+      continue
+    }
+    if feishu_in_ranges(code, i) {
+      i = i + 1
+      continue
+    }
+    if c == 91 {
+      depth = depth + 1
+    } else if c == 93 {
+      depth = depth - 1
+      if depth == 0 { return i }
+    }
+    i = i + 1
+  }
+  -1
+}
+
+fn feishu_is_ws(c : Int) -> Bool {
+  c == 32 || c == 9 || c == 10 || c == 13
+}
+
+/// Parses an inline Markdown destination starting right after `](`, returning `(dest_start, dest_end, end_after_rparen)`.
+fn feishu_inline_destination(text : String, at : Int) -> Option[(Int, Int, Int)] {
+  let n = text.length()
+  let mut i = at
+  while i < n && (text.code_unit_at(i) == 32 || text.code_unit_at(i) == 9 || text.code_unit_at(i) == 10) {
+    i = i + 1
+  }
+  let mut start = 0
+  let mut end = 0
+  if i < n && text.code_unit_at(i) == 60 {
+    start = i + 1
+    let mut j = start
+    while j < n {
+      let c = text.code_unit_at(j)
+      if c == 62 || c == 10 || c == 60 { break }
+      j = if c == 92 { j + 2 } else { j + 1 }
+    }
+    if j >= n || text.code_unit_at(j) != 62 { return None }
+    end = j
+    i = j + 1
+  } else {
+    start = i
+    let mut depth = 0
+    let mut j = i
+    while j < n {
+      let c = text.code_unit_at(j)
+      if c == 92 {
+        j = j + 2
+        continue
+      }
+      if feishu_is_ws(c) { break }
+      if c == 40 {
+        depth = depth + 1
+      } else if c == 41 {
+        if depth == 0 { break }
+        depth = depth - 1
+      }
+      j = j + 1
+    }
+    end = j
+    i = j
+  }
+  // Optional title.
+  while i < n && (text.code_unit_at(i) == 32 || text.code_unit_at(i) == 9 || text.code_unit_at(i) == 10) {
+    i = i + 1
+  }
+  if i < n {
+    let q = text.code_unit_at(i)
+    if q == 34 || q == 39 || q == 40 {
+      let shut = if q == 40 { 41 } else { q }
+      let mut j = i + 1
+      while j < n && text.code_unit_at(j) != shut {
+        j = if text.code_unit_at(j) == 92 { j + 2 } else { j + 1 }
+      }
+      if j >= n || text.code_unit_at(j) != shut { return None }
+      i = j + 1
+      while i < n && (text.code_unit_at(i) == 32 || text.code_unit_at(i) == 9 || text.code_unit_at(i) == 10) {
+        i = i + 1
+      }
+    }
+  }
+  if i < n && text.code_unit_at(i) == 41 {
+    Some((start, end, i + 1))
+  } else {
+    None
+  }
+}
+
+fn feishu_is_external_or_resolved_dest(dest : String) -> Bool {
+  let trimmed = dest.trim()
+  if trimmed == "" { return true }
+  let lower = http::ascii_lower(trimmed)
+  if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("data:") || lower.starts_with("mailto:") {
+    return true
+  }
+  if trimmed.starts_with("img_") { return true }
+  false
+}
+
+fn feishu_strip_file_url_prefix(raw : String) -> String {
+  let lower = http::ascii_lower(raw)
+  if lower.starts_with("file://localhost/") {
+    return raw.slice(16, raw.length())
+  }
+  if lower.starts_with("file://") {
+    return raw.slice(7, raw.length())
+  }
+  raw
+}
+
+fn feishu_normalize_path(raw : String) -> String {
+  let bs = raw.to_bytes()
+  let n = bs.length()
+  let mut has_bs = false
+  for i in 0..<n {
+    if bs[i].to_int() == 92 {
+      has_bs = true
+      break
+    }
+  }
+  let slash = if has_bs {
+    let out = Bytes::new(n)
+    for i in 0..<n {
+      out[i] = if bs[i].to_int() == 92 { 47.to_byte() } else { bs[i] }
+    }
+    out.to_string()
+  } else {
+    raw
+  }
+  let abs = slash.starts_with("/")
+  let stack : Array[String] = []
+  for seg in slash.split("/") {
+    if seg == "" || seg == "." { continue }
+    if seg == ".." {
+      if stack.length() > 0 && stack[stack.length() - 1] != ".." {
+        let _ = stack.pop()
+      } else if !abs {
+        stack.push("..")
+      }
+    } else {
+      stack.push(seg)
+    }
+  }
+  let joined = stack.join("/")
+  if abs { "/" + joined } else { joined }
+}
+
+fn feishu_path_basename(norm : String) -> String {
+  let mut idx = -1
+  for i in 0..<norm.length() {
+    if norm.code_unit_at(i) == 47 { idx = i }
+  }
+  if idx >= 0 { norm.slice(idx + 1, norm.length()) } else { norm }
+}
+
+fn feishu_match_attachment(
+  dest : String,
+  uploaded : Array[FeishuUploadedAttachment],
+  norm_paths : Array[String],
+  name_counts : Map[String, Int],
+) -> Int {
+  if feishu_is_external_or_resolved_dest(dest) { return -1 }
+  let decoded = feishu_strip_file_url_prefix(feishu_percent_decode_lossy(dest.trim()))
+  if decoded == "" { return -1 }
+  let norm = feishu_normalize_path(decoded)
+  // Priority 1: exact normalized path match.
+  for i in 0..<norm_paths.length() {
+    if norm_paths[i] == norm { return i }
+  }
+  // Priority 2: unambiguous basename / filename match.
+  if decoded.ends_with("/") || decoded.ends_with("\\") { return -1 }
+  let base = feishu_path_basename(norm)
+  if base == "" || base == "." || base == ".." { return -1 }
+  if name_counts.get(base).unwrap_or(0) != 1 { return -1 }
+  for i in 0..<uploaded.length() {
+    if uploaded[i].name == base { return i }
+  }
+  -1
+}
+
+/// Replaces inline Markdown image references (`![alt](dest)`) outside code blocks/spans with uploaded Feishu
+/// `image_key`s, downgrades references to non-image / oversized attachments to safe inline text (preventing
+/// Feishu 230099 invalid image keys), and merges unreferenced uploaded images into the message body when text is
+/// non-empty or a card is attached. Returns `(resolved_text, remaining_attachments)`.
+pub fn feishu_resolve_inline_images(
+  text : String,
+  uploaded : Array[FeishuUploadedAttachment],
+  has_card : Bool,
+) -> (String, Array[FeishuUploadedAttachment]) {
+  if uploaded.length() == 0 { return (text, []) }
+  let norm_paths : Array[String] = []
+  let name_counts : Map[String, Int] = Map::new()
+  for u in uploaded {
+    norm_paths.push(feishu_normalize_path(u.path))
+    name_counts.set(u.name, name_counts.get(u.name).unwrap_or(0) + 1)
+  }
+  let embedded : Array[Bool] = []
+  for _ in 0..<uploaded.length() { embedded.push(false) }
+
+  let code = feishu_code_ranges(text)
+  let n = text.length()
+  let sb = StringBuilder()
+  let mut cursor = 0
+  let mut i = 0
+  while i < n {
+    let c = text.code_unit_at(i)
+    if c == 92 {
+      i = i + 2
+      continue
+    }
+    if c == 33 && i + 1 < n && text.code_unit_at(i + 1) == 91 && !feishu_in_ranges(code, i) && !feishu_in_ranges(code, i + 1) {
+      let close = feishu_closing_bracket(text, i + 1, code)
+      if close >= 0 && close + 1 < n && text.code_unit_at(close + 1) == 40 {
+        match feishu_inline_destination(text, close + 2) {
+          Some((dstart, dend, end_pos)) => {
+            let dest = feishu_unescape_md(text.slice(dstart, dend))
+            let idx = feishu_match_attachment(dest, uploaded, norm_paths, name_counts)
+            if idx >= 0 {
+              let alt = text.slice(i + 2, close)
+              let item = uploaded[idx]
+              sb.write_string(text.slice(cursor, i))
+              if item.msg_type == "image" && item.key_field == "image_key" && item.key != "" {
+                sb.write_string("![")
+                sb.write_string(alt)
+                sb.write_string("](")
+                sb.write_string(item.key)
+                sb.write_string(")")
+                embedded[idx] = true
+              } else {
+                let alt_t = alt.trim()
+                if alt_t != "" {
+                  sb.write_string(alt_t)
+                  sb.write_string(" (`")
+                  sb.write_string(item.name)
+                  sb.write_string("`)")
+                } else {
+                  sb.write_string("`")
+                  sb.write_string(item.name)
+                  sb.write_string("`")
+                }
+              }
+              cursor = end_pos
+            }
+            i = end_pos
+            continue
+          }
+          None => ()
+        }
+      }
+    }
+    i = i + 1
+  }
+  let mut resolved = if cursor > 0 {
+    sb.write_string(text.slice(cursor, n))
+    sb.to_string()
+  } else {
+    text
+  }
+
+  // Merge unreferenced uploaded images into the message body when text is non-empty or a card is attached.
+  if resolved.trim() != "" || has_card {
+    let extra : Array[String] = []
+    for k in 0..<uploaded.length() {
+      let item = uploaded[k]
+      if !embedded[k] && item.msg_type == "image" && item.key_field == "image_key" && item.key != "" {
+        embedded[k] = true
+        extra.push("![](" + item.key + ")")
+      }
+    }
+    if extra.length() > 0 {
+      let block = extra.join("\n")
+      resolved = if resolved.trim() == "" { block } else { resolved + "\n\n" + block }
+    }
+  }
+
+  let remaining : Array[FeishuUploadedAttachment] = []
+  for k in 0..<uploaded.length() {
+    if !embedded[k] { remaining.push(uploaded[k]) }
+  }
+  (resolved, remaining)
+}

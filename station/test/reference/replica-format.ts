@@ -12,8 +12,9 @@ export type Rec =
   | { del: string; key: Row }
   | { gone: "session"; key: string }
   | { gone: "thread"; id: number }
+  | { thumb: string; size: number; path: string; ext: string }
   | { file: string; size: number; path: string }
-  | { tr: string; room: string | null; size: number; mtime: number; mode: number; chunks: string[] }
+  | { tr: string; room: string | null; size: number; mtime: number; mode: number; chunks: string[]; raw?: true }
   | { tr_del: string };
 
 export type Header = { v: number; gen: string; from: number; to: number; made: number };
@@ -35,6 +36,7 @@ export const TABLES: Record<string, readonly string[]> = {
   reads: ["viewer", "thread"],
   hidden_chats: ["viewer", "thread"],
   muted_chats: ["viewer", "thread"],
+  thread_mentions: ["viewer", "thread"],
   kept_chats: ["viewer", "thread"],
   dismissed: ["viewer", "thread", "n"],
   pins: ["viewer", "session"],
@@ -43,16 +45,16 @@ export const TABLES: Record<string, readonly string[]> = {
 };
 
 /// The order a restore puts them in: what a row points at before it.
-export const RESTORE_ORDER = ["threads", "sessions", "thread_sessions", "entries", "letters", "turns", "runtime_sessions", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files", "reads", "hidden_chats", "muted_chats", "kept_chats", "dismissed", "pins", "opened_chats", "shown_chats"];
+export const RESTORE_ORDER = ["threads", "sessions", "thread_sessions", "entries", "letters", "turns", "runtime_sessions", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files", "reads", "hidden_chats", "muted_chats", "kept_chats", "dismissed", "pins", "opened_chats", "shown_chats", "thread_mentions"];
 
 /// The column of a table that names the thread or the session a row is of: what goes with a thread or a session gone.
-const THREAD_OF: Record<string, string> = { threads: "id", thread_sessions: "thread", entries: "thread", letters: "thread", closed_cards: "thread", entry_proposals: "thread", proposal_outcomes: "thread", deferred_files: "thread", reads: "thread", hidden_chats: "thread", shown_chats: "thread", muted_chats: "thread", kept_chats: "thread", dismissed: "thread" };
+const THREAD_OF: Record<string, string> = { threads: "id", thread_sessions: "thread", entries: "thread", letters: "thread", closed_cards: "thread", entry_proposals: "thread", proposal_outcomes: "thread", deferred_files: "thread", reads: "thread", hidden_chats: "thread", shown_chats: "thread", muted_chats: "thread", thread_mentions: "thread", kept_chats: "thread", dismissed: "thread" };
 /// Where a copy is put into a station with chats of its own (a station retired into it, restore.ts `build`'s `merge`):
 /// the columns that name a thread by its id here, given the id it gets there; and the tables numbered by a thread's
 /// own log (`n`, a viewer's read to it too), whose rows go only with a thread new there (one followed by both is the one
 /// there, its log as it is).
-export const THREAD_COLUMNS: Record<string, string> = { thread_sessions: "thread", entries: "thread", letters: "thread", closed_cards: "thread", entry_proposals: "thread", proposal_outcomes: "thread", deferred_files: "thread", reads: "thread", hidden_chats: "thread", shown_chats: "thread", muted_chats: "thread", kept_chats: "thread", dismissed: "thread", turns: "about_thread" };
-export const OWN_LOG = new Set(["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files", "dismissed", "reads"]);
+export const THREAD_COLUMNS: Record<string, string> = { thread_sessions: "thread", entries: "thread", letters: "thread", closed_cards: "thread", entry_proposals: "thread", proposal_outcomes: "thread", deferred_files: "thread", reads: "thread", hidden_chats: "thread", shown_chats: "thread", muted_chats: "thread", thread_mentions: "thread", kept_chats: "thread", dismissed: "thread", turns: "about_thread" };
+export const OWN_LOG = new Set(["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files", "dismissed", "reads", "thread_mentions"]);
 
 /// A thread's ts a step on (a still.fail chat's, which each station mints itself, met there by another's: restore.ts
 /// `build`'s `merge`): its last digits counted up by one (`9` to `10` as a number is), a `1` put after it where it
@@ -155,13 +157,16 @@ export function* runsOf(lines: Iterable<string | Buffer>, most = BATCH_BYTES): I
   if (run.length > 0) yield run;
 }
 
+// Keep the JSON line in a rowid table. In a WITHOUT ROWID index, a line over about 1 KB on a 4 KB
+// page spills to an overflow page, and reading in sequence order looks up the full key for each line.
 const FOLD = `
-CREATE TABLE IF NOT EXISTS rows (tbl INTEGER NOT NULL, k TEXT NOT NULL, seq INTEGER NOT NULL, line TEXT NOT NULL, thread INTEGER, session TEXT, message INTEGER NOT NULL, PRIMARY KEY (tbl, k)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS rows (tbl INTEGER NOT NULL, k TEXT NOT NULL, seq INTEGER NOT NULL, line TEXT NOT NULL, thread INTEGER, session TEXT, message INTEGER NOT NULL, PRIMARY KEY (tbl, k));
 CREATE INDEX IF NOT EXISTS rows_order ON rows (tbl, seq);
 CREATE INDEX IF NOT EXISTS rows_thread ON rows (thread) WHERE thread IS NOT NULL;
 CREATE INDEX IF NOT EXISTS rows_session ON rows (session) WHERE session IS NOT NULL;
 CREATE TABLE IF NOT EXISTS attached (tbl INTEGER NOT NULL, k TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (tbl, k, path)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS attached_path ON attached (path);
+CREATE TABLE IF NOT EXISTS thumbs (path TEXT PRIMARY KEY, seq INTEGER, hash TEXT, size INTEGER, line TEXT) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, seq INTEGER NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS files_order ON files (seq);
 CREATE TABLE IF NOT EXISTS transcripts (path TEXT PRIMARY KEY, seq INTEGER NOT NULL, line TEXT NOT NULL) WITHOUT ROWID;
@@ -169,6 +174,7 @@ CREATE INDEX IF NOT EXISTS transcripts_order ON transcripts (seq);
 CREATE TABLE IF NOT EXISTS tr_dels (path TEXT PRIMARY KEY, seq INTEGER NOT NULL, line TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS dels (tk TEXT PRIMARY KEY, seq INTEGER NOT NULL, line TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS gone (line TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS evicted_threads (thread INTEGER PRIMARY KEY) WITHOUT ROWID;
 `;
 
 /// Records folded into what they say now: each key's last row, nothing of what was deleted, and the files the rows left
@@ -214,6 +220,11 @@ export class Folded {
       this.#s("INSERT INTO rows (tbl, k, seq, line, thread, session, message) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (tbl, k) DO UPDATE SET seq = excluded.seq, line = excluded.line, thread = excluded.thread, session = excluded.session, message = excluded.message")
         .run(tbl, key, seq, text, thread, session, rec.r === "entries" && rec.row.kind === "message" ? 1 : 0);
       this.#s("DELETE FROM attached WHERE tbl = ? AND k = ?").run(tbl, key);
+      if (rec.r === "threads") {
+        const tid = Number(rec.row.id);
+        if (rec.row.cloud_evicted_at != null) this.#s("INSERT OR IGNORE INTO evicted_threads (thread) VALUES (?)").run(tid);
+        else this.#s("DELETE FROM evicted_threads WHERE thread = ?").run(tid);
+      }
       if (rec.r === "entries" || rec.r === "letters") for (const path of attachedPaths(rec.row)) this.#s("INSERT OR IGNORE INTO attached (tbl, k, path) VALUES (?, ?, ?)").run(tbl, key, path);
       this.#s("DELETE FROM dels WHERE tk = ?").run(`${rec.r}|${key}`);
     } else if ("del" in rec) {
@@ -232,6 +243,8 @@ export class Folded {
         this.#s("DELETE FROM attached WHERE tbl = ? AND k = ?").run(r.tbl, r.k);
       }
       this.#s("INSERT INTO gone (line, seq) VALUES (?, ?) ON CONFLICT (line) DO UPDATE SET seq = excluded.seq").run(text, seq);
+    } else if ("thumb" in rec) {
+      this.#s("INSERT OR REPLACE INTO thumbs VALUES (?, ?, ?, ?, ?)").run(rec.path, seq, rec.thumb, rec.size, JSON.stringify(rec));
     } else if ("file" in rec) {
       this.#s("INSERT INTO files (path, seq, hash, size) VALUES (?, ?, ?, ?) ON CONFLICT (path) DO UPDATE SET seq = excluded.seq, hash = excluded.hash, size = excluded.size").run(rec.path, seq, rec.file, rec.size);
     } else if ("tr" in rec) {
@@ -258,9 +271,13 @@ export class Folded {
     return (this.#s("SELECT COUNT(*) AS n FROM rows WHERE tbl = ?").get(RESTORE_ORDER.indexOf(table)) as { n: number }).n;
   }
 
-  /// The files the rows still name, by where they were.
+  /// The files the rows still name (excluding cloud-evicted threads), by where they were.
   *namedFiles(): Iterable<{ path: string; hash: string; size: number }> {
-    yield* this.#s("SELECT f.path, f.hash, f.size FROM files f WHERE EXISTS (SELECT 1 FROM attached a WHERE a.path = f.path) ORDER BY f.seq").iterate() as Iterable<{ path: string; hash: string; size: number }>;
+    yield* this.#s("SELECT f.path, f.hash, f.size FROM files f WHERE EXISTS (SELECT 1 FROM attached a JOIN rows r ON r.tbl = a.tbl AND r.k = a.k WHERE a.path = f.path AND (r.thread IS NULL OR NOT EXISTS (SELECT 1 FROM evicted_threads e WHERE e.thread = r.thread))) ORDER BY f.seq").iterate() as Iterable<{ path: string; hash: string; size: number }>;
+  }
+
+  thumb(path: string) {
+    return this.#s("SELECT hash, size FROM thumbs WHERE path = ?").get(path) as { hash: string; size: number } | undefined;
   }
 
   named(): Map<string, { hash: string; size: number }> {
@@ -271,6 +288,7 @@ export class Folded {
   *records(): Iterable<string> {
     for (const r of this.#s("SELECT line FROM rows ORDER BY tbl, seq").iterate() as Iterable<{ line: string }>) yield r.line;
     for (const f of this.namedFiles()) yield JSON.stringify({ file: f.hash, size: f.size, path: f.path });
+    for (const t of this.#s("SELECT t.path, t.line FROM thumbs t JOIN files f ON f.path=t.path WHERE EXISTS (SELECT 1 FROM attached a JOIN rows r ON r.tbl = a.tbl AND r.k = a.k WHERE a.path = f.path AND (r.thread IS NULL OR NOT EXISTS (SELECT 1 FROM evicted_threads e WHERE e.thread = r.thread))) ORDER BY t.seq").iterate() as Iterable<{ path: string; line: string }>) yield t.line;
     for (const t of this.#s("SELECT line FROM transcripts ORDER BY seq").iterate() as Iterable<{ line: string }>) yield t.line;
   }
 
@@ -284,6 +302,7 @@ export class Folded {
     for (const f of this.#s("SELECT path, hash, size FROM files ORDER BY seq").iterate() as Iterable<{ path: string; hash: string; size: number }>) {
       yield JSON.stringify({ file: f.hash, size: f.size, path: f.path });
     }
+    for (const t of this.#s("SELECT path, line FROM thumbs ORDER BY seq").iterate() as Iterable<{ path: string; line: string }>) yield t.line;
     for (const t of this.#s("SELECT line FROM transcripts ORDER BY seq").iterate() as Iterable<{ line: string }>) yield t.line;
   }
 

@@ -1,0 +1,280 @@
+// The host a speech-to-text provider runs on this device by (`sync`'s `SttDeviceHost`, cc_plugin_stt_device.pion):
+// each session an `SttHost` (plugin_stt_host.pion) on the core's own shell (`stt_net_of_shell`), its module checked
+// first (`plugin_stt_check`: hashed, cut to its grants, its API this app's, audited), its network the person's own
+// local ports alone beside what its manifest names (`NetOpts::local`). A provider's keys (its granted `secret.inject`
+// secrets) are this person's own on this device: kept in the device's secure store (secure.pion, never asking the
+// person: `user` false) under a name of their account, workspace, plugin and key hashed together
+// (`stt_device_secret_name`, nothing of them readable in the store's labels), read as a session begins into its own
+// map alone (let go of with it) and added by `SttHost` only where its manifest says (`plan_secret`: over TLS to the
+// hosts it names), nothing echoing one reaching the plugin or the person. Sessions are held in memory alone, by id, let
+// go of as they end; each one's timers fire on the runtime's clock (`next_due`, `fire_due`), one sleep at a time a
+// session, never a loop of their own. A provider the app carries built in (`ask.builtin`, builtin_stt.pion) is its
+// module and manifest, granted all it asks for and its alpha API taken, then checked and run as any other; its keys
+// are kept under the workspace `builtin` (`sync::stt_builtin_station`), this person's on this device whatever the
+// workspace, and the person's choices for it (`ask.config`) are handed with every op.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "plugin_proto" as proto
+import "shell"
+import "sync"
+
+/// The sessions running on this device, at most `stt_device_most` at once.
+struct SttDevice {
+  sh : shell::Shell
+  held : Map[String, SttDeviceRun]
+  store : SttSecretStore
+}
+
+/// Where a provider's keys are kept on this device: the secure store (`stt_secret_store_secure`), or a test's.
+struct SttSecretStore {
+  get_many : (Array[String], (Result[Array[Option[Bytes]], String]) -> Unit) -> Unit
+  set : (String, Bytes, (Result[Unit, String]) -> Unit) -> Unit
+  delete : (String, (Result[Unit, String]) -> Unit) -> Unit
+}
+
+/// The device's secure store, never asking the person (a voice input begins as it is pressed).
+fn stt_secret_store_secure() -> SttSecretStore {
+  SttSecretStore::{
+    get_many: fn(names, k) { secure_get_many_k(names, false, "", k) },
+    set: fn(name, value, k) { secure_set_k(name, false, value, k) },
+    delete: fn(name, k) { secure_delete_k(name, k) },
+  }
+}
+
+/// The name key `key` of plugin `plugin` of workspace `ws` is kept under for `account`: each part spelled with its
+/// length, so no two of them run together, hashed, so the store's labels say nothing of them (37 bytes in all).
+fn stt_device_secret_name(account : String, ws : String, plugin : String, key : String) -> String {
+  let part = fn(tag : String, v : String) { tag + "=" + v.to_bytes().length().to_string() + ":" + v }
+  // (128 bits of the hash: short, so the store's own names of it (hex again on Windows) keep well within MAX_PATH)
+  "stt1." + crypto::sha256_hex((part("a", account) + "|" + part("w", ws) + "|" + part("p", plugin) + "|" + part("k", key)).to_bytes()).slice(0, 32)
+}
+
+/// One session: its host, what it tells the core, and the sleep armed for its next due (its generation: a sleep of
+/// another is let be).
+struct SttDeviceRun {
+  host : SttHost
+  mut armed : Int64
+  mut gen : Int64
+}
+
+/// Sessions running on this device at once.
+let stt_device_most : Int = 2
+
+/// Hands the core its device runner (startup.pion).
+fn wire_stt_device(core : sync::ClientCore, sh : shell::Shell) -> Unit {
+  core.set_stt_device_host(stt_device_host_of(sh))
+}
+
+/// The device runner on shell `sh`.
+fn stt_device_host_of(sh : shell::Shell) -> sync::SttDeviceHost {
+  stt_device_host_with(sh, stt_secret_store_secure())
+}
+
+/// The device runner on shell `sh`, its keys kept in `store`.
+fn stt_device_host_with(sh : shell::Shell, store : SttSecretStore) -> sync::SttDeviceHost {
+  let d = SttDevice::{ sh, held: Map::new(), store }
+  sync::SttDeviceHost::{
+    open_k: fn(ask, told, k) { stt_device_open_k(d, ask, told, k) },
+    secrets_status: fn(account, ws, plugin, keys, k) {
+      let names : Array[String] = []
+      for key in keys {
+        names.push(stt_device_secret_name(account, ws, plugin, key))
+      }
+      (d.store.get_many)(names, fn(r) {
+        match r {
+          Ok(vals) => {
+            let kept : Array[Bool] = []
+            for v in vals {
+              kept.push(v is Some(_))
+            }
+            k(Ok(kept))
+          }
+          Err(e) => k(Err(e))
+        }
+      })
+    },
+    secret_set: fn(account, ws, plugin, key, value, k) { (d.store.set)(stt_device_secret_name(account, ws, plugin, key), value, k) },
+    secret_clear: fn(account, ws, plugin, key, k) { (d.store.delete)(stt_device_secret_name(account, ws, plugin, key), k) },
+    audio: fn(session, bytes, ms) {
+      match d.held.get(session) {
+        Some(r) => {
+          r.host.audio(bytes.to_string(), ms)
+          stt_device_arm(d, session)
+          true
+        }
+        None => false
+      }
+    },
+    end: fn(session, reason, mime) {
+      match d.held.get(session) {
+        Some(r) => {
+          r.host.end(reason, if mime == "" { stt_host_mime_of(r.host.encoding_said()) } else { mime })
+          stt_device_arm(d, session)
+          true
+        }
+        None => false
+      }
+    },
+  }
+}
+
+/// A new session's id, as a station spells one (`stt-` and 24 hex digits).
+fn stt_device_id(sh : shell::Shell) -> String {
+  "stt-" + base_codec::hex_encode(sh.random(12))
+}
+
+/// A session begun: its module checked, the keys it was granted read of this person's on this device (none asked
+/// where it was granted none), then opened with them.
+fn stt_device_open_k(d : SttDevice, ask : sync::SttDeviceAsk, told : sync::SttDeviceTold, k : (Result[(String, String), (String, String)]) -> Unit) -> Unit {
+  if d.held.length() >= stt_device_most {
+    return k(Err(("stt_busy", "too many voice inputs at once")))
+  }
+  let ask = if ask.builtin {
+    let b = match builtin_stt_resolve(ask.plugin) {
+      Ok(b) => b
+      Err(e) => return k(Err(e))
+    }
+    if ask.sha256 != "" && ask.sha256 != b.sha256 {
+      return k(Err(("plugin_refused", "module hash " + b.sha256 + " is not the one asked for " + ask.sha256)))
+    }
+    sync::SttDeviceAsk::{ ..ask, ws: sync::stt_builtin_station, sha256: b.sha256, manifest: b.manifest, granted: b.granted, module: b.module, alpha: true }
+  } else {
+    ask
+  }
+  let m = match plugin_stt_check(ask.sha256, ask.manifest, ask.granted, ask.module, ask.alpha) {
+    Ok(m) => m
+    Err(why) => return k(Err(("plugin_refused", why)))
+  }
+  let keys : Array[String] = []
+  for sd in m.capabilities.secrets {
+    if sd.inject is Some(_) && !keys.contains(sd.key) {
+      keys.push(sd.key)
+    }
+  }
+  if keys.is_empty() {
+    return k(stt_device_open(d, ask, told, m, fn(_k, _h) { None }))
+  }
+  let names : Array[String] = []
+  for key in keys {
+    names.push(stt_device_secret_name(ask.account, ask.ws, ask.plugin, key))
+  }
+  (d.store.get_many)(names, fn(r) {
+    match r {
+      Err(why) => k(Err(("secret_unavailable", why)))
+      Ok(vals) => {
+        // (this session's own, let go of with it)
+        let held : Map[String, String] = Map::new()
+        for i, key in keys {
+          match if i < vals.length() { vals[i] } else { None } {
+            Some(v) => held.set(key, v.to_string())
+            None => ()
+          }
+        }
+        k(stt_device_open(d, ask, told, m, fn(key, _h) { held.get(key) }))
+      }
+    }
+  })
+}
+
+fn stt_device_open(d : SttDevice, ask : sync::SttDeviceAsk, told : sync::SttDeviceTold, m : proto::Manifest, secret : (String, String) -> Option[String]) -> Result[(String, String), (String, String)] {
+  if d.held.length() >= stt_device_most {
+    return Err(("stt_busy", "too many voice inputs at once"))
+  }
+  let session = stt_device_id(d.sh)
+  if d.held.contains(session) {
+    return Err(("stt_busy", "the same session drawn twice"))
+  }
+  let net = stt_net_of_shell(d.sh, fn(conn, frame, binary) {
+    match d.held.get(session) {
+      Some(r) => {
+        r.host.ws_frame(conn, frame, binary)
+        stt_device_arm(d, session)
+      }
+      None => ()
+    }
+  }, fn(conn) {
+    match d.held.get(session) {
+      Some(r) => {
+        r.host.ws_dropped(conn)
+        stt_device_arm(d, session)
+      }
+      None => ()
+    }
+  })
+  // (a failure while it begins, before the core holds it: no session at all, its start refused with the failure)
+  let opening : Array[Bool] = [true]
+  let failed : Array[(String, String)] = []
+  let ev = SttHostEvents::{
+    on_transcript: fn(seg, words, fin) { (told.heard)(seg, words, fin) },
+    on_done: fn(reason) {
+      d.held.remove(session)
+      (told.ended)(reason, "", "")
+    },
+    on_error: fn(code, message) {
+      d.held.remove(session)
+      if opening[0] {
+        failed.push((code, message))
+      } else {
+        (told.ended)("error", code, message)
+      }
+    },
+  }
+  let host = match SttHost::open(session, m, ask.module, net, proto::NetOpts::local(ask.ports), secret, ev, fn() { d.sh.rt.now() }, config=stt_config_json(ask.config)) {
+    Ok(h) => h
+    Err(why) => return Err(("plugin_refused", why))
+  }
+  d.held.set(session, SttDeviceRun::{ host, armed: -1L, gen: 0L })
+  host.begin(ask.encoding, ask.sample_rate, ask.channels, ask.locale, ask.hints)
+  opening[0] = false
+  if failed.length() > 0 {
+    d.held.remove(session)
+    return Err(failed[0])
+  }
+  stt_device_arm(d, session)
+  Ok((session, host.mode))
+}
+
+/// The person's choices for a provider as the plugin is handed them (`plugin_proto`'s float-free JSON: `config` holds
+/// strings, booleans and whole numbers alone); `{}` where none.
+fn stt_config_json(c : base_codec::Json) -> proto::Json {
+  match proto::parse_json(base_codec::json_stringify(c)) {
+    Ok(proto::Json::Obj(fs)) => proto::Json::Obj(fs)
+    _ => proto::obj([])
+  }
+}
+
+/// A sleep armed for `session`'s next due where it moved: fired then, and armed again after.
+fn stt_device_arm(d : SttDevice, session : String) -> Unit {
+  let r = match d.held.get(session) {
+    Some(r) => r
+    None => return
+  }
+  let due = r.host.next_due()
+  if due < 0L || due == r.armed {
+    return
+  }
+  r.armed = due
+  r.gen += 1L
+  let gen = r.gen
+  let wait = due - d.sh.rt.now()
+  let ms = if wait < 0L { 0 } else if wait > 600000L { 600000 } else { wait.to_int() }
+  let _ = d.sh.rt.fork_quiet_named("stt:device-due", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    effect::sleep_k(ms, fn(_ex : effect::Exit[Unit]) -> Unit {
+      fk(effect::Exit::Succeeded(()))
+      stt_device_due(d, session, gen)
+    })
+  })
+}
+
+fn stt_device_due(d : SttDevice, session : String, gen : Int64) -> Unit {
+  match d.held.get(session) {
+    Some(r) if r.gen == gen => {
+      r.armed = -1L
+      r.host.fire_due()
+      stt_device_arm(d, session)
+    }
+    _ => ()
+  }
+}

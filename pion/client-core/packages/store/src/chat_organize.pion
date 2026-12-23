@@ -1,0 +1,177 @@
+// Folder membership lookups and the bounded candidates for one-step organize.
+
+import "base_codec"
+import "sql"
+
+/// Unclassified chats occupy two distinct ranges of the project index.
+pub fn sql_chat_unsorted(empty~ : Bool = false) -> String {
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FROM chat AS c INDEXED BY chat_project " +
+  "WHERE c.archived = 0 AND " + (if empty { "c.project = ''" } else { "c.project IS NULL" }) +
+  " AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0 AND c.thread IS NOT NULL " +
+  "AND instr(?1, char(1) || c.station || char(1)) > 0 ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?2"
+}
+
+/// Read personal-folder organize candidates across all stations along `chat_recent`, carrying `c.json`.
+pub fn sql_chat_organize_personal() -> String {
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, c.json FROM chat AS c INDEXED BY chat_recent " +
+  "WHERE c.archived = 0 AND c.pinned_at IS NULL AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0 " +
+  "AND c.thread IS NOT NULL AND c.pin_folder IS NULL AND instr(?1, char(1) || c.station || char(1)) > 0 " +
+  "ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?2"
+}
+
+/// Read unlocked chats across all stations along `chat_recent`, carrying `c.json`.
+pub fn sql_chat_unlocked() -> String {
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, c.json FROM chat AS c INDEXED BY chat_recent " +
+  "WHERE c.archived = 0 AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0 AND c.thread IS NOT NULL " +
+  "AND instr(?1, char(1) || c.station || char(1)) > 0 " +
+  "AND (coalesce(c.project, '') = '' OR json_type(c.json, '$.projectLocked') IS NOT 'true') " +
+  "ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?2"
+}
+
+pub fn sql_chat_organize_tie(personal : Bool, pinned : Bool) -> String {
+  let pin_cond = if pinned { "c.pinned_at = ?2 AND c.last_active = ?3" } else { "c.pinned_at IS NULL AND c.last_active = ?2" }
+  let extra = if personal {
+    "AND c.pin_folder IS NULL"
+  } else {
+    "AND (coalesce(c.project, '') = '' OR json_type(c.json, '$.projectLocked') IS NOT 'true')"
+  }
+  let lim = if pinned { " LIMIT ?4" } else { " LIMIT ?3" }
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, c.json FROM chat AS c INDEXED BY chat_recent " +
+  "WHERE c.archived = 0 AND " + pin_cond + " AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0 " +
+  "AND c.thread IS NOT NULL " + extra + " AND instr(?1, char(1) || c.station || char(1)) > 0" + lim
+}
+
+/// Bounded row cap for boundary tie-break lookups so pathological equal-timestamp tables never scan unboundedly.
+pub fn organize_tie_cap(limit : Int) -> Int {
+  if limit <= 128 { 512 } else if limit >= 1024 { 4096 } else { limit * 4 }
+}
+
+/// `FOLDER_LISTED`: whether a listed chat of the stations of `?2` is in folder `?1`.
+pub fn sql_folder_listed() -> String {
+  "SELECT 1 FROM chat AS c INDEXED BY chat_project WHERE c.archived = 0 AND c.project = ?1 AND instr(?2, char(1) " +
+  "|| c.station || char(1)) > 0 LIMIT 1"
+}
+
+/// `FOLDER_ARCHIVED`: whether an archived chat of station `?1` is in folder `?2`.
+pub fn sql_folder_archived() -> String {
+  "SELECT 1 FROM chat AS c INDEXED BY chat_station_archive_project WHERE c.station = ?1 AND c.archived = 1 AND " +
+  "c.archived_mark = 1 AND coalesce(c.project, '') = ?2 LIMIT 1"
+}
+
+/// The chats a one-step tidy asks to sort, each with its station, id and raw `json`.
+pub fn query_chat_organize_rows(db : sql::Sql, stations : Array[String], include_classified : Bool, limit : Int, personal : Bool = false) -> sql::SqlResult[Array[(String, String, String)]] {
+  if stations.length() == 0 || limit <= 0 { return sql::SqlResult::Ok([]) }
+  let place : Map[String, Int] = Map::new()
+  let uniq : Array[String] = []
+  for i in 0..<stations.length() {
+    let st = stations[i]
+    if place.contains(st) { continue }
+    place.set(st, i)
+    uniq.push(st)
+  }
+  let set = in_order(uniq)
+  if personal || include_classified {
+    let stmt = if personal { sql_chat_organize_personal() } else { sql_chat_unlocked() }
+    let probe = if limit >= 2147483647 { 2147483647 } else { limit + 1 }
+    let rows : Array[ChatWindowRow] = []
+    let by_key : Map[String, String] = Map::new()
+    match db.query_each(stmt, [sql::SqlParam::Text(set), sql::SqlParam::Int(probe)], fn(r : sql::SqlRow) -> Bool {
+      let w = window_row(r)
+      rows.push(w)
+      by_key.set(w.station + "\u{0}" + w.id, r.col_text(6))
+      true
+    }) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    if rows.length() > limit {
+      let edge = rows[limit - 1]
+      let next = rows[limit]
+      let tied = edge.pinned_at == next.pinned_at && edge.last_active == next.last_active
+      if !tied {
+        let _ = rows.pop()
+      } else {
+        let tie_cap = organize_tie_cap(limit)
+        let (tie_stmt, tie_params) = match edge.pinned_at {
+          Some(p) => (
+            sql_chat_organize_tie(personal, true),
+            [sql::SqlParam::Text(set), sql::SqlParam::Int64(p), sql::SqlParam::Int64(edge.last_active), sql::SqlParam::Int(tie_cap)],
+          )
+          None => (
+            sql_chat_organize_tie(personal, false),
+            [sql::SqlParam::Text(set), sql::SqlParam::Int64(edge.last_active), sql::SqlParam::Int(tie_cap)],
+          )
+        }
+        match db.query_each(tie_stmt, tie_params, fn(r : sql::SqlRow) -> Bool {
+          let w = window_row(r)
+          let k = w.station + "\u{0}" + w.id
+          if !by_key.contains(k) {
+            rows.push(w)
+            by_key.set(k, r.col_text(6))
+          }
+          true
+        }) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+      }
+    }
+    window_heap_sort(place, rows)
+    let out : Array[(String, String, String)] = []
+    for row in rows {
+      if out.length() == limit { break }
+      match by_key.get(row.station + "\u{0}" + row.id) {
+        Some(json) => out.push((row.station, row.id, json))
+        None => ()
+      }
+    }
+    return sql::SqlResult::Ok(out)
+  }
+  let params = [sql::SqlParam::Text(set), sql::SqlParam::Int(limit)]
+  let rows : Array[ChatWindowRow] = []
+  for stmt in [sql_chat_unsorted(), sql_chat_unsorted(empty=true)] {
+    match read_window(db, stmt, params, rows) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  window_heap_sort(place, rows)
+  let top : Array[ChatWindowRow] = []
+  for row in rows {
+    if top.length() == limit { break }
+    top.push(row)
+  }
+  if top.length() == 0 { return sql::SqlResult::Ok([]) }
+  let payloads = match query_chat_window_payloads(db, top) {
+    sql::SqlResult::Ok(ps) => ps
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let by_key : Map[String, String] = Map::new()
+  for p in payloads {
+    by_key.set(p.0 + "\u{0}" + p.1, p.2)
+  }
+  let out : Array[(String, String, String)] = []
+  for row in top {
+    match by_key.get(row.station + "\u{0}" + row.id) {
+      Some(json) => out.push((row.station, row.id, json))
+      None => ()
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// Whether a chat of these stations, listed or archived, is in folder `project` (db/chats.ts `folderUsed`).
+pub fn folder_used(db : sql::Sql, stations : Array[String], project : String) -> sql::SqlResult[Bool] {
+  if stations.length() == 0 || project == "" { return sql::SqlResult::Ok(false) }
+  match db.all(sql_folder_listed(), params=[base_codec::json_str(project), base_codec::json_str(in_order(stations))]) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(true) }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  for st in stations {
+    match db.all(sql_folder_archived(), params=[base_codec::json_str(st), base_codec::json_str(project)]) {
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(true) }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  sql::SqlResult::Ok(false)
+}

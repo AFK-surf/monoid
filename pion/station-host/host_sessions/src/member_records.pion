@@ -5,6 +5,8 @@ import "host_mesh"
 import "js_json"
 import "sql_db"
 import "station_replica"
+import "station_store"
+import "ws_records"
 
 fn nonnegative_int(j : base_codec::Json, min : Int64) -> Option[Int64] {
   match j {
@@ -20,18 +22,35 @@ fn member_revision(j : base_codec::Json) -> Option[Int] {
   }
 }
 
-fn member_stars(j : base_codec::Json) -> Option[Map[String,station_replica::StarRecord]] {
+fn member_stars(j : base_codec::Json) -> Result[Map[String,station_replica::StarRecord],String] {
   let stars : Map[String,station_replica::StarRecord] = Map::new()
-  let pairs = match j { Obj(p) if p.length() <= station_replica::stars_most => p; _ => return None }
+  let pairs = match j {
+    Obj(p) => {
+      if p.length() > station_replica::stars_most + station_replica::gone_stars_most {
+        return Err("stars: " + station_replica::stars_most.to_string() + " active models and " + station_replica::gone_stars_most.to_string() + " tombstones at most")
+      }
+      p
+    }
+    _ => return Err("stars: an object of models' stars")
+  }
+  let mut live = 0
+  let mut gone = 0
   for pair in pairs {
     let (key,v) = pair
-    if key == "" || js_json::utf16_len(key) > 200 { return None }
-    let on = match prop(v,"on") { Bool(on) => on; _ => return None }
-    let rev = match member_revision(v) { Some(n) => n; None => return None }
-    let at = match nonnegative_int(prop(v,"at"),0L) { Some(n) => n; None => return None }
+    if key == "" || js_json::utf16_len(key) > 200 { return Err("stars: a model's key is 1 to 200 characters") }
+    let on = match prop(v,"on") { Bool(on) => on; _ => return Err("stars: " + key + " is {on, rev, at}") }
+    let rev = match member_revision(v) { Some(n) => n; None => return Err("stars: " + key + " is {on, rev, at}") }
+    let at = match nonnegative_int(prop(v,"at"),0L) { Some(n) => n; None => return Err("stars: " + key + " is {on, rev, at}") }
+    if on {
+      live += 1
+      if live > station_replica::stars_most { return Err("stars: " + station_replica::stars_most.to_string() + " models at most") }
+    } else {
+      gone += 1
+      if gone > station_replica::gone_stars_most { return Err("stars: " + station_replica::gone_stars_most.to_string() + " unstarred tombstones at most") }
+    }
     stars.set(key,station_replica::StarRecord::{on,rev,at})
   }
-  Some(stars)
+  Ok(stars)
 }
 
 fn member_stars_json(stars : Map[String,station_replica::StarRecord]) -> base_codec::Json {
@@ -116,31 +135,65 @@ fn member_draft_json(d : station_replica::DraftRecord) -> base_codec::Json {
 // Node and Pion use the same paths for draft attachments.
 fn board_key(text : String) -> String { crypto::sha256_hex(text.to_bytes()).slice(0,32) }
 
+fn personal_record_query(table : String, column : String) -> String { "SELECT " + column + " FROM " + table + " WHERE ws=?1 AND sub=?2" }
+
 // Some(None): answered later, by `pool` (a person's drafts' files looked at, and carried on a change: board_files.pion).
 fn Remoting::personal_records(self : Remoting, pool : WaitPool, ask : host_mesh::MemberAsk, path : String) -> Option[Option[host_http::Reply]] {
   let (table,column,event,limit) = match path {
-    "/stars" => ("model_stars","stars","stars",262144)
+    "/sidebar-order" => ("sidebar_orders","orders","sidebarOrder",1048576)
+    "/stars" => ("model_stars","stars","stars",1048576)
     "/board/drafts" => ("board_drafts","drafts","boardDrafts",4194304)
     _ => return None
   }
   if ask.method != "PUT" && ask.method != "GET" { return None }
   let viewer = ask.viewer
-  if viewer.sub == "" { return Some(Some(said(403,"these settings are personal"))) }
+  if viewer.sub == "" || (column == "orders" && viewer.workspace == "") { return Some(Some(said(403,"these settings are personal"))) }
   if ask.body.to_bytes().length() > limit { return Some(Some(generic(413,"request too large"))) }
   let keys = [base_codec::json_str(viewer.workspace),base_codec::json_str(viewer.sub)]
-  let query = "SELECT " + column + " FROM " + table + " WHERE ws=?1 AND sub=?2"
-  let raw = match self.db.first(query,keys) {
+  let query = personal_record_query(table, column)
+  // A locked v13 store can miss the nonblocking startup DDL. Retry it once on first use.
+  let read = self.db.first(query,keys)
+  let raw = match (if column == "orders" && read.is_err() && self.db.exec(station_store::SIDEBAR_ORDERS_DDL).is_ok() {
+    self.db.first(query,keys)
+  } else { read }) {
     Ok(Some(r)) => text_column(r,column)
     Ok(None) => "{}"
     Err(_) => return Some(Some(said(500,"cannot read personal settings")))
   }
   let stored = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return Some(Some(said(500,"cannot read personal settings"))) }
-  let (kept, response) = if column == "stars" {
-    let before = member_stars(stored).unwrap_or(Map::new())
+  let body_json = if ask.method == "PUT" {
+    match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) {
+      Ok(j) => j
+      Err(_) => return Some(Some(generic(400,"invalid JSON")))
+    }
+  } else { base_codec::json_null() }
+  let mut original = raw
+  let (kept, response) = if column == "orders" {
+    let before = match ws_records::sidebar_parse(base_codec::json_obj([("orders",stored)])) {
+      Some(m) => m
+      None => return Some(Some(said(500,"cannot read sidebar order")))
+    }
     let after = if ask.method == "PUT" {
-      match member_stars(prop(ask.json(),"stars")) {
-        Some(given) => station_replica::merge_stars(before,given)
-        None => return Some(Some(generic(400,"invalid stars")))
+      let given = match ws_records::sidebar_parse(body_json) {
+        Some(m) => m
+        None => return Some(Some(said(400,"invalid sidebar order")))
+      }
+      original = base_codec::json_stringify(prop(ws_records::sidebar_document(before),"orders"))
+      let merged = ws_records::sidebar_merge(before,given)
+      if !ws_records::sidebar_fits(merged) { return Some(Some(said(400,"invalid sidebar order"))) }
+      merged
+    } else { before }
+    let doc = ws_records::sidebar_document(after)
+    (prop(doc,"orders"),doc)
+  } else if column == "stars" {
+    let before = match member_stars(stored) { Ok(m) => m; Err(_) => Map::new() }
+    let after = if ask.method == "PUT" {
+      match member_stars(prop(body_json,"stars")) {
+        Ok(given) => match station_replica::merge_stars(before,given) {
+          Ok(m) => m
+          Err(msg) => return Some(Some(said(400,msg)))
+        }
+        Err(msg) => return Some(Some(said(400,msg)))
       }
     } else { before }
     let stars = member_stars_json(after)
@@ -152,12 +205,15 @@ fn Remoting::personal_records(self : Remoting, pool : WaitPool, ask : host_mesh:
       _ => ()
     }
     let after = if ask.method == "PUT" {
-      let input = match prop(ask.json(),"drafts") { Arr(xs) => xs; _ => return Some(Some(generic(400,"drafts must be a list"))) }
+      let input = match prop(body_json,"drafts") { Arr(xs) => xs; _ => return Some(Some(generic(400,"drafts must be a list"))) }
       let given : Array[station_replica::DraftRecord] = []
       for j in input {
         match member_draft(j,viewer.sub) { Some(d) => given.push(d); None => return Some(Some(said(400,"invalid draft for this account"))) }
       }
-      station_replica::merge_drafts(before,given)
+      match station_replica::merge_drafts(before,given) {
+        Ok(m) => m
+        Err(msg) => return Some(Some(said(400,msg)))
+      }
     } else { before }
     let ids = after.keys()
     ids.sort()
@@ -171,7 +227,7 @@ fn Remoting::personal_records(self : Remoting, pool : WaitPool, ask : host_mesh:
     (base_codec::json_obj(object),base_codec::json_obj([("drafts",base_codec::json_arr(list))]))
   }
   let text = base_codec::json_stringify(kept)
-  if ask.method == "PUT" && text != raw {
+  if ask.method == "PUT" && text != original {
     let sql = "INSERT INTO " + table + "(ws,sub," + column + ") VALUES(?1,?2,?3) ON CONFLICT(ws,sub) DO UPDATE SET " + column + "=excluded." + column
     if self.db.run(sql,[keys[0],keys[1],base_codec::json_str(text)]).is_err() { return Some(Some(said(500,"cannot save personal settings"))) }
     let data = base_codec::json_obj([("workspace",keys[0])])

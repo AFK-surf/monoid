@@ -1,0 +1,177 @@
+// ML-DSA-87 found again by its texts (`VerifiedCache::mldsa87_text_ok`, `mldsa87_key_ok`): nothing decoded and no host
+// asked for a signature held, kept by the same key as before (`verified_key`), let go of with `here`, asked of a new
+// store and a new verifier, never held for a refusal for want of a verifier, refusing every malformed text, and
+// bounded.
+
+import "base_codec"
+import "crypto"
+import "form"
+
+fn vt_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("check failed: " + msg)
+  }
+}
+
+fn vt_b64(seed : Int, n : Int) -> String {
+  let b = Bytes::new(n)
+  for i in 0..<n {
+    b[i] = ((seed * 31 + i * 17 + (i >> 5)) & 255) as Byte
+  }
+  base_codec::base64url_encode(b)
+}
+
+fn vt_key(seed : Int) -> String {
+  "ml-dsa-87:" + vt_b64(seed, 2592)
+}
+
+fn vt_sig(seed : Int) -> String {
+  vt_b64(seed, 4627)
+}
+
+/// A host that says the signature `good` (by its bytes' first byte) checks out, counting what it is asked; `None`
+/// while `down`.
+struct VtHost {
+  mut calls : Int
+  mut down : Bool
+}
+
+fn vt_cache(h : VtHost, good : Bytes) -> VerifiedCache {
+  let c = VerifiedCache::new()
+  c.check_with(Some(HostCheck::{
+    check: fn(alg : String, pk : Bytes, sig : Bytes, _m : Bytes) -> Option[Bool] {
+      if alg != "ML-DSA-87" || pk.length() != 2592 || sig.length() != 4627 {
+        return Some(false)
+      }
+      h.calls += 1
+      if h.down {
+        return None
+      }
+      for i in 0..<4627 {
+        if sig[i] != good[i] {
+          return Some(false)
+        }
+      }
+      Some(true)
+    },
+  }))
+  c
+}
+
+fn vt_kept(m : Map[String, Bool]) -> VerifiedKept {
+  VerifiedKept::{ get: fn(k : String) -> Option[Bool] { m.get(k) }, put: fn(k : String, v : Bool) -> Unit { m.set(k, v) } }
+}
+
+/// What the device keeps it by, made here apart from `verified_key`: the TypeScript core's `once` key.
+fn vt_kept_key(key_id : String, sig : String, msg : Bytes) -> String {
+  let pk = from_b64url(key_id.slice(10, key_id.length())).unwrap_or(Bytes::new(0))
+  let raw = from_b64url(sig).unwrap_or(Bytes::new(0))
+  let text = "ML-DSA-87-v2\u{0}" + base_codec::hex_encode(pk) + "\u{0}" + base_codec::hex_encode(raw) + "\u{0}" + base_codec::hex_encode(crypto::sha256(msg))
+  crypto::sha256_hex(text.to_bytes())
+}
+
+test "ML-DSA-87 by its texts: found again with nothing decoded, kept by the same key, let go of with what is held" {
+  let key = vt_key(3)
+  let sig = vt_sig(4)
+  let good = from_b64url(sig).unwrap_or(Bytes::new(0))
+  let msg = tagged("stillfail-lock/1 sig", crypto::sha256("e".to_bytes()))
+  let h = VtHost::{ calls: 0, down: false }
+  let c = vt_cache(h, good)
+  let kept : Map[String, Bool] = Map::new()
+  c.keep_with(Some(vt_kept(kept)))
+  vt_must(c.mldsa87_text_ok(key, sig, msg), "checks out")
+  vt_must(h.calls == 1 && c.count == 1 && c.text_decodes() == 1, "checked once")
+  vt_must(kept.length() == 1 && kept.get(vt_kept_key(key, sig, msg)) == Some(true), "kept by the TypeScript core's key")
+  vt_must(c.mldsa87_text_ok(key, sig, msg), "again")
+  vt_must(h.calls == 1 && c.text_decodes() == 1 && c.count == 1, "found by its texts: nothing decoded, no host asked")
+  vt_must(c.texts_held().0 == 0 && c.texts_held().1 == 1, "one held by its texts")
+  // (the same check by its bytes answers from what is held, by the same key)
+  vt_must(c.mldsa87_ok(good, msg, from_b64url(key.slice(10, key.length())).unwrap_or(Bytes::new(0))) && h.calls == 1, "the same key as by its bytes")
+  // (let go of with what is held: decoded and found in the store again, no host asked)
+  c.forget_here()
+  vt_must(c.texts_held().1 == 0, "let go of")
+  vt_must(c.mldsa87_text_ok(key, sig, msg) && c.text_decodes() == 2 && h.calls == 1, "decoded again, found in the store")
+  // (a new store: what is held is written to it once, no host asked)
+  let kept2 : Map[String, Bool] = Map::new()
+  c.keep_with(Some(vt_kept(kept2)))
+  vt_must(c.texts_held().1 == 0, "a new store lets go of the texts")
+  vt_must(c.mldsa87_text_ok(key, sig, msg), "still checks out")
+  vt_must(kept2.get(vt_kept_key(key, sig, msg)) == Some(true) && h.calls == 1, "written to the new store")
+  // (a new verifier: the texts let go of, the verdict held asked of no one)
+  c.check_with(Some(HostCheck::{ check: fn(_a, _pk, _s, _m) { Some(false) } }))
+  vt_must(c.texts_held().1 == 0, "a new verifier lets go of the texts")
+  vt_must(c.mldsa87_text_ok(key, sig, msg), "the verdict held")
+  // (another message, another key, another signature: each its own, never the one held)
+  let h2 = VtHost::{ calls: 0, down: false }
+  let c2 = vt_cache(h2, good)
+  vt_must(c2.mldsa87_text_ok(key, sig, msg), "held")
+  let other = tagged("stillfail-lock/1 sig", crypto::sha256("f".to_bytes()))
+  vt_must(c2.mldsa87_text_ok(key, sig, other) && h2.calls == 2, "another message asked of the host")
+  let _ = c2.mldsa87_text_ok(vt_key(5), sig, msg)
+  vt_must(h2.calls == 3, "another key asked of the host")
+}
+
+test "ML-DSA-87 by its texts: a refusal for want of a verifier is never held, and nothing malformed is taken" {
+  let key = vt_key(7)
+  let sig = vt_sig(8)
+  let good = from_b64url(sig).unwrap_or(Bytes::new(0))
+  let msg = "m".to_bytes()
+  let h = VtHost::{ calls: 0, down: true }
+  let c = vt_cache(h, good)
+  let kept : Map[String, Bool] = Map::new()
+  c.keep_with(Some(vt_kept(kept)))
+  vt_must(!c.mldsa87_text_ok(key, sig, msg), "refused while the host cannot say")
+  vt_must(c.uncached_refusals() == 1L && c.held() == 0 && kept.length() == 0 && c.texts_held().1 == 0, "nothing held or kept")
+  vt_must(!c.mldsa87_text_ok(key, sig, msg) && h.calls == 2 && c.uncached_refusals() == 2L, "asked again")
+  h.down = false
+  vt_must(c.mldsa87_text_ok(key, sig, msg) && h.calls == 3 && kept.length() == 1, "taken once the host says")
+  // (malformed: never decoded into a check, never asked of the host, never found by what is held)
+  let calls = h.calls
+  let last = sig.slice(6169, 6170)
+  let bad_tail = sig.slice(0, 6169) + (if last == "Q" { "R" } else { "B" })
+  let bad_char = "+" + sig.slice(1, 6170)
+  let padded = sig.slice(0, 6169) + "="
+  vt_must(!c.mldsa87_text_ok(key, bad_tail, msg), "a non-canonical last character")
+  vt_must(!c.mldsa87_text_ok(key, bad_char, msg), "a character not of base64url")
+  vt_must(!c.mldsa87_text_ok(key, padded, msg), "padding")
+  vt_must(!c.mldsa87_text_ok(key, sig.slice(0, 6166), msg), "too short")
+  vt_must(!c.mldsa87_text_ok(key, sig + "AAAA", msg), "too long")
+  vt_must(!c.mldsa87_text_ok(key.slice(0, 3465), sig, msg), "a short key")
+  vt_must(!c.mldsa87_text_ok("ed25519:" + key.slice(10, key.length()), sig, msg), "another kind of key")
+  vt_must(h.calls == calls, "none asked of the host")
+  // (a signature changed in one character: its own check, refused)
+  let flipped = (if sig.slice(0, 1) == "A" { "B" } else { "A" }) + sig.slice(1, 6170)
+  vt_must(!c.mldsa87_text_ok(key, flipped, msg) && h.calls == calls + 1, "a changed signature refused by the host")
+  vt_must(!c.mldsa87_text_ok(key, flipped, msg) && h.calls == calls + 1, "and held as refused")
+  vt_must(c.mldsa87_text_ok(key, sig, msg), "the true one still holds")
+  // (no cache: refused, as there is no host)
+  let sig_json = form::Json::Obj([("key", form::Json::Str(key)), ("alg", form::Json::Str("ML-DSA-87")), ("sig", form::Json::Str(sig))])
+  vt_must(!sig_over(sig_json, msg) && sig_over(sig_json, msg, cache=Some(c)), "no cache refuses, the cache holds")
+}
+
+test "ML-DSA-87 key ids and texts held in memory are bounded and checked strictly" {
+  let c = VerifiedCache::new()
+  vt_must(c.mldsa87_key_ok(vt_key(1)) && c.texts_held().0 == 1, "a key id held")
+  vt_must(c.mldsa87_key_ok(vt_key(1)) && c.texts_held().0 == 1, "once")
+  vt_must(!c.mldsa87_key_ok(vt_key(1).slice(0, 3465)) && !c.mldsa87_key_ok("ml-dsa-87:" + vt_b64(1, 2591) + "+"), "malformed ids refused")
+  vt_must(!c.mldsa87_key_ok("ed25519:" + vt_b64(1, 2592)), "another kind refused")
+  let pc = person_lock_crypto(cache=Some(c))
+  vt_must((pc.valid_key_id)(vt_key(1)) && !(pc.valid_key_id)("p256:" + vt_b64(2, 65)), "a person's lock takes ML-DSA-87 ids, never P-256")
+  let lc = lock_crypto(cache=Some(c))
+  vt_must((lc.valid_key_id)(vt_key(2)) && !(lc.valid_key_id)(vt_key(2).slice(0, 100)), "a workspace's lock too")
+  for i in 0..<(verified_texts_most + 10) {
+    let _ = c.mldsa87_key_ok(vt_key(100 + i))
+  }
+  vt_must(c.texts_held().0 <= verified_texts_most && verified_texts_most <= verified_here_most, "key ids bounded")
+  let h = VtHost::{ calls: 0, down: false }
+  let good = from_b64url(vt_sig(9)).unwrap_or(Bytes::new(0))
+  let c2 = vt_cache(h, good)
+  let key = vt_key(9)
+  for i in 0..<(verified_texts_most + 10) {
+    let msg = Bytes::new(8)
+    msg[0] = (i & 255) as Byte
+    msg[1] = ((i >> 8) & 255) as Byte
+    let _ = c2.mldsa87_text_ok(key, vt_sig(9), msg)
+  }
+  vt_must(c2.texts_held().1 <= verified_texts_most && c2.held() <= verified_here_most, "texts bounded")
+}

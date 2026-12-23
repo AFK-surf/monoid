@@ -6,7 +6,7 @@
     python3 design/brand/make.py png      and the rasters, drawn by headless Chrome (CHROME, else the Mac's)
 
 Inter is the web app's own (node_modules' @fontsource-variable/inter, after pnpm install), at weight 700. Paths are
-written as cubics only (M L C Z): every reader of them takes those (mbui's drawables, VectorDrawables, mac-icon.swift).
+written as cubics only (M L C Z): every reader of them takes those (the app's drawables, VectorDrawables, mac-icon.swift).
 """
 import glob, io, os, re, signal, subprocess, sys, tempfile, time
 import xml.etree.ElementTree as ET
@@ -28,7 +28,7 @@ INK, INK_DARK = "#18181B", "#F4F4F5"
 PAPER, NIGHT = "#FAFAF9", "#111114"
 BLACK_FACE, WHITE_FACE, BLUSH = "#1C1D20", "#F4F4F5", "#F6BC9F"
 # Each app's face: its tile, its eyes, its cheeks, and whether the beta's tape is across its corner. still.fail is the
-# black face where things are light and the white face where they are dark (mbui's app is still.fail's now, its own
+# black face where things are light and the white face where they are dark (the app is still.fail's now, its own
 # violet gone: 2026-10-29); youdid.wtf the same under the tape; the debug build grey.
 VARIANTS = {
     "stable": (BLACK_FACE, "#FFFFFF", BLUSH, False),
@@ -294,7 +294,7 @@ def wordmark(text, ink):
     return svg_file((max(xs) - min(xs) + 2 * pad) * k, (top - bottom + 2 * pad) * k, "".join(parts), text)
 
 
-# ---- Android (mbui's launcher and marks) and mac-icon.swift ----
+# ---- Android (the app's launcher and marks) and mac-icon.swift ----
 
 def circle_d(cx, cy, r):
     return f"M{f(cx - r)} {f(cy)}A{f(r)} {f(r)} 0 1 0 {f(cx + r)} {f(cy)}A{f(r)} {f(r)} 0 1 0 {f(cx - r)} {f(cy)}Z"
@@ -338,7 +338,7 @@ def make():
     for v in VARIANTS:
         put(f"design/brand/icon-{v}.svg", icon_square(v))
         put(f"design/brand/icon-mac-{v}.svg", icon_mac(v))
-    # the illustrations, and mbui's VectorDrawables of them (illus.py)
+    # the illustrations, and the Android app's VectorDrawables of them (illus.py)
     illus.write(REPO)
     R = "pion/app/android/app/src"
     M = f"{R}/main/res"
@@ -356,7 +356,7 @@ def make():
             f"still.fail's mark (web/public/{name.replace('stillfail_', '').replace('_', '-')}.svg; design/brand/make.py)."))
     for v, where, night, comment in [
         ("stable", "main", "stable-dark", "Every app's but the debug build's: still.fail's black face (design/brand/icon-stable.svg); values-night's the white."),
-        ("debug", "debug", "debug", "The debug build (dev.mbui.demo) apart from the others on a launcher: grey."),
+        ("debug", "debug", "debug", "The debug build (fail.still.android.dev) apart from the others on a launcher: grey."),
         ("stable", "stable", "stable-dark", "The released app's (fail.still.android; design/brand/icon-stable.svg): the black face; values-night's the white."),
         ("beta", "beta", "beta-dark", "The beta app's (fail.still.android.beta; design/brand/icon-beta.svg): still.fail's face under the orange tape; values-night's the white."),
     ]:

@@ -1,0 +1,501 @@
+// A new chat can change stations without borrowing or copying an account.
+import "base_codec"
+import "effect"
+import "i18n"
+import "present"
+import "protocol"
+
+fn union_overview(model : String, runtime : String, busy : Int, extra : String = "", profile : String = "") -> String {
+  "{\"autoChats\":{\"enabled\":true},\"sharing\":true,\"counts\":{\"sessions\":5,\"running\":" + busy.to_string() + ",\"warm\":0},\"profiles\":[{\"id\":\"a\",\"runtimes\":[\"" + runtime + "\"],\"models\":[\"" + model + "\"],\"access\":{\"kind\":\"subscription\"}" + profile + "}]" + extra + "}"
+}
+
+fn union_choose(core : ClientCore, choice : String) -> Unit {
+  ch_must(core.choose_pick_new(CH_WS, cp_j(choice)) is Ok(_), "save automatic choice")
+}
+
+test "choose auto union: default picker, isolated choice, placement and creation" {
+  for status in [200, 404, 201] {
+    let rt = effect::Runtime::new()
+    let (core, _, oak) = cp_core(rt, ChStation::new())
+    ch_overview(core, "st3", union_overview("claude-opus-5-5", "agy", 0))
+    ch_overview(core, "st2", union_overview("claude-opus-5-6", "claude", 4))
+    let local = "ws:" + CH_WS + ":station:st3"
+    core.choose_put(local, Some(cp_j("{\"model\":\"claude-opus-5-5\",\"profile\":\"a\"}")))
+    let panel = ch_pick(core, 1, ch_st("st3"), "new")
+    let outside = ch_pick(core, 7, ch_st("st1"), "new")
+    ch_must(!ch_s(outside, "options").contains("claude-opus-5-6") && ch_s(outside, "options").contains("gpt-6-astra"), "outside panel stays local")
+    let opts = ch_s(panel, "options")
+    ch_must(opts.contains("claude-opus-5-6") && !opts.contains("fromStation") && !opts.contains("borrowable"), opts)
+    let params = "{\"station\":\"" + ch_st("st3") + "\",\"of\":\"new\""
+    let _ = ch_ok(core, 2, "pick.set", params + ",\"model\":\"claude-opus-5-6\",\"runtime\":\"claude\"}")
+    let _ = ch_ok(core, 3, "pick.save", params + "}")
+    let saved = core.choose_record(choose_auto_choice_key(CH_WS)).unwrap_or(base_codec::Json::Null)
+    ch_must(ch_s(saved, "model") == "claude-opus-5-6" && !present::cj_in(saved, "profile") && !present::cj_in(saved, "profiles"), "workspace choice")
+    ch_must(ch_s(core.choose_record(local).unwrap_or(base_codec::Json::Null), "profile") == "a", "station unchanged")
+    ch_must(ch_text(ch_new_chat(core, 4), ["station", "id"]) == "st2", "shown on supporting station")
+    let body = if status == 201 { cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st2\"}}") } else { CP_OFF }
+    let placed = cp_place(rt, core, oak, 5, "st3", "new:u", if status == 201 { 200 } else { status }, body)
+    ch_must(cp_at(placed) == ch_st("st2") && cp_last_body(oak, "POST", "/scheduling/place").contains("claude-opus-5-6"), "preview and route")
+    let made = ch_ok(core, 6, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:u\"}")
+    ch_must(ch_s(made, "station") == ch_st("st2") && ch_s(made, "model") == "claude-opus-5-6" && ch_s(made, "runtime") == "claude", "placed choice")
+    ch_must(match core.choose_create(ch_st("st2"), "new", None) { Ok(ask) => present::cj_true(ask, "autoStation"); Err(_) => false }, "automatic create")
+  }
+}
+
+test "choose auto union: installation, efforts and Ultrafast use the offering station" {
+  let rt = effect::Runtime::new()
+  let (core, _, oak) = cp_core(rt, ChStation::new())
+  ch_overview(core, "st3", union_overview("claude-opus-5-6", "claude", 0))
+  ch_overview(core, "st2", union_overview("claude-opus-5-6", "claude", 4))
+  union_choose(core, "{\"runtime\":\"claude\",\"model\":\"claude-opus-5-6\"}")
+  ch_must(ch_text(ch_new_chat(core, 1), ["station", "id"]) == "st3", "least busy")
+  ch_overview(core, "st3", union_overview("claude-opus-5-6", "claude", 0, extra=",\"updates\":[{\"id\":\"claude\",\"installed\":false}]"))
+  let panel = ch_pick(core, 2, ch_st("st3"), "new")
+  ch_must(!ch_s(panel, "options").contains("unrunnable") && !ch_s(panel, "runtimesMissing").contains("claude"), "installed elsewhere")
+  ch_must(ch_text(ch_new_chat(core, 3), ["station", "id"]) == "st2", "installed wins")
+  ch_overview(core, "st3", union_overview("gpt-6-astra", "codex", 0, extra="", profile=",\"fast\":false,\"check\":{\"modelEfforts\":{\"codex\":{\"gpt-6-astra\":[\"low\"]}},\"codexUltrafastModels\":[]}"))
+  ch_overview(core, "st2", union_overview("gpt-6-astra", "codex", 4, extra="", profile=",\"fast\":true,\"check\":{\"modelEfforts\":{\"codex\":{\"gpt-6-astra\":[\"xhigh\"]}},\"codexUltrafastModels\":[\"gpt-6-astra\"]}"))
+  union_choose(core, "{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\",\"effort\":\"xhigh\",\"speed\":\"ultrafast\"}")
+  let page = core.choose_new_chat(CH_WS)
+  ch_must(ch_text(page, ["station", "id"]) == "st2" && ch_s(page, "efforts") == "[\"low\",\"xhigh\"]" && ch_text(page, ["pick", "efforts"]) == ch_s(page, "efforts"), "union and route")
+  ch_must(ch_s(page, "accounts") == "[]" && ch_s(page, "profile") == "null" && ch_s(page, "pickAccount") == "false", "accounts stay local")
+  ch_must(present::cj_true(ch_pick(core, 4, ch_st("st3"), "new"), "ultrafastAvailable"), "offered elsewhere")
+  ch_must(ch_text(page, ["pick", "fastText"]) == "Ultrafast", "closed control shows speed")
+  let placed = cp_place(rt, core, oak, 5, "st3", "new:speed", 200, CP_OFF)
+  ch_must(cp_at(placed) == ch_st("st2"), "route to Ultrafast provider")
+  match core.choose_create(ch_st("st3"), "new", None) {
+    Err(e) => ch_must(e.message == i18n::tr(core.lang, "core-logic.choose.error.ultrafast_unavailable"), "local speed check")
+    Ok(_) => panic("Ultrafast unavailable on st3")
+  }
+}
+
+test "choose auto union: a model alone starts on a runtime installed on some station, page, panel and stations alike" {
+  let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+  let has = fn(id : String, codex : Bool) -> Unit {
+    let updates = ",\"updates\":[{\"id\":\"codex\",\"installed\":" + (if codex { "true" } else { "false" }) + "},{\"id\":\"mar\",\"installed\":true}]"
+    ch_overview(core, id, union_overview("gpt-6-astra", "codex\",\"mar", if id == "st3" { 0 } else { 4 }, extra=updates))
+  }
+  let ran = fn() -> String {
+    guard core.choose_auto_options(CH_WS, ch_st("st3")) is Some(a) else { panic("no union") }
+    let shown = a.resolve_choice(core.lang).runtime.unwrap_or("none")
+    let picked = cp_j("{\"model\":\"gpt-6-astra\",\"runtime\":\"" + shown + "\"}")
+    let mut ready = ""
+    for row in a.pool {
+      if core.choose_auto_station_ready(CH_WS, a.pool, row_text(row, "station"), picked) { ready += " " + row_text(row, "id") }
+    }
+    let page = core.choose_new_chat(CH_WS)
+    ch_s(page, "runtime") + " on " + ch_text(page, ["station", "id"]) + ", list " + shown + ", ready" + ready
+  }
+  has("st2", false)
+  has("st3", false)
+  union_choose(core, "{\"model\":\"gpt-6-astra\"}")
+  let only_mar = ran()
+  ch_must(only_mar == "mar on st3, list mar, ready st2 st3" || only_mar == "mar on st3, list mar, ready st3 st2", only_mar)
+  has("st2", true)
+  union_choose(core, "{\"model\":\"gpt-6-astra\",\"runtime\":\"codex\"}")
+  let asked = ran()
+  ch_must(asked == "codex on st2, list codex, ready st2", asked)
+}
+
+test "choose auto union: outside borrowing and empty station" {
+  let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+  ch_overview(core, "st1", "{\"sharing\":true,\"profiles\":[{\"id\":\"g1\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
+  ch_overview(core, "st3", "{\"autoChats\":{\"enabled\":true},\"profiles\":[]}")
+  let page = core.choose_new_chat(CH_WS)
+  ch_must(ch_text(page, ["station", "id"]) == "st2" && !present::cj_true(page, "waiting") && present::cj_none(present::cj_at(page, "blocked")), "skip empty station")
+  let _ = ch_ok(core, 1, "pick.set", "{\"station\":\"" + ch_st("st2") + "\",\"of\":\"new\",\"otherStations\":true}")
+  let panel = ch_pick(core, 2, ch_st("st2"), "new")
+  ch_must(present::cj_true(panel, "otherStations") && ch_s(panel, "options").contains("gemini-4-neon"), "outside can lend")
+  let mut n = 0
+  for o in present::cj_arr(panel, "options") { if ch_s(o, "model") == "claude-opus-5-5" { n += 1 } }
+  ch_must(n == 1, "no duplicate pool options")
+}
+
+test "choose auto union: retained page follows saved model and other stations" {
+  let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+  let topic = protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(CH_WS))] }
+  let page = ch_new_chat(core, 1)
+  let first = core.new_chat_stamp(topic, page)
+  union_choose(core, "{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"}")
+  let selected = core.new_chat_stamp(topic, page)
+  ch_must(first.is_some() && first != selected, "auto choice invalidates")
+  ch_overview(core, "st2", union_overview("claude-opus-5-6", "claude", 4))
+  let gone = core.new_chat_stamp(topic, page)
+  ch_must(gone != selected && core.new_chat_retained_answer(topic, page, selected.unwrap_or("")).is_none(), "support removed")
+  ch_overview(core, "st2", CP_BUSY)
+  ch_must(core.new_chat_stamp(topic, page) != gone, "support returned")
+}
+
+test "choose auto union: single automatic station and fixed station keep accounts and station preferences" {
+  for manual in [true, false] {
+    let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+    if manual {
+      core.choose_keep_station(CH_WS, "st1")
+    } else {
+      ch_overview(core, "st2", "{}")
+      ch_overview(core, "st3", "{}")
+      ch_overview(core, "st1", base_codec::json_stringify(j_set_field(cp_j(ch_ov1()), "autoChats", cp_j("{\"enabled\":true}"))))
+    }
+    union_choose(core, "{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"}")
+    let page = core.choose_new_chat(CH_WS)
+    ch_must(present::cj_true(page, "pickAccount") && present::cj_arr(page, "accounts").length() == 2, "accounts remain")
+    ch_must(core.choose_record("ws:" + CH_WS + ":station:st1").is_some() && core.choose_record(choose_auto_choice_key(CH_WS)).is_none(), "only station choice")
+  }
+}
+
+test "choose auto union: reuse full profiles and refresh changed pool models" {
+  let (core, dbs) = cf_open(3)
+  let addr = pcs_address(1)
+  let reads = fn(f : () -> Unit) -> Int {
+    let from = dbs.ran.length()
+    f()
+    pcs_asked(dbs, from, dbs.ran.length(), "SELECT profiled IS NOT NULL, profiled")
+  }
+  let mut before = base_codec::Json::Null
+  let first = reads(fn() -> Unit { before = cf_panel(core, addr) })
+  let again = reads(fn() -> Unit { let _ = cf_panel(core, addr) })
+  let page = reads(fn() -> Unit { let _ = cf_page(core) })
+  let page_again = reads(fn() -> Unit { let _ = cf_page(core) })
+  ce_send(core, pcs_address(2), "overview", cf_overview(5))
+  let mut after = base_codec::Json::Null
+  let moved = reads(fn() -> Unit { after = cf_panel(core, addr) })
+  cfa_must(first == 0 && again == 0, "slim panels " + first.to_string() + "/" + again.to_string())
+  cfa_must(page == 1 && page_again == 0, "full profiles on first page only " + page.to_string() + "/" + page_again.to_string())
+  // One cold station falls below the batch threshold for checking pool membership.
+  cfa_must(moved == 1, "one changed station " + moved.to_string())
+  let moved_again = reads(fn() -> Unit { let _ = cf_panel(core, addr) })
+  cfa_must(moved_again == 0, "reused after change " + moved_again.to_string())
+  let fresh = cf_model(5, 38)
+  cfa_must(!ch_s(before, "options").contains(fresh) && ch_s(after, "options").contains(fresh), "updated pool includes " + fresh)
+  dbs.dispose()
+}
+
+fn union_assert_model(core : ClientCore, station : String, model : String) -> Unit {
+  let page = core.choose_new_chat(CH_WS)
+  let addr = ch_st(station)
+  ch_must(ch_text(page, ["station", "id"]) == station && ch_text(page, ["model", "model"]) == model, "page target " + station + " / " + model)
+  for st in [ch_st("st2"), ch_st("st3")] {
+    let panel = cf_panel(core, st)
+    ch_must(ch_text(panel, ["draft", "model"]) == model, "panel on " + st + " shows " + ch_s(panel, "draft"))
+    match core.choose_ask_on(st, "new", None, preview=true) {
+      Ok(ask) => ch_must(ch_s(ask, "model") == model, "preview on " + st)
+      Err(e) => panic(e.message)
+    }
+  }
+  match core.choose_create(addr, "new", None) {
+    Ok(ask) => ch_must(ch_s(ask, "model") == model, "create on " + station)
+    Err(e) => panic(e.message)
+  }
+}
+
+test "choose auto: default follows the idle station for both effort-only writes" {
+  for panel_save in [true, false] {
+    let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+    ch_overview(core, "st3", union_overview("gemini-4-neon", "codex", 0))
+    union_assert_model(core, "st3", "gemini-4-neon")
+    if panel_save {
+      let p = "{\"station\":\"" + ch_st("st3") + "\",\"of\":\"new\""
+      let _ = ch_ok(core, 1, "pick.set", p + ",\"effort\":\"high\"}")
+      let _ = ch_ok(core, 2, "pick.save", p + "}")
+    } else {
+      let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"effort\":\"high\"}")
+    }
+    let kept = core.choose_record(choose_auto_choice_key(CH_WS)).unwrap_or(base_codec::Json::Null)
+    ch_must(ch_s(kept, "model") == "gemini-4-neon" && ch_s(kept, "effort") == "high", "only effort changed " + base_codec::json_stringify(kept))
+  }
+}
+
+test "choose auto: a removed model falls back to the shown station through placement" {
+  let rt = effect::Runtime::new()
+  let (core, _, oak) = cp_core(rt, ChStation::new())
+  ch_overview(core, "st3", union_overview("gemini-4-neon", "agy", 0))
+  core.choose_put(choose_auto_choice_key(CH_WS), Some(cp_j("{\"model\":\"removed-model\",\"runtime\":\"claude\"}")))
+  union_assert_model(core, "st3", "gemini-4-neon")
+  let placed = cp_place(rt, core, oak, 1, "st3", "new:gone", 200, CP_OFF)
+  ch_must(cp_at(placed) == ch_st("st3") && cp_last_body(oak, "POST", "/scheduling/place").contains("gemini-4-neon"), "keep the resolved default")
+}
+
+test "choose auto: legacy preferences ignore the station held within a load step" {
+  let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+  ch_overview(core, "st2", union_overview("claude-opus-5-6", "claude", 1))
+  ch_overview(core, "st3", union_overview("gemini-4-neon", "agy", 0))
+  core.choose_put("ws:" + CH_WS + ":station:st3", Some(cp_j("{\"model\":\"claude-opus-5-6\",\"runtime\":\"claude\"}")))
+  core.choose_put("ws:" + CH_WS + ":station:st2", Some(cp_j("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\"}")))
+  core.choose.auto_shown.set(CH_WS, "st2")
+  for _i in 0..<3 {
+    union_assert_model(core, "st2", "claude-opus-5-6")
+    ch_must(core.choose_record(choose_auto_choice_key(CH_WS)).is_none(), "no implicit write")
+  }
+}
+
+test "choose auto: saving outside the pool preserves the workspace choice" {
+  let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+  let key = choose_auto_choice_key(CH_WS)
+  core.choose_put(key, Some(cp_j("{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"}")))
+  let p = "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\""
+  let _ = ch_ok(core, 1, "pick.set", p + ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\"}")
+  let _ = ch_ok(core, 2, "pick.save", p + "}")
+  ch_must(ch_s(core.choose_record(key).unwrap_or(base_codec::Json::Null), "model") == "claude-opus-5-5", "workspace choice kept")
+  ch_must(ch_s(core.choose_record("ws:" + CH_WS + ":station:st1").unwrap_or(base_codec::Json::Null), "model") == "gpt-6-astra", "saved locally")
+}
+
+test "choose auto: effort and Ultrafast must be available on the same station" {
+  let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+  ch_overview(core, "st3", union_overview("gpt-6-astra", "codex", 0, profile=",\"fast\":false,\"check\":{\"modelEfforts\":{\"codex\":{\"gpt-6-astra\":[\"xhigh\"]}},\"codexUltrafastModels\":[]}"))
+  ch_overview(core, "st2", union_overview("gpt-6-astra", "codex", 4, profile=",\"fast\":true,\"check\":{\"modelEfforts\":{\"codex\":{\"gpt-6-astra\":[\"low\"]}},\"codexUltrafastModels\":[\"gpt-6-astra\"]}"))
+  let _ = ch_ok(core, 1, "pick.set", "{\"station\":\"" + ch_st("st3") + "\",\"of\":\"new\",\"effort\":\"xhigh\"}")
+  let panel = cf_panel(core, ch_st("st3"))
+  ch_must(ch_text(panel, ["draft", "effort"]) == "xhigh" && !present::cj_true(panel, "ultrafastAvailable"), "unreachable combination hidden")
+  match core.choose_pick_new(CH_WS, cp_j("{\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"effort\":\"xhigh\",\"speed\":\"ultrafast\"}")) {
+    Err(e) => ch_must(e.message == i18n::tr(core.lang, "core-logic.choose.error.ultrafast_unavailable"), "reject unreachable combination")
+    Ok(_) => panic("saved unreachable combination")
+  }
+  union_choose(core, "{\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"effort\":\"low\",\"speed\":\"ultrafast\"}")
+  ch_must(ch_text(core.choose_new_chat(CH_WS), ["station", "id"]) == "st2", "route reachable combination")
+}
+
+test "choose auto: placement prefers a local account to a borrowed account" {
+  let rt = effect::Runtime::new()
+  let (core, _, oak) = cp_core(rt, ChStation::new())
+  ch_overview(core, "st3", union_overview("claude-opus-5-5", "claude", 0, profile=",\"share\":{\"role\":\"user\",\"host\":\"st2\",\"id\":\"loan\"}"))
+  union_choose(core, "{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"}")
+  ch_must(ch_text(core.choose_new_chat(CH_WS), ["station", "id"]) == "st2", "local account shown")
+  let placed = cp_place(rt, core, oak, 1, "st3", "new:local", 200, CP_OFF)
+  ch_must(cp_at(placed) == ch_st("st2"), "place on local account")
+}
+
+test "choose auto: cold pool SQL is bounded and a warm panel issues no SELECT" {
+  let (core, dbs) = pnb_open()
+  pbp_cold(core)
+  let addr = pcs_address(1)
+  let from = dbs.ran.length()
+  let panel = cf_panel(core, addr)
+  let cold = pcs_asked(dbs, from, dbs.ran.length(), "SELECT")
+  let warm = dbs.ran.length()
+  let again = cf_panel(core, addr)
+  let reads = pcs_asked(dbs, warm, dbs.ran.length(), "SELECT")
+  // The fixture has no stored software part. Each station row checks the
+  // part then projects updates from the overview. The rest are workspace
+  // preferences (7 keys and 1 range), 2 Auto flags and 6 batch reads.
+  let cold_limit = 15 * 2 + 8 + 2 + 6
+  ch_must(cold > 0 && cold <= cold_limit, "15 station cold SELECT count " + cold.to_string())
+  ch_must(reads == 0, "warm SELECT count " + reads.to_string())
+  ch_must(ch_s(panel, "options") == ch_s(again, "options"), "warm union unchanged")
+  if pnb_bench_on() { cw_say("auto SQL cold=" + cold.to_string() + " warm=" + reads.to_string()) }
+  dbs.dispose()
+}
+
+// Time the same topic evaluators as the picker CPU benchmark. Keep these
+// samples separate so the original cold and warm workloads do not change.
+test "choose auto: measure the warm picker and saved model across fifteen stations" {
+  if !pnb_bench_on() { return }
+  let (core, dbs) = pnb_open()
+  let pick = protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(pcs_address(1))), ("of", base_codec::json_str("new"))] }
+  let page = protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(OPS_WS))] }
+  let warm : Array[Int64] = []
+  let saved : Array[Int64] = []
+  let cold : Array[Int64] = []
+  let _ = core.evaluate_pick_topic(1L, pick)
+  for _i in 0..<15 {
+    let start = clock_monotonic_us()
+    let ev = core.evaluate_pick_topic(1L, pick)
+    warm.push(clock_monotonic_us() - start)
+    ch_must(ev is Some(protocol::CoreEvent::Value(_, _, _)), "warm panel")
+  }
+  core.choose_put(choose_auto_choice_key(OPS_WS), Some(cp_j("{\"model\":\"gpt-6-astra\",\"runtime\":\"codex\"}")))
+  for _i in 0..<15 {
+    core.choose.models_made.clear()
+    let start = clock_monotonic_us()
+    let ev = core.evaluate_new_chat_topic(2L, page)
+    cold.push(clock_monotonic_us() - start)
+    ch_must(ev is Some(protocol::CoreEvent::Value(_, _, _)), "saved model cold")
+    let again = clock_monotonic_us()
+    let next = core.evaluate_new_chat_topic(2L, page)
+    saved.push(clock_monotonic_us() - again)
+    ch_must(next is Some(protocol::CoreEvent::Value(_, _, _)), "saved model warm")
+  }
+  pnb_say("auto-pick-warm", warm)
+  pnb_say("auto-saved-model-cold", cold)
+  pnb_say("auto-saved-model-warm", saved)
+  dbs.dispose()
+}
+
+fn ce_pick_refreshes(core : ClientCore, topic : protocol::Topic) -> Int {
+  let s = StationTally::new()
+  let t = ChatTally::new()
+  for ev in core.drain_frame() {
+    if !core.tally_chat_event(t, ev) { let _ = core.tally_station_event(s, t, ev) }
+  }
+  let mut n = 0
+  for refresh in core.station_tally_refresh(s, t, []) {
+    match refresh {
+      ChatRefresh::Topic("pick", only) => if only(topic) { n += 1 }
+      _ => ()
+    }
+  }
+  n
+}
+
+test "choose auto: open new picker follows pool changes and links until pinned" {
+  let (core, dbs) = pool_open(3)
+  let other = pcs_address(2)
+  let here = pcs_address(3)
+  let topic = protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(here)), ("of", base_codec::json_str("new"))] }
+  let mut up = true
+  core.set_choose_host(fn(st : String) -> Bool { st != other || up }, fn() -> Int64 { 1000000L })
+  core.note_station_link(other, ConnectionState::Connected)
+  let snapshot = present::cj_with(cp_j(ce_snapshot(false, "")), "autoChats", cp_j("{\"enabled\":true,\"canEdit\":true}"))
+  let profile = present::cj_arr(snapshot, "profiles")[0]
+  let codex = present::cj_with(present::cj_with(profile, "runtimes", cp_j("[\"codex\"]")), "models", cp_j("[\"gpt-6-astra\"]"))
+  let updates = fn(installed : Bool) -> base_codec::Json {
+    let version = cp_j("{\"id\":\"codex\",\"name\":\"Codex\",\"newer\":false,\"updatable\":false,\"state\":\"idle\"}")
+    base_codec::json_arr([present::cj_with(version, "installed", base_codec::json_bool(installed))])
+  }
+  let remote = present::cj_with(snapshot, "profiles", base_codec::json_arr([codex]))
+  ce_send(core, other, "overview", base_codec::json_stringify(present::cj_with(remote, "updates", updates(false))))
+  ce_send(core, here, "overview", base_codec::json_stringify(snapshot))
+  let _ = ce_pick_refreshes(core, topic)
+  let panel = fn(want : Bool) -> Unit {
+    let _ = cf_panel(core, here)
+    ch_must(core.choose.auto_pick_stations.contains(here) == want, "panel pool membership " + want.to_string())
+  }
+  let patch = fn(addr : String, field : String, expected : Int) -> Unit {
+    ce_send(core, addr, "overview-patch", "{\"set\":{" + field + "}}")
+    let n = ce_pick_refreshes(core, topic)
+    ch_must(n == expected, "pick refreshes " + n.to_string() + " for " + field)
+  }
+  let link = fn() -> Bool {
+    for pair in core.link_surface_refresh(other) {
+      let (name, only) = pair
+      if name == "pick" && only(topic) { return true }
+    }
+    false
+  }
+  panel(true)
+  patch(other, "\"updates\":" + base_codec::json_stringify(updates(true)), 1)
+  let check = cp_j("{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":990000,\"codexUltrafastModels\":[\"gpt-6-astra\"]}")
+  patch(other, "\"profiles\":[" + base_codec::json_stringify(present::cj_with(codex, "check", check)) + "]", 1)
+  patch(other, "\"counts\":{\"sessions\":5,\"running\":3,\"warm\":0}", 1)
+  patch(other, "\"autoChats\":{\"canEdit\":true,\"enabled\":false}", 1)
+  panel(false)
+  patch(other, "\"autoChats\":{\"canEdit\":true,\"enabled\":true}", 1)
+  panel(true)
+  patch(other, "\"schedulingEnforced\":true", 1)
+  up = false
+  core.note_station_link(other, ConnectionState::Disconnected("offline"))
+  ch_must(link(), "pool contracts on disconnect")
+  panel(false)
+  up = true
+  core.note_station_link(other, ConnectionState::Connected)
+  ch_must(link(), "pool expands on reconnect")
+  panel(true)
+  let _ = ce_pick_refreshes(core, topic)
+  patch(here, "\"autoChats\":{\"canEdit\":true,\"enabled\":false}", 1)
+  panel(false)
+  patch(here, "\"autoChats\":{\"canEdit\":true,\"enabled\":true}", 1)
+  panel(true)
+  core.choose_keep_station(OPS_WS, "st3")
+  panel(false)
+  patch(other, "\"counts\":{\"sessions\":5,\"running\":2,\"warm\":0}", 0)
+  ch_must(!link(), "fixed picker ignores remote links")
+  dbs.dispose()
+}
+
+test "choose auto: context and effort must be offered together" {
+  let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+  let here = ch_st("st3")
+  ch_overview(core, "st3", union_caps("gpt-6-astra", 200000, "xhigh"))
+  ch_overview(core, "st2", union_caps("gpt-6-astra", 1000000, "low"))
+  let both = "{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\",\"effort\":\"xhigh\",\"context\":1000000}"
+  let key = choose_auto_choice_key(CH_WS)
+  let saved = fn() -> base_codec::Json { core.choose_record(key).unwrap_or(base_codec::Json::Null) }
+  let check_effort = fn(v : base_codec::Json, label : String) -> Unit {
+    ch_must(ch_s(v, "effort") == "xhigh" && present::cj_num(v, "context").is_none(), label + " keeps only effort")
+  }
+  ch_must(core.choose_set(here, "new", cp_j(both)) is Ok(_), "draft")
+  check_effort(present::cj_at(cf_panel(core, here), "next"), "panel")
+  union_choose(core, both)
+  check_effort(saved(), "saved")
+  union_choose(core, "{\"context\":1000000}")
+  ch_must(present::cj_num(saved(), "context") == Some(1000000.0) && present::cj_text(saved(), "effort").is_none(), "context alone wins")
+  union_choose(core, "{\"effort\":\"\",\"context\":1000000}")
+  ch_must(present::cj_num(saved(), "context") == Some(1000000.0), "explicitly cleared effort preserves the context")
+  core.choose_put(key, Some(cp_j(both)))
+  match core.choose_ask_on(here, "new", None, preview=true) {
+    Ok(ask) => check_effort(ask, "preview after capabilities change")
+    Err(e) => panic(e.message)
+  }
+}
+
+fn union_caps(model : String, window : Int, effort : String) -> String {
+  union_overview(model, "codex", 0,
+    extra=",\"contextCaps\":{\"runtimes\":[\"codex\"],\"least\":100000,\"windows\":{\"" + model + "\":" + window.to_string() + "}}",
+    profile=",\"check\":{\"modelEfforts\":{\"codex\":{\"" + model + "\":[\"" + effort + "\"]}}}")
+}
+
+fn union_check_choice(v : base_codec::Json, model : String, effort : Option[String], context : Option[Double], label : String) -> Unit {
+  ch_must(ch_s(v, "model") == model && present::cj_text(v, "effort") == effort && present::cj_num(v, "context") == context, label + " " + base_codec::json_stringify(v))
+}
+
+fn union_check_views(core : ClientCore, model : String, effort : Option[String], context : Option[Double]) -> Unit {
+  let page = core.choose_new_chat(CH_WS)
+  union_check_choice(present::cj_at(present::cj_at(page, "pick"), "value"), model, effort, context, "closed picker")
+  match core.choose_ask_on(ch_st("st3"), "new", None, preview=true) {
+    Ok(ask) => union_check_choice(ask, model, effort, context, "preview")
+    Err(e) => panic(e.message)
+  }
+}
+
+test "choose auto: changing model keeps the supported context" {
+  let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+  ch_overview(core, "st3", union_caps("model-one", 1000000, "max"))
+  ch_overview(core, "st2", union_caps("model-two", 1000000, "low"))
+  union_choose(core, "{\"model\":\"model-one\",\"runtime\":\"codex\",\"effort\":\"max\",\"context\":1000000}")
+  let saved = fn() -> base_codec::Json { core.choose_record(choose_auto_choice_key(CH_WS)).unwrap_or(base_codec::Json::Null) }
+  union_check_choice(saved(), "model-one", Some("max"), Some(1000000.0), "original record")
+  union_choose(core, "{\"model\":\"model-two\"}")
+  union_check_choice(saved(), "model-two", None, Some(1000000.0), "updated record")
+  union_check_views(core, "model-two", None, Some(1000000.0))
+}
+
+test "choose auto: closed picker and preview track a change in station capabilities" {
+  let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+  let model = "gpt-6-astra"
+  ch_overview(core, "st3", union_caps(model, 1000000, "xhigh"))
+  ch_overview(core, "st2", union_caps(model, 1000000, "low"))
+  union_choose(core, "{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\",\"effort\":\"xhigh\",\"context\":1000000}")
+  union_check_views(core, model, Some("xhigh"), Some(1000000.0))
+  let topic = protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(CH_WS))] }
+  let page = core.choose_new_chat(CH_WS)
+  let stamp = core.new_chat_stamp(topic, page)
+  ch_must(stamp.is_some() && core.new_chat_retained_answer(topic, page, stamp.unwrap_or("")).is_some(), "keep retained page before change")
+  ch_overview(core, "st3", union_caps(model, 200000, "xhigh"))
+  ch_must(stamp.is_some() && core.new_chat_retained_answer(topic, page, stamp.unwrap_or("")).is_none(), "invalidate retained page")
+  union_check_views(core, model, Some("xhigh"), None)
+  let panel = cf_panel(core, ch_st("st3"))
+  union_check_choice(present::cj_at(panel, "value"), model, Some("xhigh"), None, "panel value")
+  ch_must(!present::cj_true(panel, "changed"), "panel untouched after drift")
+  union_choose(core, "{\"effort\":\"\"}")
+  let saved = core.choose_record(choose_auto_choice_key(CH_WS)).unwrap_or(base_codec::Json::Null)
+  union_check_choice(saved, model, None, None, "clear effort after drift")
+}
+
+test "choose auto: accumulated picker changes keep the field that differs from the saved choice" {
+  for had_effort in [true, false] {
+    let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+    let model = "gpt-6-astra"
+    ch_overview(core, "st3", union_caps(model, 200000, "xhigh"))
+    ch_overview(core, "st2", union_caps(model, 1000000, "low"))
+    let original = if had_effort { "\"effort\":\"xhigh\"" } else { "\"context\":1000000" }
+    let changed = if had_effort { "\"context\":1000000" } else { "\"effort\":\"xhigh\"" }
+    union_choose(core, "{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\"," + original + "}")
+    let params = "{\"station\":\"" + ch_st("st3") + "\",\"of\":\"new\""
+    let _ = ch_ok(core, 1, "pick.set", params + "," + original + "}")
+    let _ = ch_ok(core, 2, "pick.set", params + "," + changed + "}")
+    let e = if had_effort { None } else { Some("xhigh") }
+    let c = if had_effort { Some(1000000.0) } else { None }
+    union_check_choice(present::cj_at(cf_panel(core, ch_st("st3")), "next"), model, e, c, "panel")
+    let _ = ch_ok(core, 3, "pick.save", params + "}")
+    union_check_choice(core.choose_record(choose_auto_choice_key(CH_WS)).unwrap_or(base_codec::Json::Null), model, e, c, "saved draft")
+  }
+}

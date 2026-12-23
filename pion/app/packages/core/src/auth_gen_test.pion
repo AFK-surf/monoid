@@ -608,25 +608,36 @@ test "native shell-tapped screen.view progress frames are accepted without wire 
 }
 
 ///|
-test "an operator's admin.* call carries no workspace scope, its account still (#10241, client-auth.ts)" {
+test "a retired admin call takes the same workspace scope as workspace.rename" {
   let (c, sent) = auth_client()
-  if !c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"vaultGlobal\":1,\"scopes\":{\"ws-other\":3},\"vaults\":{}}}") {
+  if !c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"vaultGlobal\":1,\"scopes\":{\"wsA\":3},\"vaults\":{}}}") {
     panic("handshake")
   }
-  let params = codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::String("op")), ("workspace", codec::Json::String("ws-other")), ("enabled", codec::Json::String("on"))]))
-  c.call("admin.workspaceSetHub", params=params) |> ignore
-  let rpc = sent[sent.length() - 1].stringify()
-  if !rpc.contains("\"auth\"") || !rpc.contains("\"account\":\"op\"") || !rpc.contains("\"authGen\":1") {
-    panic("admin call attaches auth of no workspace: " + rpc)
-  }
-  if rpc.contains("\"authGen\":1,\"workspace\"") || rpc.contains("\"authGen\":3") {
-    panic("admin call scoped to the workspace it changes: " + rpc)
-  }
-  // another call naming that workspace is scoped to it
-  c.call("workspace.rename", params=codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::String("op")), ("workspace", codec::Json::String("ws-other")), ("name", codec::Json::String("n"))]))) |> ignore
-  let other = sent[sent.length() - 1].stringify()
-  if !other.contains("\"authGen\":3") {
-    panic("a workspace's call scoped to it: " + other)
+  let auth = codec::Json::Object(collections::ordered_map_from_array([
+    ("workspace", codec::Json::String("wsA")), ("account", codec::Json::String("op")),
+    ("conn", codec::Json::Number(1.0, Option::None)), ("authGen", codec::Json::Number(3.0, Option::None))
+  ]))
+  for name in ["admin.workspaceSetHub", "workspace.rename"] {
+    let field = if name == "workspace.rename" { ("name", codec::Json::String("n")) } else { ("enabled", codec::Json::String("on")) }
+    let params = codec::Json::Object(collections::ordered_map_from_array([
+      ("account", codec::Json::String("op")), ("workspace", codec::Json::String("wsA")), field
+    ]))
+    let id = c.call(name, params=params)
+    let expected = codec::Json::Object(collections::ordered_map_from_array([
+      ("call", codec::Json::String(name)), ("id", codec::Json::Number(id.to_double(), Option::None)),
+      ("auth", auth), ("params", params)
+    ]))
+    let rpc = sent[sent.length() - 1]
+    if !json_same(rpc, expected) {
+      panic("wrong workspace call: " + rpc.stringify())
+    }
+    let undo = c.mask_scope(AuthScope::Workspace("wsA"))
+    let before = sent.length()
+    c.call(name, params=params) |> ignore
+    if sent.length() != before {
+      panic("sent a masked call: " + name)
+    }
+    undo()
   }
 }
 
@@ -797,5 +808,197 @@ test "stream_bytes station.file under handshake accepts conn+authGen progress/ok
   c.receive_json(ok2, bytes=Some(payload))
   if !done2.v.contains("auth_stale") {
     panic("unstamped terminal ok must fail auth_stale under handshake, got " + done2.v)
+  }
+}
+
+///|
+test "Client::on_topic_delivered fires on genuine deliveries only and survives reset" {
+  let (c, _) = auth_client()
+  let events : Array[String] = []
+  let unsub = c.on_topic_delivered(fn(name, v, has_err) {
+    events.push(name + ":" + (v is Some(_)).to_string() + ":" + has_err.to_string())
+  })
+  if !c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"scopes\":{\"wsA\":1}}}") { panic("handshake") }
+  let params = collections::ordered_map_from_array([("workspace", codec::Json::String("wsA"))])
+  let s = c.subscribe("chats", params=params)
+  // waiting and stale authGen frames must not fire
+  if !c.receive("{\"id\":" + s.id.to_string() + ",\"waiting\":true,\"conn\":1,\"authGen\":1}") { panic("waiting") }
+  if !c.receive("{\"id\":" + s.id.to_string() + ",\"value\":{\"n\":0},\"conn\":1,\"authGen\":0}") { panic("stale") }
+  if events.length() != 0 {
+    panic("expected 0 events on waiting/stale, got " + events.join(","))
+  }
+  // value
+  if !c.receive("{\"id\":" + s.id.to_string() + ",\"value\":{\"n\":1},\"conn\":1,\"authGen\":1}") { panic("value") }
+  // delta
+  if !c.receive("{\"id\":" + s.id.to_string() + ",\"delta\":[{\"path\":[\"n\"],\"set\":2}],\"conn\":1,\"authGen\":1}") { panic("delta") }
+  // auth boundary (invalidate_scope) must not fire
+  if !c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"workspace\":\"wsA\",\"authGen\":2}}") { panic("boundary") }
+  if events != ["chats:true:false", "chats:true:false"] {
+    panic("unexpected events after value/delta/boundary: " + events.join(","))
+  }
+  // error delivery fires with value=None, has_err=true
+  if !c.receive("{\"id\":" + s.id.to_string() + ",\"error\":{\"message\":\"boom\"},\"conn\":1,\"authGen\":2}") { panic("error") }
+  if events != ["chats:true:false", "chats:true:false", "chats:false:true"] {
+    panic("unexpected events after error: " + events.join(","))
+  }
+  // ending sub late frame must not fire; settling keep lets re-sub receive same
+  if !c.receive("{\"id\":" + s.id.to_string() + ",\"value\":{\"n\":3},\"conn\":1,\"authGen\":2}") { panic("re-value") }
+  c.unsubscribe(s)
+  if !c.receive("{\"id\":" + s.id.to_string() + ",\"value\":{\"n\":4},\"conn\":1,\"authGen\":2}") { panic("ending value") }
+  if !c.receive("{\"id\":" + s.id.to_string() + ",\"v\":\"v1\",\"conn\":1,\"authGen\":2}") { panic("ending keep v") }
+  let s2 = c.subscribe("chats", params=params)
+  if !c.receive("{\"id\":" + s2.id.to_string() + ",\"same\":true,\"conn\":1,\"authGen\":2}") { panic("same") }
+  if events != ["chats:true:false", "chats:true:false", "chats:false:true", "chats:true:false", "chats:true:false"] {
+    panic("unexpected events after ending/same: " + events.join(","))
+  }
+  // Listener survives Client::reset()
+  c.reset()
+  if !c.receive("{\"auth\":{\"conn\":2,\"global\":1,\"scopes\":{\"wsA\":1}}}") { panic("handshake 2") }
+  let s3 = c.subscribe("chats", params=params)
+  if !c.receive("{\"id\":" + s3.id.to_string() + ",\"value\":{\"n\":9},\"conn\":2,\"authGen\":1}") { panic("value after reset") }
+  if events.length() != 6 {
+    panic("expected listener to survive reset, got " + events.length().to_string())
+  }
+  // Deregistration stops further callbacks
+  unsub()
+  if !c.receive("{\"id\":" + s3.id.to_string() + ",\"value\":{\"n\":10},\"conn\":2,\"authGen\":1}") { panic("value after unsub") }
+  if events.length() != 6 {
+    panic("expected unsub to stop events, got " + events.length().to_string())
+  }
+}
+
+fn rejoin_snapshot(conn : Int, key : String = "a|a", epoch : String = "10", rid : String = "") -> String {
+  let identity = if epoch == "" { "" } else { ",\"accountKey\":\"" + key + "\",\"authEpoch\":" + epoch }
+  "{\"auth\":{\"conn\":" + conn.to_string() + ",\"global\":1,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{},\"rejoinId\":\"" + rid + "\"" + identity + "}}"
+}
+
+fn rejoin_test_client(timers : Array[() -> Unit], schedule : Bool = true, key : String = "a|a") -> (Client, Array[codec::Json], Sub, Array[String]) {
+  let (c, sent) = auth_client()
+  if schedule {
+    c.set_restart_auth_scheduler(Some(fn(ms, run) {
+      if ms != 5000 { panic("wrong deadline") }
+      timers.push(run)
+    }))
+  }
+  let _ = c.receive(rejoin_snapshot(7, key=key))
+  let chats = c.subscribe("chats")
+  let _ = c.receive("{\"id\":" + chats.id.to_string() + ",\"value\":{\"items\":[1]},\"conn\":7,\"authGen\":1}")
+  if chats.value.is_none() { panic("missing initial chats") }
+  let seen : Array[String] = []
+  let _ = c.on_auth_boundary(fn(scope_) {
+    match scope_ { .Global => seen.push("all"); .VaultAll => seen.push("vault"); _ => seen.push("other") }
+  })
+  (c, sent, chats, seen)
+}
+
+test "rejoin only retains ordinary subscriptions, rejects writes, accepts same connection only for its own join" {
+  let timers : Array[() -> Unit] = []
+  let (c, sent, chats, seen) = rejoin_test_client(timers)
+  c.sensitive(fn(n, _) { n == "accounts" || n == "lock" || n == "passwords" })
+  let extra : Array[Sub] = []
+  for name in ["chat", "accounts", "passwords", "lock", "vaults"] {
+    let s = c.subscribe(name)
+    let _ = c.receive("{\"id\":" + s.id.to_string() + ",\"value\":{\"text\":\"before\"},\"conn\":7,\"authGen\":1,\"vaultGen\":1}")
+    if s.value.is_none() { panic(name) }
+    extra.push(s)
+  }
+  let version = chats.changes.untracked()
+  let detail = extra[0].changes.untracked()
+  c.restarted(rejoin_id="new")
+  if seen != ["vault"] || chats.value.is_none() || chats.changes.untracked() != version || extra[0].value.is_none() || extra[0].changes.untracked() != detail { panic("ordinary views changed") }
+  for i in 1..<extra.length() { if extra[i].value.is_some() { panic("sensitive view retained") } }
+  for raw in [rejoin_snapshot(7), rejoin_snapshot(7, rid="old"), rejoin_snapshot(6, rid="new")] {
+    let _ = c.receive(raw)
+    if !c.awaiting_auth_sync() { panic("stale join accepted") }
+  }
+  for name in ["chat.send", "newChat.create", "prefs.set", "vault.open", "screen.view", "terminal.input"] {
+    let before = sent.length()
+    let errors : Array[String] = []
+    let _ = c.call(name, on_done=fn(r) { match r { Err(e) => errors.push(e.stringify()); Ok(_) => panic(name) } })
+    if sent.length() != before || errors.length() != 1 || !errors[0].contains("auth_stale") { panic(name) }
+  }
+  for name in ["client.focus", "client.reports", "auth.signOut", "auth.deleteAccount", "vault.lock"] {
+    let before = sent.length()
+    let _ = c.call(name)
+    if sent.length() != before + 1 { panic(name) }
+  }
+  let before = sent.length()
+  let _ = c.receive(rejoin_snapshot(7, rid="new"))
+  (timers[0])()
+  if c.awaiting_auth_sync() || seen != ["vault"] || chats.value.is_none() || sent.length() <= before || chats.changes.untracked() != version { panic("missed same-core resume") }
+  let count = sent.length()
+  let _ = c.call("chat.send")
+  if sent.length() != count + 1 { panic("still blocked") }
+  let _ = c.receive("{\"id\":" + chats.id.to_string() + ",\"value\":{\"items\":[2]},\"conn\":7,\"authGen\":1}")
+  if !collections::opt_unwrap(chats.value).stringify().contains("2") { panic("no refresh") }
+}
+
+test "rejoin clears unknown, changed or invalid identity on either a new core or a correlated join" {
+  for n in [7, 8] {
+    for identity in [("a|a", ""), ("", "10"), ("b|b", "10"), ("a|a", "11"), ("a|a", "0"), ("a|a", "-1"), ("a|a", "10.5"), ("a|a", "9007199253740992")] {
+      let (c, _, chats, seen) = rejoin_test_client([])
+      c.restarted(rejoin_id="request")
+      let _ = c.receive(rejoin_snapshot(n, key=identity.0, epoch=identity.1, rid="request"))
+      if chats.value.is_some() || c.awaiting_auth_sync() || seen != ["vault", "all"] { panic("identity mismatch") }
+    }
+  }
+  for scheduler in [true, false] {
+    let (c, _, chats, seen) = rejoin_test_client([], schedule=scheduler, key=if scheduler { "" } else { "a|a" })
+    c.restarted()
+    if chats.value.is_some() || seen != ["all"] { panic("unsafe fallback") }
+  }
+}
+
+test "rejoin timers expire only their own wait and a late handshake still resubscribes" {
+  for slow in [false, true] {
+    let timers : Array[() -> Unit] = []
+    let (c, sent, chats, seen) = rejoin_test_client(timers)
+    c.restarted()
+    c.restarted()
+    (timers[0])()
+    if chats.value.is_none() || seen != ["vault", "vault"] { panic("expired wrong generation") }
+    if slow {
+      (timers[1])()
+      if chats.value.is_some() || !seen.contains("all") || !c.awaiting_auth_sync() { panic("deadline") }
+    }
+    let before = sent.length()
+    let _ = c.receive(rejoin_snapshot(8))
+    (timers[1])()
+    if c.awaiting_auth_sync() || sent.length() <= before || chats.value.is_none() != slow || seen.contains("all") != slow { panic("late handshake") }
+  }
+}
+
+fn rejoin_mask_check(scope_ : AuthScope, name : String) -> Unit {
+  let (c, _, _, _) = rejoin_test_client([])
+  let _ = c.receive("{\"auth\":{\"conn\":7,\"global\":9,\"vaultGlobal\":9,\"scopes\":{},\"vaults\":{},\"accountKey\":\"a|a\",\"authEpoch\":10}}")
+  let s = c.subscribe(name)
+  c.restarted()
+  let undo = c.mask_scope(scope_)
+  let _ = c.receive(rejoin_snapshot(8))
+  undo()
+  let _ = c.receive("{\"id\":" + s.id.to_string() + ",\"value\":{\"fresh\":true},\"conn\":8,\"authGen\":1,\"vaultGen\":1}")
+  if s.value.is_none() { panic("stale mask after restart " + name) }
+}
+
+test "rejoin drops a global mask from a previous connection" {
+  rejoin_mask_check(.Global, "chat")
+}
+
+test "rejoin drops a vault mask from a previous connection" {
+  rejoin_mask_check(.VaultAll, "vaults")
+}
+
+test "waiting after rejoin clears retained data and keyed rows" {
+  for name in ["chat", "jobLog"] {
+    let (c, _, _, _) = rejoin_test_client([])
+    let s = c.subscribe(name)
+    let prefix = "{\"id\":" + s.id.to_string()
+    let _ = c.receive(prefix + ",\"value\":{\"items\":[{\"k\":1}]},\"version\":5,\"conn\":7,\"authGen\":1}")
+    let rows = s.keyed("items", ["k"])
+    c.restarted()
+    let _ = c.receive(rejoin_snapshot(8))
+    if s.value.is_none() || rows.get("1").is_none() { panic("expected retained row " + name) }
+    let _ = c.receive(prefix + ",\"waiting\":true,\"conn\":8,\"authGen\":1}")
+    if s.value.is_some() || !s.waiting || s.version != 0 || rows.get("1").is_some() { panic("waiting kept stale data " + name) }
   }
 }

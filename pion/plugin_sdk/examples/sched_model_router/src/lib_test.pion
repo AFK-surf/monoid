@@ -1,0 +1,86 @@
+import "plugin_harness" as harness
+import "plugin_proto" as proto
+
+fn ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn h() -> harness::Harness {
+  let text = "{\"schema\":1,\"id\":\"example.sched_model_router\",\"version\":\"0.1.0\",\"name\":\"Model router\",\"summary\":\"Routes sessions by runtime, model and account health.\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"sched\":\"v2.1\"},\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"profile\":\"core1+bulk+signext\"},\"contributes\":{\"sched\":{\"hooks\":[\"decide\"],\"protocol\":2}},\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":10000000}}"
+  harness::Harness::of_text(text, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+}
+
+test "model router decisions" {
+  let hh = h()
+  let base = "{\"workload\":\"session_handoff\",\"request\":{\"runtime\":\"claude\",\"model\":\"x\",\"stationId\":\"a\",\"currentAccountId\":\"p\"},\"targets\":[{\"id\":\"a\"},{\"id\":\"b\",\"labels\":{\"pool\":\"claude-pool\"}}],\"accounts\":[{\"id\":\"p\",\"hostStationId\":\"a\",\"runtime\":\"claude\",\"health\":{}},{\"id\":\"q\",\"hostStationId\":\"b\",\"runtime\":\"claude\"}]}"
+  let chat = base.replace("session_handoff", "chat_placement")
+  let other = chat.replace("claude", "other")
+  for pair in [
+    (base, "stay"),
+    (base.replace("{}", "{\"maxConcurrentSessions\":1,\"globalActiveSessions\":1}"), "queue"),
+    (base.replace("{}", "{\"quotaExhausted\":true}"), "handoff"),
+    (chat, "place"),
+    (other.replace("other-pool", "general"), "place"),
+    (other, "reject"),
+    (base.replace("session_handoff", "compute_task"), "pass"),
+  ] {
+    let j = match proto::parse_json(pair.0) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    let d = hh.call(proto::OP_SCHED_DECIDE, j).data()
+    ck(proto::jstr_or(d, "action", "") == pair.1, pair.1)
+  }
+  ck(hh.violations.length() == 0, "pure")
+}
+
+test "model router prefers free local accounts and queues before rejecting" {
+  let hh = h()
+  let base = "{\"workload\":\"session_handoff\",\"request\":{\"runtime\":\"claude\",\"model\":\"x\",\"stationId\":\"a\",\"currentAccountId\":\"p\"}," +
+  "\"targets\":[{\"id\":\"a\"},{\"id\":\"b\",\"labels\":{\"pool\":\"claude-pool\"}},{\"id\":\"c\",\"labels\":{\"pool\":\"claude-pool\"}}]," +
+  "\"accounts\":[{\"id\":\"p\",\"hostStationId\":\"a\",\"runtime\":\"claude\",\"health\":\"p-health\"}," +
+  "{\"id\":\"q\",\"hostStationId\":\"a\",\"runtime\":\"claude\",\"health\":\"q-health\"}," +
+  "{\"id\":\"r\",\"hostStationId\":\"b\",\"runtime\":\"claude\",\"health\":\"r-health\"}," +
+  "{\"id\":\"s\",\"hostStationId\":\"c\",\"runtime\":\"claude\",\"health\":\"s-health\"}]}"
+  let open = "{\"circuit\":\"open\"}"
+  let busy = "{\"maxConcurrentSessions\":1,\"globalActiveSessions\":1}"
+  let exhausted = "{\"quotaExhausted\":true}"
+  for row in [
+    ("{}", "{}", busy, "{}", "stay", "p"),
+    (open, "{}", "{}", "{}", "stay", "q"),
+    (busy, "{}", "{}", "{}", "stay", "q"),
+    (exhausted, busy, "{}", "{}", "queue", "q"),
+    (exhausted, open, busy, "{}", "handoff", "c"),
+    (open, open, busy, busy, "handoff", "b"),
+    (open, open, open, open, "reject", ""),
+  ] {
+    let text = base.replace("\"p-health\"", row.0).replace("\"q-health\"", row.1).replace("\"r-health\"", row.2).replace("\"s-health\"", row.3)
+    for workload in ["session_handoff", "chat_placement"] {
+      if workload == "chat_placement" && row.4 != "handoff" { continue }
+      let j = match proto::parse_json(text.replace("session_handoff", workload)) {
+        Ok(v) => v
+        Err(e) => panic(e)
+      }
+      let d = hh.call(proto::OP_SCHED_DECIDE, j).data()
+      let expected = if workload == "chat_placement" { "place" } else { row.4 }
+      ck(proto::jstr_or(d, "action", "") == expected, expected)
+      let key = if row.4 == "handoff" { "targetId" } else { "accountId" }
+      ck(proto::jstr_or(d, key, "") == row.5, key + " " + row.5)
+    }
+  }
+}
+
+test "model router honors explicit stations and skips borrowed copies without a runtime request" {
+  let hh = h()
+  let text = "{\"workload\":\"chat_placement\",\"request\":{\"explicitStation\":\"s\"}," +
+  "\"targets\":[{\"id\":\"other\",\"labels\":{\"pool\":\"general\"}},{\"id\":\"s\"}]," +
+  "\"accounts\":[{\"id\":\"first\",\"hostStationId\":\"other\",\"runtime\":\"codex\"},{\"id\":\"copy\",\"hostStationId\":\"s\",\"runtime\":\"codex\",\"borrowedCopy\":true},{\"id\":\"local\",\"hostStationId\":\"s\",\"runtime\":\"codex\"}]}"
+  let req = match proto::parse_json(text) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let data = hh.call(proto::OP_SCHED_DECIDE, req).data()
+  ck(proto::jstr_or(data, "targetId", "") == "s" && proto::jstr_or(data, "accountId", "") == "local", "explicit station without a pool")
+}

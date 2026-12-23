@@ -1,0 +1,65 @@
+import "sf"
+
+// Folder's ＋ (remote_folders_node.pion radd_menu_of): only what a station offers, a station offering nothing left
+// out, a line saying so where none offers anything, and a station a line past a few, what it offers under it.
+
+fn radd_labels(items : Array[Option[sf::MenuItem]]) -> String {
+  let out : Array[String] = []
+  for i in items {
+    match i {
+      Some(m) => out.push(m.label + (if m.disabled { "(off)" } else { "" }) + (if m.submenu is Some(_) { ">" } else { "" }))
+      None => out.push("-")
+    }
+  }
+  out.join("|")
+}
+
+fn radd_at(items : Array[Option[sf::MenuItem]], i : Int) -> sf::MenuItem {
+  match items[i] { Some(m) => m; None => panic("a line at " + i.to_string()) }
+}
+
+fn radd_under(m : sf::MenuItem) -> Array[Option[sf::MenuItem]] {
+  match m.submenu { Some(f) => f(); None => panic(m.label + ": nothing under it") }
+}
+
+fn radd_offer(n : Int, desktop : Bool, term : Bool) -> RaddOffer {
+  RaddOffer::{ address: "ws1/st" + n.to_string(), name: "m" + n.to_string(), desktop: if desktop { Some("d" + n.to_string()) } else { None }, term }
+}
+
+///|
+test "folder's ＋: no terminal offered on a station that opens none, a station of neither left out" {
+  let got = radd_menu_of([radd_offer(1, true, false), radd_offer(2, false, true), radd_offer(3, false, false)], fn(_o, _s) { () })
+  let says = radd_labels(got)
+  if says.contains("m3") { panic("a station of neither left out: " + says) }
+  if got.length() != 2 { panic("m1's desktop, m2's terminal: " + says) }
+  if !(radd_at(got, 0).icon == "monitor" && radd_at(got, 1).icon == "terminal") { panic("each what it is: " + says) }
+}
+
+///|
+test "folder's ＋: none offered says so and does nothing" {
+  let got = radd_menu_of([radd_offer(1, false, false)], fn(_o, _s) { panic("nothing to do") })
+  if got.length() != 1 || !radd_at(got, 0).disabled { panic("one line, off: " + radd_labels(got)) }
+  let got2 = radd_menu_of([], fn(_o, _s) { () })
+  if got2.length() != 1 || !radd_at(got2, 0).disabled { panic("none online: " + radd_labels(got2)) }
+}
+
+///|
+test "folder's ＋: up to four stations flat; twenty a line each, their desktop and terminal under it" {
+  let four : Array[RaddOffer] = []
+  for i in 0..<4 { four.push(radd_offer(i, true, true)) }
+  let flat = radd_menu_of(four, fn(_o, _s) { () })
+  if flat.length() != 8 || radd_labels(flat).contains(">") { panic("four flat: " + radd_labels(flat)) }
+  let many : Array[RaddOffer] = []
+  for i in 0..<20 { many.push(radd_offer(i, i % 2 == 0, true)) }
+  let went : Array[String] = []
+  let got = radd_menu_of(many, fn(o, s) { went.push(o.name + ":" + s) })
+  if got.length() != 20 { panic("a line a station: " + got.length().to_string()) }
+  let m0 = radd_at(got, 0)
+  let under = radd_under(m0)
+  if under.length() != 2 { panic("m0's desktop and terminal: " + radd_labels(under)) }
+  let m1 = radd_under(radd_at(got, 1))
+  if m1.length() != 1 || radd_at(m1, 0).icon != "terminal" { panic("m1 has no desktop: " + radd_labels(m1)) }
+  (radd_at(under, 0).select)()
+  (radd_at(under, 1).select)()
+  if went.join(",") != "m0:d0,m0:" { panic("each opens its own: " + went.join(",")) }
+}

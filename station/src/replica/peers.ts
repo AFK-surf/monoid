@@ -5,9 +5,11 @@ import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import { constants as zc, createZstdDecompress, zstdCompress } from "node:zlib";
-import { openVerifiedFile } from "./verified-file.ts";
+import { trimEmptyZstdFrame } from "./catalog-page.ts";
+import { type VerifiedFile, openVerifiedFile } from "./verified-file.ts";
 import { type Bytes, NoLink, Refused, bytesOf, withBytes } from "../mesh/bus.ts";
 import { fileBytes, oneBytes, readBytes, stopBytes } from "../mesh/files.ts";
+import { PeerStopped } from "../mesh/peer.ts";
 import { BATCH, GEN, HASH, STATION, WORKSPACE, asHead, isHex64 } from "./format.ts";
 import { type FolderPlace, type HeadBase, type Held, type Place, nothingHeld } from "./places.ts";
 import { CHAT_MOST, type ChatReading, asChatCopy } from "./chat.ts";
@@ -23,8 +25,10 @@ export const MOST = 256 * 1024 * 1024;
 /// Wire encodings understood for `replica.*` JSON payloads (`held`, `list`, `chat`, `put("head")`).
 export const REPLICA_ENCODINGS = ["zstd"] as const;
 /// What a keeper says it takes of heads beside whole ones (`heads` in `replica.hello`/`replica.held` answers): `patch`,
-/// a head as a patch of the one it holds (patch.ts), each head put answered with the digest of the head held after it.
-export const REPLICA_HEADS = ["patch"] as const;
+/// a head as a patch of the one it holds (patch.ts), each head put answered with the digest of the head held after it;
+/// `manifest`, a head naming its transcripts by `transcriptManifest` whose root and leaves it holds, the chunks it skips
+/// (places.ts `#putHeadLocked`).
+export const REPLICA_HEADS = ["patch", "manifest", "light"] as const;
 const COMPRESS_MIN_BYTES = 1024;
 const ZSTD_OPTIONS = { params: { [zc.ZSTD_c_compressionLevel]: 3, [zc.ZSTD_c_windowLog]: 20 } };
 const ZSTD_DECODE_OPTIONS = { chunkSize: 64 * 1024, params: { [zc.ZSTD_d_windowLogMax]: 22 } };
@@ -48,7 +52,7 @@ async function withZstdDecodeSlot<T>(fn: () => Promise<T>): Promise<T> {
 
 async function compressIfWorth(raw: Buffer): Promise<{ body: Buffer; encoding?: "zstd" }> {
   if (raw.length < COMPRESS_MIN_BYTES) return { body: raw };
-  const comp = await zstdCompressAsync(raw, ZSTD_OPTIONS);
+  const comp = trimEmptyZstdFrame(await zstdCompressAsync(raw, ZSTD_OPTIONS));
   return comp.length < raw.length ? { body: comp, encoding: "zstd" } : { body: raw };
 }
 
@@ -147,6 +151,15 @@ export function ranked(ws: string, origin: string, stations: readonly string[]):
 
 export type Ask = (station: string, request: Json) => Promise<Json>;
 
+/// Delays (ms) before asking a keeper again whose process stopped or handed over as it was asked (mesh/peer.ts
+/// `PeerStopped`): a rolling update closes the old process's connections for 0.7–2.4 s before the next binds. Every
+/// `replica.*` a place asks takes a repeat as the same (immutable batches and files by name, a head put onto a base
+/// refused once that base moved: `HeadMoved`), so it is asked again, dialed anew, at most this many times.
+export const REPLICA_HANDOVER_BACKOFF_MS = [300, 700, 1500] as const;
+
+/// How a place waits before asking again after `PeerStopped`, and whether this station is stopping (then it never does).
+export type RetryStopping = { sleep: (ms: number) => Promise<void>; stopped?: () => boolean };
+
 /// Another station of the workspace as a place for copies.
 export class PeerPlace implements Place {
   readonly station: string;
@@ -155,17 +168,56 @@ export class PeerPlace implements Place {
   readonly #onZstd?: (supported: boolean) => void;
   #peerPatch: boolean;
   readonly #onPatch?: (supported: boolean) => void;
+  #peerManifest: boolean;
+  readonly #onManifest?: (supported: boolean) => void;
+  readonly #retryStopping?: RetryStopping;
   constructor(
     station: string,
     ask: Ask,
-    opts?: { zstd?: boolean; onZstd?: (supported: boolean) => void; patch?: boolean; onPatch?: (supported: boolean) => void },
+    opts?: {
+      zstd?: boolean; onZstd?: (supported: boolean) => void; patch?: boolean; onPatch?: (supported: boolean) => void;
+      light?: boolean; onLight?: (supported: boolean) => void;
+      manifest?: boolean; onManifest?: (supported: boolean) => void;
+      retryStopping?: RetryStopping;
+    },
   ) {
     this.station = station;
     this.ask = ask;
+    this.#retryStopping = opts?.retryStopping;
     this.#peerZstd = opts?.zstd === true;
     this.#onZstd = opts?.onZstd;
     this.#peerPatch = opts?.patch === true;
     this.#onPatch = opts?.onPatch;
+    this.#light = opts?.light === true;
+    this.#onLight = opts?.onLight;
+    this.#peerManifest = opts?.manifest === true;
+    this.#onManifest = opts?.onManifest;
+  }
+
+  /// Whether the station said it takes heads naming their transcripts by `transcriptManifest` (`heads`: `manifest`).
+  #light = false;
+  readonly #onLight?: (supported: boolean) => void;
+  takesLight(): boolean { return this.#light; }
+
+  takesManifest(): boolean {
+    return this.#peerManifest;
+  }
+
+  /// `makeRequest()` asked of the place; asked again, a request made anew (its bytes read again from the start), while
+  /// the place's process stopped or handed over as it was asked (`PeerStopped`) and this station is not stopping, after
+  /// each of `REPLICA_HANDOVER_BACKOFF_MS`. Anything else (a timeout, `NoLink`, `Refused`, `NotLan`, another
+  /// `PeerGone`) is thrown at once.
+  async #askRetry(makeRequest: () => Json | Promise<Json>): Promise<Json> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.ask(this.station, await makeRequest());
+      } catch (err) {
+        const r = this.#retryStopping;
+        if (!(err instanceof PeerStopped) || r === undefined || r.stopped?.() === true || attempt >= REPLICA_HANDOVER_BACKOFF_MS.length) throw err;
+        await r.sleep(REPLICA_HANDOVER_BACKOFF_MS[attempt]!);
+        if (r.stopped?.() === true) throw err;
+      }
+    }
   }
 
   #setPatch(supported: boolean): void {
@@ -184,9 +236,13 @@ export class PeerPlace implements Place {
   }
 
   async held(ws: string, origin: string): Promise<Held> {
-    const got = await this.ask(this.station, { method: "replica.held", workspace: ws, origin, whole: true, acceptEncoding: "zstd" });
+    const got = await this.#askRetry(() => ({ method: "replica.held", workspace: ws, origin, whole: true, acceptEncoding: "zstd" }));
     this.#noteEncodings(got, true);
     this.#setPatch(Array.isArray(got?.heads) && got.heads.includes("patch"));
+    this.#light = Array.isArray(got?.heads) && got.heads.includes("light");
+    this.#onLight?.(this.#light);
+    this.#peerManifest = Array.isArray(got?.heads) && got.heads.includes("manifest");
+    this.#onManifest?.(this.#peerManifest);
     const bytes = bytesOf(got);
     if (bytes === null) return nothingHeld();
     const held = JSON.parse((await decodeReplicaBytes(got, bytes, MOST)).toString("utf8")) as Held;
@@ -216,8 +272,7 @@ export class PeerPlace implements Place {
       const { body, encoding } = await compressIfWorth(bytes);
       if (encoding !== undefined) {
         try {
-          const got = await this.ask(
-            this.station,
+          const got = await this.#askRetry(() =>
             withBytes({ method: "replica.put", workspace: ws, origin, gen, kind, name, encoding }, oneBytes(body)),
           );
           return typeof got?.digest === "string" ? got.digest : undefined;
@@ -229,7 +284,7 @@ export class PeerPlace implements Place {
         }
       }
     }
-    const got = await this.ask(this.station, withBytes({ method: "replica.put", workspace: ws, origin, gen, kind, name }, oneBytes(bytes)));
+    const got = await this.#askRetry(() => withBytes({ method: "replica.put", workspace: ws, origin, gen, kind, name }, oneBytes(bytes)));
     return typeof got?.digest === "string" ? got.digest : undefined;
   }
 
@@ -244,7 +299,7 @@ export class PeerPlace implements Place {
     const ask = async (request: Json, body: Buffer): Promise<string | undefined> => {
       let got: Json;
       try {
-        got = await this.ask(this.station, withBytes(request, oneBytes(body)));
+        got = await this.#askRetry(() => withBytes(request, oneBytes(body)));
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes("head base mismatch") || msg.includes("head patch does not apply")) throw new HeadMoved(msg);
@@ -301,27 +356,33 @@ export class PeerPlace implements Place {
 
   async putFile(ws: string, origin: string, hash: string, source: string | Buffer): Promise<void> {
     if (Buffer.isBuffer(source)) {
-      await this.ask(this.station, withBytes({ method: "replica.put", workspace: ws, origin, kind: "file", name: hash }, oneBytes(source)));
+      await this.#askRetry(() => withBytes({ method: "replica.put", workspace: ws, origin, kind: "file", name: hash }, oneBytes(source)));
       return;
     }
-    const vf = await openVerifiedFile(source, hash);
+    // (each ask a snapshot opened and checked anew: a stream closes its snapshot as it ends, sent whole or not)
+    const open: { vf?: VerifiedFile } = {};
     try {
-      await this.ask(this.station, withBytes({ method: "replica.put", workspace: ws, origin, kind: "file", name: hash }, vf.stream()));
+      await this.#askRetry(async () => {
+        await open.vf?.close();
+        open.vf = undefined;
+        open.vf = await openVerifiedFile(source, hash);
+        return withBytes({ method: "replica.put", workspace: ws, origin, kind: "file", name: hash }, open.vf.stream());
+      });
     } finally {
-      await vf.close();
+      await open.vf?.close();
     }
   }
 
   async drop(ws: string, origin: string, gen: string, batches: string[], files: string[], opts?: { allowCurrentGenTranscripts?: boolean }): Promise<void> {
-    await this.ask(this.station, {
+    await this.#askRetry(() => ({
       method: "replica.drop", workspace: ws, origin, gen, batches, files,
       ...(opts?.allowCurrentGenTranscripts === true ? { allowCurrentGenTranscripts: true } : {}),
-    });
+    }));
   }
 
   /// The stations whose copies it keeps in `ws`, each generation's head.
   async origins(ws: string): Promise<{ origin: string; heads: Json[] }[]> {
-    const got = await this.ask(this.station, { method: "replica.list", workspace: ws, whole: true, acceptEncoding: "zstd" });
+    const got = await this.#askRetry(() => ({ method: "replica.list", workspace: ws, whole: true, acceptEncoding: "zstd" }));
     this.#noteEncodings(got);
     const bytes = bytesOf(got);
     if (bytes === null) return [];
@@ -333,7 +394,7 @@ export class PeerPlace implements Place {
   /// where it keeps no copy of `origin`, "newer" where that copy is of a format newer than it reads. Anything else that
   /// goes wrong is thrown: the station is not taken for one that keeps nothing.
   async chat(ws: string, origin: string, thread: number): Promise<ChatReading> {
-    const got = await this.ask(this.station, { method: "replica.chat", workspace: ws, origin, thread, whole: true, acceptEncoding: "zstd" });
+    const got = await this.#askRetry(() => ({ method: "replica.chat", workspace: ws, origin, thread, whole: true, acceptEncoding: "zstd" }));
     this.#noteEncodings(got);
     if (got?.kept === false) return got?.newer === true ? "newer" : "none";
     const bytes = bytesOf(got);
@@ -345,7 +406,7 @@ export class PeerPlace implements Place {
 
   /// A batch, a head (`gen` its generation) or a file (`gen` null) it keeps, whole.
   async read(ws: string, origin: string, gen: string | null, name: string): Promise<Bytes> {
-    const got = await this.ask(this.station, { method: "replica.get", workspace: ws, origin, gen, name, whole: true });
+    const got = await this.#askRetry(() => ({ method: "replica.get", workspace: ws, origin, gen, name, whole: true }));
     const bytes = bytesOf(got);
     if (bytes === null) throw new Error(`${this.station} sent nothing of ${name}`);
     return bytes;
@@ -362,7 +423,7 @@ export const DISK_LOW_REFUSAL = "disk is low; not accepting copies";
 export type Serving = {
   place: FolderPlace;
   inWorkspace: (peer: string, ws: string) => boolean;
-  hello: (peer: string, ws: string, formerly: string[], acceptCopies: boolean, encodings?: string[], heads?: string[]) => string[];
+  hello: (peer: string, ws: string, formerly: string[], acceptCopies: boolean, encodings?: string[], heads?: string[], probe?: boolean) => string[];
   acceptOthers?: () => boolean;
   diskLow?: () => boolean;
   guardWrite?: <T>(ws: string, origin: string, fn: () => Promise<T>) => Promise<T>;
@@ -392,6 +453,7 @@ export function serve(s: Serving) {
             acceptCopies,
             encodings,
             heads,
+            request.probe === true,
           );
           const accepting = (s.acceptOthers ? s.acceptOthers() : true) && !(s.diskLow ? s.diskLow() : false);
           return { formerly, acceptCopies: accepting, encodings: [...REPLICA_ENCODINGS], heads: [...REPLICA_HEADS] };

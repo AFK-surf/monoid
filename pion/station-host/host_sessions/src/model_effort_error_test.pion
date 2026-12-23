@@ -1,0 +1,29 @@
+import "base_codec"
+
+fn effort_error_must(ok : Bool, msg : String) -> Unit { if !ok { panic(msg) } }
+
+test "model effort errors are bounded, shared and cleared per probe" {
+  let check = cc_json("{\"state\":\"ok\",\"models\":null}")
+  let msg = "agy acp did not answer in time"
+  let agy = set_model_effort_error(check, "agy", "  agy\r\n acp  did not answer in time ")
+  effort_error_must(field(prop(agy, "modelEffortErrors"), "agy") == msg, "probe evidence")
+  effort_error_must(check_models_or_efforts_moved(Some(check), agy), "notify on failure")
+  effort_error_must(check_models_or_efforts_moved(Some(agy), check), "notify on recovery")
+  effort_error_must(field(agy, "state") == "ok", "usable")
+  let both = apply_fx_catalog(agy, Err("probe_exited"))
+  effort_error_must(field(prop(both, "modelEffortErrors"), "fx") == "probe_exited", "fx exited")
+  let recovered = agy_catalog_apply(both, agy_catalog_of(["gemini-4-neon"], ""))
+  effort_error_must(field(prop(recovered, "modelEffortErrors"), "agy") == "" && field(prop(recovered, "modelEffortErrors"), "fx") == "probe_exited", "only agy cleared")
+  let done = apply_fx_catalog(recovered, Ok((["example"], cc_json("{\"fx\":{\"example\":[]}}"))))
+  effort_error_must(base_codec::json_get(done, "modelEffortErrors").is_none(), "no empty map")
+  let codex = apply_codex_catalog_error(check, None, true, cc_en(), "codex app-server timed out")
+  effort_error_must(field(prop(codex, "modelEffortErrors"), "codex") == "codex app-server timed out", "codex timed out")
+  effort_error_must(base_codec::json_get(apply_codex_catalog(codex, CodexCatalog::new(), true), "modelEffortErrors").is_none(), "codex cleared")
+  let wide = 0x3000.unsafe_to_char().to_string()
+  let nbsp = 0xA0.unsafe_to_char().to_string()
+  if clean_effort_error("agy" + wide + "acp" + nbsp + wide + "timeout") != "agy acp timeout" { panic("Unicode probe whitespace") }
+  let mut long = ""
+  for _ in 0..<240 { long += "🌐" }
+  effort_error_must(clean_effort_error(long + "🌐") == long, "whole scalars")
+  effort_error_must(public_effort_error("agy acp refused: ENV=example") == "probe_refused", "no reflected output")
+}

@@ -320,7 +320,7 @@ test "wide: doc_notes_side_node uses single-layer liquid panel glass with outsid
     if !((at, side_glass.length(), side_liquid.length(), side_outside_shadow) == (at, 1, 1, true)) { panic("assert_eq failed at pdf_marks_wbtest.mbt:303") }
     if !(collections::arr_filter(t.corner_faults(), fn(f) { f.contains("doc_notes_node") }) == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:304: \{at}: glass corner faults") }
 
-    // MBUI_GLASS=solid fallback: 0 glass on side panel + 1pt border
+    // INVAR_GLASS=solid fallback: 0 glass on side panel + 1pt border
     ui::set_glass_solid(Some(true))
     t.draw()
     t.run_for(ui::move_most_ms)

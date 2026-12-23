@@ -106,9 +106,9 @@ pub fn MoveSizes::open(data : String) -> MoveSizes {
 }
 
 pub fn MoveSizes::set_quiet(self : MoveSizes, on : Bool) -> Unit {
-  let m = self.state.lock()
-  if on { m.set("quiet", "1") } else { let _ = m.remove("quiet") }
-  self.state.unlock()
+  self.state.with_lock(fn(m) {
+    if on { m.set("quiet", "1") } else { let _ = m.remove("quiet") }
+  })
 }
 
 fn parse_size_line(raw : String) -> Option[base_codec::Json] {
@@ -134,26 +134,26 @@ fn keys_of_locked(m : Map[String, String], id : String) -> Array[String] {
 
 // Records chat `id`'s sessions and stamps from a plan read (`sizes.ts` `seen`).
 fn MoveSizes::seen(self : MoveSizes, id : String, sessions : Array[(String, String)]) -> Unit {
-  let m = self.state.lock()
-  let ks : Array[base_codec::Json] = []
-  for pair in sessions {
-    let (key, stamp) = pair
-    ks.push(base_codec::json_str(key))
-    let matched = match m.get("l:" + key) {
-      Some(raw) => match parse_size_line(raw) {
-        Some(j) => jstr(j, "stamp") == stamp
+  self.state.with_lock(fn(m) {
+    let ks : Array[base_codec::Json] = []
+    for pair in sessions {
+      let (key, stamp) = pair
+      ks.push(base_codec::json_str(key))
+      let matched = match m.get("l:" + key) {
+        Some(raw) => match parse_size_line(raw) {
+          Some(j) => jstr(j, "stamp") == stamp
+          None => false
+        }
         None => false
       }
-      None => false
+      if matched {
+        let _ = m.remove("s:" + key)
+      } else {
+        m.set("s:" + key, stamp)
+      }
     }
-    if matched {
-      let _ = m.remove("s:" + key)
-    } else {
-      m.set("s:" + key, stamp)
-    }
-  }
-  m.set("k:" + id, base_codec::json_stringify(base_codec::json_arr(ks)))
-  self.state.unlock()
+    m.set("k:" + id, base_codec::json_stringify(base_codec::json_arr(ks)))
+  })
 }
 
 // Shared page->seen helper for both `chat_items` (`move_plan.pion`) and `seed_ws_live_stamps` (`move_room_for_all`):
@@ -292,74 +292,82 @@ fn MoveSizes::run_pass(
   while true {
     if is_cancelled(cancelled) { return }
     let _ = self.pass_lock.lock()
-    let m = self.state.lock()
-    if respect_quiet && m.get("quiet") == Some("1") {
-      self.state.unlock()
+    let batch : Array[(String, String)] = []
+    let batch_keys : Array[String] = []
+    // (0 go on, 1 quiet: stop, 2 nothing stale: done)
+    let step = self.state.with_lock(fn(m) {
+      if respect_quiet && m.get("quiet") == Some("1") {
+        1
+      } else {
+        let stale_keys : Array[String] = []
+        for k in m.keys() {
+          if k.starts_with("s:") { stale_keys.push(k.slice(2, k.length())) }
+        }
+        if stale_keys.length() == 0 {
+          2
+        } else {
+          let ks = sorted_keys(stale_keys)
+          let mut n = 0
+          for k in ks {
+            if n >= MOVE_SIZES_BATCH { break }
+            match m.get("s:" + k) {
+              Some(st) => {
+                batch.push((k, st))
+                batch_keys.push(k)
+                n += 1
+              }
+              None => ()
+            }
+          }
+          0
+        }
+      }
+    })
+    if step == 1 {
       self.pass_lock.unlock()
       return
     }
-    let stale_keys : Array[String] = []
-    for k in m.keys() {
-      if k.starts_with("s:") { stale_keys.push(k.slice(2, k.length())) }
-    }
-    if stale_keys.length() == 0 {
-      self.state.unlock()
+    if step == 2 {
       self.pass_lock.unlock()
       break
     }
-    let ks = sorted_keys(stale_keys)
-    let batch : Array[(String, String)] = []
-    let batch_keys : Array[String] = []
-    let mut n = 0
-    for k in ks {
-      if n >= MOVE_SIZES_BATCH { break }
-      match m.get("s:" + k) {
-        Some(st) => {
-          batch.push((k, st))
-          batch_keys.push(k)
-          n += 1
-        }
-        None => ()
-      }
-    }
-    self.state.unlock()
     if batch.length() == 0 {
       self.pass_lock.unlock()
       break
     }
     let by_key = measure_batch(self.data, db_path, batch_keys, log_warn)
-    let m2 = self.state.lock()
-    let mut dirty = false
-    for pair in batch {
-      let (key, stamp) = pair
-      // (seen again meanwhile with another stamp: keep the newer stamp for a later batch)
-      if m2.get("s:" + key) == Some(stamp) { let _ = m2.remove("s:" + key) }
-      match by_key.get(key) {
-        Some(got) => {
-          let bytes = match jget(got, "bytes") { Num(b, _) => b; _ => 0.0 }
-          let complete = jtrue(got, "complete")
-          let room = jget(got, "room")
-          let transcripts = match jget(got, "transcripts") { Arr(ts) => base_codec::json_arr(ts); _ => base_codec::json_arr([]) }
-          let fields : Array[(String, base_codec::Json)] = [
-            ("bytes", base_codec::json_num(bytes)),
-          ]
-          match jget(got, "transcriptBytes") {
-            Num(tb, _) => fields.push(("transcriptBytes", base_codec::json_num(tb)))
-            _ => ()
+    let payload = self.state.with_lock(fn(m2) {
+      let mut dirty = false
+      for pair in batch {
+        let (key, stamp) = pair
+        // (seen again meanwhile with another stamp: keep the newer stamp for a later batch)
+        if m2.get("s:" + key) == Some(stamp) { let _ = m2.remove("s:" + key) }
+        match by_key.get(key) {
+          Some(got) => {
+            let bytes = match jget(got, "bytes") { Num(b, _) => b; _ => 0.0 }
+            let complete = jtrue(got, "complete")
+            let room = jget(got, "room")
+            let transcripts = match jget(got, "transcripts") { Arr(ts) => base_codec::json_arr(ts); _ => base_codec::json_arr([]) }
+            let fields : Array[(String, base_codec::Json)] = [
+              ("bytes", base_codec::json_num(bytes)),
+            ]
+            match jget(got, "transcriptBytes") {
+              Num(tb, _) => fields.push(("transcriptBytes", base_codec::json_num(tb)))
+              _ => ()
+            }
+            fields.push(("complete", base_codec::json_bool(complete)))
+            fields.push(("stamp", base_codec::json_str(stamp)))
+            fields.push(("room", room))
+            fields.push(("transcripts", transcripts))
+            m2.set("l:" + key, base_codec::json_stringify(base_codec::json_obj(fields)))
+            let _ = self.measured.fetch_add(1)
+            dirty = true
           }
-          fields.push(("complete", base_codec::json_bool(complete)))
-          fields.push(("stamp", base_codec::json_str(stamp)))
-          fields.push(("room", room))
-          fields.push(("transcripts", transcripts))
-          m2.set("l:" + key, base_codec::json_stringify(base_codec::json_obj(fields)))
-          let _ = self.measured.fetch_add(1)
-          dirty = true
+          None => ()
         }
-        None => ()
       }
-    }
-    let payload = if dirty { Some(serialize_sizes_map(m2)) } else { None }
-    self.state.unlock()
+      if dirty { Some(serialize_sizes_map(m2)) } else { None }
+    })
     match payload {
       Some(text) => match write_sizes_log(self.data, text) {
         Ok(_) => ()
@@ -371,30 +379,31 @@ fn MoveSizes::run_pass(
   }
   if prune_gone && !is_cancelled(cancelled) {
     let _ = self.pass_lock.lock()
-    let m = self.state.lock()
-    let is_quiet = m.get("quiet") == Some("1")
     let all_keys : Array[String] = []
-    if !is_quiet {
-      for k in m.keys() {
-        if k.starts_with("l:") { all_keys.push(k.slice(2, k.length())) }
+    let is_quiet = self.state.with_lock(fn(m) {
+      let is_quiet = m.get("quiet") == Some("1")
+      if !is_quiet {
+        for k in m.keys() {
+          if k.starts_with("l:") { all_keys.push(k.slice(2, k.length())) }
+        }
       }
-    }
-    self.state.unlock()
+      is_quiet
+    })
     if !is_quiet && all_keys.length() > 0 {
       match handed_over_subset(db_path, all_keys) {
         Ok(gone) if gone.length() > 0 => {
-          let m2 = self.state.lock()
-          let mut removed = false
-          if m2.get("quiet") != Some("1") {
-            for k in gone {
-              if !m2.contains("s:" + k) && m2.contains("l:" + k) {
-                let _ = m2.remove("l:" + k)
-                removed = true
+          let payload = self.state.with_lock(fn(m2) {
+            let mut removed = false
+            if m2.get("quiet") != Some("1") {
+              for k in gone {
+                if !m2.contains("s:" + k) && m2.contains("l:" + k) {
+                  let _ = m2.remove("l:" + k)
+                  removed = true
+                }
               }
             }
-          }
-          let payload = if removed { Some(serialize_sizes_map(m2)) } else { None }
-          self.state.unlock()
+            if removed { Some(serialize_sizes_map(m2)) } else { None }
+          })
           match payload {
             Some(text) => match write_sizes_log(self.data, text) {
               Ok(_) => ()
@@ -443,7 +452,7 @@ fn MoveSizes::seed_keys_from_db(self : MoveSizes, db_path : String, home : Strin
   let db = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(_) => return matched }
   let arr : Array[base_codec::Json] = []
   for k in keys { arr.push(base_codec::json_str(k)) }
-  let rows = db.all("SELECT key, last_active_at, archived_at FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) AND COALESCE(ws, ?2) = ?3", [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr))), base_codec::json_str(home), base_codec::json_str(ws)]).unwrap_or([])
+  let rows = db.all("SELECT key, last_active_at, archived_at FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) AND COALESCE(NULLIF(ws, ''), ?2) = ?3", [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr))), base_codec::json_str(home), base_codec::json_str(ws)]).unwrap_or([])
   let jobs = station_store::jobs_mark_of(db, keys).unwrap_or(Map::new())
   db.close()
   for r in rows {
@@ -472,20 +481,20 @@ fn MoveSizes::history_of(self : MoveSizes, db_path : String, home : String, ws :
     return if any { Some(sum) } else { None }
   }
   let mut needs_settle = false
-  let m0 = self.state.lock()
-  for k in matched { if m0.contains("s:" + k) || !m0.contains("l:" + k) { needs_settle = true; break } }
-  self.state.unlock()
+  self.state.with_lock(fn(m0) {
+    for k in matched { if m0.contains("s:" + k) || !m0.contains("l:" + k) { needs_settle = true; break } }
+  })
   if needs_settle { self.settle(db_path) }
-  let m = self.state.lock()
   let mut sum = 0.0
   let mut any = false
-  for k in matched {
-    match m.get("l:" + k) {
-      Some(raw) => match parse_size_line(raw) { Some(j) => match jget(j, "transcriptBytes") { Num(tb, _) => { sum += tb; any = true }; _ => () }; None => () }
-      None => ()
+  self.state.with_lock(fn(m) {
+    for k in matched {
+      match m.get("l:" + k) {
+        Some(raw) => match parse_size_line(raw) { Some(j) => match jget(j, "transcriptBytes") { Num(tb, _) => { sum += tb; any = true }; _ => () }; None => () }
+        None => ()
+      }
     }
-  }
-  self.state.unlock()
+  })
   if any { Some(sum) } else { None }
 }
 
@@ -498,39 +507,38 @@ pub fn history_asked(sizes : MoveSizes, db_path : String, home : String, ws : St
 }
 
 fn MoveSizes::places_of(self : MoveSizes, id : String) -> Array[base_codec::Json] {
-  let m = self.state.lock()
-  let ks = keys_of_locked(m, id)
   let out : Array[base_codec::Json] = []
-  for k in ks {
-    match m.get("l:" + k) {
-      Some(raw) => match parse_size_line(raw) {
-        Some(j) => {
-          out.push(base_codec::json_obj([
-            ("key", base_codec::json_str(k)),
-            ("room", jget(j, "room")),
-            ("transcripts", match jget(j, "transcripts") { Arr(ts) => base_codec::json_arr(ts); _ => base_codec::json_arr([]) }),
-          ]))
+  self.state.with_lock(fn(m) {
+    let ks = keys_of_locked(m, id)
+    for k in ks {
+      match m.get("l:" + k) {
+        Some(raw) => match parse_size_line(raw) {
+          Some(j) => {
+            out.push(base_codec::json_obj([
+              ("key", base_codec::json_str(k)),
+              ("room", jget(j, "room")),
+              ("transcripts", match jget(j, "transcripts") { Arr(ts) => base_codec::json_arr(ts); _ => base_codec::json_arr([]) }),
+            ]))
+          }
+          None => ()
         }
         None => ()
       }
-      None => ()
     }
-  }
-  self.state.unlock()
+  })
   out
 }
 
 fn MoveSizes::bytes_of(self : MoveSizes, key : String) -> Double {
-  let m = self.state.lock()
-  let out = match m.get("l:" + key) {
-    Some(raw) => match parse_size_line(raw) {
-      Some(j) => match jget(j, "bytes") { Num(b, _) => b; _ => 0.0 }
+  self.state.with_lock(fn(m) {
+    match m.get("l:" + key) {
+      Some(raw) => match parse_size_line(raw) {
+        Some(j) => match jget(j, "bytes") { Num(b, _) => b; _ => 0.0 }
+        None => 0.0
+      }
       None => 0.0
     }
-    None => 0.0
-  }
-  self.state.unlock()
-  out
+  })
 }
 
 struct SizesSum {
@@ -542,39 +550,39 @@ struct SizesSum {
 }
 
 fn MoveSizes::sum(self : MoveSizes, ids : Array[String]) -> SizesSum {
-  let m = self.state.lock()
   let mut bytes = 0.0
   let mut known = 0
   let mut measuring = 0
   let mut at_least = false
-  for id in ids {
-    let ks = keys_of_locked(m, id)
-    let mut ready = true
-    for k in ks {
-      if m.contains("s:" + k) || !m.contains("l:" + k) {
-        ready = false
-        break
+  self.state.with_lock(fn(m) {
+    for id in ids {
+      let ks = keys_of_locked(m, id)
+      let mut ready = true
+      for k in ks {
+        if m.contains("s:" + k) || !m.contains("l:" + k) {
+          ready = false
+          break
+        }
       }
-    }
-    if !ready {
-      measuring += 1
-      continue
-    }
-    known += 1
-    for k in ks {
-      match m.get("l:" + k) {
-        Some(raw) => match parse_size_line(raw) {
-          Some(j) => {
-            match jget(j, "bytes") { Num(b, _) => bytes += b; _ => () }
-            if !jtrue(j, "complete") { at_least = true }
+      if !ready {
+        measuring += 1
+        continue
+      }
+      known += 1
+      for k in ks {
+        match m.get("l:" + k) {
+          Some(raw) => match parse_size_line(raw) {
+            Some(j) => {
+              match jget(j, "bytes") { Num(b, _) => bytes += b; _ => () }
+              if !jtrue(j, "complete") { at_least = true }
+            }
+            None => ()
           }
           None => ()
         }
-        None => ()
       }
     }
-  }
-  self.state.unlock()
+  })
   SizesSum::{ bytes: bytes, known: known, of: ids.length(), measuring: measuring, at_least: at_least }
 }
 

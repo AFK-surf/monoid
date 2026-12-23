@@ -1,0 +1,403 @@
+import "station_sys"
+// A person's afresh (`clear` with `readBack`, session_context.pion `clear_session_at`, sessions_actors
+// `actor_run_afresh.pion`): never a stop. A turn under way is stopped quietly (`stop_for_afresh`) and rotated as it
+// ends: one that said no state settles as a switch does and goes on (A, `afresh_go_on`), one that said it waits ends
+// waiting with its wait kept (B); between turns it is rotated at once, its wait and jobs kept (C, D). Its row keeps
+// `read_back` so the process after reads its work back too.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+
+fn af_said(db : sql_db::Db, key : String) -> String {
+  match db.first("SELECT notice FROM entries WHERE notice IS NOT NULL ORDER BY at DESC, n DESC LIMIT 1", []) {
+    Ok(Some(r)) => {
+      let n = text_column(r, "notice")
+      let _ = key
+      n
+    }
+    _ => ""
+  }
+}
+
+fn af_row(db : sql_db::Db, key : String) -> (String, Int64) {
+  match db.first("SELECT s.runtime_session_id, (SELECT 1 FROM session_read_back b WHERE b.session=s.key) AS read_back FROM sessions s WHERE s.key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => (text_column(r, "runtime_session_id"), int_column(r, "read_back"))
+    _ => ("?", -2L)
+  }
+}
+
+fn af_turn(db : sql_db::Db, id : String) -> (String, String, Int64) {
+  match db.first("SELECT outcome, declared, wait_seconds FROM turns WHERE id=?1", [base_codec::json_str(id)]) {
+    Ok(Some(r)) => (text_column(r, "outcome"), text_column(r, "declared"), int_column(r, "wait_seconds"))
+    _ => ("?", "?", -2L)
+  }
+}
+
+test "afresh A: a turn at work is stopped quietly, never as the person's stop, and rotated as it ends" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("afresh-running")
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  let key = "chat:c1"
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t-run',?1,'input',100)", [base_codec::json_str(key)]).is_ok(), "turn at work")
+  let stop_tok = host_runtime::CancelToken::new()
+  owner.active.set(key, waiting_run("t-run", stop_tok))
+  let mut stops = 0
+  let asked = clear_session_at(db, owner, key, true, 200L, "busy", "empty", "afresh", fn() -> Result[Unit, (Int, String)] {
+    stops += 1
+    Ok(())
+  })
+  debug_assert(asked.is_ok(), "taken at once, never busy")
+  debug_assert(stops == 0, "never the person's stop")
+  debug_assert(host_runtime::cancelled(stop_tok) && owner.stopping.get(key) == Some("t-run"), "the turn is stopped")
+  debug_assert(match owner.clearing.get(key) { Some((t, rb)) => t == "t-run" && rb; None => false }, "kept for that turn")
+  debug_assert(!owner.switching.contains(key), "no switch")
+  debug_assert(af_row(db, key).0 == "rs-1", "nothing rotated while it runs")
+  debug_assert(afresh_end_of(db, owner, key, "t-run") == "continue", "it said no state: it goes on")
+  debug_assert(clear_session_at(db, owner, key, true, 210L, "busy", "empty", "afresh", fn() -> Result[Unit, (Int, String)] { Ok(()) }) is Err((409, "busy")), "asked again while stopping: busy")
+  // (its end settles as a stop on_stopping does: the slot let go, then the kept afresh done)
+  let _ = owner.active.remove(key)
+  debug_assert(clear_after_stopped_at(db, owner, key, "t-run", "said", 300L) is Ok(true), "rotated as it ended")
+  debug_assert(af_row(db, key) == ("", 1L), "rotated, read_back kept on its row")
+  debug_assert(owner.read_back.contains(key), "and in memory")
+  debug_assert(af_said(db, key).contains("station.notice.afreshContinuing"), "said going on: " + af_said(db, key))
+  // (a person's stop after it lets it go)
+  owner.active.set(key, waiting_run("t-2", host_runtime::CancelToken::new()))
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id='rs-2' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "a context again")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t-2',?1,'input',400)", [base_codec::json_str(key)]).is_ok(), "turn")
+  debug_assert(clear_session_at(db, owner, key, true, 410L, "busy", "empty", "afresh", fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "taken")
+  debug_assert(stop_session_at(db, owner, key, waiting_jobs(dir), 420L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "stopped")
+  debug_assert(!owner.clearing.contains(key), "the stop lets the afresh go")
+  engine.close()
+}
+
+test "afresh B: a turn that said it waits ends waiting, its wait kept, never said stopped" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("afresh-waiting-open")
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  let key = "chat:c1"
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,declared,wait_seconds) VALUES('t-wait',?1,'input',100,'waiting',600)", [base_codec::json_str(key)]).is_ok(), "waiting turn")
+  owner.active.set(key, waiting_run("t-wait", host_runtime::CancelToken::new()))
+  let mut stops = 0
+  let asked = clear_session_at(db, owner, key, true, 200L, "busy", "empty", "afresh", fn() -> Result[Unit, (Int, String)] {
+    stops += 1
+    Ok(())
+  })
+  debug_assert(asked.is_ok() && stops == 0, "taken, never the person's stop")
+  let mut settled = 0
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, key, "t-wait", Some("stopped"), dir, 300L, 300L, on_stopping=fn(_r : Running) -> Unit { settled += 1 })
+  debug_assert(settled == 0, "never settled as stopped")
+  let (outcome, declared, wait) = af_turn(db, "t-wait")
+  debug_assert(outcome != "aborted" && declared == "waiting" && wait == 600L, "ended waiting as it said: " + outcome + " " + declared + " " + wait.to_string())
+  debug_assert(owner.waiting.contains(key), "its wait armed")
+  debug_assert(af_row(db, key) == ("", 1L), "rotated, read_back kept on its row")
+  debug_assert(af_said(db, key).contains("station.notice.afreshWaiting"), "said its wait is kept: " + af_said(db, key))
+  debug_assert(!owner.stopping.contains(key) && !owner.clearing.contains(key), "nothing kept")
+  engine.close()
+}
+
+test "afresh C and D: between turns rotated at once, a wait kept" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("afresh-idle")
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  let key = "chat:c1"
+  debug_assert(db.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "idle")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds) VALUES('t-w',?1,'input',100,150,'completed','waiting',600)", [base_codec::json_str(key)]).is_ok(), "ended waiting")
+  let mut stops = 0
+  let asked = clear_session_at(db, owner, key, true, 200L, "busy", "empty", "afresh", fn() -> Result[Unit, (Int, String)] {
+    stops += 1
+    Ok(())
+  })
+  debug_assert(asked.is_ok() && stops == 0, "taken, nothing stopped")
+  debug_assert(af_turn(db, "t-w") == ("completed", "waiting", 600L), "its wait kept")
+  debug_assert(af_row(db, key) == ("", 1L), "rotated, read_back kept")
+  debug_assert(af_said(db, key).contains("station.notice.afreshWaiting"), "said its wait is kept: " + af_said(db, key))
+  // D: done
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id='rs-2' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "a context again")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES('t-d',?1,'input',300,350,'completed','all_done')", [base_codec::json_str(key)]).is_ok(), "ended done")
+  debug_assert(clear_session_at(db, owner, key, true, 400L, "busy", "empty", "afresh", fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "taken")
+  let said = af_said(db, key)
+  debug_assert(said.contains("station.notice.afresh") && !said.contains("afreshWaiting"), "said afresh: " + said)
+  // E: a clear lets read_back go
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id='rs-3' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "a context again")
+  debug_assert(clear_session_at(db, owner, key, false, 500L, "busy", "empty", "cleared", fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "cleared")
+  debug_assert(af_row(db, key) == ("", -1L), "read_back let go: " + af_row(db, key).1.to_string())
+  engine.close()
+}
+
+test "afresh: read_back kept in the store is read back after a restart, and let go with the next conversation" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("afresh-restart")
+  let (engine, db) = clear_engine(dir)
+  let key = "chat:c1"
+  debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,'rs-1',NULL,1,'agy')", [base_codec::json_str(key)]).is_ok(), "ran in one")
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id=NULL WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "rotated by the process before")
+  debug_assert(db.run("INSERT INTO session_read_back (session) VALUES (?1)", [base_codec::json_str(key)]).is_ok(), "kept to read its work back")
+  let owner = wt_test_owner(dir)
+  debug_assert(!owner.read_back.contains(key), "a new process: nothing in memory")
+  debug_assert(reads_back(db, owner, key), "read from its row")
+  match cleared_note(db, owner, key) {
+    Some(note) => debug_assert(note.starts_with("This is a new conversation"), note)
+    None => panic("told")
+  }
+  let _ = engine.store("setRuntimeSessionId", [base_codec::json_str(key), base_codec::json_str("rs-new")])
+  debug_assert(af_row(db, key) == ("rs-new", -1L), "the next conversation lets it go")
+  debug_assert(!reads_back(db, owner, key), "nothing read back")
+  engine.close()
+}
+
+test "afresh: a turn begun by a notice or a letter, with no thread of its own, goes on in the thread its session is told in" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("afresh-thread")
+  let (engine, db) = clear_engine(dir)
+  let key = "chat:c1"
+  debug_assert(afresh_thread(db, key, 7L) == 7L, "its own thread first")
+  debug_assert(afresh_thread(db, key, 0L) == 5L, "else its home: " + afresh_thread(db, key, 0L).to_string())
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,thread) VALUES('t-n',?1,'input',100,5)", [base_codec::json_str(key)]).is_ok(), "a turn in it")
+  debug_assert(afresh_thread(db, key, 0L) == 5L, "its last turn's thread")
+  debug_assert(afresh_thread(db, "chat:none", 0L) == 0L, "none where it has none")
+  engine.close()
+}
+
+test "afresh: a place held for a login being read is no turn to stop, nothing kept" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("afresh-login-hold")
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  let key = "chat:c1"
+  let stop_tok = host_runtime::CancelToken::new()
+  owner.active.set(key, waiting_run("t-hold", stop_tok))
+  owner.failover.login_holds.set(key, "p")
+  let asked = clear_session_at(db, owner, key, true, 200L, "busy", "empty", "afresh", fn() -> Result[Unit, (Int, String)] { Ok(()) })
+  debug_assert(asked is Err((409, "busy")), "busy")
+  debug_assert(!owner.clearing.contains(key) && !owner.stopping.contains(key) && !host_runtime::cancelled(stop_tok), "nothing stopped or kept")
+  let _ = owner.failover.login_holds.remove(key)
+  owner.active.set(key, waiting_run("", host_runtime::CancelToken::new()))
+  debug_assert(clear_session_at(db, owner, key, true, 210L, "busy", "empty", "afresh", fn() -> Result[Unit, (Int, String)] { Ok(()) }) is Err((409, "busy")), "a run with no turn yet: busy")
+  debug_assert(!owner.clearing.contains(key), "nothing kept")
+  engine.close()
+}
+
+test "afresh: Node's afresh handed over keeps its Codex interrupt" {
+  let snap = match base_codec::json_parse("{\"key\":\"s1\",\"runtime\":\"codex\",\"turn\":{\"id\":\"t1\"},\"agent\":null,\"codexRunner\":\"codex-p1\",\"stopRequested\":false,\"afreshAfter\":\"t1\",\"codexInterruptPending\":true}") { Ok(j) => j; Err(e) => panic(e) }
+  let (switching, pending, _) = handed_switching([snap])
+  debug_assert(!switching.contains("s1"), "no switch")
+  debug_assert(pending.get("s1") == Some("t1"), "its interrupt kept")
+  debug_assert(handed_afresh([snap]).get("s1") == Some("t1"), "the afresh handed")
+}
+
+test "afresh at a handover: a turn that said a state ends as it said and is rotated, one that said none is left under way" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("afresh-handover")
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  let key = "chat:c1"
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,declared,wait_seconds) VALUES('t-w',?1,'input',100,'waiting',600)", [base_codec::json_str(key)]).is_ok(), "a turn that said it waits")
+  owner.clearing.set(key, ("t-w", true))
+  debug_assert(!afresh_at_handover(None, engine, db, owner, key, "t-w", 300L), "ended, not left under way")
+  debug_assert(af_turn(db, "t-w") == ("completed", "waiting", 600L), "ended waiting as it said")
+  debug_assert(af_row(db, key) == ("", 1L), "rotated with read_back")
+  debug_assert(af_said(db, key).contains("station.notice.afreshWaiting"), "said its wait is kept")
+  debug_assert(!owner.clearing.contains(key), "nothing kept")
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id='rs-2' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "a context again")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t-u',?1,'input',400)", [base_codec::json_str(key)]).is_ok(), "a turn that said none")
+  debug_assert(afresh_at_handover(None, engine, db, owner, key, "t-u", 500L), "left under way")
+  debug_assert(af_turn(db, "t-u").0 == "", "never ended")
+  debug_assert(af_row(db, key) == ("", 1L), "rotated with read_back")
+  debug_assert(af_said(db, key).contains("station.notice.afreshContinuing"), "said going on")
+  // (taken over with no process: settled as at a handover, through `afresh_at_handover` itself)
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id='rs-3' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "a context again")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,declared) VALUES('t-x',?1,'input',600,'all_done')", [base_codec::json_str(key)]).is_ok(), "a turn that said done")
+  let handed : Map[String, String] = Map::new()
+  handed.set(key, "t-x")
+  resume_handed_afresh(owner, handed, settle=fn(k : String, t : String, left : Option[(Int64, Int64, Int64)]) -> Unit { let _ = afresh_at_handover(None, engine, db, owner, k, t, 700L, handed_wait=left) })
+  debug_assert(af_turn(db, "t-x").0 == "completed" && af_row(db, key) == ("", 1L), "settled at once: ended as it said, rotated")
+  debug_assert(!owner.clearing.contains(key) && !owner.stopping.contains(key), "nothing kept")
+  engine.close()
+}
+
+test "afresh B through the turn's end: what was left of its wait goes on, and a rotated row is not warmed" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("afresh-mid-left")
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  let key = "chat:c1"
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,declared,wait_seconds) VALUES('t-wait',?1,'input',100,'waiting',600)", [base_codec::json_str(key)]).is_ok(), "waiting turn")
+  owner.active.set(key, waiting_run("t-wait", host_runtime::CancelToken::new()))
+  arm_mid_turn_wait(owner, key, "t-wait", 600L, 1000L)
+  debug_assert(clear_session_at(db, owner, key, true, 200L, "busy", "empty", "afresh", fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "taken")
+  // (590 s of its 600 s gone by as it ends)
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, key, "t-wait", Some("stopped"), dir, 300L, 591000L)
+  match owner.waiting.get(key) {
+    Some(t) => debug_assert(t.due_mono_ms == 601000L && t.seconds == 600L, "what was left of it: " + t.due_mono_ms.to_string())
+    None => panic("its wait armed")
+  }
+  let row = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("row") }
+  let fresh = wt_test_owner(dir)
+  debug_assert(row_reads_back(db, fresh, row, key), "a rotated row reads back: warm_now leaves it for the turn")
+  engine.close()
+}
+
+fn af_fail_rotation(db : sql_db::Db) -> Unit {
+  debug_assert(db.exec("CREATE TRIGGER af_no_rotate BEFORE UPDATE OF runtime_session_id ON sessions WHEN NEW.runtime_session_id IS NULL BEGIN SELECT RAISE(ABORT, 'injected'); END").is_ok(), "rotation made to fail")
+}
+
+test "afresh: a context that cannot be rotated is never gone on with in the old one" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("afresh-rotate-fails")
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  let key = "chat:c1"
+  af_fail_rotation(db)
+  // (at a handover, a turn that said no state: ended stopped, unsaid, never left under way in its old context)
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t-u',?1,'input',100)", [base_codec::json_str(key)]).is_ok(), "a turn that said none")
+  debug_assert(!afresh_at_handover(None, engine, db, owner, key, "t-u", 200L), "not left under way")
+  debug_assert(af_turn(db, "t-u").0 == "aborted", "ended stopped: " + af_turn(db, "t-u").0)
+  let running = match db.first("SELECT running FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => int_column(r, "running"); _ => -2L }
+  debug_assert(running == 0L && af_row(db, key).0 == "rs-1", "not running, its context as it was")
+  debug_assert(!af_said(db, key).contains("station.notice.stopped"), "never said stopped")
+  // (a turn that said it waits, ending as its afresh stopped it: held, nothing delivered in the old context)
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,declared,wait_seconds) VALUES('t-w',?1,'input',300,'waiting',600)", [base_codec::json_str(key)]).is_ok(), "a turn that said it waits")
+  owner.active.set(key, waiting_run("t-w", host_runtime::CancelToken::new()))
+  debug_assert(clear_session_at(db, owner, key, true, 310L, "busy", "empty", "afresh", fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "taken")
+  let mut finished = 0
+  let mut held = 0
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, key, "t-w", Some("stopped"), dir, 400L, 400L, on_finished=fn() -> Unit { finished += 1 }, on_finished_held=fn() -> Unit { held += 1 })
+  debug_assert(finished == 0 && held == 1, "held, nothing delivered: " + finished.to_string() + " " + held.to_string())
+  debug_assert(af_row(db, key).0 == "rs-1" && owner.waiting.contains(key), "its old context untouched, its wait kept")
+  engine.close()
+}
+
+test "afresh at a handover: a done or a need is told as such an end is, once, a wait goes on from what was left of it" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("afresh-handover-told")
+  let (engine, db) = clear_engine(dir)
+  let told : Array[String] = []
+  let owner = TurnOwner::{ ..wt_test_owner(dir), opener: Some(fn(turn : String, _child : String, state : String, _words : String) -> Unit { told.push(turn + ":" + state) }) }
+  let key = "chat:c1"
+  for state in [("t-a", "all_done"), ("t-n", "need_help")] {
+    let (id, said) = state
+    debug_assert(db.run("UPDATE sessions SET runtime_session_id='rs-x' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "a context")
+    debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,declared,need) VALUES(?2,?1,'input',100,?3,'approve it')", [base_codec::json_str(key), base_codec::json_str(id), base_codec::json_str(said)]).is_ok(), "a turn that said " + said)
+    debug_assert(!afresh_at_handover(None, engine, db, owner, key, id, 200L), "ended, not left under way")
+    debug_assert(af_turn(db, id).0 == "completed" && af_row(db, key) == ("", 1L), "ended as it said, rotated")
+  }
+  debug_assert(told == ["t-a:all_done", "t-n:need_human"], "told once each, never stopped: " + told.join(","))
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id='rs-y' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "a context")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,declared,wait_seconds) VALUES('t-w',?1,'input',300,'waiting',600)", [base_codec::json_str(key)]).is_ok(), "a turn that said it waits")
+  arm_mid_turn_wait(owner, key, "t-w", 600L, 1000L)
+  debug_assert(!afresh_at_handover(None, engine, db, owner, key, "t-w", 400L, now_mono_ms=591000L), "ended, not left under way")
+  debug_assert(told.length() == 2, "a wait tells no end: " + told.join(","))
+  match owner.waiting.get(key) {
+    Some(t) => debug_assert(t.due_mono_ms - 591000L >= 9000L && t.due_mono_ms - 591000L <= 11000L, "what was left of it: " + (t.due_mono_ms - 591000L).to_string())
+    None => panic("its wait armed")
+  }
+  debug_assert(af_turn(db, "t-w") == ("completed", "waiting", 600L) && af_said(db, key).contains("station.notice.afreshWaiting"), "ended waiting, said kept")
+  engine.close()
+}
+
+test "afresh kept to do: what cannot be rotated as it ends is rotated before anything starts, never started in the old context" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("afresh-pending")
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  let key = "chat:c1"
+  af_fail_rotation(db)
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t-u',?1,'input',100)", [base_codec::json_str(key)]).is_ok(), "a turn that said none")
+  owner.active.set(key, waiting_run("t-u", host_runtime::CancelToken::new()))
+  debug_assert(clear_session_at(db, owner, key, true, 150L, "busy", "empty", "afresh", fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "taken")
+  let _ = owner.active.remove(key)
+  debug_assert(!clear_after_stopped_with(None, db, owner, key, "t-u", 200L), "not rotated")
+  debug_assert(owner.afresh_pending.contains(key), "kept to do")
+  let row = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("row") }
+  debug_assert(ensure_pending_afresh(None, db, owner, row, key, 300L).is_err(), "still cannot be: nothing to start")
+  debug_assert(text_column(row, "runtime_session_id") == "rs-1" && owner.afresh_pending.contains(key), "its old context never let through")
+  debug_assert(db.exec("DROP TRIGGER af_no_rotate").is_ok(), "the fault gone")
+  debug_assert(ensure_pending_afresh(None, db, owner, row, key, 400L) is Ok(true), "rotated now")
+  debug_assert(text_column(row, "runtime_session_id") == "" && af_row(db, key) == ("", 1L) && !owner.afresh_pending.contains(key), "started in a new conversation, nothing kept")
+  debug_assert(ensure_pending_afresh(None, db, owner, row, key, 500L) is Ok(false), "nothing more to do")
+  engine.close()
+}
+
+test "afresh at a handover: settled once, a stale or another turn's call does nothing, a wait handed goes on from what was left of it" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("afresh-handover-once")
+  let (engine, db) = clear_engine(dir)
+  let told : Array[String] = []
+  let owner = TurnOwner::{ ..wt_test_owner(dir), opener: Some(fn(turn : String, _child : String, state : String, _words : String) -> Unit { told.push(turn + ":" + state) }) }
+  let key = "chat:c1"
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,declared) VALUES('t-a',?1,'input',100,'all_done')", [base_codec::json_str(key)]).is_ok(), "a turn that said done")
+  debug_assert(!afresh_at_handover(None, engine, db, owner, key, "t-a", 200L), "settled")
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id='rs-new' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "a new conversation")
+  let said = af_said(db, key)
+  debug_assert(!afresh_at_handover(None, engine, db, owner, key, "t-a", 300L) && !afresh_at_handover(None, engine, db, owner, key, "t-none", 300L), "stale calls")
+  debug_assert(told == ["t-a:all_done"] && af_row(db, key).0 == "rs-new" && af_said(db, key) == said, "nothing told, rotated or said again: " + told.join(","))
+  // (a clear kept for another turn is left as it is by a stale call)
+  owner.clearing.set(key, ("t-other", true))
+  debug_assert(!afresh_at_handover(None, engine, db, owner, key, "t-a", 350L), "stale")
+  debug_assert(owner.clearing.get(key) == Some(("t-other", true)), "another turn's clear left as it is")
+  let _ = owner.clearing.remove(key)
+  // (a wait handed by the station before, its process not taken up here: what was left of it, from its snapshot as
+  // read from the file, for the very wait it said then)
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,declared,wait_seconds,state_seq) VALUES('t-w',?1,'input',400,'waiting',600,2)", [base_codec::json_str(key)]).is_ok(), "a turn that said it waits")
+  let snaps = match base_codec::json_parse("[{\"key\":\"chat:c1\",\"runtime\":\"agy\",\"turn\":{\"id\":\"t-w\"},\"agent\":{\"pid\":1},\"stopRequested\":false,\"afreshAfter\":\"t-w\",\"midWaitingMs\":10000,\"midWaitingSeconds\":600,\"midWaitingDeclSeq\":2}]") {
+    Ok(Arr(xs)) => xs
+    _ => panic("snapshot")
+  }
+  resume_handed_afresh(owner, handed_afresh(snaps), mid_waiting=handed_mid_waiting(snaps), settle=fn(k : String, t : String, left : Option[(Int64, Int64, Int64)]) -> Unit { let _ = afresh_at_handover(None, engine, db, owner, k, t, 500L, now_mono_ms=50000L, handed_wait=left) })
+  match owner.waiting.get(key) {
+    Some(t) => debug_assert(t.due_mono_ms - 50000L >= 9000L && t.due_mono_ms - 50000L <= 11000L, "what was left of it: " + (t.due_mono_ms - 50000L).to_string())
+    None => panic("its wait armed")
+  }
+  debug_assert(af_turn(db, "t-w") == ("completed", "waiting", 600L), "ended waiting")
+  // (said again since: the wait handed is another's, its own taken as said now)
+  let _ = owner.waiting.remove(key)
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id='rs-9' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "a context again")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,declared,wait_seconds,state_seq) VALUES('t-v',?1,'input',800,'waiting',300,3)", [base_codec::json_str(key)]).is_ok(), "said again")
+  let stale = match base_codec::json_parse("[{\"key\":\"chat:c1\",\"runtime\":\"agy\",\"turn\":{\"id\":\"t-v\"},\"agent\":{\"pid\":1},\"stopRequested\":false,\"afreshAfter\":\"t-v\",\"midWaitingMs\":10000,\"midWaitingSeconds\":600,\"midWaitingDeclSeq\":2}]") {
+    Ok(Arr(xs)) => xs
+    _ => panic("snapshot")
+  }
+  resume_handed_afresh(owner, handed_afresh(stale), mid_waiting=handed_mid_waiting(stale), settle=fn(k : String, t : String, left : Option[(Int64, Int64, Int64)]) -> Unit { let _ = afresh_at_handover(None, engine, db, owner, k, t, 900L, now_mono_ms=60000L, handed_wait=left) })
+  match owner.waiting.get(key) {
+    Some(t) => debug_assert(t.due_mono_ms == 60000L + 300000L, "its wait as said now: " + (t.due_mono_ms - 60000L).to_string())
+    None => panic("its wait armed")
+  }
+
+  engine.close()
+}
+
+test "afresh owed: said in what is handed over, an idle session for it alone, and taken up as owed" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("afresh-pending-handover")
+  let (engine, db) = clear_engine(dir)
+  let pending : Map[String, Bool] = Map::new()
+  pending.set("chat:c1", true)
+  let other = base_codec::json_obj([("key", base_codec::json_str("s-other")), ("runtime", base_codec::json_str("claude"))])
+  let out = with_afresh_pending(db, [other], pending, 1000L)
+  debug_assert(out.length() == 2, "the idle session handed for it alone: " + out.length().to_string())
+  debug_assert(!(prop(out[0], "afreshPending") is Bool(true)), "another left as it was")
+  debug_assert(field(out[1], "key") == "chat:c1" && prop(out[1], "afreshPending") is Bool(true), "said owed")
+  let taken = handed_afresh_pending(out)
+  debug_assert(taken.contains("chat:c1") && !taken.contains("s-other"), "taken up as owed")
+  engine.close()
+}
+
+test "afresh owed: its old context is never compacted" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("afresh-pending-compact")
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  let key = "chat:c1"
+  debug_assert(db.run("UPDATE sessions SET running=0, runtime='claude', context_before=150000 WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "over its cap, idle")
+  debug_assert(compact_chat_preflight(db, owner, key).is_ok(), "compacted as ever with no afresh owed")
+  owner.afresh_pending.set(key, true)
+  match compact_chat_preflight(db, owner, key) {
+    Err(Busy) => ()
+    _ => panic("an afresh owed: no compaction in the old context")
+  }
+  engine.close()
+}

@@ -46,13 +46,13 @@ function listed(grants: HelperGrants): string {
   return `still.fail Helper's grants on ${machine()}:\n${rows.join("\n")}\n${screen}`;
 }
 
-/// `base`: this station's place in its control plane's pages (`<cloud>/w/<workspace>/s/<station>`), none when it has
+/// `base`: this station's place in its control plane's pages (`<cloud>/w/<workspace>/s/<station>`) for `session`, none when it has
 /// no pages; `grants`: none where there is no helper (not a Mac).
-export function permissionTools(grants: HelperGrants | null, base: () => string | null): Tool[] {
+export function permissionTools(grants: HelperGrants | null, base: (session: string) => string | null): Tool[] {
   return [
     {
       ...PERMISSIONS,
-      run: async (_session, args) => {
+      run: async (session, args) => {
         if (grants === null) return "This station is not a Mac with still.fail Helper: there is nothing to grant here.";
         const asked = args.request;
         if (asked === undefined || asked === "") {
@@ -70,14 +70,14 @@ export function permissionTools(grants: HelperGrants | null, base: () => string 
         const name = WHAT[asked].split(":")[0];
         if (asked === "localNetwork" && answer.window === "up") {
           const app = grants.view()?.localNetworkName ?? "the station";
-          const link = base();
+          const link = base(session);
           const where = answer.screen && link !== null ? `from wherever they are through the screen (post ${link}/screen/desktop on a line of its own with chat_post kind=need_human)` : `at ${machine()} itself (chat_post kind=need_human)`;
           return `System Settings › Privacy & Security › Local Network is open on ${machine()}. A person switches ${app} on there ${where}; it takes once ${app} starts again. End your turn; call permissions again to see whether it was granted.`;
         }
         if (answer.window === "granted") return `${name} is granted already.\n\n${listed(grants)}`;
         if (answer.window === "none") throw new Error("still.fail Helper's window could not be shown on this Mac.");
         if (answer.window === "closed") return `The window asking for ${name} was shown less than 3 minutes ago and closed without it; it is not shown again yet. Ask the person (chat_post kind=need_human) whether they want to grant it, and call this again in a few minutes.`;
-        const link = base();
+        const link = base(session);
         const folder = asked !== "capture" && asked !== "control" ? ", then Allow in the prompt macOS shows (a folder refused before opens System Settings › Files and Folders instead, to switch it on there)" : ", then drag still.fail Helper into the list System Settings shows";
         const how = answer.screen && link !== null
           ? `The screen can be seen and driven, so a person can grant it from wherever they are: post ${link}/screen/desktop on a line of its own (it shows as the screen's card) with chat_post kind=need_human, asking them to open it and click Allow in the still.fail Helper window${folder}.`

@@ -2,7 +2,7 @@ import "host_mesh"
 import "host_runtime"
 
 fn duplex_it_viewer(role : String, ws : String) -> host_mesh::Viewer {
-  host_mesh::Viewer::{
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "alice",
     email: "alice@example.com",
     name: "Alice",
@@ -499,7 +499,7 @@ fn test_member_duplex_phone_reverse_handshake_and_fin(w : World) -> Unit {
 }
 
 fn test_member_duplex_same_batch_fin_handoff(w : World) -> Unit {
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     workspace: "ws-1",
     home: true,
     email: "lin@example.com",

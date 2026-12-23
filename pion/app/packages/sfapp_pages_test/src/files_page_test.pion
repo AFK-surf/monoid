@@ -426,7 +426,7 @@ fn go_carets(t : ui::Tester) -> Int {
   let part = fn(shift : Int) { (((accent >> shift) & 0xFFL).to_double() / 255.0).to_float().to_double() }
 
   collections::arr_filter(t
-    .drawn_instances(), fn(a) { a[5] == 0.0 && a[2] > 0.0 && a[2] <= 4.0 && a[3] > 3.0 * a[2] && a[8] == part(24) && a[9] == part(16) && a[10] == part(8) })
+    .drawn_instances(), fn(a) { a[5] == 0.0 && a[2] > 0.0 && a[2] <= 4.0 && a[3] > 3.0 * a[2] && a[8] == part(24) && a[9] == part(16) && a[10] == part(8) && a[11] > 0.0 })
   .length()
 }
 
@@ -1149,4 +1149,39 @@ test "preview pane failure shows reason and Retry button and recovers on retry" 
   t.run_for(ui::move_most_ms)
   if !(reads.v == 2) { panic("assert_eq failed at files_page_test.mbt:1175: preview Retry re-calls drive.read") }
   if !(t.find(why) is Option::None) { panic("assertion failed at files_page_test.mbt:1176: preview error clears once retry succeeds") }
+}
+
+///|
+test "前往文件夹 in Comma's look: its field an input's, a point of line round it (InputBase); still.fail's none" {
+  for comma in [true, false] {
+    // (the look as the app is told it by its environment: the prefs it reads would turn one set by hand off again)
+    sfapp::new_run()
+    // (its source made as the tester's tree is, after the tester has set up: what it reads of the look then is told)
+    let kept : Array[sfbase::Source] = []
+    let made = fn() -> sfbase::Source {
+      if kept.length() == 0 { kept.push(sffixture::fixture("home")) }
+      kept[0]
+    }
+    let env = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=1280.0, h=800.0, platform=0, env=env, loc="src/sfapp_pages_test/files_page_test.pion:1@stillfail")
+    sfbase::app.nav.replace(.Files)
+    sfbase::app.nav.push(sfbase::Page::Drive(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
+    t.run_for(ui::move_most_ms)
+    t.key(ui::key_of_char('g'), mods=ui::mod_cmd + ui::mod_shift_key)
+    t.run_for(ui::move_most_ms)
+    let field = t.get(.Dialog).rect
+    // (its field: most of the dialog's width, a row's height, drawn with a line in Comma's look alone; inside the
+    // dialog)
+    let edged = collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).any(fn(d) {
+      d.h >= 28.0 && d.h <= 48.0 && d.w > field.2 / 2.0 && d.x >= field.0 && d.x + d.w <= field.0 + field.2 && d.edge.0 > 0.0
+    })
+    if edged != comma {
+      let seen : Array[String] = []
+      for d in collections::opt_unwrap(ui::view_tree()).drawn() {
+        if d.edge.0 > 0.0 && d.w > 200.0 { seen.push("\{d.x},\{d.y} \{d.w}x\{d.h} e\{d.edge.0}") }
+      }
+      panic("comma \{comma}: its field's line drawn \{edged}; dialog \{field.0},\{field.1} \{field.2}x\{field.3}; comma now \{sf::comma_look_now()}; edged: \{seen.join(" | ")}")
+    }
+    sf::set_comma_look(false)
+  }
 }

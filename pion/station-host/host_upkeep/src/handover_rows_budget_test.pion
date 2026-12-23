@@ -1,0 +1,533 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+// Adversarial tests for D12: `handover.rows` byte-budgeted batching and `rowsBody`/`bodyRows` body transport.
+// Covers:
+// 1. Multi-page head splitting for ~2 MiB of normal rows (200 x ~10 KiB), strictly under 1 MiB MAX_HEAD.
+// 2. Oversized single row (1.3 MiB) over `bodyRows: true` + raw body, including idempotent same-page replay.
+// 3. Legacy peer (`rowsBody: false`): normal ~2 MiB chat splits and succeeds; >960 KiB single row errors cleanly;
+//    750 KiB single row fits under 960 KiB hard cap.
+// 4. `HandIns::rows` fail-closed rejection of missing/malformed/non-array/empty body when `bodyRows: true`.
+// 5. `settle_outs` / `after_gone` (`again = true`) catch-up transferring a late 1.3 MiB row via body transport.
+
+fn hrb_check(ok : Bool, why : String) -> Unit {
+  if !ok {
+    panic(why)
+  }
+}
+
+fn hrb_repeat(chunk : String, times : Int) -> String {
+  let parts : Array[String] = []
+  for _ in 0..<times {
+    parts.push(chunk)
+  }
+  parts.join("")
+}
+
+fn hrb_tmpdir(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-hrb-" + tag + "-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+  hrb_check(station_sys::mkdir_p(dir), "mkdir tmpdir: " + dir)
+  dir
+}
+
+fn hrb_cleanup(dir : String) -> Unit {
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn hrb_words() -> Words {
+  Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+}
+
+fn hrb_init_station(dir : String) -> sql_db::Db {
+  let cfg = "{\"profiles\":[{\"id\":\"cc\",\"name\":\"Demo\",\"runtime\":\"claude\",\"share\":{\"id\":\"S-DEMO\"}}]}"
+  hrb_check(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "write config.json")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  hrb_check(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  db
+}
+
+fn hrb_seed_chat(db : sql_db::Db, data : String, key : String) -> Unit {
+  let room = data + "/sessions/chat/" + key + "/workspace"
+  hrb_check(station_sys::mkdir_p(room), "mkdir room")
+  hrb_check(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat',?1,'claude','cc',?2,'tok-demo',1000,1000,'w1')",
+      [base_codec::json_str(key), base_codec::json_str(room)],
+    ).is_ok(),
+    "insert session",
+  )
+  hrb_check(
+    db.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','100.1',1000,?1)",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "insert thread",
+  )
+  hrb_check(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'chat',1000)",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "insert thread_session",
+  )
+}
+
+fn hrb_insert_entry(db : sql_db::Db, n : Int, text : String) -> Unit {
+  hrb_check(
+    db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,?1,?2,'message','person','lin@example.com',?3,'[]',?4)",
+      [base_codec::json_int(n), base_codec::json_str("ts." + n.to_string()), base_codec::json_str(text), base_codec::json_int(1000 + n)],
+    ).is_ok(),
+    "insert entry " + n.to_string(),
+  )
+}
+
+fn hrb_ins(data : String) -> HandIns {
+  HandIns::{
+    data: data,
+    here: "st-b",
+    home: "w1",
+    lang: hrb_words(),
+    shown: fn(_ : Array[String]) -> Unit { () },
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    machines: fn() -> Map[String, Bool] { Map::new() },
+    update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(HandInIndex::new()),
+    stop: host_runtime::CancelToken::new(),
+  }
+}
+
+fn hrb_begin(w : World, ins : HandIns, src_data : String, id : String, key : String) -> base_codec::Json {
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("handover.begin")),
+    ("workspace", base_codec::json_str("w1")),
+    ("origin", base_codec::json_str("st-a")),
+    ("id", base_codec::json_str(id)),
+    ("keys", station_common::json_str_arr([key])),
+    ("ws", base_codec::json_str("w1")),
+    ("dataDir", base_codec::json_str(src_data)),
+    ("accounts", base_codec::json_obj([("cc", base_codec::json_obj([("share", base_codec::json_str("S-DEMO")), ("name", base_codec::json_str("Demo"))]))])),
+    ("nowhere", base_codec::json_arr([])),
+    ("machines", base_codec::json_obj([])),
+    ("connects", base_codec::json_obj([])),
+    ("described", base_codec::json_arr([])),
+    ("stoppedFor", base_codec::json_null()),
+    ("bindings", base_codec::json_obj([])),
+    ("runtimeSessions", base_codec::json_arr([])),
+  ])
+  match ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None) {
+    Ok(ans) => ans
+    Err(e) => panic("handover.begin failed: " + e)
+  }
+}
+
+fn hrb_wrap(id : String, req : base_codec::Json) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = match req {
+    Obj(f) => {
+      let c : Array[(String, base_codec::Json)] = []
+      for x in f {
+        c.push(x)
+      }
+      c
+    }
+    _ => []
+  }
+  base_codec::json_obj_set(fields, "workspace", base_codec::json_str("w1"))
+  base_codec::json_obj_set(fields, "origin", base_codec::json_str("st-a"))
+  base_codec::json_obj_set(fields, "id", base_codec::json_str(id))
+  base_codec::json_obj(fields)
+}
+
+test "D12 handover.rows splits 200x10KiB rows under head budget and lands 100% intact" (w : World) {
+  host_shim::set_world(w)
+  let src = hrb_tmpdir("split-src")
+  let dst = hrb_tmpdir("split-dst")
+  let db_a = hrb_init_station(src)
+  let db_b = hrb_init_station(dst)
+  db_b.close()
+  let key = "chat-split-200"
+  hrb_seed_chat(db_a, src, key)
+  let pad10k = hrb_repeat("0123456789abcdef", 640) // 10240 bytes
+  for i in 1..<201 {
+    hrb_insert_entry(db_a, i, "entry-" + i.to_string() + ":" + pad10k)
+  }
+
+  let ins = hrb_ins(dst)
+  let id = "hrb-split-1"
+  let begun = hrb_begin(w, ins, src, id, key)
+  hrb_check(base_codec::json_get(begun, "rowsBody") is Some(Bool(true)), "HandIns::begin must advertise rowsBody: true")
+
+  let mut pages_sent = 0
+  let mut max_head_bytes = 0
+  let mut body_pages = 0
+  let ask = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+    let wrapped = hrb_wrap(id, req)
+    let text = base_codec::json_stringify(wrapped)
+    let head_len = text.to_bytes().length()
+    if head_len > max_head_bytes {
+      max_head_bytes = head_len
+    }
+    hrb_check(head_len < 1048576, "head exceeded 1 MiB MAX_HEAD: " + head_len.to_string())
+    pages_sent += 1
+    if bytes.is_some() {
+      body_pages += 1
+    }
+    ins.answer_from(w, "st-a", "w1", text, bytes)
+  }
+
+  let sent = Sent::{ entries: Map::new(), letters: Map::new(), usage: Map::new(), counts: counts_zero(), given: [] }
+  match send_rows(db_a, [key], false, false, true, sent, false, ask, rows_body=true) {
+    Ok(_) => ()
+    Err(e) => panic("send_rows failed: " + e)
+  }
+  hrb_check(pages_sent >= 3, "expected >= 3 pages for ~2 MiB of rows, got " + pages_sent.to_string())
+  hrb_check(body_pages == 0, "10 KiB rows should stay in head budget, got body_pages=" + body_pages.to_string())
+  hrb_check(max_head_bytes < 1048576, "max head must stay strictly under 1 MiB: " + max_head_bytes.to_string())
+
+  let db_b2 = match sql_db::Db::attach(dst + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  match db_b2.first("SELECT COUNT(*) AS c FROM entries", []) {
+    Ok(Some(r)) => hrb_check(match sql_db::row_val(r, "c") { Num(n, _) => n.to_int() == 200; _ => false }, "expected 200 entries on dst")
+    _ => panic("count query failed")
+  }
+  match db_b2.first("SELECT text FROM entries WHERE n=1", []) {
+    Ok(Some(r)) => hrb_check(match sql_db::row_val(r, "text") { Str(s) => s == "entry-1:" + pad10k; _ => false }, "entry 1 content mismatch")
+    _ => panic("entry 1 missing")
+  }
+  match db_b2.first("SELECT text FROM entries WHERE n=200", []) {
+    Ok(Some(r)) => hrb_check(match sql_db::row_val(r, "text") { Str(s) => s == "entry-200:" + pad10k; _ => false }, "entry 200 content mismatch")
+    _ => panic("entry 200 missing")
+  }
+  db_b2.close()
+  ins.release_all_update_holds()
+  db_a.close()
+  hrb_cleanup(src)
+  hrb_cleanup(dst)
+}
+
+test "D12 handover.rows transfers 1.3 MiB single row via bodyRows + raw body and deduplicates replay" (w : World) {
+  host_shim::set_world(w)
+  let src = hrb_tmpdir("big-src")
+  let dst = hrb_tmpdir("big-dst")
+  let db_a = hrb_init_station(src)
+  let db_b = hrb_init_station(dst)
+  db_b.close()
+  let key = "chat-big-row"
+  hrb_seed_chat(db_a, src, key)
+  let big_text = "BIG-START:" + hrb_repeat("ABCDEFGHIJKLMNOP", 85000) + ":BIG-END" // ~1.36 MiB
+  hrb_insert_entry(db_a, 1, "before-big")
+  hrb_insert_entry(db_a, 2, big_text)
+  hrb_insert_entry(db_a, 3, "after-big")
+
+  let ins = hrb_ins(dst)
+  let id = "hrb-big-1"
+  let begun = hrb_begin(w, ins, src, id, key)
+  hrb_check(base_codec::json_get(begun, "rowsBody") is Some(Bool(true)), "rowsBody advertised")
+
+  let mut body_calls = 0
+  let mut replay_ok = false
+  let ask = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+    let wrapped = hrb_wrap(id, req)
+    let text = base_codec::json_stringify(wrapped)
+    let head_len = text.to_bytes().length()
+    hrb_check(head_len < 1048576, "head exceeded 1 MiB")
+    if base_codec::json_get(wrapped, "bodyRows") is Some(Bool(true)) {
+      body_calls += 1
+      hrb_check(head_len < 4096, "bodyRows head must be tiny (< 4096), got " + head_len.to_string())
+      match bytes {
+        Some(b) => hrb_check(b.to_bytes().length() > 1300000, "body must carry > 1.3 MiB payload")
+        None => panic("bodyRows: true must carry Some(body)")
+      }
+      let first = ins.answer_from(w, "st-a", "w1", text, bytes)?
+      // Replay exact same page idempotently: must succeed without duplicating row or counts.
+      let second = ins.answer_from(w, "st-a", "w1", text, bytes)?
+      replay_ok = base_codec::json_get(second, "ok") is Some(Bool(true))
+      return Ok(first)
+    }
+    ins.answer_from(w, "st-a", "w1", text, bytes)
+  }
+
+  let sent = Sent::{ entries: Map::new(), letters: Map::new(), usage: Map::new(), counts: counts_zero(), given: [] }
+  match send_rows(db_a, [key], false, false, true, sent, false, ask, rows_body=true) {
+    Ok(_) => ()
+    Err(e) => panic("send_rows big failed: " + e)
+  }
+  hrb_check(body_calls == 1, "expected exactly 1 bodyRows call, got " + body_calls.to_string())
+  hrb_check(replay_ok, "idempotent replay of bodyRows page must return ok: true")
+
+  // Verify handover.counts matches sent.counts (no double-count from replay).
+  let counts_req = hrb_wrap(id, base_codec::json_obj([("method", base_codec::json_str("handover.counts"))]))
+  let counts_ans = match ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(counts_req), None) {
+    Ok(c) => jget(c, "counts")
+    Err(e) => panic("counts failed: " + e)
+  }
+  hrb_check(differs(hrb_words(), sent.counts, counts_ans).is_none(), "counts must match after bodyRows + replay")
+
+  let db_b2 = match sql_db::Db::attach(dst + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  match db_b2.first("SELECT COUNT(*) AS c FROM entries", []) {
+    Ok(Some(r)) => hrb_check(match sql_db::row_val(r, "c") { Num(n, _) => n.to_int() == 3; _ => false }, "expected exactly 3 entries")
+    _ => panic("count failed")
+  }
+  match db_b2.first("SELECT text FROM entries WHERE n=2", []) {
+    Ok(Some(r)) => hrb_check(match sql_db::row_val(r, "text") { Str(s) => s == big_text; _ => false }, "1.3 MiB entry text must match verbatim")
+    _ => panic("big entry missing")
+  }
+  db_b2.close()
+  ins.release_all_update_holds()
+  db_a.close()
+  hrb_cleanup(src)
+  hrb_cleanup(dst)
+}
+
+test "D12 legacy peer (rowsBody=false): normal large chat splits cleanly, 750 KiB single row fits cap, >960 KiB errors clearly" (w : World) {
+  host_shim::set_world(w)
+  // 1) Normal ~2 MiB chat to legacy peer succeeds via 700 KiB head splits (no bodyRows).
+  let src = hrb_tmpdir("leg-src")
+  let dst = hrb_tmpdir("leg-dst")
+  let db_a = hrb_init_station(src)
+  let db_b = hrb_init_station(dst)
+  db_b.close()
+  let key = "chat-leg-ok"
+  hrb_seed_chat(db_a, src, key)
+  let pad10k = hrb_repeat("0123456789abcdef", 640)
+  for i in 1..<201 {
+    hrb_insert_entry(db_a, i, "leg-" + i.to_string() + ":" + pad10k)
+  }
+  let ins = hrb_ins(dst)
+  let id = "hrb-leg-1"
+  let _ = hrb_begin(w, ins, src, id, key)
+  let mut leg_pages = 0
+  let ask_leg = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+    hrb_check(bytes.is_none(), "legacy peer must not receive raw body")
+    hrb_check(base_codec::json_get(req, "bodyRows").is_none(), "legacy peer must not receive bodyRows")
+    let wrapped = hrb_wrap(id, req)
+    let text = base_codec::json_stringify(wrapped)
+    hrb_check(text.to_bytes().length() < 1048576, "legacy head must stay < 1 MiB")
+    leg_pages += 1
+    ins.answer_from(w, "st-a", "w1", text, None)
+  }
+  let sent1 = Sent::{ entries: Map::new(), letters: Map::new(), usage: Map::new(), counts: counts_zero(), given: [] }
+  match send_rows(db_a, [key], false, false, true, sent1, false, ask_leg, rows_body=false) {
+    Ok(_) => ()
+    Err(e) => panic("legacy normal large chat should succeed: " + e)
+  }
+  hrb_check(leg_pages >= 3, "legacy normal large chat split into >= 3 pages")
+
+  // 2) Single 750 KiB row (between 700 KiB budget and 960 KiB hard cap) to legacy peer succeeds in head.
+  let db_mid = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  hrb_check(station_store::init_schema(db_mid, wait_ms=1).is_ok(), "schema mid")
+  hrb_seed_chat(db_mid, src, "chat-mid")
+  let text750k = hrb_repeat("0123456789abcdef", 48000) // 768000 bytes (750 KiB)
+  hrb_insert_entry(db_mid, 1, text750k)
+  let mut mid_sent = 0
+  let sent_mid = Sent::{ entries: Map::new(), letters: Map::new(), usage: Map::new(), counts: counts_zero(), given: [] }
+  match send_rows(
+    db_mid,
+    ["chat-mid"],
+    false,
+    false,
+    false,
+    sent_mid,
+    false,
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+      hrb_check(bytes.is_none(), "mid legacy uses head")
+      hrb_check(base_codec::json_stringify(req).to_bytes().length() <= HANDOVER_ROWS_HEAD_HARD_CAP, "mid fits hard cap")
+      mid_sent += 1
+      Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    },
+    rows_body=false,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("750 KiB row should fit legacy hard cap: " + e)
+  }
+  hrb_check(mid_sent >= 1, "mid row sent")
+  db_mid.close()
+
+  // 3) Single >960 KiB row to legacy peer fails with clear error and does not drop or send oversized head.
+  let db_over = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  hrb_check(station_store::init_schema(db_over, wait_ms=1).is_ok(), "schema over")
+  hrb_seed_chat(db_over, src, "chat-over")
+  let text1m = hrb_repeat("0123456789abcdef", 65000) // 1040000 bytes (> 960 KiB)
+  hrb_insert_entry(db_over, 1, text1m)
+  let sent_over = Sent::{ entries: Map::new(), letters: Map::new(), usage: Map::new(), counts: counts_zero(), given: [] }
+  let over_res = send_rows(
+    db_over,
+    ["chat-over"],
+    false,
+    false,
+    false,
+    sent_over,
+    false,
+    fn(req : base_codec::Json, _bytes : Option[String]) -> Result[base_codec::Json, String] {
+      hrb_check(base_codec::json_stringify(req).to_bytes().length() <= HANDOVER_ROWS_HEAD_HARD_CAP, "must never send >960 KiB head")
+      Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    },
+    rows_body=false,
+  )
+  match over_res {
+    Err(e) => hrb_check(e.contains("too large") && e.contains("update the target station"), "expected clear error, got: " + e)
+    Ok(_) => panic("expected error for >960 KiB row to legacy peer")
+  }
+  db_over.close()
+
+  ins.release_all_update_holds()
+  db_a.close()
+  hrb_cleanup(src)
+  hrb_cleanup(dst)
+}
+
+test "D12 HandIns::rows rejects missing, malformed, non-array, and empty body when bodyRows is true" (w : World) {
+  host_shim::set_world(w)
+  let src = hrb_tmpdir("bad-src")
+  let dst = hrb_tmpdir("bad-dst")
+  let db_b = hrb_init_station(dst)
+  db_b.close()
+  let key = "chat-bad-body"
+
+  let cases : Array[(String, Option[String])] = [
+    ("missing", None),
+    ("malformed", Some("{not valid json")),
+    ("non-array", Some("{\"table\":\"sessions\",\"rows\":[]}")),
+    ("empty-array", Some("[]")),
+  ]
+  for i in 0..<cases.length() {
+    let (label, raw_body) = cases[i]
+    let ins = hrb_ins(dst)
+    let id = "hrb-bad-" + i.to_string()
+    let _ = hrb_begin(w, ins, src, id, key)
+    let req = hrb_wrap(
+      id,
+      base_codec::json_obj([
+        ("method", base_codec::json_str("handover.rows")),
+        ("page", base_codec::json_str("p-" + i.to_string())),
+        ("bodyRows", base_codec::json_bool(true)),
+      ]),
+    )
+    match ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), raw_body) {
+      Err(_) => ()
+      Ok(_) => panic("expected fail-closed Err for bodyRows case: " + label)
+    }
+    ins.release_all_update_holds()
+  }
+
+  hrb_cleanup(src)
+  hrb_cleanup(dst)
+}
+
+test "D12 settle_outs / after_gone catch-up transfers late 1.3 MiB row via bodyRows + raw body" (w : World) {
+  host_shim::set_world(w)
+  let src = hrb_tmpdir("settle-src")
+  let dst = hrb_tmpdir("settle-dst")
+  let db_a = hrb_init_station(src)
+  let db_b = hrb_init_station(dst)
+  db_b.close()
+  let key = "chat-settle-big"
+  hrb_seed_chat(db_a, src, key)
+  hrb_insert_entry(db_a, 1, "initial-entry")
+
+  let ins = hrb_ins(dst)
+  let id = "hrb-settle-1"
+  let begun = hrb_begin(w, ins, src, id, key)
+  let rows_body = base_codec::json_get(begun, "rowsBody") is Some(Bool(true))
+  hrb_check(rows_body, "rowsBody must be true")
+
+  // First pass: send initial rows, mark handed_over + write out/<id>.json at step=gone with rowsBody persisted.
+  let sent = Sent::{ entries: Map::new(), letters: Map::new(), usage: Map::new(), counts: counts_zero(), given: [] }
+  match send_rows(
+    db_a,
+    [key],
+    false,
+    false,
+    true,
+    sent,
+    false,
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+      ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(hrb_wrap(id, req)), bytes)
+    },
+    rows_body=rows_body,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("first pass send_rows: " + e)
+  }
+  hrb_check(
+    db_a.run(
+      "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES(?1,'st-b','w1',1,1,2000)",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "insert handed_over",
+  )
+  let o = HandOut::{
+    data: src,
+    here: "st-a",
+    home: "w1",
+    id: id,
+    to: "st-b",
+    to_name: "beta",
+    ws: "w1",
+    keys: [key],
+    lang: hrb_words(),
+    stopped_for: "",
+    no_history: false,
+  }
+  hrb_check(fs_mkdir_p(w, handover_dir(src) + "/out"), "mkdir out")
+  hrb_check(note_out(w, o, "gone", sent_fields(sent, false, false, thread_mentions=false, rows_body=rows_body)).is_ok(), "note_out gone")
+
+  // Late 1.3 MiB entry arrives on source after step=gone, before settle_outs runs.
+  let late_big = "LATE-BIG:" + hrb_repeat("0123456789abcdef", 85000) + ":END"
+  hrb_insert_entry(db_a, 2, late_big)
+  db_a.close()
+
+  let mut saw_late_body = false
+  let mut settled_called = false
+  let hooks = HandoverHooks::{
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    release_stopped: fn(_ : String) -> Unit { () },
+    changed: fn(_ : Array[String]) -> Unit { () },
+  }
+  let ask_for = fn(_to : String, _ws : String) -> ((base_codec::Json, Option[String]) -> Result[base_codec::Json, String]) {
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+      let text = base_codec::json_stringify(req)
+      hrb_check(text.to_bytes().length() < 1048576, "settle_outs head must stay < 1 MiB")
+      if base_codec::json_get(req, "bodyRows") is Some(Bool(true)) && bytes.is_some() {
+        saw_late_body = true
+      }
+      ins.answer_from(w, "st-a", "w1", text, bytes)
+    }
+  }
+  let told = OutsTold::{
+    unshown: fn(_ : String, _ : String, _ : String, _ : String, _ : Array[String]) -> Unit { () },
+    settled: fn(sid : String) -> Unit { if sid == id { settled_called = true } },
+  }
+  settle_outs(w, src, "st-a", "st-b", hooks, ask_for, told=Some(told))
+  hrb_check(saw_late_body, "settle_outs must forward late 1.3 MiB row via bodyRows + raw body")
+  hrb_check(settled_called, "settle_outs must settle handover after catch-up")
+
+  let db_b2 = match sql_db::Db::attach(dst + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  match db_b2.first("SELECT text FROM entries WHERE n=2", []) {
+    Ok(Some(r)) => hrb_check(match sql_db::row_val(r, "text") { Str(s) => s == late_big; _ => false }, "late 1.3 MiB entry must land verbatim on dst")
+    _ => panic("late 1.3 MiB entry missing on dst")
+  }
+  db_b2.close()
+  ins.release_all_update_holds()
+  hrb_cleanup(src)
+  hrb_cleanup(dst)
+}

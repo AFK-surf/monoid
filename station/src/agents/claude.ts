@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { link, mkdir, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { applyClaudePrivacyEnv } from "./claude-privacy-env.ts";
 import { REPO_RULES_COMMAND, hookCommand, hookNode } from "./repo-rules.ts";
 import { SLACK_SPOKEN, SPEAKS, SPEAKS_WRITING } from "../tools/mcp.ts";
 import { RenewRefused } from "../accounts/console.ts";
@@ -28,9 +29,10 @@ import { chars } from "./live.ts";
 import { CLAUDE_TOKEN_MARGIN_MS, machineClaudeToken, type Env, type MachineToken } from "./machine-logins.ts";
 import { fileCredentialsSoon, takeBack, takeBackMissing } from "./no-keychain.ts";
 import { type Events, type Replayed, OwnProcessDriver, OwnProcessSession } from "./own-process.ts";
-import { accessKind, expandRoute, isMachine, keyFile, profileEnv, profileFast, profileModel, takesFast } from "./profiles.ts";
+import { accessKind, expandRoute, isMachine, keyFile, keyHelperCommand, profileEnv, profileFast, profileModel, takesFast } from "./profiles.ts";
 import { runnerBinarySoon, type RunnerInfo } from "./runner.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
+import { resolveCommandOrDesktop } from "./desktop-apps.ts";
 import type { AgentsHost } from "./mb-agents.ts";
 import { TOOL_SERVERS, cleanEnv, unreachable, uuid, type BackgroundTask, type OpenOptions, type Profile } from "./runtime.ts";
 import { keepLocal } from "../ops/agent-env.ts";
@@ -47,6 +49,7 @@ const TUI_NODE = hookNode(TUI_BRIDGE);
 const tuiRunner = (info: RunnerInfo) => /(?:^|[\\/])claude-tui\.mjs$/.test(info.args[0] ?? "");
 
 const MCP_TOKEN_VAR = "STILLFAIL_MCP_TOKEN";
+
 /// Inherited variables that would let a session authenticate as something other than its profile.
 const SCRUBBED = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"];
 
@@ -60,10 +63,13 @@ const flagOf = (args: string[], flag: string) => {
 /// as the session is set, else as its profile is. Fixed for the process, as its effort is.
 const fastFor = (options: OpenOptions): boolean | undefined => (takesFast(options.profile) ? (options.fast ?? profileFast(options.profile)) : undefined);
 
-/// Whether Claude Code Artifacts is enabled for this session (absent for terminal-continued sessions with empty
-/// instructions, whose tools stay as they began; otherwise follows the profile's `claudeArtifacts`, on by default).
-const artifactsFor = (options: OpenOptions): boolean | undefined =>
-  options.instructions === "" ? undefined : options.profile.claudeArtifacts !== false;
+/// Pool copies always run with Artifacts off. Other profiles keep their terminal-started tools on continuation
+/// and follow `claudeArtifacts` in station-started sessions.
+const artifactsFor = (options: OpenOptions): boolean | undefined => {
+  const share = options.profile.share as Json;
+  if (share?.borrowed === true && share.origin === "pool") return false;
+  return options.instructions === "" ? undefined : options.profile.claudeArtifacts !== false;
+};
 
 /// The Fast a process was started with (its --settings' `fastMode`).
 function fastOf(args: string[]): boolean | undefined {
@@ -75,20 +81,33 @@ function fastOf(args: string[]): boolean | undefined {
   }
 }
 
-/// The Claude Code Artifacts setting a process was started with (undefined for terminal-continued sessions without
-/// `--append-system-prompt-file`; otherwise false if `--settings` sets `enableArtifact: false`, else true).
+/// Read an explicit Artifacts disable even for terminal continuations. Otherwise the system prompt flag identifies
+/// processes started with the station's default setting.
 function artifactsOf(args: string[]): boolean | undefined {
-  if (!args.includes("--append-system-prompt-file")) return undefined;
   try {
-    return JSON.parse(flagOf(args, "--settings") ?? "")?.enableArtifact === false ? false : true;
-  } catch {
-    return true;
-  }
+    if (JSON.parse(flagOf(args, "--settings") ?? "{}")?.enableArtifact === false) return false;
+  } catch { /* A process without valid inline settings still has the default for its launch path. */ }
+  return args.includes("--append-system-prompt-file") ? true : undefined;
 }
 
 /// Normalizes a Claude Code station MCP URL (`/mcp/core` -> `/mcp`) so handover comparisons treat split and legacy
 /// processes on the same agents' door as identical.
 export const normalizeMcpUrl = (url: string): string => url.replace(/\/mcp\/core$/, "/mcp");
+
+/// The third-party MCP servers a process mounts apart from `stillfail` (`/mcp/core`), one a display, from the session's
+/// `[<display>=]<server>[@<station>]` (another station's server, its route pinned to that station for this process's
+/// life): Claude Code names each `sf-<display>`, Pi `piMountName(display)`.
+export function mcpMounts(baseMcpUrl: string, servers: readonly string[]): { display: string; url: string; server: string }[] {
+  const out: { display: string; url: string; server: string }[] = [];
+  const seen = new Set<string>();
+  for (const srv of servers) {
+    const display = srv.split("@")[0]!.split("=")[0]!;
+    if (!display || display === "stillfail" || seen.has(display)) continue;
+    seen.add(display);
+    out.push({ display, url: `${baseMcpUrl}/x/${encodeURIComponent(srv)}`, server: srv });
+  }
+  return out;
+}
 
 /// The address of the station's tools a process was started with (its --mcp-config); null when it does not say.
 export function mcpUrlOf(args: string[]): string | null {
@@ -215,21 +234,13 @@ export const SUBAGENT_HOOK = fileURLToPath(import.meta.url.endsWith(".ts") ? new
 /// (2.1.323, 2026-11-14: a hook asleep, the main agent's chat_post made as the time ran out); Claude Code's own limit
 /// is ten minutes, before the main agent's every post. One run takes 26 ms here.
 const SUBAGENT_HOOK_SECONDS = 10;
-/// A subagent never speaks in a chat (tools/mcp.ts `SPEAKS`), and Claude Code gives one every tool of its session: a
-/// PreToolUse hook on exactly those tools, as Claude Code names them, so that no other call starts a process for it,
-/// and on slack_api, whose writes it refuses and whose reads it lets through (the hook is told the methods that
-/// speak: `SLACK_SPOKEN`, the list the threads rule goes by and a streamed message).
+/// Best-effort UX guardrail: a subagent should not speak in a chat (tools/mcp.ts `SPEAKS`), and Claude Code gives one
+/// every tool of its session, so we attach a PreToolUse hook on those tools and on `slack_api` writes (`SLACK_SPOKEN`).
 /// On every session that has the station's tools, one continued from a terminal too: with the hook and without, a
 /// session's requests were the same (system prompt, tools, messages; 2.1.323, 2026-11-14), so its cache holds.
-/// `disableAllHooks: false` goes with it wherever it goes (`open`): --settings is read over the user's, the project's
-/// and the local settings file, any of which turned every hook off with `disableAllHooks: true`, this one too, and a
-/// subagent wrote <cwd>/.claude/settings.local.json so and posted (measured, same day; with false said here its next
-/// call was refused as its first). So a person's own hooks, turned off by them in one of those files, run again in a
-/// station's sessions.
-/// What it does not hold: a subagent's shell has the session's token as its parent's has, and a call made from there
-/// is the session's to the station; a managed policy's `disableAllHooks` or `allowManagedHooksOnly`, Claude Code run
-/// bare or in safe mode, and a workspace it does not trust each still turn this hook off (read in 2.1.323's code by
-/// its reviewer, not run); and what goes wrong in the hook lets the call through (its file says why).
+/// This is NOT a security or isolation boundary: subagents share the session's OS user and `STILLFAIL_MCP_TOKEN`,
+/// hook errors/timeouts fail open (`|| true` / `exit(0)`) so the main agent is never silenced, and we do NOT force
+/// `disableAllHooks: false` (an operator's explicit `disableAllHooks: true` is respected).
 export const SILENT_SUBAGENTS = {
   PreToolUse: [
     {
@@ -349,6 +360,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
   }
 
   async open(options: OpenOptions, events: Events): Promise<ClaudeSession> {
+    this.checkRunning();
     const home = options.profile.home;
     await mkdir(home, { recursive: true });
     if (options.resume !== undefined) {
@@ -363,18 +375,9 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
       const authHeader = { Authorization: `Bearer \${${MCP_TOKEN_VAR}}` };
       const baseMcpUrl = normalizeMcpUrl(options.mcpUrl);
       mcpServersConfig.stillfail = { type: "http", url: `${baseMcpUrl}/core`, headers: authHeader };
-      const seenExtra = new Set<string>();
-      // (`[<display>=]<server>[@<station>]`: shown as `sf-<display>`; another station's server, its route pinned to
-      // that station for this process's life)
-      for (const srv of options.mcpServers ?? []) {
-        const name = srv.split("@")[0]!.split("=")[0]!;
-        if (!name || name === "stillfail" || seenExtra.has(name)) continue;
-        seenExtra.add(name);
-        mcpServersConfig[`sf-${name}`] = {
-          type: "http",
-          url: `${baseMcpUrl}/x/${encodeURIComponent(srv)}`,
-          headers: authHeader,
-        };
+      // (shown as `sf-<display>`)
+      for (const { display, url } of mcpMounts(baseMcpUrl, options.mcpServers ?? [])) {
+        mcpServersConfig[`sf-${display}`] = { type: "http", url, headers: authHeader };
       }
     }
     const mcpConfig = { mcpServers: mcpServersConfig };
@@ -408,15 +411,15 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     if (options.textOnly) args.push("--strict-mcp-config", "--tools", "", "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands", "--no-chrome");
     if (ours) args.push("--disallowedTools", DISALLOWED.join(","));
     // A key the station renews in a file (a Kimi sign-in's token, minutes long): Claude Code's key helper reads it,
-    // again every minute and after a 401 (Claude Code runs it in a POSIX shell, Git Bash on Windows).
+    // again every minute and after a 401 (in a POSIX shell, or under the cmd.exe Windows gives it: keyHelperCommand).
     const file = keyFile(options.profile);
     const fast = fastFor(options);
     const artifacts = artifactsFor(options);
     const settings = {
       ...(ours ? SETTINGS : {}),
-      // With the station's tools, its subagents kept from speaking, whatever a settings file of the machine says of hooks.
-      ...(options.textOnly ? {} : { disableAllHooks: false, hooks: hooksOf(ours ? SETTINGS.hooks : {}, SILENT_SUBAGENTS) }),
-      ...(file === undefined ? {} : { apiKeyHelper: `cat '${file.replaceAll("'", `'\\''`)}'` }),
+      // Best-effort UX guardrail keeping subagents from speaking; never override an operator's `disableAllHooks`.
+      ...(options.textOnly ? {} : { hooks: hooksOf(ours ? SETTINGS.hooks : {}, SILENT_SUBAGENTS) }),
+      ...(file === undefined ? {} : { apiKeyHelper: keyHelperCommand(file) }),
       // The most context it runs with: it compacts on its own at it (its window for the model, clamped to the model's).
       ...(options.context === undefined ? {} : { autoCompactWindow: options.context }),
       // Said either way: one turned on by hand in its home (/fast) would otherwise stay on.
@@ -485,6 +488,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     // Claude Code nudges a model that has gone a few turns without writing to the user to say what it is doing. Here
     // ordinary output reaches nobody, so the nudge turned into status posts in the chat; the instructions say when to post.
     env.CLAUDE_CODE_SILENT_TURN_REMINDER ??= "0";
+    applyClaudePrivacyEnv(env);
 
     // Renewed while it runs, it is never started again for its token; one read from a file again after a 401 is not
     // stopped at the first.
@@ -493,12 +497,13 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     session.fast = fast;
     session.artifacts = artifacts;
     session.rated = this.raterOf(options.profile);
+    const command = await resolveCommandOrDesktop(this.command, env);
     if (tui) {
       // First-run appearance selection is for a person at a terminal. The TUI still requires a trusted workspace for hooks.
       env.IS_DEMO = "1";
-      await this.start(session, options, process.execPath, [TUI_BRIDGE, TUI_NODE, await runnerBinarySoon(), this.command, ...args], await withShellCommand(this.command, env) as Record<string, string>);
+      await this.start(session, options, process.execPath, [TUI_BRIDGE, TUI_NODE, await runnerBinarySoon(), command, ...args], await withShellCommand(command, env) as Record<string, string>);
     } else {
-      await this.start(session, options, this.command, args, env);
+      await this.start(session, options, command, args, env);
     }
     return session;
   }

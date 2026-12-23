@@ -11,9 +11,9 @@ import { ConnectedSurface, MEMBERS_MS } from "../connects/surface.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import type { Attachment } from "../store/store.ts";
-import { type ChatEvent, type ChatMessage, type Handler, type InboundFile, type Member, type ModelChoice, type Person, type Place, type ThreadRef, isNotice, matchesProposalNotice, splitForSlack } from "../sessions/chat.ts";
+import { type ChatEvent, type ChatMessage, type Handler, type InboundFile, type Member, type ModelChoice, type Person, type Place, type ThreadRef, isCapActionStale, isNotice, matchesProposalNotice, splitForSlack } from "../sessions/chat.ts";
 import { type CardEnd, endedWords } from "../connects/card-ends.ts";
-import { type Stands, type Words, answerOf, answeredBlocks, endedBlocks, loginBlocks, loginCodeOf, loginEnteredBlocks, markdownBlocks, questionBlocks, standsBlock } from "./cards.ts";
+import { type Stands, type Words, answerOf, answeredBlocks, capActedBlocks, capActionOf, capChoiceBlocks, capStaleBlocks, endedBlocks, loginBlocks, loginCodeOf, loginEnteredBlocks, markdownBlocks, questionBlocks, standsBlock } from "./cards.ts";
 import { NEW_CHAT_COMMAND } from "./apps.ts";
 import { modelOptions, modelValue, newChatBlocks, newChatView, submittedChat } from "./new-chat.ts";
 import { ThreadStatus } from "./status.ts";
@@ -59,11 +59,13 @@ export async function identityOf(client: SlackClient, token: string): Promise<Sl
 }
 
 /// Checks a token pair without connecting: the bot token must authenticate, and the app-level token must be allowed to
-/// open a Socket Mode connection. Its problems are said in `lang`.
-export async function verifySlackTokens(client: SlackClient, appToken: string, botToken: string, lang: Lang = stationLang()): Promise<[SlackIdentity | null, string[]]> {
+/// open a Socket Mode connection. Its problems are said in `lang`. When `botToken` is `null` (an OAuth-installed app
+/// whose install has not sent its bot token yet), `station.slackApp.notInstalled` is reported instead of `botPrefix`.
+export async function verifySlackTokens(client: SlackClient, appToken: string, botToken: string | null, lang: Lang = stationLang()): Promise<[SlackIdentity | null, string[]]> {
   const errors: string[] = [];
   let identity: SlackIdentity | null = null;
-  if (!botToken.startsWith("xoxb-")) errors.push(tr(lang, "station.slackTokens.botPrefix"));
+  if (botToken === null) errors.push(tr(lang, "station.slackApp.notInstalled"));
+  else if (!botToken.startsWith("xoxb-")) errors.push(tr(lang, "station.slackTokens.botPrefix"));
   else {
     try {
       identity = await identityOf(client, botToken);
@@ -435,7 +437,11 @@ export class SlackSurface extends ConnectedSurface {
         if (envelope?.type === "interactive") {
           ack();
           if (envelope.payload?.type === "block_actions") {
-            const pressed = loginCodeOf(envelope.payload) !== null ? this.enterCode(envelope.payload, handler) : this.answer(envelope.payload, handler);
+            const pressed = capActionOf(envelope.payload) !== null
+              ? this.capActed(envelope.payload, handler)
+              : loginCodeOf(envelope.payload) !== null
+                ? this.enterCode(envelope.payload, handler)
+                : this.answer(envelope.payload, handler);
             void pressed.catch((error) => log.error("slack", "failed to take a card's answer", { error: (error as Error).message }));
           }
           return;
@@ -491,7 +497,7 @@ export class SlackSurface extends ConnectedSurface {
       if (first === null && typeof posted?.ts === "string") first = posted.ts;
       if (typeof posted?.ts === "string") this.heard(thread.channel, thread.threadTs, posted.ts, { text: said, blocks, ...(question ? { question } : {}) });
     };
-    const question = card && (card.type === "options" || card.type === "text" || card.type === "login") ? card : null;
+    const question = card && (card.type === "options" || card.type === "text" || card.type === "login" || card.type === "capChoice") ? card : null;
     let parts = splitForSlack(message, 3500).filter((t) => t !== "");
     // A question is one message with its buttons; what is too long for it goes before it, in parts.
     let asking = "";
@@ -503,9 +509,11 @@ export class SlackSurface extends ConnectedSurface {
     if (question) {
       const before = first;
       const blocks =
-        question.type === "login"
-          ? loginBlocks(asking, stationLang(), question.page ?? null, question.page ? !(await this.sharedOut(thread.channel)) : true)
-          : questionBlocks(asking, question, stationLang());
+        question.type === "capChoice"
+          ? capChoiceBlocks(asking, question, stationLang())
+          : question.type === "login"
+            ? loginBlocks(asking, stationLang(), question.page ?? null, question.page ? !(await this.sharedOut(thread.channel)) : true)
+            : questionBlocks(asking, question, stationLang());
       await send(asking, blocks, true);
       const ts = this.ends.get(`${thread.channel}/${thread.threadTs}`)?.ts;
       if (ts !== undefined) {
@@ -630,6 +638,59 @@ export class SlackSurface extends ConnectedSurface {
     const end = this.ends.get(key);
     if (end?.ts === asked && end.mine !== null) end.mine = { text: asking, blocks: entered };
     await this.update(channel, asked, asking, entered);
+  }
+
+  /// A cap-queue card's action button pressed (`sf_cap_retry` / `sf_cap_reassign`): routes `capAction` to the owning
+  /// station without recording a chat message, then updates the card to remove buttons.
+  private async capActed(payload: Json, handler: Handler) {
+    const cap = capActionOf(payload);
+    if (cap === null) return;
+    const channel = text(payload?.channel?.id) || text(payload?.container?.channel_id);
+    const asked = text(payload?.message?.ts) || text(payload?.container?.message_ts);
+    const threadTs = text(payload?.message?.thread_ts) || text(payload?.container?.thread_ts) || asked;
+    const user = text(payload?.user?.id);
+    if (channel === "" || asked === "" || user === "") return;
+    const lang = stationLang();
+    const tell = (said: string) =>
+      this.client.api(
+        "chat.postEphemeral",
+        [
+          ["channel", channel],
+          ["user", user],
+          ["thread_ts", threadTs],
+          ["text", said],
+        ],
+        this.botToken,
+      );
+    const replace = async (blocks: Json[], asking: string) => {
+      const key = `${channel}/${threadTs}`;
+      if (this.stands.get(key)?.ts === asked) this.stands.delete(key);
+      const end = this.ends.get(key);
+      if (end?.ts === asked && end.mine !== null) end.mine = { text: asking, blocks };
+      await this.update(channel, asked, asking, blocks);
+    };
+    const markAnswered = () => {
+      this.answered.add(asked);
+      if (this.answered.size > 500) this.answered.delete(this.answered.values().next().value!);
+    };
+    const finishStale = async () => {
+      markAnswered();
+      await tell(tr(lang, "station.cap.stale"));
+      const [asking, words] = this.wordsOf(asked, payload);
+      await replace(capStaleBlocks(words, lang), asking);
+    };
+    if (this.answered.has(asked)) return void (await finishStale());
+    try {
+      await handler({ type: "capAction", channel, threadTs, ts: asked, user, action: cap.action, session: cap.session, turn: cap.turn });
+    } catch (error) {
+      if (isCapActionStale(error)) return void (await finishStale());
+      return void (await tell(tr(lang, "station.slack.answerUnconfirmed")));
+    }
+    markAnswered();
+    const [asking, words] = this.wordsOf(asked, payload);
+    const who = (await this.userName(user)) ?? "";
+    const actionLabel = tr(lang, cap.action === "reassign" ? "station.cap.switchAccount" : "station.cap.retry");
+    await replace(capActedBlocks(words, who, actionLabel, lang), asking);
   }
 
   /// What a pressed card says, to be shown again under its answer: its message's text, and its words (cards.ts `Words`):

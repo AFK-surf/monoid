@@ -3,9 +3,6 @@
 //   handover + per-waiter cancellation + stopped/restarted ReadIndexBuilder, mid-read DROP INDEX snapshot.
 // - `station/test/legacy-people-since-store.test.ts`: handover + per-waiter cancellation + restarted
 //   ReadIndexBuilder, mid-read DROP INDEX entries_people_since snapshot.
-// - `station/test/legacy-decision-time-store.test.ts`: ReadIndexBuilder handover/stop/restart resume,
-//   missing auxiliary time index fallback (prepared=false/true + reopen), bounded 100 vs 1000 workspace
-//   isolation, and missing sessions_by_connect / decision_checks_session.
 // - `station/test/legacy-edits-store.test.ts`: Store::restate_queued_card across edits_step/drain,
 //   4-lookup shared ReadIndexBuilder preparation after handover with interleaving order proof.
 // - `station/test/legacy-login-store.test.ts`: active-branch vm_steps & EXPLAIN across 80 vs 800,
@@ -102,7 +99,8 @@ fn lsc_people_ready(db : sql_db::Db, thread : Int64) -> Bool {
   lsc_count(db, "SELECT COUNT(*) AS n FROM legacy_people_time_scopes WHERE thread=?1 AND complete=1", [sql_db::int64_to_json(thread)]) == 1
 }
 
-test "parity(legacy-closed-index-store): deleted chat guard, handover/cancel/restart resume, and mid-read DROP INDEX snapshot" {
+test "parity(legacy-closed-index-store): deleted chat guard, handover/cancel/restart resume, and mid-read DROP INDEX snapshot" (w : World) {
+  station_sys::set_world(w)
   // 1. Queued closed-card request does not recreate state after chat is deleted
   let dir1 = lsc_temp_dir("lsc-closed-del")
   let path1 = dir1 + "/stillfail.db"
@@ -219,7 +217,8 @@ test "parity(legacy-closed-index-store): deleted chat guard, handover/cancel/res
   lsc_rm_db(dir3, path3)
 }
 
-test "parity(legacy-people-since-store): handover/cancel/restart resume and mid-read DROP INDEX snapshot" {
+test "parity(legacy-people-since-store): handover/cancel/restart resume and mid-read DROP INDEX snapshot" (w : World) {
+  station_sys::set_world(w)
   // 1. Handover, cancellation, and restarted builder preserve requested progress
   let dir1 = lsc_temp_dir("lsc-people-worker")
   let path1 = dir1 + "/stillfail.db"
@@ -309,86 +308,8 @@ test "parity(legacy-people-since-store): handover/cancel/restart resume and mid-
   lsc_rm_db(dir2, path2)
 }
 
-test "parity(legacy-decision-time-store): handover/restart resume and missing auxiliary time index fallback" {
-  let dir = lsc_temp_dir("lsc-dec-time")
-  let path = dir + "/stillfail.db"
-  let init = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic("open: " + e.message) }
-  lsc_exec(
-    init.db,
-    "INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES" +
-    "('mine','ws-m','ember','thread','claude','cc','/w/m','m',1,1)," +
-    "('other','ws-o','ember','thread','claude','cc','/w/o','o',1,1);" +
-    "INSERT INTO decision_checks(session,created_at,result) VALUES('mine',100,'{\"ok\":1}');",
-  )
-  let _ = init.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<300 {
-      let _ = t.run("INSERT INTO decision_checks(session,created_at,result) VALUES('other',?1,'{}')", [base_codec::json_int(i + 1)])?
-    }
-    Ok(())
-  })
-  lsc_exec(init.db, "DROP INDEX IF EXISTS decision_checks_lately;")
-  init.db.close()
-
-  let st = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic("reopen: " + e.message) }
-  lsc_exec(
-    st.db,
-    "DROP INDEX IF EXISTS decision_checks_lately;" +
-    "CREATE TABLE legacy_decision_time_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,cursor INTEGER,end_id INTEGER,complete INTEGER NOT NULL) WITHOUT ROWID;" +
-    "CREATE TABLE legacy_decision_time(id INTEGER PRIMARY KEY,created_at INTEGER NOT NULL,session TEXT NOT NULL);" +
-    "CREATE INDEX legacy_decision_time_at ON legacy_decision_time(created_at,session);" +
-    "INSERT INTO legacy_decision_time_meta VALUES(1,1,NULL,(SELECT MAX(id) FROM decision_checks),0);" +
-    "CREATE TRIGGER legacy_decision_time_ins AFTER INSERT ON decision_checks BEGIN INSERT OR REPLACE INTO legacy_decision_time(id,created_at,session) VALUES(NEW.id,NEW.created_at,NEW.session); END;" +
-    "CREATE TRIGGER legacy_decision_time_upd AFTER UPDATE ON decision_checks BEGIN INSERT OR REPLACE INTO legacy_decision_time(id,created_at,session) VALUES(NEW.id,NEW.created_at,NEW.session); END;" +
-    "CREATE TRIGGER legacy_decision_time_del AFTER DELETE ON decision_checks BEGIN DELETE FROM legacy_decision_time WHERE id=OLD.id; END;",
-  )
-  let old = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic("attach old: " + e.message) }
-  lsc_must(builders_legacy::decision_time_step(st.db) is Ok(false), "first decision_time_step partial")
-  let stop = host_runtime::CancelToken::new()
-  let b1 = ReadIndexBuilder::new(path, stop, handover_open=false)
-  let ch1 = b1.register_waiter(KEY_DECISION_TIME, host_runtime::CancelToken::new())
-  lsc_must(b1.step_one(st.db) is Ok(false), "no progress before handover")
-  lsc_must(lsc_count(st.db, "SELECT complete AS n FROM legacy_decision_time_meta WHERE id=1", []) == 0, "complete=0 before handover")
-  lsc_exec(old, "INSERT INTO decision_checks(session,created_at,result) VALUES('mine',105,'{\"passed\":true,\"options\":{\"opt1\":{\"passed\":true}}}');")
-  b1.stop()
-  match ch1.recv_timeout(50L) {
-    Ok(Some(Err(m))) => lsc_must(m == "station stopping", "stop before handover settles")
-    _ => panic("expected station stopping")
-  }
-  let b2 = ReadIndexBuilder::new(path, stop, handover_open=true)
-  let ch2 = b2.register_waiter(KEY_DECISION_TIME, host_runtime::CancelToken::new())
-  for _ in 0..<64 {
-    let _ = b2.step_one(st.db)
-    match ch2.recv_timeout(0L) {
-      Ok(Some(Ok(_))) => break
-      Ok(Some(Err(m))) => panic("b2 err: " + m)
-      _ => ()
-    }
-  }
-  lsc_must(lsc_count(st.db, "SELECT complete AS n FROM legacy_decision_time_meta WHERE id=1", []) == 1, "complete=1 after handover")
-  let pc_args = base_codec::json_obj([
-    ("since", base_codec::json_int(50)),
-    ("viewer", base_codec::json_obj([("workspace", base_codec::json_str("ws-m")), ("home", base_codec::json_bool(false))])),
-  ])
-  let got_json = match readops_core::policy_checks_json_str(st.db, pc_args) {
-    Ok(s) => s
-    Err(e) => panic("policy_checks: " + readops_core::read_error_message(e))
-  }
-  lsc_must(got_json.contains("\"checked\":1"), "sees later check: " + got_json)
-
-  // Drop auxiliary time index -> policy_checks_json_str returns null cleanly without crashing
-  lsc_exec(st.db, "DROP INDEX IF EXISTS legacy_decision_time_at;")
-  let after_drop = match readops_core::policy_checks_json_str(st.db, pc_args) {
-    Ok(s) => s
-    Err(e) => panic("after_drop: " + readops_core::read_error_message(e))
-  }
-  lsc_must(after_drop == "null", "fallback after drop returns null: " + after_drop)
-  b2.stop()
-  old.close()
-  st.db.close()
-  lsc_rm_db(dir, path)
-}
-
-test "parity(legacy-edits-store): Store::restate_queued_card during edits_step/drain and 4-lookup shared ReadIndexBuilder" {
+test "parity(legacy-edits-store): Store::restate_queued_card during edits_step/drain and 4-lookup shared ReadIndexBuilder" (w : World) {
+  station_sys::set_world(w)
   // 1. Card restatement sees latest eligible edit throughout preparation and drain
   let dir1 = lsc_temp_dir("lsc-edits-restate")
   let path1 = dir1 + "/stillfail.db"
@@ -514,7 +435,8 @@ test "parity(legacy-edits-store): Store::restate_queued_card during edits_step/d
   lsc_rm_db(dir2, path2)
 }
 
-test "parity(legacy-login-store): active-branch vm_steps 80 vs 800, v12 pre-card 100-entry upgrade, and completed non-recheck" {
+test "parity(legacy-login-store): active-branch vm_steps 80 vs 800, v12 pre-card 100-entry upgrade, and completed non-recheck" (w : World) {
+  station_sys::set_world(w)
   // 1. Active-branch vm_steps across 80 vs 800 entries: prepared lookup hits PK with constant vm_steps
   let vms_after : Array[Int] = []
   for count in [80, 800] {
@@ -592,7 +514,8 @@ test "parity(legacy-login-store): active-branch vm_steps 80 vs 800, v12 pre-card
   lsc_rm_db(dir, path)
 }
 
-test "parity(legacy-said-store): 180-step randomized recursive_triggers OFF/ON fuzz and ReadIndexBuilder handover/restart/drain" {
+test "parity(legacy-said-store): 180-step randomized recursive_triggers OFF/ON fuzz and ReadIndexBuilder handover/restart/drain" (w : World) {
+  station_sys::set_world(w)
   // 1. 180-step randomized fuzz across recursive_triggers OFF/ON comparing native vs legacy_said + said_state
   for recursive in [false, true] {
     let s0 = match station_store::Store::open("") { Ok(s) => s; Err(e) => panic(e.message) }

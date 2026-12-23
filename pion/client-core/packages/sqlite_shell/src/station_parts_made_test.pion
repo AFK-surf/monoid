@@ -1,0 +1,128 @@
+// What the overviews' hot table (`station_part`) is made of: a new account's database makes it whole at once, one
+// from before has its columns added one at a time, and both read the same columns and keep the same rows as their
+// triggers write them.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn spm_rows(db : sql::Sql, q : String) -> String {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[base_codec::Json] = []
+      for r in rows {
+        out.push(base_codec::json_arr(r))
+      }
+      base_codec::json_stringify(base_codec::json_arr(out))
+    }
+    sql::SqlResult::Err(e) => panic("station parts made: " + e.message)
+  }
+}
+
+fn spm_run(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Unit {
+  match db.run(q, params) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("station parts made: " + e.message)
+  }
+}
+
+fn spm_asked(s : SqliteShell, from : Int, prefix : String) -> Array[String] {
+  let out : Array[String] = []
+  for i in from..<s.ran.length() {
+    if s.ran[i].starts_with(prefix) { out.push(s.ran[i]) }
+  }
+  out
+}
+
+fn spm_open(s : SqliteShell, name : String) -> sql::Sql {
+  match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("station parts made: open " + name + ": " + e.message)
+  }
+}
+
+test "station_part made whole at once reads as one made before and given its columns one at a time" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let fresh = spm_open(s, "fresh")
+  for table in ["chat", "station"] {
+    must(spm_asked(s, 0, "ALTER TABLE " + table + " ").length() == 0, "a new " + table + " has all columns")
+  }
+  let alters = spm_asked(s, 0, "ALTER TABLE station_part ")
+  must(alters.length() == 0, "a new database alters none of it: " + alters.join(" | "))
+  // (the table as a core from before made it, before its fields' columns were added)
+  let old = match sql::Sql::open(s.sh, "old") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  match old.exec(store::migrations()[0]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  match old.exec("CREATE TABLE station_part (address TEXT PRIMARY KEY, part TEXT NOT NULL, row TEXT, chat TEXT, formerly TEXT, profiles TEXT)") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  old.close()
+  let from = s.ran.length()
+  let upgraded = spm_open(s, "old")
+  must(spm_asked(s, from, "ALTER TABLE station ADD COLUMN ") == ["ALTER TABLE station ADD COLUMN made INTEGER"], "station upgrade")
+  let chat_alters = spm_asked(s, from, "ALTER TABLE chat ADD COLUMN ")
+  let extra = store::chat_added_columns()
+  must(chat_alters.length() == extra.length(), "each missing chat column")
+  for i in 0..<extra.length() {
+    must(chat_alters[i] == "ALTER TABLE chat ADD COLUMN " + extra[i], "chat upgrade order")
+  }
+  for q in ["PRAGMA user_version", "PRAGMA table_info(chat)", "PRAGMA table_info(station)", "SELECT type, name, sql FROM sqlite_master WHERE type IN ('index','trigger') ORDER BY type, name"] {
+    must(spm_rows(fresh, q) == spm_rows(upgraded, q), "same schema after upgrade for " + q)
+  }
+  let chats : Array[String] = []
+  for db in [fresh, upgraded] {
+    spm_run(db, "INSERT INTO chat(station,id,archived,ord,json) VALUES ('ws/a','one',0,1,'{}')", [])
+    spm_run(db, "UPDATE chat SET title='changed', watched=1 WHERE id='one'", [])
+    let row = spm_rows(db, "SELECT * FROM chat")
+    must(row.contains("changed"), "updated chat")
+    chats.push(row)
+    spm_run(db, "DELETE FROM chat WHERE id='one'", [])
+    must(spm_rows(db, "SELECT * FROM chat") == "[]", "deleted chat")
+  }
+  must(chats[0] == chats[1], "same chat after insert and update")
+  let added = spm_asked(s, from, "ALTER TABLE station_part ADD COLUMN ")
+  must(added.length() == 16, "one from before given each column it lacks: " + added.length().to_string())
+  let info = "PRAGMA table_info(station_part)"
+  let cols = spm_rows(fresh, info)
+  must(cols == spm_rows(upgraded, info), "the same columns, in order, of the same types and constraints:\n" + cols + "\n" + spm_rows(upgraded, info))
+  must(cols.contains("[19,\"alerts_rev\",\"INTEGER\",0,null,0]") && cols.contains("[21,\"brief_rev\",\"INTEGER\",0,null,0]") && cols.contains("[1,\"part\",\"TEXT\",1,null,0]"), "every field and its revision: " + cols)
+  must(spm_rows(fresh, "PRAGMA table_info(station_part_profiles)") == spm_rows(upgraded, "PRAGMA table_info(station_part_profiles)"), "the profiles' table alike")
+  // (an overview written, changed and let go of: each database's triggers keep the same rows)
+  let both = [fresh, upgraded]
+  let parts = "SELECT * FROM station_part ORDER BY address"
+  let profiles = "SELECT * FROM station_part_profiles ORDER BY address"
+  let put = "INSERT INTO station (address, kind, json) VALUES (?, 'overview', ?)"
+  let first = "{\"counts\":{\"running\":2},\"interrupted\":1,\"software\":{\"claude\":\"1.0\"},\"settings\":{\"a\":1},\"profiles\":{\"p\":{\"model\":\"m\"}}}"
+  let second = "{\"counts\":{\"running\":0},\"software\":{\"claude\":\"2.0\"},\"alerts\":[{\"k\":\"disk\"}],\"profiles\":{\"p\":{\"model\":\"n\"}}}"
+  let seen : Array[String] = []
+  for db in both {
+    spm_run(db, put, [base_codec::json_str("ws/a"), base_codec::json_str(first)])
+    spm_run(db, put, [base_codec::json_str("ws/b"), base_codec::json_str("not json")])
+    let written = spm_rows(db, parts) + spm_rows(db, profiles)
+    spm_run(db, "UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'", [base_codec::json_str(second), base_codec::json_str("ws/a")])
+    let changed = spm_rows(db, parts) + spm_rows(db, profiles)
+    spm_run(db, "DELETE FROM station WHERE address = ? AND kind = 'overview'", [base_codec::json_str("ws/a")])
+    let dropped = spm_rows(db, parts) + spm_rows(db, profiles)
+    must(written.contains("ws/a") && written != changed && !dropped.contains("ws/a"), "written, changed and let go of: " + written + " / " + changed + " / " + dropped)
+    seen.push(written + "\n" + changed + "\n" + dropped)
+  }
+  must(seen[0] == seen[1], "the same rows kept:\n" + seen[0] + "\n--\n" + seen[1])
+  s.dispose()
+}
+
+test "overview profiles must contain one JSON value per slot" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  let db = spm_open(sh, "overview-slots")
+  spm_run(db, "INSERT INTO station(address,kind,made,json) VALUES ('a','overview',2,'{\"profiles\":2}'),('b','overview',2,'{\"profiles\":0}')", [])
+  // The separator would join these two fragments into one valid object.
+  spm_run(db, "INSERT INTO station_profile(address,ord,json) VALUES ('a',0,'{\"a\":1'),('a',1,'\"b\":2}')", [])
+  let q = "SELECT " + store::overview_profiles_sql(db) + " FROM station s ORDER BY s.address"
+  must(spm_rows(db, q) == "[[null],[\"[]\"]]", "reject fragments and keep empty arrays")
+  spm_run(db, "UPDATE station_profile SET json=CAST(ord AS TEXT)", [])
+  must(spm_rows(db, q) == "[[\"[0,1]\"],[\"[]\"]]", "keep valid slots in order")
+  sh.dispose()
+}

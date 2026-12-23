@@ -1,0 +1,35 @@
+// Unit tests for `collapse_state_union` across all four `(all, all)` combinations and idempotency.
+
+fn csu_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("collapse_state_union: " + msg) }
+}
+
+test "collapse_state_union: covers all four (all, all) combinations and idempotency" {
+  let ff_a = "{\"d\":false,\"x\":[\"project:a\",\"project:b\"]}"
+  let ff_b = "{\"d\":false,\"x\":[\"project:b\",\"project:c\"]}"
+  // (false, ax) U (false, bx) => (false, ax U bx)
+  let r_ff = collapse_state_union(ff_a, ff_b)
+  csu_must(r_ff == "{\"d\":false,\"x\":[\"project:a\",\"project:b\",\"project:c\"]}", "ff: " + r_ff)
+  csu_must(collapse_state_union(r_ff, ff_b) == r_ff, "ff idempotent")
+
+  let tt_a = "{\"d\":true,\"x\":[\"project:a\",\"project:b\"]}"
+  let tt_b = "{\"d\":true,\"x\":[\"project:b\",\"project:c\"]}"
+  // (true, ax) U (true, bx) => (true, ax ∩ bx)
+  let r_tt = collapse_state_union(tt_a, tt_b)
+  csu_must(r_tt == "{\"d\":true,\"x\":[\"project:b\"]}", "tt: " + r_tt)
+  csu_must(collapse_state_union(r_tt, tt_b) == r_tt, "tt idempotent")
+
+  // (true, ax) U (false, bx) => (true, ax \ bx)
+  let r_tf = collapse_state_union(tt_a, ff_b)
+  csu_must(r_tf == "{\"d\":true,\"x\":[\"project:a\"]}", "tf: " + r_tf)
+  csu_must(collapse_state_union(r_tf, ff_b) == r_tf, "tf idempotent")
+
+  // (false, ax) U (true, bx) => (true, bx \ ax)
+  let r_ft = collapse_state_union(ff_a, tt_b)
+  csu_must(r_ft == "{\"d\":true,\"x\":[\"project:c\"]}", "ft: " + r_ft)
+  csu_must(collapse_state_union(r_ft, ff_a) == r_ft, "ft idempotent")
+
+  // Empty string (none collapsed) acts as identity for union.
+  csu_must(collapse_state_union("", ff_a) == ff_a, "empty left ff")
+  csu_must(collapse_state_union(tt_a, "") == tt_a, "empty right tt")
+}

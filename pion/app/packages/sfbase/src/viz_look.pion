@@ -1,0 +1,263 @@
+import "sf"
+import "ui"
+
+// The look of a widget an agent writes (.mbui): one surface and what stands on it.
+//
+// A widget's card is its one surface (the card's ground, the card's corner, room inside it); what stands in it is
+// drawn flat on that surface, never a box in a box: a card in a card is a section, a stat a column of words, a key and
+// its value a row between hairlines, a diff its words marked, a link a row. Its words keep four steps: the card's
+// title (title, semibold), a part's head (ui, medium), what is read (body) and what is said of it (ui or meta,
+// muted); a number to be read at a glance is the display's size, its unit beside it on its baseline. Only what is
+// its own kind of thing (code, a flow's step, a callout) stands on a faint ground of the ink, concentric with the
+// card. Every colour is the theme's (light, dark, the glass and Comma looks alike).
+
+///|
+/// A card's title: its one strong line.
+let viz_title_words : ui::TextStyle = ui::text_style(size=.Title, weight=.Semibold, color=.Fg)
+
+///|
+/// What a card's title says more (its subtitle), and a widget's own.
+let viz_subtitle_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted)
+
+///|
+/// A part's head in a card: a chart's, a diff's, a range's.
+let viz_head_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg)
+
+///|
+/// What names a value (a stat's label, a key, a control's name): read, but quieter than the value.
+let viz_label_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted)
+
+///|
+/// A value beside its key (a key-value row, a control's reading): tabular, so a column of them lines up.
+let viz_value_words : ui::TextStyle = ui::text_style(size=.Body, color=.Fg, tabular=true)
+
+// (a stat's number, the size read at a glance, and its unit on its baseline: 00_init_order.pion's viz_stat_val and
+// viz_stat_unit)
+
+///|
+/// A widget's quietest words: where its data came from and when, an axis's ticks.
+let viz_note_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted)
+
+///|
+/// What stands on a card as its own kind of thing (code, a flow's step, a callout): the ink, faint.
+let viz_faint_ground : ui::Color = .A(.Fg, .O5)
+
+///|
+/// A widget's surface: a card in a chat's words (a row's corner, 20 in, 16 between its parts; 18 in and 14 between
+/// on a narrow screen). Never less in than it is round, so nothing standing in it (a badge, a row lit under the
+/// pointer) is ever in its corner's arc.
+fn viz_surface() -> ui::Style {
+  style_kept("viz_surface", fn() {
+    ui::style(w=.Full, p=.S5, gap=.S4, radius=sf::look_radius(sf::row_radius), bg=.Card, narrow=ui::patch(p=.S4_5, gap=.S3_5))
+  })
+}
+
+///|
+/// A card in a card: a section of it, flat on its surface.
+fn viz_section() -> ui::Style {
+  css_kept("w=Full gap=S3")
+}
+
+///|
+/// What stands on a card as its own kind of thing: a faint ground, its corner the small one's.
+fn viz_faint_box() -> ui::Style {
+  style_kept("viz_faint_box", fn() { ui::style(w=.Full, p=.S3, gap=.S1, radius=sf::look_radius(sf::small_radius), bg=viz_faint_ground) })
+}
+
+///|
+/// A hairline between rows (a key-value list's, a table's).
+fn viz_hairline() -> ui::Style {
+  style_kept("viz_hairline", fn() { sf::rule_line })
+}
+
+///|
+/// The widest a widget placed in a chat's words is drawn: as wide as it reads well, its rows not stretched across a
+/// wide window.
+let viz_inline_most : Double = 640.0
+
+///|
+/// A key in a key-value row: the row's size, quieter than its value.
+let viz_key_words : ui::TextStyle = ui::text_style(size=.Body, color=.Muted)
+
+///|
+/// The widest a key-value row's value is drawn before it wraps: its key keeps room beside it.
+let viz_kv_value_most : Double = 320.0
+
+///|
+/// A row of a list drawn between hairlines (a key-value list's): 8 over and under its words, none over the first nor
+/// under the last, so the list stands where its words do.
+fn viz_list_row(first : Bool, last : Bool) -> ui::Style {
+  viz_list_ends(viz_list_row_base(), first, last)
+}
+
+///|
+/// A list's row, 8 over and under its words (viz_list_row's).
+fn viz_list_row_base() -> ui::Style {
+  style_kept("viz_list_row_base", fn() { ui::style(row=true, w=.Full, gap=.S3, align=.AStart, justify=.JBetween, py=.S2) })
+}
+
+///|
+/// A list's row `base` with no room over it where it is the first, nor under it where it is the last.
+fn viz_list_ends(base : ui::Style, first : Bool, last : Bool) -> ui::Style {
+  let over = if first { base.then(ui::style(pt=.S0)) } else { base }
+  if last { over.then(ui::style(pb=.S0)) } else { over }
+}
+
+///|
+/// A table's row: its head 8 over the hairline under it, each row as a list's (8 over and under, 6 when small).
+fn viz_table_row(first : Bool, last : Bool, small : Bool, head? : Bool) -> ui::Style {
+  let head = match head { Some(h) => h, None => false }
+  if head {
+    return viz_table_head()
+  }
+  let base = if small { viz_table_row_small() } else { viz_table_row_base() }
+  viz_list_ends(base, first, last)
+}
+
+///|
+/// A table's head: 8 over the hairline under it, its words on their foot.
+fn viz_table_head() -> ui::Style {
+  style_kept("viz_table_head", fn() { ui::style(row=true, w=.Full, gap=.S3, align=.AEnd, justify=.JBetween, pb=.S2) })
+}
+
+///|
+/// A table's row: 8 over and under its words, across their middle.
+fn viz_table_row_base() -> ui::Style {
+  style_kept("viz_table_row_base", fn() { ui::style(row=true, w=.Full, gap=.S3, align=.ACenter, justify=.JBetween, py=.S2) })
+}
+
+///|
+/// A small table's row: 6 over and under its words.
+fn viz_table_row_small() -> ui::Style {
+  style_kept("viz_table_row_small", fn() { ui::style(row=true, w=.Full, gap=.S3, align=.ACenter, justify=.JBetween, py=.S1_5) })
+}
+
+///|
+/// What a control reads now (a slider's value): the body's size, medium, tabular.
+let viz_reading_words : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Fg, tabular=true, wrap=false)
+
+///|
+/// A stepper's count between its keys: the title's size, tabular, so a change of digits never moves its keys.
+let viz_count_words : ui::TextStyle = ui::text_style(size=.Title, weight=.Medium, color=.Fg, tabular=true, wrap=false)
+
+///|
+/// A round key's side (a stepper's − and +): a finger's target, the room of a body line and its padding.
+let viz_round_key : Double = 32.0
+
+///|
+/// A lane of a range's (one row of a timeline): as tall as its label's line, its bar in its middle; lanes stand with
+/// no room between, so the overlap's band and the ticks' rules run through them unbroken.
+let viz_lane_h : Double = 28.0
+
+///|
+/// A lane's bar and the track under it: 8 high, a capsule.
+let viz_lane_bar_h : Double = 8.0
+
+///|
+/// A lane's label in a range: the ui's size, the ink's.
+let viz_lane_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false)
+
+///|
+/// A link's words: the body's size, the accent's ink, medium.
+let viz_link_words : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.AccentText)
+
+///|
+/// A link's row: flat, 8 in and reaching 8 out past the words around it (its ground, under the pointer, the corner of
+/// what is pressed in a card), so its words stand in line with the card's.
+fn viz_link_row(in_row : Bool) -> ui::Style {
+  if in_row { viz_link_row_base().then(ui::style(w=.Hug)) } else { viz_link_row_base() }
+}
+
+///|
+/// A link's row across its column (viz_link_row's).
+fn viz_link_row_base() -> ui::Style {
+  style_kept("viz_link_row_base", fn() {
+    ui::style(row=true, w=.Full, px=.S2, py=.S1_5, mx=sf::room_of(-8.0), gap=.S2, align=.AStart, justify=.JBetween, radius=viz_in_card_corner())
+  })
+}
+
+///|
+/// A widget's root placed in a chat's words: at most viz_inline_most wide.
+fn viz_inline_root() -> ui::Style {
+  style_kept("viz_inline_root", fn() { ui::style(w=.Full, max_w=.Fixed(viz_inline_most), gap=.S3) })
+}
+
+///|
+/// A chart's head: its title, and at its end its unit (or the value it centres on), on the title's baseline.
+fn viz_chart_head_row() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=ABaseline justify=JBetween")
+}
+
+///|
+/// An axis's tick: the meta's size, muted, tabular.
+let viz_tick_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, tabular=true, wrap=false)
+
+///|
+/// The newest point's tick on a line's axis: the ink's, medium, as its point is marked.
+let viz_tick_now_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Fg, tabular=true, wrap=false)
+
+///|
+/// A point's value said over a chart (its last reading, its peak): the ui's size, medium, tabular.
+let viz_point_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, tabular=true, wrap=false)
+
+///|
+/// A check's or a switch's row in a card: its words in line with the card's, the row's own room (its ground under
+/// the pointer) reaching out past them, as far as the row keeps in (check_row_box's).
+fn viz_control_row() -> ui::Style {
+  style_kept("viz_control_row", fn() {
+    ui::style(w=.Full, ml=sf::room_of(-sf::row_corner), mr=sf::room_of(-12.0), my=sf::room_of(-6.0))
+  })
+}
+
+///|
+/// A table's column's share of its width: one of words twice one of numbers, so numbers keep to the right and words
+/// have the room.
+fn viz_table_cell(align : ui::Align, numeric : Bool) -> ui::Style {
+  ui::style(w=.Grow(if numeric { 1.0 } else { 2.0 }), min_w=.Fixed(0.0), align=align)
+}
+
+///|
+/// A card's title's line: its words, then its badge right after them on their first line's middle.
+fn viz_title_line() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=AStart")
+}
+
+///|
+/// A badge after a card's title: across the middle of the title's line (24).
+fn viz_head_mark() -> ui::Style {
+  style_kept("viz_head_mark", fn() { ui::style(row=true, min_h=viz_fixed_len(24.0), align=.ACenter) })
+}
+
+///|
+/// A stat's foot: its change, then its spark, 8 apart, 2 under its number.
+fn viz_stat_foot() -> ui::Style {
+  style_kept("viz_stat_foot", fn() { ui::style(row=true, gap=.S2, align=.ACenter, pt=.S0_5) })
+}
+
+///|
+/// The pill's tone a stat's change is said in, by the stat's own tone (its words the same either way).
+fn viz_delta_tone(tone : String) -> String {
+  match tone {
+    "green" | "ok" | "good" | "success" | "positive" => "ok"
+    "red" | "bad" | "danger" | "error" => "bad"
+    "yellow" | "amber" | "warn" | "warning" => "warn"
+    "accent" | "orange" | "brand" | "primary" => "accent"
+    "blue" | "info" => "info"
+    _ => ""
+  }
+}
+
+///|
+/// The corner of a ground lit under the pointer reaching out into a card's padding (a details' head, a link's row): the
+/// small one's.
+fn viz_in_card_corner() -> ui::Radius {
+  sf::look_radius(sf::small_radius)
+}
+
+///|
+/// A value said over a bar beside the one read first: the meta's size, muted, tabular.
+let viz_mark_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, tabular=true, wrap=false)
+
+///|
+/// A grid narrower than this is one column (stillfail-viz.md's).
+let viz_grid_narrow : Double = 480.0

@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_jobs"
@@ -49,7 +50,8 @@ fn ci_follow(index : RevIndex, sync : IndexSync, copy : FakeCommaCopy) -> Array[
   resets
 }
 
-test "comma-held-reconnect: pruned tombstone forces reset for stale reader, spares up-to-date reader, handles ahead-of-rev and clamped floor" {
+test "comma-held-reconnect: pruned tombstone forces reset for stale reader, spares up-to-date reader, handles ahead-of-rev and clamped floor" (w : World) {
+  station_sys::set_world(w)
   // 1. Reconnecting Comma resets when another copy pruned a tombstone it missed.
   let (db, index) = ad_open("stats_index")
   let a = FakeCommaCopy::new()
@@ -115,7 +117,8 @@ test "comma-held-reconnect: pruned tombstone forces reset for stale reader, spar
   db3.close()
 }
 
-test "comma-held-reconnect: multi-page reset clears once, replacing socket protects tombstones, and mid-reset prune restarts" {
+test "comma-held-reconnect: multi-page reset clears once, replacing socket protects tombstones, and mid-reset prune restarts" (w : World) {
+  station_sys::set_world(w)
   // 1. Multi-page reset clears only on first page, even after interrupted reset.
   let (db, index) = ad_open("stats_index")
   let a = FakeCommaCopy::new()
@@ -200,7 +203,8 @@ test "comma-held-reconnect: multi-page reset clears once, replacing socket prote
   db3.close()
 }
 
-test "comma-tombstone-body: built-in wire omits tombstone bodies, normal since/custom encoder keep them, and same-body write restores non-numeric tombstones" {
+test "comma-tombstone-body: built-in wire omits tombstone bodies, normal since/custom encoder keep them, and same-body write restores non-numeric tombstones" (w : World) {
+  station_sys::set_world(w)
   let big_body = "{\"task\":\"chat\",\"title\":\"" + ad_repeat("x", 4096) + "\"}"
   for name in ["stats_index", "task_index"] {
     let (db, index) = ad_open(name)
@@ -275,10 +279,12 @@ test "comma-tombstone-body: built-in wire omits tombstone bodies, normal since/c
   }
 }
 
-test "comma-stats-keys: legacy epoch resets with NUL-free <=512B sf1 keys, multi-page reset, and handover continuity" {
+test "comma-stats-keys: legacy epoch resets with NUL-free <=512B sf1 keys, multi-page reset, and handover continuity" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("comma-stats-keys")
   let path = root + "/comma-stats.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   let stats = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let tasks = match RevIndex::open(db, "task_index") { Ok(i) => i; Err(e) => panic(e) }
   let given = StationRows::{
@@ -315,6 +321,7 @@ test "comma-stats-keys: legacy epoch resets with NUL-free <=512B sf1 keys, multi
 
   // Reopen preserves epoch and does not reset again.
   let db2 = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db2.exec("PRAGMA synchronous = OFF;")
   let stats2 = match RevIndex::open(db2, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   debug_assert(stats2.epoch() == "legacy-epoch.keys1.gc1", "epoch preserved across reopen")
   db2.close()
@@ -400,17 +407,56 @@ test "comma-home-index & comma-stats: workspace paths isolated by sha256, attent
   db.close()
 }
 
-test "comma-held-reconnect: upgrading station under BEGIN IMMEDIATE lock, hold skips DELETE without trigger, and transactional prune floor rollback/commit" {
+test "comma-stats: pruning searches only tombstones and preserves a current age index in either upgrade order" {
+  for names in [["stats_index", "task_index"], ["task_index", "stats_index"]] {
+    for vacuum in [false, true] {
+      let db = age_mem_db()
+      for n in names {
+        let idx = match RevIndex::open(db, n) { Ok(i) => i; Err(e) => panic(e) }
+        if n == "stats_index" { let _ = idx.following() }
+        age_exec(db, "DROP INDEX " + n + "_removed_rev")
+      }
+      age_exec(db, "INSERT INTO stats_index VALUES ('a','local','usage',1,'{}',0)")
+      match install_stats_age(db) { Ok(_) => (); Err(e) => panic(e) }
+      age_test_finish(db)
+      debug_assert(stats_age_ready(db, max_dirty=Some(0)) is Ok(true), "ready before upgrade")
+      let saved = "SELECT schema_version AS n FROM comma_stats_age_progress WHERE id = 1"
+      let initial = uc_i64(db, saved)
+      if vacuum { age_exec(db, "VACUUM") }
+      for n in names {
+        let idx = match RevIndex::open(db, n) { Ok(i) => i; Err(e) => panic(e) }
+        debug_assert(db.has_schema("index", n + "_removed_rev") is Ok(false), "open defers upgrade")
+        let _ = idx.following()
+        let plan = match db.all("EXPLAIN QUERY PLAN DELETE FROM " + n + " WHERE removed = 1 AND rev <= ?1", [sql_db::int64_to_json(1L)]) { Ok(v) => v; Err(e) => panic(e.message) }
+        let mut found = false
+        for r in plan {
+          let detail = match sql_db::row_val(r, "detail") { Str(s) => s; _ => "" }
+          if detail.contains(n + "_removed_rev") { found = true }
+          debug_assert(!detail.contains("SCAN") && !detail.contains(n + "_rev"), detail)
+        }
+        debug_assert(found, "uses partial index")
+        let ready = match stats_age_ready(db, max_dirty=Some(0)) { Ok(v) => v; Err(e) => panic(e) }
+        debug_assert(ready != vacuum, "only VACUUM invalidates age")
+        if vacuum { debug_assert(uc_i64(db, saved) == initial, "preserve stale schema version") }
+      }
+      db.close()
+    }
+  }
+}
+
+test "comma-held-reconnect: upgrading station under BEGIN IMMEDIATE lock, hold skips DELETE without trigger, and transactional prune floor rollback/commit" (w : World) {
+  station_sys::set_world(w)
   // 1. Upgrading index while old writer holds BEGIN IMMEDIATE lock: guard_prunes returns false, hold skips DELETE (no tombstone lost), and succeeds after unlock.
   let root1 = scratch("comma-held-upgrade")
   let path1 = root1 + "/comma-stats.db"
   let db0 = match sql_db::Db::create(path1, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db0.exec("PRAGMA synchronous = OFF;")
   let init_s = match RevIndex::open(db0, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let _ = match RevIndex::open(db0, "task_index") { Ok(i) => i; Err(e) => panic(e) }
   let _ = match init_s.write([("tomb-k", "stats", "{\"a\":1}")], fn(_j : base_codec::Json) -> Bool { true }) { Ok(n) => n; Err(e) => panic(e) }
   let _ = match init_s.write([], fn(_j : base_codec::Json) -> Bool { true }) { Ok(n) => n; Err(e) => panic(e) }
   // Simulate pre-upgrade DB without prune triggers yet.
-  let _ = db0.exec("DROP TRIGGER IF EXISTS stats_index_pruned; DROP TRIGGER IF EXISTS task_index_pruned;")
+  let _ = db0.exec("DROP TRIGGER IF EXISTS stats_index_pruned; DROP TRIGGER IF EXISTS task_index_pruned; DROP INDEX stats_index_removed_rev; DROP INDEX task_index_removed_rev;")
   db0.close()
 
   let old = match sql_db::Db::attach(path1, wait_ms=20) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -448,6 +494,7 @@ test "comma-held-reconnect: upgrading station under BEGIN IMMEDIATE lock, hold s
   debug_assert(s_idx.pruned() == 2L, "pruned floor recorded after trigger-guarded DELETE")
   debug_assert(uc_i64(old, "SELECT COUNT(*) AS n FROM stats_index WHERE removed = 1") == 0L, "tombstone pruned once guarded")
   let trig_cnt = uc_i64(old, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name IN ('stats_index_pruned', 'task_index_pruned')")
+  debug_assert(uc_i64(old, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name IN ('stats_index_removed_rev', 'task_index_removed_rev')") == 2L, "both partial indexes installed")
   debug_assert(trig_cnt == 2L, "both prune triggers installed after lock released")
   next_db.close()
   old.close()
@@ -457,6 +504,7 @@ test "comma-held-reconnect: upgrading station under BEGIN IMMEDIATE lock, hold s
   let root2 = scratch("comma-pruned-tx")
   let path2 = root2 + "/stats.db"
   let db2 = match sql_db::Db::create(path2, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db2.exec("PRAGMA synchronous = OFF;")
   let old2 = match sql_db::Db::attach(path2, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
   let idx2 = match RevIndex::open(db2, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let tmp_s = IndexSync::new(idx2)
@@ -486,7 +534,8 @@ test "comma-held-reconnect: upgrading station under BEGIN IMMEDIATE lock, hold s
   let _ = (station_jobs::sys_fs().remove_dir_all)(root2)
 }
 
-test "comma-stats-keys: multi-page (>205 sessions + 800-char key) reset and external handover write retained across apply" {
+test "comma-stats-keys: multi-page (>205 sessions + 800-char key) reset and external handover write retained across apply" (w : World) {
+  station_sys::set_world(w)
   // 1. Multi-page reset with 205 sessions + 800-char session key produces unique NUL-free <=512B keys and matching tombstone.
   let (db, idx) = ad_open("stats_index")
   let rows_json : Array[base_codec::Json] = []
@@ -538,6 +587,7 @@ test "comma-stats-keys: multi-page (>205 sessions + 800-char key) reset and exte
   let root = scratch("comma-stats-handover")
   let path = root + "/comma-stats.db"
   let db2 = match sql_db::Db::create(path, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db2.exec("PRAGMA synchronous = OFF;")
   let idx2 = match RevIndex::open(db2, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let sr_a = StationRows::{ station: None, usage: Some(ad_json("{\"rows\":[{\"day\":\"2026-11-02\",\"session\":\"a\",\"thread\":7,\"person\":\"ann@x\",\"account\":\"cc\",\"runtime\":\"claude\",\"model\":null,\"calls\":1,\"input\":10,\"output\":5}],\"people\":{}}")), chats: [] }
   let _ = idx2.write(comma_stats_rows_of(sr_a, "2026-11-01"), fn(_j : base_codec::Json) -> Bool { true })
@@ -561,11 +611,13 @@ test "comma-stats-keys: multi-page (>205 sessions + 800-char key) reset and exte
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "comma-held-reconnect: open existing index under BEGIN IMMEDIATE lock and single-snapshot floor+rows WAL interleaving" {
+test "comma-held-reconnect: open existing index under BEGIN IMMEDIATE lock and single-snapshot floor+rows WAL interleaving" (w : World) {
+  station_sys::set_world(w)
   // 1. Opening existing stats_index & task_index while old writer holds write lock succeeds; guard_prunes defers until unlocked.
   let root1 = scratch("comma-held-open-lock")
   let path1 = root1 + "/comma-stats.db"
   let prior = match sql_db::Db::create(path1, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = prior.exec("PRAGMA synchronous = OFF;")
   let _ = match RevIndex::open(prior, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let _ = match RevIndex::open(prior, "task_index") { Ok(i) => i; Err(e) => panic(e) }
   prior.close()
@@ -601,6 +653,7 @@ test "comma-held-reconnect: open existing index under BEGIN IMMEDIATE lock and s
   let root2 = scratch("comma-held-snapshot")
   let path2 = root2 + "/stats.db"
   let db = match sql_db::Db::create(path2, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   let _ = db.exec("PRAGMA journal_mode = WAL")
   let other = match sql_db::Db::attach(path2, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
   let idx = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }

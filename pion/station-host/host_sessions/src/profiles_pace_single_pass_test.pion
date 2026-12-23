@@ -1,0 +1,358 @@
+// One read of `usage_15m` for the spend hours and the speed quarters, one of the cache statistic for its hours and
+// quarters (readops_core `read_spend_and_speed`, builders_usage `usage_cache_read_buckets_both`), against the reads
+// they replace; and what a full refresh of `PACE_READ_CACHE` reads where what is kept of the hours before the last two
+// still stands, and every write that says it does not.
+import "base_codec"
+import "builders_usage"
+import "readops_core"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+/// `usage_15m` and the cache statistic of 512 rows across the epoch: unicode profiles and models, none, calls of no
+/// count with a time, quarters before 0.
+fn ppsp_rows(db : sql_db::Db) -> Unit {
+  for table in ["usage", "usage_cache_dirty", "usage_15m", "usage_cache_15m", "profile_quota_hours"] {
+    ppcc_run(db, "DELETE FROM " + table, [])
+  }
+  let data = "WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<511), data AS (SELECT i, i%29-14 q, CASE i%3 WHEN 0 THEN 'W1' WHEN 1 THEN '' ELSE 'W2' END scope, CASE (i/7)%4 WHEN 0 THEN 'pa' WHEN 1 THEN '私' WHEN 2 THEN '😀' ELSE '' END p, CASE (i/5)%3 WHEN 0 THEN '' WHEN 1 THEN '模型' ELSE '😀' END m FROM seq) "
+  ppcc_run(db, data + "INSERT INTO usage_15m SELECT scope, q, 's'||i, 1, '', p, CASE i%2 WHEN 0 THEN 'claude' ELSE 'codex' END, m, (i/3)%2, 1, CASE WHEN i%11 = 0 THEN 0 ELSE i%4 END, 3, 4, 5, 6, 7, CASE WHEN i%6 = 0 THEN 0 ELSE i*13 END, i*7 FROM data", [])
+  ppcc_run(db, data + "INSERT INTO usage_cache_15m SELECT scope, q, 's'||(i%37), p, 'claude', m, (i/3)%2, i%3, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, i FROM data", [])
+  ppcc_run(db, "INSERT OR IGNORE INTO usage_scope_totals (scope, calls, tokens) VALUES ('W1', 1, 1), ('', 1, 1), ('W2', 1, 1)", [])
+}
+
+/// The JSON of `profile_hours_json` of each slice asked alone, put together in order: what one ask of them all gives.
+fn ppsp_sections(db : sql_db::Db, slices : Array[(String, Int64)]) -> (String, String) {
+  let pieces : Array[String] = []
+  let all : Array[(String, base_codec::Json)] = []
+  for sl in slices {
+    let one = match readops_core::profile_hours_json(db, base_codec::json_obj([(sl.0, base_codec::json_int64(sl.1))])) { Ok(s) => s; Err(e) => panic(readops_core::read_error_message(e)) }
+    pieces.push(one.slice(1, one.length() - 1))
+    all.push((sl.0, base_codec::json_int64(sl.1)))
+  }
+  let together = match readops_core::profile_hours_json(db, base_codec::json_obj(all)) { Ok(s) => s; Err(e) => panic(readops_core::read_error_message(e)) }
+  let mut joined = ""
+  for i in 0..<pieces.length() {
+    if i > 0 { joined = joined + "," }
+    joined = joined + pieces[i]
+  }
+  ("{" + joined + "}", together)
+}
+
+test "pace single pass: spend and speed of one read of usage_15m are the two reads' rows and bytes" (w : World) {
+  station_sys::set_world(w)
+  let (_dir, db) = ppcc_env("sp-spend")
+  ppsp_rows(db)
+  for pair in [(-2L, -8L), (-4L, 3L), (1L, -14L), (-3L, -12L), (3L, 2L)] {
+    let (spend_h, speed_q) = pair
+    let (spend, speed) = match readops_core::read_spend_and_speed(db, spend_h, speed_q) { Ok(r) => r; Err(e) => panic(readops_core::read_error_message(e)) }
+    let alone = match readops_core::read_spend_hours(db, spend_h) { Ok(r) => r; Err(e) => panic(readops_core::read_error_message(e)) }
+    ppcc_must(spend.length() == alone.length(), "spend count " + spend_h.to_string())
+    for i in 0..<spend.length() {
+      let a = spend[i]
+      let b = alone[i]
+      ppcc_must(a.hour == b.hour && a.profile == b.profile && a.runtime == b.runtime && a.model == b.model && a.fast == b.fast && a.sums == b.sums, "spend row " + i.to_string())
+    }
+    let rows = match db.all(readops_core::SPEED_QUARTERS_READ_SQL, [base_codec::json_int64(speed_q)]) { Ok(r) => r; Err(e) => panic(e.message) }
+    ppcc_must(rows.length() > 0 && rows.length() == speed.length(), "speed count " + speed_q.to_string() + ": " + rows.length().to_string() + " " + speed.length().to_string())
+    for i in 0..<rows.length() {
+      let r = rows[i]
+      let g = speed[i]
+      ppcc_must(g.quarter == sql_int64_col(r, "quarter") && g.profile == text_column(r, "profile") && g.model == text_column(r, "model") && g.gen_ms == sql_int64_col(r, "gen_ms") && g.gen_output == sql_int64_col(r, "gen_output"), "speed row " + i.to_string() + " in SQLite's order")
+    }
+    let (apart, together) = ppsp_sections(db, [("spendFromHour", spend_h), ("speedFromQuarter", speed_q)])
+    ppcc_must(apart == together, "the wire's bytes:\n" + apart + "\n" + together)
+    let ast = match readops_core::profile_hours(db, base_codec::json_obj([("spendFromHour", base_codec::json_int64(spend_h)), ("speedFromQuarter", base_codec::json_int64(speed_q))])) { Ok(j) => j; Err(_) => panic("ast") }
+    ppcc_must(base_codec::json_stringify(ast) == together, "profile_hours' bytes")
+  }
+  // (one read where both are asked: its fingerprint seeks the primary key, no table scanned, no temporary tree)
+  let mut seen = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _n : Int, _v : Int) -> Unit { if sql.contains("usage_15m") { seen += 1 } }))
+  let _ = readops_core::read_spend_and_speed(db, -2L, -8L)
+  db.set_query_observer(None)
+  ppcc_must(seen == 1, "one statement of usage_15m: " + seen.to_string())
+  let made = match db.all("EXPLAIN QUERY PLAN " + PACE_CACHE_MADE_KEPT, [base_codec::json_str("[\"a\",\"b\"]"), base_codec::json_int64(0L), base_codec::json_int64(9L)]) { Ok(r) => r; Err(e) => panic(e.message) }
+  let mut made_text = ""
+  for r in made { made_text = made_text + text_column(r, "detail") + "\n" }
+  ppcc_must(made_text.contains("SEARCH c USING COVERING INDEX usage_cache_15m_session (session=?)") && !made_text.contains("SCAN c") && !made_text.contains("TEMP B-TREE"), "the made sessions' quarters by their index:\n" + made_text)
+  let plan = match db.all("EXPLAIN QUERY PLAN " + readops_core::SPEND_SPEED_RAW_SQL, [base_codec::json_int64(0L)]) { Ok(r) => r; Err(e) => panic(e.message) }
+  let mut text = ""
+  for r in plan { text = text + text_column(r, "detail") + "\n" }
+  ppcc_must(text.contains("SEARCH u USING PRIMARY KEY (scope=? AND quarter>?)") && !text.contains("SCAN u") && !text.contains("TEMP B-TREE"), "a seek of the primary key:\n" + text)
+  db.close()
+}
+
+test "pace single pass: the cache statistic's hours and quarters of one read are the two reads' rows and bytes" (w : World) {
+  station_sys::set_world(w)
+  let (_dir, db) = ppcc_env("sp-cache")
+  ppsp_rows(db)
+  for dirty in [false, true] {
+    if dirty {
+      // (noted whole, and one from a time on, made in memory once for both)
+      ppcc_run(db, "INSERT INTO usage_cache_dirty(session, since_at, rev) VALUES ('s1', NULL, 1), ('s4', NULL, 1)", [])
+      ppcc_usage(db, "late", 5L * 900000L + 7L, "s4", "pa", "claude", "claude-opus-5-5")
+    }
+    for pair in [(-8L, -8L), (-12L, 4L), (4L, -14L), (0L, 0L)] {
+      let (hq, qq) = pair
+      let (hours, quarters) = match builders_usage::usage_cache_read_buckets_both(db, hq, qq) { Ok(r) => r; Err(e) => panic(e.message) }
+      for both in [(hours, match builders_usage::usage_cache_read(db, true, hq) { Ok(r) => r; Err(e) => panic(e.message) }), (quarters, match builders_usage::usage_cache_read(db, false, qq) { Ok(r) => r; Err(e) => panic(e.message) })] {
+        let (got, read) = both
+        ppcc_must(got.length() > 0 && got.length() == read.length(), "bucket count " + hq.to_string() + " " + qq.to_string())
+        for i in 0..<got.length() {
+          let g = got[i]
+          let r = read[i]
+          ppcc_must(g.at == sql_int64_col(r, "at") && g.ws == text_column(r, "scope") && g.profile == text_column(r, "profile") && g.runtime == text_column(r, "runtime") && g.model == text_column(r, "model") && g.fast == sql_int64_col(r, "fast"), "bucket key " + i.to_string())
+          let names = ["calls", "total_in", "cache_read", "cont", "drop_count", "drop_hot", "drop_ttl", "drop_switch", "expected_tok", "lost_tok", "lost_1h", "lost_5m", "lost_in"]
+          for j in 0..<names.length() {
+            ppcc_must(g.sums[j] == sql_int64_col(r, names[j]), "bucket " + names[j])
+          }
+        }
+      }
+      // (the wire as `cacheBucketOf` says each row, of the maps the read gave before)
+      let want = fn(hours : Bool, from : Int64) -> String {
+        let rows = match builders_usage::usage_cache_read(db, hours, from) { Ok(r) => r; Err(e) => panic(e.message) }
+        let arr : Array[base_codec::Json] = []
+        for r in rows {
+          let fast = match r.get("fast") { Some(base_codec::Json::Num(n, _)) => n == 1.0; _ => false }
+          arr.push(base_codec::json_obj([("at", sql_db::row_val(r, "at")), ("scope", sql_db::row_val(r, "scope")), ("profile", sql_db::row_val(r, "profile")), ("runtime", sql_db::row_val(r, "runtime")), ("model", sql_db::row_val(r, "model")), ("fast", base_codec::json_bool(fast)), ("calls", sql_db::row_val(r, "calls")), ("totalIn", sql_db::row_val(r, "total_in")), ("cacheRead", sql_db::row_val(r, "cache_read")), ("cont", sql_db::row_val(r, "cont")), ("drop", sql_db::row_val(r, "drop_count")), ("dropHot", sql_db::row_val(r, "drop_hot")), ("dropTtl", sql_db::row_val(r, "drop_ttl")), ("dropSwitch", sql_db::row_val(r, "drop_switch")), ("expTok", sql_db::row_val(r, "expected_tok")), ("lostTok", sql_db::row_val(r, "lost_tok")), ("lost1h", sql_db::row_val(r, "lost_1h")), ("lost5m", sql_db::row_val(r, "lost_5m")), ("lostIn", sql_db::row_val(r, "lost_in"))]))
+        }
+        let sb = StringBuilder::new()
+        sql_db::write_json_val(sb, base_codec::json_arr(arr))
+        sb.to_string()
+      }
+      let floor4 = fn(q : Int64) -> Int64 { if q >= 0L { q / 4L } else { (q - 3L) / 4L } }
+      if hq % 4L == 0L {
+        let args = base_codec::json_obj([("cacheFromHour", base_codec::json_int64(floor4(hq))), ("cacheFromQuarter", base_codec::json_int64(qq))])
+        let wire = "{\"cacheHours\":" + want(true, hq) + ",\"cacheQuarters\":" + want(false, qq) + "}"
+        let together = match readops_core::profile_hours_json(db, args) { Ok(s) => s; Err(_) => panic("wire") }
+        ppcc_must(wire == together, "the wire's bytes:\n" + wire + "\n" + together)
+        let ast = match readops_core::profile_hours(db, args) { Ok(j) => j; Err(_) => panic("ast") }
+        ppcc_must(base_codec::json_stringify(ast) == together, "profile_hours' bytes")
+        let (apart, _) = ppsp_sections(db, [("cacheFromHour", floor4(hq)), ("cacheFromQuarter", qq)])
+        ppcc_must(apart == together, "each asked alone")
+      }
+      let mut raw = 0
+      let mut planned = 0
+      db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _n : Int, _v : Int) -> Unit {
+        if sql == builders_usage::USAGE_CACHE_RAW_READ { raw += 1 }
+        if sql.contains("FROM usage_cache_dirty") && !sql.contains("WHERE session") { planned += 1 }
+      }))
+      let _ = builders_usage::usage_cache_read_buckets_both(db, hq, qq)
+      db.set_query_observer(None)
+      ppcc_must(raw == 1 && planned == 1, "one read of what is kept, the noted sessions planned once: " + raw.to_string() + " " + planned.to_string())
+    }
+  }
+  db.close()
+}
+
+// What the next refresh read of usage_15m and of the cache statistic from (the first parameter of each).
+fn ppsp_from(ran : Array[(String, Array[base_codec::Json])]) -> (Array[Int64], Array[Int64]) {
+  (ppcc_reads(ran, "CROSS JOIN usage_15m u WHERE u.scope = s.scope AND u.quarter >= ?1"), ppcc_reads(ran, "FROM usage_cache_15m c INDEXED BY usage_cache_15m_quarter WHERE c.quarter >= ?1"))
+}
+
+/// A session made as the store makes one (station_store `insert_session_in`, by `run_usage_session`).
+fn ppsp_session(db : sql_db::Db, key : String, ws : String) -> Unit {
+  let row = station_store::NewSession::{ ..station_store::new_session(key, "ember", key, "claude", "pa", "/w", key, 1L, 0L), ws: Some(ws) }
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::insert_session_in(t, row) }) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+}
+
+fn ppsp_text(xs : Array[Int64]) -> String {
+  let mut out = "["
+  for i in 0..<xs.length() {
+    if i > 0 { out = out + "," }
+    out = out + xs[i].to_string()
+  }
+  out + "]"
+}
+
+/// A call recorded as the counter records it (`run_usage_monotonic_at`).
+fn ppsp_call(db : sql_db::Db, id : String, at : Int64, session : String) -> Unit {
+  match db.run_usage_monotonic_at("INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, gen_ms, gen_output, context, calls) VALUES (?1, ?2, ?3, 'pa', 'claude', 'claude-opus-5-5', 1000, 200, 30, 0, 500, 100, 50, 4000, 1)", [base_codec::json_str(id), sql_db::int64_to_json(at), base_codec::json_str(session)], at / 900000L) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+}
+
+/// What is kept of `dir` as standing on what this process has told up to now: a write since is then one no generation
+/// tells (another process's), seen only by what the store says.
+fn ppsp_untold(dir : String) -> Unit {
+  let g = sql_db::usage_range_gen()
+  PACE_READ_CACHE.with_lock(fn(book) {
+    match book.states.get(dir) {
+      Some(s) => {
+        s.spend_hist = match s.spend_hist {
+          Some(h) => Some(PaceSpendHist::{ tail_hour: h.tail_hour, calls: h.calls, tokens: h.tokens, since: h.since, range_gen: g, whole_at: h.whole_at })
+          None => None
+        }
+        s.cache_hist = match s.cache_hist { Some(h) => Some(PaceCacheHist::{ tail_hour: h.tail_hour, range_gen: g, whole_at: h.whole_at, usage_sig: h.usage_sig }); None => None }
+      }
+      None => ()
+    }
+  })
+}
+
+test "pace single pass: a full refresh 15 minutes on reads from the last full refresh's two hours where nothing before them moved, the same bytes" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = ppcc_env("sp-steady")
+  let t0 = PPCC_HOUR * PACE_HOUR_MS + 50L * 60000L
+  let from_q = (PPCC_HOUR - PACE_HOURS_WINDOW) * 4L
+  let (_, _, _, ran0) = ppcc_job(dir, db, "", t0, None)
+  let (u0, c0) = ppsp_from(ran0)
+  ppcc_must(u0 == [from_q] && c0 == [from_q], "cold: all 192 hours")
+  let tail = (PPCC_HOUR - 1L) * 4L
+  // 15 minutes of minutes: calls this quarter, the statistic stepped, old quarters let go of, across the hour.
+  let mut t = t0
+  for i in 0..<15 {
+    t = t + 60000L
+    ppsp_call(db, "now" + i.to_string(), t - 5000L, "s-pa")
+    if i % 4 == 1 {
+      match station_store::usage_cache_step(db, t) { Ok(_) => (); Err(e) => panic("step: " + e.message) }
+    }
+    let (_, _, _, ran) = ppcc_job(dir, db, "", t, None)
+    let (u, c) = ppsp_from(ran)
+    if t - t0 < PACE_SPEND_FULL_REFRESH_MS {
+      let tq = (t / PACE_HOUR_MS - 1L) * 4L
+      ppcc_must(u == [tq] && c == [tq], "minute " + i.to_string() + ": the last two hours alone " + ppsp_text(u) + " " + ppsp_text(c))
+    } else {
+      // (the hour moved on meanwhile: from where the full refresh before read, three hours)
+      ppcc_must(u == [tail] && c == [tail], "the full refresh: from the last one's two hours " + ppsp_text(u) + " " + ppsp_text(c))
+    }
+  }
+  let _ = ppcc_same(dir, db, t, "the full refresh that kept the hours before")
+  db.close()
+}
+
+test "pace single pass: every write before the last two hours, or what says one may have been, reads all 192 again" (w : World) {
+  station_sys::set_world(w)
+  let cases : Array[(String, (String, sql_db::Db) -> Unit, Bool, Bool)] = [
+    // (what is written, whether the generations are let to tell it, usage_15m read whole, the statistic whole)
+    ("a call 100 hours back, told", fn(_d : String, db : sql_db::Db) -> Unit { ppsp_call(db, "bf", (PPCC_HOUR - 100L) * PACE_HOUR_MS + 5000L, "s-bf") }, true, true),
+    ("a call 100 hours back, untold", fn(d : String, db : sql_db::Db) -> Unit {
+      ppsp_call(db, "bf", (PPCC_HOUR - 100L) * PACE_HOUR_MS + 5000L, "s-bf")
+      ppsp_untold(d)
+    }, true, true),
+    ("another connection's write to the statistic", fn(d : String, _db : sql_db::Db) -> Unit {
+      let other = match sql_db::Db::attach(d + "/stillfail.db") { Ok(o) => o; Err(e) => panic(e.message) }
+      ppcc_cache(other, "W1", PPCC_HOUR * 4L - 300L, "c-other", "pa")
+      other.close()
+    }, false, true),
+    ("a session's workspace moved", fn(_d : String, db : sql_db::Db) -> Unit {
+      ppcc_run(db, "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('c-W1', 'ember', 'c-W1', 'claude', 'pa', '/w', 'tok', 1, 1, 'W1')", [])
+      ppcc_run(db, "UPDATE sessions SET ws = 'W2' WHERE key = 'c-W1'", [])
+    }, false, true),
+    ("a session made, none of its key kept before", fn(_d : String, db : sql_db::Db) -> Unit {
+      ppsp_session(db, "chat:new-1", "W1")
+      ppsp_session(db, "chat:new-2", "W2")
+    }, false, false),
+    ("a session made whose key has quarters kept before", fn(_d : String, db : sql_db::Db) -> Unit {
+      ppsp_session(db, "c-W1", "W2")
+    }, false, true),
+    ("a session made by another statement", fn(_d : String, db : sql_db::Db) -> Unit {
+      match db.run_usage_session("INSERT OR REPLACE INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('chat:new-3', 'ember', 'chat:new-3', 'claude', 'pa', '/w', 't', 1, 1, 'W1')", [], "chat:new-3") { Ok(_) => (); Err(e) => panic(e.message) }
+    }, false, true),
+    ("more sessions made than are named", fn(_d : String, db : sql_db::Db) -> Unit {
+      for i in 0..<(sql_db::USAGE_RANGE_SESSIONS_MOST + 1) { ppsp_session(db, "chat:many-" + i.to_string(), "W1") }
+    }, false, true),
+    ("another process's call before, its session made again and its note let go of", fn(d : String, db : sql_db::Db) -> Unit {
+      ppcc_usage(db, "bf-other", (PPCC_HOUR - 100L) * PACE_HOUR_MS + 5000L, "s-pa", "pa", "claude", "claude-opus-5-5")
+      match station_store::usage_cache_step(db, PPCC_HOUR * PACE_HOUR_MS + 60L * 60000L) { Ok(_) => (); Err(e) => panic("step: " + e.message) }
+      let noted = match db.all("SELECT COUNT(*) AS n FROM usage_cache_dirty", []) { Ok(r) => sql_int64_col(r[0], "n"); Err(e) => panic(e.message) }
+      ppcc_must(noted == 0L, "the note let go of: " + noted.to_string())
+      ppsp_untold(d)
+    }, true, true),
+    ("a session noted whole, untold", fn(d : String, db : sql_db::Db) -> Unit {
+      ppcc_run(db, "INSERT INTO usage_cache_dirty (session, since_at, rev) VALUES ('c-W2', NULL, 1)", [])
+      ppsp_untold(d)
+    }, false, true),
+    ("a session noted from before, untold", fn(d : String, db : sql_db::Db) -> Unit {
+      ppcc_run(db, "INSERT INTO usage_cache_dirty (session, since_at, rev) VALUES ('c-W2', ?1, 1)", [sql_db::int64_to_json((PPCC_HOUR - 50L) * PACE_HOUR_MS)])
+      ppsp_untold(d)
+    }, false, true),
+    ("a session made again whole", fn(_d : String, db : sql_db::Db) -> Unit {
+      ppcc_run(db, "UPDATE usage SET input = input + 1 WHERE id = 'u1'", [])
+      match station_store::usage_cache_step(db, PPCC_HOUR * PACE_HOUR_MS + 60L * 60000L) { Ok(_) => (); Err(e) => panic("step: " + e.message) }
+    }, true, true),
+    ("the fill under way, untold", fn(d : String, db : sql_db::Db) -> Unit {
+      ppcc_run(db, "INSERT INTO usage_cache_fill (id, after_at, after_rowid, until, done) VALUES (1, NULL, 0, 1, 0) ON CONFLICT (id) DO UPDATE SET done = 0", [])
+      ppsp_untold(d)
+    }, false, true),
+  ]
+  for n in 0..<cases.length() {
+    let (what, write, whole_15m, whole_cache) = cases[n]
+    let (dir, db) = ppcc_env("sp-case-" + n.to_string())
+    let t0 = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
+    let _ = ppcc_job(dir, db, "", t0, None)
+    // (a full refresh with nothing written: from the two hours alone)
+    let (_, _, _, ran1) = ppcc_job(dir, db, "", t0 + PACE_SPEND_FULL_REFRESH_MS, None)
+    let tail = (PPCC_HOUR - 1L) * 4L
+    let (u1, c1) = ppsp_from(ran1)
+    ppcc_must(u1 == [tail] && c1 == [tail], what + ": a still full refresh reads the two hours alone " + ppsp_text(u1) + " " + ppsp_text(c1))
+    write(dir, db)
+    let t2 = t0 + 2L * PACE_SPEND_FULL_REFRESH_MS
+    let from_q = (t2 / PACE_HOUR_MS - PACE_HOURS_WINDOW) * 4L
+    let (_, _, _, ran2) = ppcc_job(dir, db, "", t2, None)
+    let (u2, c2) = ppsp_from(ran2)
+    ppcc_must(u2 == [if whole_15m { from_q } else { tail }], what + ": usage_15m from " + ppsp_text(u2))
+    ppcc_must(c2 == [if whole_cache { from_q } else { tail }], what + ": the statistic from " + ppsp_text(c2))
+    let _ = ppcc_same(dir, db, t2, what + ": the same bytes as the store's read")
+    db.close()
+  }
+}
+
+test "pace single pass: all 192 hours are read again an hour after they were last, whatever says nothing moved" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = ppcc_env("sp-trust")
+  let from_of = fn(t : Int64) -> Int64 { (t / PACE_HOUR_MS - PACE_HOURS_WINDOW) * 4L }
+  let t0 = PPCC_HOUR * PACE_HOUR_MS + 1L * 60000L
+  let _ = ppcc_job(dir, db, "", t0, None)
+  let mut whole = 0
+  let mut t = t0
+  for _ in 0..<8 {
+    t = t + PACE_SPEND_FULL_REFRESH_MS
+    let (_, _, _, ran) = ppcc_job(dir, db, "", t, None)
+    let (u, c) = ppsp_from(ran)
+    if u == [from_of(t)] && c == [from_of(t)] { whole += 1 } else {
+      ppcc_must(u.length() == 1 && u[0] > from_of(t) && c.length() == 1 && c[0] > from_of(t), "kept the hours before")
+    }
+  }
+  ppcc_must(whole == 2, "two hours, two whole reads: " + whole.to_string())
+  let _ = ppcc_same(dir, db, t, "after the hours")
+  db.close()
+}
+
+test "pace single pass: a write tells the quarters it names only where it is the write it says, a rollback all of them" (w : World) {
+  station_sys::set_world(w)
+  let (_dir, db) = ppcc_env("sp-told")
+  let all = sql_db::USAGE_RANGE_VALUES | sql_db::USAGE_RANGE_CACHE | sql_db::USAGE_RANGE_SESSIONS
+  let lowest = -9223372036854775807L - 1L
+  let highest = 9223372036854775807L
+  // (a call added: its quarter alone)
+  let g0 = sql_db::usage_range_gen()
+  ppsp_call(db, "told-1", 9000L * 900000L + 5L, "s-told")
+  ppcc_must(sql_db::usage_range_touched(g0, sql_db::USAGE_RANGE_VALUES, 9000L, 9000L) && !sql_db::usage_range_touched(g0, all, lowest, 8999L) && !sql_db::usage_range_touched(g0, all, 9001L, highest), "a call added: its quarter")
+  // (a statement that is not the write it names: every quarter)
+  for c in [("DELETE FROM usage WHERE id = 'told-1'", true), ("UPDATE usage_15m_meta SET since = since", false)] {
+    let g = sql_db::usage_range_gen()
+    match (if c.1 { db.run_usage_cache_range(c.0, [], 9000L, 9000L) } else { db.run_usage_monotonic_at(c.0, [], 9000L) }) { Ok(_) => (); Err(e) => panic(e.message) }
+    ppcc_must(sql_db::usage_range_touched(g, sql_db::USAGE_RANGE_VALUES, lowest, 0L), "every quarter: " + c.0)
+  }
+  // (in a transaction committed: what it named; rolled back: every quarter)
+  let g1 = sql_db::usage_range_gen()
+  match db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    match t.run_usage_monotonic_at("UPDATE usage SET gen_ms = 7 WHERE id = ?1", [base_codec::json_str("u1")], 77L) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+  }, fn(e : sql_db::SqlError) -> String { e.message }) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  ppcc_must(!sql_db::usage_range_committing() && sql_db::usage_range_touched(g1, sql_db::USAGE_RANGE_VALUES, 77L, 77L) && !sql_db::usage_range_touched(g1, all, lowest, 76L), "committed: what it named")
+  let g2 = sql_db::usage_range_gen()
+  let failed = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    let _ = t.run_usage_monotonic_at("UPDATE usage SET gen_ms = 9 WHERE id = ?1", [base_codec::json_str("u1")], 77L)
+    Err("no")
+  }, fn(e : sql_db::SqlError) -> String { e.message })
+  ppcc_must(failed.is_err() && !sql_db::usage_range_committing() && sql_db::usage_range_touched(g2, sql_db::USAGE_RANGE_CACHE, lowest, 0L), "rolled back: every quarter")
+  db.close()
+}
