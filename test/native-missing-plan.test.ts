@@ -1867,7 +1867,7 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
       if (job === "station-host-token") {
         assert.doesNotMatch(mainBody, /\bGH_TOKEN\b/, `${job}: main step receives no GH_TOKEN`);
         assert.match(body, /id: start-pnpm\n        run: \|\n[\s\S]*?nohup setsid env -u GITHUB_ENV -u GH_TOKEN -u PION_TOKEN bash -c '[\s\S]*?pnpm --dir station install[\s\S]*?pnpm --dir cloud install/, `${job}: start-pnpm runs detached without GITHUB_ENV or tokens`);
-        assert.match(body, /if: always\(\) && \(steps\.start-natives\.outcome == 'success' \|\| steps\.start-pnpm\.outcome == 'success'\) && steps\.token\.outcome != 'success'/, `${job}: always() cleans up detached natives and pnpm`);
+        assert.match(body, /if: always\(\) && \(steps\.start-natives\.outcome == 'success' \|\| steps\.start-pnpm\.outcome == 'success' \|\| steps\.start-stdio-compile\.outcome == 'success'\) && steps\.token\.outcome != 'success'/, `${job}: always() cleans up detached natives, pnpm, and core compile`);
         assert.doesNotMatch(mainBody, /fb241_pion_bridge_src|p_fb241_bridge/, `${job}: consumes prebuilt fb241_pion_bridge instead of compiling it`);
         assert.match(mainBody, /FB241_PION_BRIDGE_BIN="\$fb241_bridge"/, `${job}: passes downloaded fb241_pion_bridge`);
         assert.match(mainBody, /wait_bg pnpm-bg "station pnpm install"/, `${job}: waits for station pnpm install`);
