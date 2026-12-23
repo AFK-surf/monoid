@@ -153,6 +153,30 @@ fn pf_make_driver(
   }
 }
 
+fn pf_warm_with_driver(path : String, driver : HistDriver) -> Bool {
+  let stat_fn = match driver.text_stat {
+    Some(f) => f
+    None => return false
+  }
+  let eof_fn = match driver.text_clean_eof_kind {
+    Some(f) => f
+    None => return false
+  }
+  let wall_fn = match driver.wall_ms {
+    Some(f) => f
+    None => return false
+  }
+  hist_prefilter_warm_file_with(
+    path,
+    stat_fn,
+    driver.text_open,
+    driver.text_next,
+    eof_fn,
+    driver.text_close,
+    wall_fn,
+  )
+}
+
 fn pf_run_all(stepper : HistoriesStepper, driver : HistDriver, is_cancelled : Bool) -> (HistStepResult, Int) {
   let mut yields = 0
   while true {
@@ -224,7 +248,8 @@ test "bloom adaptive sizing, cross-chunk 3-grams, escapes, CJK, short words, Alw
   pf_expect(bloom_may_match_all(quote_bb.bits, quote_bb.bit_mask, [make_word_matcher("\"a")]), "OR form <3B keeps unrejectable")
 }
 
-test "racy-clean guard, stamp invalidation, TOCTOU, non-EOF non-caching, skip visibility, and 64-skip yield" {
+test "racy-clean guard, off-path warm, stamp invalidation, TOCTOU, non-EOF non-caching, skip visibility, and 64-skip yield" {
+  clear_history_prefilter_cache()
   // Racy-clean guard checks size, mtime, ctime, and clock skew.
   let now = 20000L
   pf_expect(hist_stamp_is_stable(pf_stamp(size=1L, mtime_ms=18000L, ctime_ms=18000L), now), "exact 2s stable")
@@ -240,7 +265,7 @@ test "racy-clean guard, stamp invalidation, TOCTOU, non-EOF non-caching, skip vi
   let body = "{\"type\":\"assistant\",\"message\":{\"content\":\"alpha beta\"}}\n"
   let body_len = body.length().to_int64()
 
-  // 1. Fresh/racy file (<2s) never cached.
+  // 1. Fresh/racy file (<2s) never cached by off-path warm.
   let p_racy = "/pf-unit/racy.jsonl"
   let racy_st = pf_stamp(size=body_len, mtime_ms=19500L, ctime_ms=19500L)
   let st_racy : Map[String, Array[Option[HistFileStamp]]] = Map::new()
@@ -248,18 +273,8 @@ test "racy-clean guard, stamp invalidation, TOCTOU, non-EOF non-caching, skip vi
   let ch_racy : Map[String, Array[Result[Option[String], String]]] = Map::new()
   ch_racy.set(p_racy, [Ok(Some(body)), Ok(None)])
   let opens_racy : Array[String] = []
-  let (r1, _) = pf_run_all(
-    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
-    pf_make_driver(clock, st_racy, [(p_racy, "claude")], ch_racy, opens_racy, [0], 0),
-    false,
-  )
-  pf_expect(r1 is HistStepResult::Finished(None) && opens_racy.length() == 1, "racy pass 1 opened")
-  let (r2, _) = pf_run_all(
-    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
-    pf_make_driver(clock, st_racy, [(p_racy, "claude")], ch_racy, opens_racy, [0], 0),
-    false,
-  )
-  pf_expect(r2 is HistStepResult::Finished(None) && opens_racy.length() == 2, "racy pass 2 must NOT skip")
+  pf_expect(!pf_warm_with_driver(p_racy, pf_make_driver(clock, st_racy, [(p_racy, "claude")], ch_racy, opens_racy, [0], 0)), "racy warm returns false")
+  pf_expect(opens_racy.length() == 0 && !hist_prefilter_has_entries(), "racy warm never opens or populates cache")
 
   // 2. TOCTOU: post-EOF stat differs from pre-open stat -> NOT cached.
   let p_toctou = "/pf-unit/toctou.jsonl"
@@ -270,19 +285,54 @@ test "racy-clean guard, stamp invalidation, TOCTOU, non-EOF non-caching, skip vi
   let ch_toctou : Map[String, Array[Result[Option[String], String]]] = Map::new()
   ch_toctou.set(p_toctou, [Ok(Some(body)), Ok(None)])
   let opens_toctou : Array[String] = []
-  let _ = pf_run_all(
-    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
-    pf_make_driver(clock, st_toctou, [(p_toctou, "claude")], ch_toctou, opens_toctou, [0], 0),
-    false,
-  )
-  let _ = pf_run_all(
-    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
-    pf_make_driver(clock, st_toctou, [(p_toctou, "claude")], ch_toctou, opens_toctou, [0], 0),
-    false,
-  )
-  pf_expect(opens_toctou.length() == 2, "TOCTOU change must prevent caching")
+  pf_expect(!pf_warm_with_driver(p_toctou, pf_make_driver(clock, st_toctou, [(p_toctou, "claude")], ch_toctou, opens_toctou, [0], 0)), "TOCTOU warm returns false")
+  pf_expect(opens_toctou.length() == 1 && !hist_prefilter_has_entries(), "TOCTOU change must prevent caching")
 
-  // 3. Hit early exit, read Err, and cancel never cache partial blooms.
+  // 2b. mtime changing mid-read (same ino/size) -> NOT cached, and handle closed once.
+  let p_mtime = "/pf-unit/mtime.jsonl"
+  let mt0 = pf_stamp(size=body_len, ino=15L, mtime_ms=10000L, ctime_ms=10000L)
+  let mt1 = pf_stamp(size=body_len, ino=15L, mtime_ms=10500L, ctime_ms=10000L)
+  let st_mtime : Map[String, Array[Option[HistFileStamp]]] = Map::new()
+  st_mtime.set(p_mtime, [Some(mt0), Some(mt1)])
+  let ch_mtime : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  ch_mtime.set(p_mtime, [Ok(Some(body)), Ok(None)])
+  let opens_mtime : Array[String] = []
+  let mt_events : Array[String] = []
+  let mt_cursor = [0]
+  let mt_stat_idx = [0]
+  let mt_warm = hist_prefilter_warm_file_with(
+    p_mtime,
+    fn(_p : String) -> Option[HistFileStamp] {
+      let i = mt_stat_idx[0]
+      mt_stat_idx[0] = i + 1
+      if i == 0 { Some(mt0) } else { Some(mt1) }
+    },
+    fn(p : String, _l : Bool) -> Result[Option[base_codec::Json], String] {
+      opens_mtime.push(p)
+      mt_events.push("open")
+      Ok(Some(base_codec::json_int(1)))
+    },
+    fn(_hid : base_codec::Json) -> Result[Option[String], String] {
+      let c = mt_cursor[0]
+      mt_cursor[0] = c + 1
+      if c == 0 { Ok(Some(body)) } else { Ok(None) }
+    },
+    fn(_hid : base_codec::Json) -> Option[Bool] {
+      mt_events.push("eof_kind")
+      Some(false)
+    },
+    fn(_hid : base_codec::Json) -> Unit {
+      mt_events.push("close")
+    },
+    fn() -> Int64 { clock[0] },
+  )
+  pf_expect(!mt_warm && opens_mtime.length() == 1 && !hist_prefilter_has_entries(), "mid-read mtime change must prevent caching")
+  pf_expect(
+    mt_events.length() == 3 && mt_events[0] == "open" && mt_events[1] == "eof_kind" && mt_events[2] == "close",
+    "eof_kind must run strictly before close",
+  )
+
+  // 3. Hot-path hit early exit, warm read Err, warm open Err/None, and plain truncation never cache.
   let p_hit = "/pf-unit/hit.jsonl"
   let st_hit_v = pf_stamp(size=body_len, ino=20L, mtime_ms=10000L, ctime_ms=10000L)
   let st_hit : Map[String, Array[Option[HistFileStamp]]] = Map::new()
@@ -301,7 +351,7 @@ test "racy-clean guard, stamp invalidation, TOCTOU, non-EOF non-caching, skip vi
     false,
   )
   // Pass 1 opens pass-1 + pass-2 = 2; pass 2 must still open pass-1 (total == 3).
-  pf_expect(opens_hit.length() == 3, "hit early exit must not cache; opens=" + opens_hit.length().to_string())
+  pf_expect(opens_hit.length() == 3 && !hist_prefilter_has_entries(), "hit early exit must not cache; opens=" + opens_hit.length().to_string())
 
   let p_err = "/pf-unit/err.jsonl"
   let st_err_v = pf_stamp(size=body_len, ino=30L, mtime_ms=10000L, ctime_ms=10000L)
@@ -310,37 +360,42 @@ test "racy-clean guard, stamp invalidation, TOCTOU, non-EOF non-caching, skip vi
   let ch_err : Map[String, Array[Result[Option[String], String]]] = Map::new()
   ch_err.set(p_err, [Ok(Some(body)), Err("EIO")])
   let opens_err : Array[String] = []
-  let _ = pf_run_all(
-    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
-    pf_make_driver(clock, st_err, [(p_err, "claude")], ch_err, opens_err, [0], 0),
-    false,
+  let err_closed = [0]
+  let err_eof_checked = [0]
+  let err_cursor = [0]
+  let err_warm = hist_prefilter_warm_file_with(
+    p_err,
+    fn(_p : String) -> Option[HistFileStamp] { Some(st_err_v) },
+    fn(p : String, _l : Bool) -> Result[Option[base_codec::Json], String] {
+      opens_err.push(p)
+      Ok(Some(base_codec::json_int(1)))
+    },
+    fn(_hid : base_codec::Json) -> Result[Option[String], String] {
+      let c = err_cursor[0]
+      err_cursor[0] = c + 1
+      if c == 0 { Ok(Some(body)) } else { Err("EIO") }
+    },
+    fn(_hid : base_codec::Json) -> Option[Bool] {
+      err_eof_checked[0] = err_eof_checked[0] + 1
+      Some(false)
+    },
+    fn(_hid : base_codec::Json) -> Unit {
+      err_closed[0] = err_closed[0] + 1
+    },
+    fn() -> Int64 { clock[0] },
   )
-  ch_err.set(p_err, [Ok(Some(body)), Ok(None)])
-  let _ = pf_run_all(
-    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
-    pf_make_driver(clock, st_err, [(p_err, "claude")], ch_err, opens_err, [0], 0),
-    false,
-  )
-  pf_expect(opens_err.length() == 2, "read Err must not cache")
+  pf_expect(!err_warm && err_closed[0] == 1 && err_eof_checked[0] == 0 && !hist_prefilter_has_entries(), "read Err must close handle, skip eof_kind, and not cache")
 
-  let p_cancel = "/pf-unit/cancel.jsonl"
-  let st_can_v = pf_stamp(size=body_len, ino=40L, mtime_ms=10000L, ctime_ms=10000L)
-  let st_can : Map[String, Array[Option[HistFileStamp]]] = Map::new()
-  st_can.set(p_cancel, [Some(st_can_v)])
-  let ch_can : Map[String, Array[Result[Option[String], String]]] = Map::new()
-  ch_can.set(p_cancel, [Ok(Some(body)), Ok(None)])
-  let opens_can : Array[String] = []
-  let stp_can = HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0])
-  let drv_can = pf_make_driver(clock, st_can, [(p_cancel, "claude")], ch_can, opens_can, [0], 0)
-  let _ = stp_can.step_with(drv_can, false) // P12
-  let _ = stp_can.step_with(drv_can, false) // reads chunk 1, yields P11
-  let _ = stp_can.step_with(drv_can, true) // cancelled before EOF
-  let _ = pf_run_all(
-    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
-    pf_make_driver(clock, st_can, [(p_cancel, "claude")], ch_can, opens_can, [0], 0),
-    false,
+  let open_err_warm = hist_prefilter_warm_file_with(
+    p_err,
+    fn(_p : String) -> Option[HistFileStamp] { Some(st_err_v) },
+    fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Err("EACCES") },
+    fn(_hid : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
+    fn(_hid : base_codec::Json) -> Option[Bool] { Some(false) },
+    fn(_hid : base_codec::Json) -> Unit { panic("must not close failed open") },
+    fn() -> Int64 { clock[0] },
   )
-  pf_expect(opens_can.length() == 2, "cancel before EOF must not cache")
+  pf_expect(!open_err_warm && !hist_prefilter_has_entries(), "open Err must return false")
 
   // Plain file truncated read (bytes_fed < size) must not cache.
   let p_trunc = "/pf-unit/trunc.jsonl"
@@ -350,20 +405,11 @@ test "racy-clean guard, stamp invalidation, TOCTOU, non-EOF non-caching, skip vi
   let ch_tr : Map[String, Array[Result[Option[String], String]]] = Map::new()
   ch_tr.set(p_trunc, [Ok(Some(body)), Ok(None)])
   let opens_tr : Array[String] = []
-  let _ = pf_run_all(
-    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
-    pf_make_driver(clock, st_tr, [(p_trunc, "claude")], ch_tr, opens_tr, [0], 0),
-    false,
-  )
-  let _ = pf_run_all(
-    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
-    pf_make_driver(clock, st_tr, [(p_trunc, "claude")], ch_tr, opens_tr, [0], 0),
-    false,
-  )
-  pf_expect(opens_tr.length() == 2, "truncated plain read must not cache")
+  pf_expect(!pf_warm_with_driver(p_trunc, pf_make_driver(clock, st_tr, [(p_trunc, "claude")], ch_tr, opens_tr, [0], 0)), "truncated warm returns false")
+  pf_expect(opens_tr.length() == 1 && !hist_prefilter_has_entries(), "truncated plain read must not cache")
 
-  // 4. Stable file caches on EOF, skips on 2nd search, invalidates on stamp / .zst change,
-  //    still enforces check_visible on skip, and yields every 64 skips.
+  // 4. Off-path warm caches stable file, skips re-warming when stamp matches, skips on search,
+  //    invalidates on stamp / .zst change, enforces check_visible on skip, and yields every 64 skips.
   let p_ok = "/pf-unit/ok.jsonl"
   let st_ok_v = pf_stamp(size=body_len, ino=50L, mtime_ms=10000L, ctime_ms=10000L)
   let st_ok : Map[String, Array[Option[HistFileStamp]]] = Map::new()
@@ -371,12 +417,10 @@ test "racy-clean guard, stamp invalidation, TOCTOU, non-EOF non-caching, skip vi
   let ch_ok : Map[String, Array[Result[Option[String], String]]] = Map::new()
   ch_ok.set(p_ok, [Ok(Some(body)), Ok(None)])
   let opens_ok : Array[String] = []
-  let _ = pf_run_all(
-    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
-    pf_make_driver(clock, st_ok, [(p_ok, "claude")], ch_ok, opens_ok, [0], 0),
-    false,
-  )
-  pf_expect(opens_ok.length() == 1, "ok pass 1 opens once")
+  pf_expect(pf_warm_with_driver(p_ok, pf_make_driver(clock, st_ok, [(p_ok, "claude")], ch_ok, opens_ok, [0], 0)), "ok warm succeeds")
+  pf_expect(opens_ok.length() == 1 && hist_prefilter_has_entries(), "ok warm opens once and populates cache")
+  pf_expect(!pf_warm_with_driver(p_ok, pf_make_driver(clock, st_ok, [(p_ok, "claude")], ch_ok, opens_ok, [0], 0)), "re-warming matching stamp returns false")
+  pf_expect(opens_ok.length() == 1, "re-warming matching stamp does not reopen disk")
 
   let stp_skip = HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0])
   let vis_skip = [0]
@@ -386,7 +430,7 @@ test "racy-clean guard, stamp invalidation, TOCTOU, non-EOF non-caching, skip vi
     false,
   )
   pf_expect(skip_res is HistStepResult::Finished(None), "skip finishes None")
-  pf_expect(opens_ok.length() == 1, "ok pass 2 skipped without open")
+  pf_expect(opens_ok.length() == 1, "ok search skipped without open")
   pf_expect(stp_skip.stats().files == 0 && stp_skip.stats().bytes == 0L, "skip stats files==0 && bytes==0")
   pf_expect(vis_skip[0] == 2, "check_visible ran both at session pause and on skip")
 
@@ -421,12 +465,11 @@ test "racy-clean guard, stamp invalidation, TOCTOU, non-EOF non-caching, skip vi
     many_paths.push((mp, "claude"))
     many_stamps.set(mp, [Some(pf_stamp(size=body_len, ino=1000L + i.to_int64(), mtime_ms=10000L, ctime_ms=10000L))])
     many_chunks.set(mp, [Ok(Some(body)), Ok(None)])
+    pf_expect(
+      pf_warm_with_driver(mp, pf_make_driver(clock, many_stamps, [(mp, "claude")], many_chunks, [], [0], 0)),
+      "warm many-" + i.to_string(),
+    )
   }
-  let _ = pf_run_all(
-    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
-    pf_make_driver(clock, many_stamps, many_paths, many_chunks, [], [0], 0),
-    false,
-  )
   let many_opens : Array[String] = []
   let stp_many = HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0])
   let (many_res, many_yields) = pf_run_all(
@@ -437,6 +480,71 @@ test "racy-clean guard, stamp invalidation, TOCTOU, non-EOF non-caching, skip vi
   pf_expect(many_res is HistStepResult::Finished(None), "65 skips finished")
   pf_expect(many_opens.length() == 0 && stp_many.stats().files == 0 && stp_many.stats().bytes == 0L, "65 skips opened 0 files")
   pf_expect(many_yields == 2, "expected P12 yield + 1 skip yield at 64, got " + many_yields.to_string())
+  clear_history_prefilter_cache()
+}
+
+test "cold search with empty cache skips text_stat, mutex, and bloom insert" {
+  clear_history_prefilter_cache()
+  pf_expect(!hist_prefilter_has_entries(), "cache starts empty")
+  let body = "{\"type\":\"assistant\",\"message\":{\"content\":\"cold scan only\"}}\n"
+  let st = pf_stamp(size=body.length().to_int64(), ino=901L, mtime_ms=10000L, ctime_ms=10000L)
+  let p = "/pf-unit/cold-zero-stat.jsonl"
+  let stat_calls = [0]
+  let opens : Array[String] = []
+  let cursor = [0]
+  let driver = HistDriver::{
+    now_ms: fn() -> Int64 { 20000L },
+    now_us: fn() -> Int64 { clock_monotonic_us() },
+    init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([make_mock_session_row("s-cold")]) },
+    next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
+    close_snapshot: fn() -> Unit { () },
+    load_profiles: fn() -> Array[(String, String)] { [] },
+    check_visible: fn(_k : base_codec::Json) -> Result[Unit, String] { Ok(()) },
+    recheck_hits: fn(_hs : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) },
+    history_sources: fn(_k : base_codec::Json) -> Result[Array[Option[(String, String, Option[String])]], String] {
+      Ok([Some(("r1", "claude", None))])
+    },
+    next_sources_page: fn() -> Result[Array[Option[(String, String, Option[String])]], String] { Ok([]) },
+    close_sources: fn() -> Unit { () },
+    find_sources: fn(_d : String, _p : Array[(String, String)], _s : (String, String, Option[String]), _pl : Array[String]) -> Array[(String, String)] {
+      [(p, "claude")]
+    },
+    text_open: fn(fp : String, _lines : Bool) -> Result[Option[base_codec::Json], String] {
+      opens.push(fp)
+      cursor[0] = 0
+      Ok(Some(base_codec::json_int(1)))
+    },
+    text_next: fn(_hid : base_codec::Json) -> Result[Option[String], String] {
+      if cursor[0] == 0 {
+        cursor[0] = 1
+        Ok(Some(body))
+      } else {
+        Ok(None)
+      }
+    },
+    text_close: fn(_hid : base_codec::Json) -> Unit { () },
+    text_stat: Some(fn(_fp : String) -> Option[HistFileStamp] {
+      stat_calls[0] = stat_calls[0] + 1
+      Some(st)
+    }),
+    text_clean_eof_kind: Some(fn(_hid : base_codec::Json) -> Option[Bool] { Some(false) }),
+    wall_ms: Some(fn() -> Int64 { 20000L }),
+    thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
+    parse_line: mock_pure_parse_line,
+    standard_parse_line: false,
+    format_hit: mock_pure_format_hit,
+    double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
+    key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
+  }
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  for _ in 0..<2 {
+    let (res, _) = pf_run_all(HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, 20000L), driver, false)
+    pf_expect(res is HistStepResult::Finished(None), "cold search finishes None")
+  }
+  let ps = history_prefilter_stats()
+  pf_expect(stat_calls[0] == 0, "empty cache must make 0 text_stat calls, got " + stat_calls[0].to_string())
+  pf_expect(ps.inserts == 0L && ps.entries == 0 && !hist_prefilter_has_entries(), "cold search must not insert bloom")
+  pf_expect(opens.length() == 2, "cold searches still open and scan directly")
 }
 
 test "clean EOF kind guard rejects swallowed zst error, lossy-inflated truncation, and plain/zst mismatch" {
@@ -456,12 +564,14 @@ test "clean EOF kind guard rejects swallowed zst error, lossy-inflated truncatio
   let eof_zst_err : Map[String, Option[Bool]] = Map::new()
   eof_zst_err.set(p_zst_err, None)
   let opens_zst : Array[String] = []
-  let (zr1, _) = pf_run_all(
-    HistoriesStepper::new("/data", "/", ["tail_secret_tok"], asker, 8, 0, clock[0]),
-    pf_make_driver(clock, st_zst, [(p_zst_err, "claude")], ch_zst, opens_zst, [0], 0, eof_kinds_by_path=eof_zst_err),
-    false,
+  pf_expect(
+    !pf_warm_with_driver(
+      p_zst_err,
+      pf_make_driver(clock, st_zst, [(p_zst_err, "claude")], ch_zst, opens_zst, [0], 0, eof_kinds_by_path=eof_zst_err),
+    ),
+    "swallowed zst warm must return false",
   )
-  pf_expect(zr1 is HistStepResult::Finished(None) && opens_zst.length() == 1, "swallowed zst pass 1 missed")
+  pf_expect(opens_zst.length() == 1 && !hist_prefilter_has_entries(), "swallowed zst err must not cache")
   // Restore full stream and search for tail token: cache must NOT have poisoned/skipped it.
   ch_zst.set(p_zst_err, [Ok(Some(head_chunk + tail_chunk)), Ok(None)])
   let (zr2, _) = pf_run_all(
@@ -491,17 +601,14 @@ test "clean EOF kind guard rejects swallowed zst error, lossy-inflated truncatio
   let eof_lossy : Map[String, Option[Bool]] = Map::new()
   eof_lossy.set(p_lossy, None)
   let opens_lossy : Array[String] = []
-  let _ = pf_run_all(
-    HistoriesStepper::new("/data", "/", ["missing_lossy_tok"], asker, 8, 0, clock[0]),
-    pf_make_driver(clock, st_lossy, [(p_lossy, "claude")], ch_lossy, opens_lossy, [0], 0, eof_kinds_by_path=eof_lossy),
-    false,
+  pf_expect(
+    !pf_warm_with_driver(
+      p_lossy,
+      pf_make_driver(clock, st_lossy, [(p_lossy, "claude")], ch_lossy, opens_lossy, [0], 0, eof_kinds_by_path=eof_lossy),
+    ),
+    "lossy-inflated truncation warm must return false",
   )
-  let _ = pf_run_all(
-    HistoriesStepper::new("/data", "/", ["missing_lossy_tok"], asker, 8, 0, clock[0]),
-    pf_make_driver(clock, st_lossy, [(p_lossy, "claude")], ch_lossy, opens_lossy, [0], 0, eof_kinds_by_path=eof_lossy),
-    false,
-  )
-  pf_expect(opens_lossy.length() == 2, "lossy-inflated truncation must NOT cache")
+  pf_expect(opens_lossy.length() == 1 && !hist_prefilter_has_entries(), "lossy-inflated truncation must NOT cache")
 
   // 3. Plain/.zst mismatch: text_stat reports plain (is_zst=false) while text_clean_eof_kind reports Some(true).
   let p_mismatch = "/pf-unit/plain-zst-mismatch.jsonl"
@@ -513,20 +620,18 @@ test "clean EOF kind guard rejects swallowed zst error, lossy-inflated truncatio
   let eof_mm : Map[String, Option[Bool]] = Map::new()
   eof_mm.set(p_mismatch, Some(true))
   let opens_mm : Array[String] = []
-  let _ = pf_run_all(
-    HistoriesStepper::new("/data", "/", ["missing_mismatch_tok"], asker, 8, 0, clock[0]),
-    pf_make_driver(clock, st_mm, [(p_mismatch, "claude")], ch_mm, opens_mm, [0], 0, eof_kinds_by_path=eof_mm),
-    false,
+  pf_expect(
+    !pf_warm_with_driver(
+      p_mismatch,
+      pf_make_driver(clock, st_mm, [(p_mismatch, "claude")], ch_mm, opens_mm, [0], 0, eof_kinds_by_path=eof_mm),
+    ),
+    "plain/.zst kind mismatch warm must return false",
   )
-  let _ = pf_run_all(
-    HistoriesStepper::new("/data", "/", ["missing_mismatch_tok"], asker, 8, 0, clock[0]),
-    pf_make_driver(clock, st_mm, [(p_mismatch, "claude")], ch_mm, opens_mm, [0], 0, eof_kinds_by_path=eof_mm),
-    false,
-  )
-  pf_expect(opens_mm.length() == 2, "plain/.zst kind mismatch must NOT cache")
+  pf_expect(opens_mm.length() == 1 && !hist_prefilter_has_entries(), "plain/.zst kind mismatch must NOT cache")
 }
 
 test "bounded LRU enforces both byte cap and entry cap with MRU promotion and global 16MiB/4096 limits" {
+  clear_history_prefilter_cache()
   // Small byte cap: 1536B fits 3 x 512B entries; accessing entry 0 promotes it so entry 1 is evicted.
   let c = BloomCache::new(1536, 10)
   let bb0 = BloomBuilder::new(512)
@@ -570,6 +675,7 @@ test "bounded LRU enforces both byte cap and entry cap with MRU promotion and gl
   }
   let sb = prod_bytes.stats()
   pf_expect(PREFILTER_MAX_BYTES == 16777216 && sb.bytes == 16777216 && sb.entries == 2048 && sb.evictions == 52L, "byte cap 16MiB enforced")
+  pf_expect(!hist_prefilter_has_entries(), "standalone BloomCache instances must not mutate global entry counter")
 }
 
 fn pf_next_rand(state : Array[UInt64]) -> UInt64 {

@@ -1,7 +1,7 @@
 // End-to-end tests for Wave P3b history 3-gram Bloom prefilter over real `.jsonl` and `.jsonl.zst` files:
-// cold scan populates cache, hot 2nd search skips with stats.files == 0 && stats.bytes == 0 and zero local text ops,
-// real matching words still hit, racy-clean (<2s) never caches, modifications / .zst switches invalidate,
-// and visibility changes fail closed.
+// cold scan with empty cache never populates cache, off-path warm populates cache, hot search skips
+// with stats.files == 0 && stats.bytes == 0 and zero local text ops, real matching words still hit,
+// racy-clean (<2s) never caches, modifications / .zst switches invalidate, and visibility changes fail closed.
 
 import "base_codec"
 import "builders_core"
@@ -113,34 +113,46 @@ test "p3b prefilter: real jsonl + zst skip with files==0/bytes==0, racy-clean, i
     "seed sessions",
   )
 
+  builders_search::clear_history_prefilter_cache()
   let asker = builders_search::Asker::{ workspace: "W", home: true, scopes: [] }
+  let client = builders_core::ShellClient::new()
   let racy_wall = fn() -> Int64 { t_racy }
   let old_wall = fn() -> Int64 { host_shim::wall_ms() + 10000L }
 
-  // 1. Fresh files (<2s racy-clean window) are NOT cached (pinned clock avoids slow-CI flakiness).
-  let (racy1, racy_st1) = p3b_run_hist(db, dir, ["absent_p3b_needle_xyz"], asker, racy_wall, None)
-  debug_assert(racy1 is builders_search::HistStepResult::Finished(None), "racy1 none")
-  debug_assert(racy_st1.files == 2 && racy_st1.bytes > 0L, "racy1 scanned 2 files")
-  let (racy2, racy_st2) = p3b_run_hist(db, dir, ["absent_p3b_needle_xyz"], asker, racy_wall, None)
-  debug_assert(racy2 is builders_search::HistStepResult::Finished(None), "racy2 none")
-  debug_assert(racy_st2.files == 2 && racy_st2.bytes > 0L, "racy2 must still scan fresh files")
+  // 0. Empty-cache cold searches (even with stable wall clock) never populate the Bloom cache synchronously.
+  let (cold0_res, cold0_st) = p3b_run_hist(db, dir, ["absent_p3b_needle_xyz"], asker, old_wall, None)
+  debug_assert(cold0_res is builders_search::HistStepResult::Finished(None), "cold0 none")
+  debug_assert(cold0_st.files == 2 && cold0_st.bytes == (plain_body.length() + zst_body.length()).to_int64(), "cold0 scanned both files")
+  let pf_after_cold0 = builders_search::history_prefilter_stats()
+  debug_assert(pf_after_cold0.inserts == 0L && pf_after_cold0.entries == 0 && !builders_search::hist_prefilter_has_entries(), "cold0 must not populate bloom cache")
+  let (cold1_res, cold1_st) = p3b_run_hist(db, dir, ["absent_p3b_needle_xyz"], asker, old_wall, None)
+  debug_assert(cold1_res is builders_search::HistStepResult::Finished(None), "cold1 none")
+  debug_assert(cold1_st.files == 2 && cold1_st.bytes == (plain_body.length() + zst_body.length()).to_int64(), "cold1 still scanned both files")
 
-  // 2. Cold search with stable wall clock (+10s): scans both `.jsonl` and `.jsonl.zst` and inserts into cache.
+  // 1. Fresh files (<2s racy-clean window) are NOT cached by off-path warming (pinned clock avoids slow-CI flakiness).
+  debug_assert(!builders_search::hist_prefilter_warm_file_prod(plain_path, client, wall_override=Some(racy_wall)), "racy plain warm false")
+  debug_assert(!builders_search::hist_prefilter_warm_file_prod(zst_base, client, wall_override=Some(racy_wall)), "racy zst warm false")
+  debug_assert(builders_search::history_prefilter_stats().entries == 0 && !builders_search::hist_prefilter_has_entries(), "racy warm kept cache empty")
+
+  // 2. Off-path warm with stable wall clock (+10s) caches both `.jsonl` and `.jsonl.zst`; repeat warm is a no-op.
   let pf_before = builders_search::history_prefilter_stats()
-  let (cold_res, cold_st) = p3b_run_hist(db, dir, ["absent_p3b_needle_xyz"], asker, old_wall, None)
-  debug_assert(cold_res is builders_search::HistStepResult::Finished(None), "cold none")
-  debug_assert(cold_st.files == 2 && cold_st.bytes == (plain_body.length() + zst_body.length()).to_int64(), "cold scanned both files")
-  let pf_after_cold = builders_search::history_prefilter_stats()
-  debug_assert(pf_after_cold.inserts - pf_before.inserts >= 2L, "cold inserted >= 2 entries")
+  debug_assert(builders_search::hist_prefilter_warm_file_prod(plain_path, client, wall_override=Some(old_wall)), "warm plain true")
+  debug_assert(builders_search::hist_prefilter_warm_file_prod(zst_base, client, wall_override=Some(old_wall)), "warm zst true")
+  let pf_after_warm = builders_search::history_prefilter_stats()
+  debug_assert(pf_after_warm.inserts - pf_before.inserts == 2L && pf_after_warm.entries == 2 && builders_search::hist_prefilter_has_entries(), "warm inserted 2 entries")
+  let ops_before_rewarm = host_shim::local_text_ops_count()
+  debug_assert(!builders_search::hist_prefilter_warm_file_prod(plain_path, client, wall_override=Some(old_wall)), "rewarm plain false")
+  debug_assert(!builders_search::hist_prefilter_warm_file_prod(zst_base, client, wall_override=Some(old_wall)), "rewarm zst false")
+  debug_assert(host_shim::local_text_ops_count() == ops_before_rewarm, "rewarm matching stamp must not open/read files")
 
-  // 3. Hot 2nd search skips both files completely: stats.files == 0 && stats.bytes == 0 && 0 local text ops.
+  // 3. Hot search skips both files completely: stats.files == 0 && stats.bytes == 0 && 0 local text ops.
   let ops_before_hot = host_shim::local_text_ops_count()
   let (hot_res, hot_st) = p3b_run_hist(db, dir, ["absent_p3b_needle_xyz"], asker, old_wall, None)
   debug_assert(hot_res is builders_search::HistStepResult::Finished(None), "hot none")
   debug_assert(hot_st.files == 0 && hot_st.bytes == 0L, "hot must skip both .jsonl and .jsonl.zst: files=" + hot_st.files.to_string() + " bytes=" + hot_st.bytes.to_string())
   debug_assert(host_shim::local_text_ops_count() == ops_before_hot, "hot skip must execute zero text_*_local ops")
   let pf_after_hot = builders_search::history_prefilter_stats()
-  debug_assert(pf_after_hot.hits - pf_after_cold.hits >= 2L, "hot recorded >= 2 cache hits")
+  debug_assert(pf_after_hot.hits - pf_after_warm.hits >= 2L, "hot recorded >= 2 cache hits")
 
   // 4. Positive searches for real words in `.jsonl` and `.jsonl.zst` still hit accurately.
   let (hit_plain, _) = p3b_run_hist(db, dir, ["plainmarker", "中文"], asker, old_wall, None)
