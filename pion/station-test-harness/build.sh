@@ -164,12 +164,10 @@ if [ "$mode" != "readops" ]; then
   "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
     -c "$MAIN_DIR/packages/station_sys/native/station_sys.c" -o "$work/station_sys.o"
   "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
-    -c "$MAIN_DIR/packages/station_sys/native/station_sqlite_ext.c" -o "$work/station_sqlite_ext.o"
-  "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
     -c "$STATION_PION_DIR/packages/builders_replica/native/carry_fs.c" -o "$work/carry_fs.o"
   "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
     -c "$HARNESS_DIR/packages/station_test_harness/native/harness_posix.c" -o "$work/harness_posix.o"
-  extra_objs=("$work/station_sys.o" "$work/station_sqlite_ext.o" "$work/carry_fs.o" "$work/harness_posix.o")
+  extra_objs=("$work/station_sys.o" "$work/carry_fs.o" "$work/harness_posix.o")
 fi
 
 "${cc[@]}" -O2 "${cc_extra[@]}" -o "$out" \

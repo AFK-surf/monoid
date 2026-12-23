@@ -143,20 +143,6 @@ int32_t sts_active_workers(void);
 int32_t sts_wait_detached_for_test(int64_t timeout_ms);
 int32_t sts_bounded_push_inflight_for_test(void);
 
-
-// Pure C11 V8 String.prototype.toLowerCase() (1:1 aligned with `jscase::lower`).
-// Returns 1 on success (exact byte length written to `*out_len`), 0 on invalid args / small cap / OOM.
-int32_t sts_js_lower_utf8(
-    const uint8_t *in,
-    size_t in_len,
-    uint8_t *out,
-    size_t out_cap,
-    size_t *out_len);
-
-// Idempotently register deterministic SQLite scalar function `js_lower(x)` via `sqlite3_auto_extension`.
-// Implemented in `station_sqlite_ext.c`; returns 0 (SQLITE_OK) on success, non-zero SQLite rc on error.
-int32_t sts_register_sqlite_js_lower(void);
-
 // Pure user-space literal IP / `localhost` resolution for `device:` tunnel dialing
 // (0 syscalls, 0 FDs, never blocks):
 // Returns:

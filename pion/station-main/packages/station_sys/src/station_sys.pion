@@ -43,7 +43,6 @@ extern "C" fn sts_process_usage(pids : Ptr, count : Int, out_len : Ptr) -> Ptr
 
 extern "C" fn sts_os_kind() -> Int
 extern "C" fn sts_arch_kind() -> Int
-extern "C" fn sts_register_sqlite_js_lower() -> Int
 extern "C" fn sts_hostname(out_len : Ptr) -> Ptr
 extern "C" fn sts_homedir(out_len : Ptr) -> Ptr
 extern "C" fn sts_tmpdir(out_len : Ptr) -> Ptr
@@ -719,15 +718,6 @@ pub fn psi_pressure_json() -> Option[String] {
   let n = ptr_read_i64(out_len, 0.to_int64())
   sts_free(out_len)
   take_owned_string(p, n)
-}
-
-pub fn register_sqlite_js_lower() -> Result[Unit, String] {
-  let rc = sts_register_sqlite_js_lower()
-  if rc == 0 {
-    Ok(())
-  } else {
-    Err("sqlite3_auto_extension(js_lower) failed with rc=" + rc.to_string())
-  }
 }
 
 pub enum TunnelResolveResult {
