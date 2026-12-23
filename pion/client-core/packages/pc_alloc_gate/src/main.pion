@@ -1,0 +1,39 @@
+// `pc_alloc_gate`: minimal `--profile=alloc` worker for `core_gate pc-scale` (not shipped; `pion-ui.yml` builds it
+// without compiling `core_gate`'s budgets, perf, view-work, and RPC suites under `--profile=alloc`).
+//
+//   pc_alloc_gate <spec.json>
+import "gate_session"
+
+extern "C" fn pion_prof_reset() -> Unit
+
+fn alloc_worker(w : World, path : String) -> Result[Unit, String] {
+  let spec = gate_session::decoded(fs_read(w, path)?)?
+  let gs = gate_session::GateSql::open(gate_session::j_s(spec, "db"))?
+  let s = gate_session::pc_open(gs, gate_session::get_arr(spec, "stations"), gate_session::j_i64(spec, "now"))?
+  let (_, reads) = gate_session::pc_reads(s, gate_session::j_b(spec, "whole"))?
+  pion_prof_reset()
+  for _ in 0..<gate_session::ALLOC_READS {
+    for read in reads {
+      let id = s.id()
+      let frames = s.wire(gate_session::jobj([("id", gate_session::ji(id)), ("subscribe", read.1)]))?
+      gate_session::ensure(gate_session::has(gate_session::by_field(frames, "id", gate_session::ji(id)), "value"), read.0)?
+    }
+  }
+  gs.close()
+  Ok(())
+}
+
+pub fn main(world : World) -> Int {
+  let args = world_args(world)
+  if args.length() != 2 {
+    io_eprintln(world, "usage: pc_alloc_gate <spec.json>")
+    return 2
+  }
+  match alloc_worker(world, args[1]) {
+    Ok(_) => 0
+    Err(e) => {
+      io_eprintln(world, "pc_alloc_gate: " + e)
+      1
+    }
+  }
+}

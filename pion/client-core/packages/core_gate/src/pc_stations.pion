@@ -2,7 +2,7 @@
 import "base_codec"
 
 struct StationProbe {
-  s : ViewWorkSession
+  s : gate_session::ViewWorkSession
   mut chat : base_codec::Json
   mut stations : base_codec::Json
   picked : String

@@ -72,13 +72,13 @@ fn budget_outline_search(g : Budgets, world : World) -> Result[Unit, String] {
   Ok(())
 }
 
-fn ba_indexes(gs : GateSql,want : Array[String]) -> Result[Unit,String] {
+fn ba_indexes(gs : gate_session::GateSql,want : Array[String]) -> Result[Unit,String] {
   let rows = gs.all("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('log_use_evicted','said_at','said_station_at','session_active_list','station_kind_address','chat_session_order') ORDER BY name",[])?
   let got : Array[String] = []
   for row in rows { got.push(as_text(as_arr(row)[0])) }
   ba_eq(ba_ids(got),ba_ids(want),"indexes")
 }
-fn ba_init(gs : GateSql) -> Result[(Bool,GateCount),String] {
+fn ba_init(gs : gate_session::GateSql) -> Result[(Bool,gate_session::GateCount),String] {
   gs.measure("open account")
   let result = store::open_account_db(gate_shell(effect::Runtime::new(),gs),"real",slack_read=Some(sync::slack_read_item))
   let count = gs.measured()
@@ -90,7 +90,7 @@ fn budget_parent_upgrade(g : Budgets, world : World) -> Result[Unit, String] {
   let data = fixture_bytes(world,g.root+"/pion/client-core/test/budgets-parent.sqlite.gz")?
   fs_write_bytes(world,path,data)?
   let indexes = ["log_use_evicted","said_at","said_station_at","session_active_list","station_kind_address"]
-  let old = GateSql::open(path)?
+  let old = gate_session::GateSql::open(path)?
   ba_indexes(old,[])?
   old.exec("PRAGMA query_only=ON")?
   match ba_init(old) { Err(e) => ensure(e.contains("readonly database"),e)?; Ok(_) => return Err("upgraded readonly database") }
@@ -100,7 +100,7 @@ fn budget_parent_upgrade(g : Budgets, world : World) -> Result[Unit, String] {
   ensure(!ro && upgraded.writes > 0,"upgrade")?
   ba_indexes(old,indexes)?
   old.close()
-  let gs = GateSql::open(path)?
+  let gs = gate_session::GateSql::open(path)?
   let (_,warm) = ba_init(gs)?
   ensure(warm.writes == 0 && warm.transactions == 0,"warm")?
   ba_eq(jarr(gs.all("SELECT json FROM account_doc WHERE name='migration-test'",[])?),jarr([jarr([js("{\"kept\":true}")])]),"kept")?

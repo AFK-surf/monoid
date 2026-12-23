@@ -274,7 +274,7 @@ let TAGS : Array[String] = ["red", "blue", "急"]
 
 /// The chats, their messages and the agents' Slack sayings of workspace `k` (1 or 3) put in `gs`, already made as the
 /// TypeScript core and `open_account_db` make it.
-fn fill_workspace(gs : GateSql, k : Int, stations : Array[Station]) -> Result[Unit, String] {
+fn fill_workspace(gs : gate_session::GateSql, k : Int, stations : Array[Station]) -> Result[Unit, String] {
   let (chats, messages, _) = size_of(k)
   gs.exec("BEGIN")?
   for i in 0..<chats {

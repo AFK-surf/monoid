@@ -1,7 +1,4 @@
-/* What a test driver's run allocated from a moment on (`prof.reset`, `core_gate pc-scale`): the profiling
- * runtime's own counters set back to none (`pion_prof_reset`, linked where `core_gate` is built `--profile`), and
- * nothing in a build without it. */
-__attribute__((weak)) void pion_prof_reset(void) {}
+/* Spawns a profiling compiler or `pc_alloc_gate` worker without a shell command (`core_gate pc-scale`). */
 
 #include <spawn.h>
 #include <sys/wait.h>
@@ -28,6 +25,6 @@ int gate_compile(char *compiler, char *bin, char *package) {
 
 int gate_profile(char *bin, char *spec, char *out) {
     char *args[] = {"env", "-u", "PION_PROF_INHERIT", out, "PION_PROF_MODES=6",
-                    "PION_PROF_SAMPLE_RATE=1000000", bin, "pc-scale-alloc", spec, NULL};
+                    "PION_PROF_SAMPLE_RATE=1000000", bin, spec, NULL};
     return gate_child(args);
 }

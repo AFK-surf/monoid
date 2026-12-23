@@ -4,7 +4,7 @@
 //   core_gate perf [<repo root>]   the reads a page asks and the writes the core makes, held to their budgets and plans
 //   core_gate budgets [<repo root>]   wire, view, schema and SQL budgets on SQLite
 //   core_gate view-work [<repo root>]   topic reads and emitted frames at three sizes
-//   core_gate pc-scale [<repo root>]    account and station scaling, with pc-scale-alloc <spec.json> workers
+//   core_gate pc-scale [<repo root>]    account and station scaling, with pc_alloc_gate <spec.json> workers
 //   core_gate scale-rpc            build scale corpora and replay them with host-metered SQLite
 //   core_gate math-drawing         draw each formula supplied on stdin
 //   core_gate sfreplay-rpc         the protocol functions `test/sfreplay-audit.test.mjs` holds to the TypeScript ones
@@ -32,9 +32,6 @@ pub fn main(world : World) -> Int {
   }
   if cmd == "view-work-compare" && args.length() == 5 {
     return view_work_compare_files(world, args[2], args[3], args[4])
-  }
-  if cmd == "pc-scale-alloc" && args.length() == 3 {
-    return pc_alloc_main(world, args[2])
   }
   if cmd == "budgets" {
     return budgets(world, if args.length() > 2 { args[2] } else { "." })

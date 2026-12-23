@@ -34,13 +34,13 @@ struct BudgetQuery {
 }
 
 struct BudgetDb {
-  gs : GateSql
+  gs : gate_session::GateSql
   mut rt : effect::Runtime
   mut db : sql::Sql
   mut core : sync::ClientCore
   log : Array[BudgetQuery]
   mut dirty : Bool
-  mut count : GateCount
+  mut count : gate_session::GateCount
   places : Array[String]
 }
 
@@ -83,7 +83,7 @@ fn ba_bar(g : Budgets,world : World,label : String,v : base_codec::Json,limit : 
   ensure(size <= limit,label + " bytes " + size.to_string() + " > " + limit.to_string())
 }
 
-fn ba_shell(rt : effect::Runtime,gs : GateSql,log : Array[BudgetQuery]) -> shell::Shell {
+fn ba_shell(rt : effect::Runtime,gs : gate_session::GateSql,log : Array[BudgetQuery]) -> shell::Shell {
   shell::Shell::stood_in(rt,fn(_id : Int64,_op : String,_args : base_codec::Json,_data : Option[Bytes]) -> Unit {},
     fn(op : String,a : base_codec::Json) -> shell::AskResult {
       let before = match gs.count { Some(c) => c.vm; None => 0 }
@@ -98,7 +98,7 @@ fn ba_shell(rt : effect::Runtime,gs : GateSql,log : Array[BudgetQuery]) -> shell
 }
 
 fn ba_open(path : String, places : Array[String], future : Bool = false,station : String = BA_ST,at_now : Bool = false,query_only : Bool = false,online : Option[Array[String]] = None) -> Result[BudgetDb,String] {
-  let gs = GateSql::open(path)?
+  let gs = gate_session::GateSql::open(path)?
   gs.exec("PRAGMA synchronous = OFF; PRAGMA temp_store = MEMORY;")?
   if query_only { gs.exec("PRAGMA query_only=ON")? }
   if future {
@@ -115,7 +115,7 @@ fn ba_open(path : String, places : Array[String], future : Bool = false,station 
     sql::SqlResult::Err(e) => { gs.close(); return Err(e.to_string()) }
   }
   let core = sync::ClientCore::new("ws",station,rt,db,noop_transport(),fn() -> Unit {})
-  let d = BudgetDb::{gs,rt,db,core,log,dirty:false,count:GateCount::new("open"),places}
+  let d = BudgetDb::{gs,rt,db,core,log,dirty:false,count:gate_session::GateCount::new("open"),places}
   d.viewer(online=online)?
   d.finish()
   Ok(d)

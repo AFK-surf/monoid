@@ -4,7 +4,7 @@ import "base_codec"
 import "protocol"
 
 struct ListProbe {
-  s : ViewWorkSession
+  s : gate_session::ViewWorkSession
   scale : base_codec::Json
   run : base_codec::Json
   seed : Bytes
@@ -39,12 +39,12 @@ fn summary_read(q : String, kind : String) -> Bool {
   false
 }
 
-fn summaries(gs : GateSql, kind : String) -> Bool {
+fn summaries(gs : gate_session::GateSql, kind : String) -> Bool {
   for t in gs.trace.unwrap_or([]) { if summary_read(t.0, kind) { return true } }
   false
 }
 
-fn counted_stations(gs : GateSql, kind : String) -> Result[Map[String, Bool], String] {
+fn counted_stations(gs : gate_session::GateSql, kind : String) -> Result[Map[String, Bool], String] {
   let out : Map[String, Bool] = Map::new()
   for t in gs.trace.unwrap_or([]) {
     if summary_read(t.0, kind) {
@@ -82,7 +82,7 @@ fn list_control(w : World, p : ListProbe, items : Array[base_codec::Json], ids :
   let cold = view_setup(gs, p.scale, patch(p.run, [("asked", jarr([]))]))?.s
   let _ = cold.advance(p.elapsed)?
   ensure(!p.s.gs.in_transaction(), "writer still open")?
-  let copy = GateSql::open(":memory:")?
+  let copy = gate_session::GateSql::open(":memory:")?
   match copy.db.backup_from(p.s.gs.db) {
     Ok(_) => ()
     Err(e) => return Err(e.message)
@@ -125,7 +125,7 @@ fn list_control(w : World, p : ListProbe, items : Array[base_codec::Json], ids :
 
 fn list_fresh(w : World, p : ListProbe) -> Result[Unit, String] { list_control(w, p, get_arr(p.run, "asked"), [101, 103], true) }
 
-fn check_running(gs : GateSql, st : String, row : base_codec::Json, process : String) -> Result[Unit, String] {
+fn check_running(gs : gate_session::GateSql, st : String, row : base_codec::Json, process : String) -> Result[Unit, String] {
   let n = first_int(gs, "SELECT running FROM chat WHERE station=? AND archived=0 AND id=?", [js(st), j_get(row, "id")])?
   ensure_eq_int(n, if process == "running" { 1 } else { 0 }, "running " + st)
 }

@@ -4,19 +4,19 @@ import "protocol"
 import "crypto"
 
 struct ViewRig {
-  s : ViewWorkSession
+  s : gate_session::ViewWorkSession
   first : Array[base_codec::Json]
   tail : Array[base_codec::Json]
 }
 
-fn vw_db(w : World, path : String, bytes : Bytes) -> Result[GateSql, String] {
+fn vw_db(w : World, path : String, bytes : Bytes) -> Result[gate_session::GateSql, String] {
   let _ = fs_write_bytes(w, path, bytes)?
-  let gs = GateSql::open(path)?
+  let gs = gate_session::GateSql::open(path)?
   gs.exec("PRAGMA synchronous = OFF;PRAGMA temp_store = MEMORY;")?
   Ok(gs)
 }
 
-fn view_setup(gs : GateSql, x : base_codec::Json, r : base_codec::Json) -> Result[ViewRig, String] {
+fn view_setup(gs : gate_session::GateSql, x : base_codec::Json, r : base_codec::Json) -> Result[ViewRig, String] {
   let st = j_s(x, "chatStation")
   let email = j_get(x, "email")
   let sub = j_get(x, "sub")
@@ -89,7 +89,7 @@ fn subscribe(id : Int, topic : base_codec::Json) -> base_codec::Json {
   jobj([("id", ji(id)), ("subscribe", topic), ("keyed", jb(true))])
 }
 
-fn view_step(s : ViewWorkSession, step : base_codec::Json) -> Result[Array[base_codec::Json], String] {
+fn view_step(s : gate_session::ViewWorkSession, step : base_codec::Json) -> Result[Array[base_codec::Json], String] {
   let op = j_s(step, "op")
   let args = j_get(step, "args")
   if op == "viewwork.wire" {
@@ -130,7 +130,7 @@ fn view_revision(x : base_codec::Json, r : base_codec::Json) -> Result[Unit, Str
   ensure_eq_int(n, if j_b(r, "long") { 0 } else { 1 }, "attachment revisions")
 }
 
-fn check_revision(gs : GateSql, ops : Array[base_codec::Json]) -> Result[Unit, String] {
+fn check_revision(gs : gate_session::GateSql, ops : Array[base_codec::Json]) -> Result[Unit, String] {
   let args = j_get(ops[1], "args")
   let station = j_get(args, "station")
   let body = j_get(args, "body")
@@ -226,12 +226,8 @@ let VW_OVER_HELD : Array[(String, Array[String])] = [
   ("message", ["rows", "bytes"]),
   ("thing", ["rows", "bytes"]),
 ]
-fn in_list(xs : Array[String], v : String) -> Bool {
-  for x in xs { if x == v { return true } }
-  false
-}
 
-fn vw_measure(s : ViewWorkSession, key : String, frames : Array[base_codec::Json], chat : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
+fn vw_measure(s : gate_session::ViewWorkSession, key : String, frames : Array[base_codec::Json], chat : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
   let c = s.gs.measured()
   let sent : Array[String] = []
   let mut bytes = 0
@@ -269,7 +265,7 @@ fn vw_causes(rig : ViewRig, r : base_codec::Json, out : base_codec::Json) -> Res
     s.gs.measure(key)
     for step in ops { append_frames(frames, view_step(s, step)?) }
     if key == "sharedDelta" {
-      let c = s.gs.count.unwrap_or(GateCount::new(""))
+      let c = s.gs.count.unwrap_or(gate_session::GateCount::new(""))
       ensure(c.rows == 0 && c.statements == 0 && c.bytes == 0, "sharedDelta SQL")?
       for f in frames { ensure(!s.ids.contains(j_i(f, "id")), "sharedDelta sent")? }
     }
@@ -285,7 +281,7 @@ fn vw_causes(rig : ViewRig, r : base_codec::Json, out : base_codec::Json) -> Res
   Ok(())
 }
 
-fn vw_menu(s : ViewWorkSession, x : base_codec::Json, r : base_codec::Json) -> Result[base_codec::Json, String] {
+fn vw_menu(s : gate_session::ViewWorkSession, x : base_codec::Json, r : base_codec::Json) -> Result[base_codec::Json, String] {
   let ask = j_get(by_field(get_arr(r, "asked"), "name", js("chatSearch")), "subscribe")
   let st = j_s(x, "chatStation")
   let out = jobj([])

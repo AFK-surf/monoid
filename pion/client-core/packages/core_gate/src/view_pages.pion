@@ -2,13 +2,13 @@
 import "base_codec"
 import "protocol"
 
-fn chat_row(gs : GateSql, station : String, thread : base_codec::Json) -> Result[base_codec::Json, String] {
+fn chat_row(gs : gate_session::GateSql, station : String, thread : base_codec::Json) -> Result[base_codec::Json, String] {
   let rows = gs.all("SELECT json FROM chat WHERE station=? AND thread=? AND archived=0", [js(station), thread])?
   decoded(as_text(cell(rows, 0, 0)))
 }
 
 fn stopped(path : String, station : String) -> Result[Unit, String] {
-  let db = GateSql::open(path)?
+  let db = gate_session::GateSql::open(path)?
   let rows = db.all("SELECT running,state,json FROM chat WHERE station=? AND thread=2009 AND archived=0", [js(station)])?
   db.close()
   let row = decoded(as_text(cell(rows, 0, 2)))?
@@ -16,15 +16,15 @@ fn stopped(path : String, station : String) -> Result[Unit, String] {
     "process") == "cold", "committed stop")
 }
 
-fn view_update(s : ViewWorkSession, op : String, args : base_codec::Json) -> Result[Array[base_codec::Json], String] {
+fn view_update(s : gate_session::ViewWorkSession, op : String, args : base_codec::Json) -> Result[Array[base_codec::Json], String] {
   let frames = s.send(op, args)?
   append_frames(frames, s.advance(1000)?)
   Ok(frames)
 }
 
-fn page_work(s : ViewWorkSession) -> Result[base_codec::Json, String] { s.call("viewwork.pageWork", jobj([])) }
+fn page_work(s : gate_session::ViewWorkSession) -> Result[base_codec::Json, String] { s.call("viewwork.pageWork", jobj([])) }
 
-fn page_once(s : ViewWorkSession, label : String) -> Result[base_codec::Json, String] {
+fn page_once(s : gate_session::ViewWorkSession, label : String) -> Result[base_codec::Json, String] {
   let work = page_work(s)?
   for i in 100..<105 { ensure(j_i(work, "sub/" + i.to_string()) == 1, label + " " + encoded(work))? }
   Ok(work)
@@ -44,7 +44,7 @@ fn changed_field(fs : Array[base_codec::Json], id : Int, k : String) -> Result[b
 
 fn first_value(fs : Array[base_codec::Json], id : Int) -> base_codec::Json { j_get(by_field(fs, "id", ji(id)), "value") }
 
-fn page_rig(gs : GateSql, x : base_codec::Json, linked : Bool,
+fn page_rig(gs : gate_session::GateSql, x : base_codec::Json, linked : Bool,
   session : base_codec::Json) -> Result[(ViewRig, base_codec::Json, base_codec::Json), String] {
   let r = decoded(encoded(by_field(get_arr(x, "runs"), "long", jb(true))))?
   let file = fn(name : String) -> base_codec::Json { jobj([("name", js(name)), ("path", js("/w/k1/" + name)),
@@ -83,7 +83,7 @@ fn page_rig(gs : GateSql, x : base_codec::Json, linked : Bool,
   Ok((rig, person, run))
 }
 
-fn burst(gs : GateSql, x : base_codec::Json, path : String) -> Result[Unit, String] {
+fn burst(gs : gate_session::GateSql, x : base_codec::Json, path : String) -> Result[Unit, String] {
   let st = j_s(x, "chatStation")
   let th = j_get(x, "chatThread")
   let a = chat_row(gs, st, th)?
@@ -151,7 +151,7 @@ fn burst(gs : GateSql, x : base_codec::Json, path : String) -> Result[Unit, Stri
   Ok(())
 }
 
-fn linked_page(gs : GateSql, x : base_codec::Json) -> Result[Unit, String] {
+fn linked_page(gs : gate_session::GateSql, x : base_codec::Json) -> Result[Unit, String] {
   let st = j_s(x, "chatStation")
   let args = [js(st), j_get(x, "chatThread")]
   let raw = gs.all("SELECT json FROM chat WHERE station=? AND archived=0 AND thread != ? ORDER BY id LIMIT 32", args)?

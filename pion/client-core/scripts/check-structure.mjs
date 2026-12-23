@@ -1248,7 +1248,7 @@ const NAME_READ_OTHERWISE = {
   coalesce_key: { forms: ["words"], why: "keys an in-flight ask by its call name, station and profile id, answering nothing by it" },
 };
 // Test drivers, answering no app (`pion/client-core/AGENTS.md`).
-const GATE_DRIVERS = ["packages/core_gate/"];
+const GATE_DRIVERS = ["packages/core_gate/", "packages/gate_session/", "packages/pc_alloc_gate/"];
 const DRIVERS = [...GATE_DRIVERS, "packages/live_shell_smoke/", "packages/alloc_gate/"];
 const CALL_NAME = /^[a-z][A-Za-z0-9]*(\.[A-Za-z0-9]+)*$/;
 
@@ -2567,9 +2567,9 @@ function checkOutlinePlans(read) {
   }
 }
 
-/// Rules 20, 21, 23 and 24: the sources they read, production `.pion` files of `packages/` but the test driver `core_gate`.
+/// Rules 20, 21, 23 and 24: the sources they read, production `.pion` files of `packages/` but the test drivers.
 function sqlSources(files) {
-  return files.filter((rel) => !rel.endsWith("_test.pion") && !rel.startsWith("packages/core_gate/"));
+  return files.filter((rel) => !rel.endsWith("_test.pion") && !GATE_DRIVERS.some((d) => rel.startsWith(d)));
 }
 
 /// Rules 20 and 21: the SQL `text` (`.pion`) writes, each statement as it is joined: its string literals (`"…"`, a `\`

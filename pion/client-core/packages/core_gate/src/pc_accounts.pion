@@ -2,20 +2,20 @@
 import "base_codec"
 import "protocol"
 
-fn pc_forget(s : ViewWorkSession) -> Result[Unit, String] {
+fn pc_forget(s : gate_session::ViewWorkSession) -> Result[Unit, String] {
   s.gs.exec("DELETE FROM pc_view_gen")?
   s.db.invalidate_caches()
   Ok(())
 }
 
-fn whole_before(s : ViewWorkSession) -> Result[base_codec::Json, String] {
+fn whole_before(s : gate_session::ViewWorkSession) -> Result[base_codec::Json, String] {
   pc_forget(s)?
   let v = pc_read(s, pc_topic("profiles"))?.first()
   let _ = pc_read(s, detail())?
   Ok(v)
 }
 
-fn pc_windows(s : ViewWorkSession, start : base_codec::Json, whole : base_codec::Json, check : Bool) -> Result[Unit, String] {
+fn pc_windows(s : gate_session::ViewWorkSession, start : base_codec::Json, whole : base_codec::Json, check : Bool) -> Result[Unit, String] {
   let out : Array[base_codec::Json] = []
   let mut page = start
   for _ in 0..<100 {
@@ -45,7 +45,7 @@ fn pc_places(places : base_codec::Json, whole : base_codec::Json) -> Result[Unit
   ensure(protocol::json_equal(jarr(items), j_get(whole, "stations")), "stations where usable")
 }
 
-fn account_as_whole(s : ViewWorkSession, key : base_codec::Json) -> Result[Unit, String] {
+fn account_as_whole(s : gate_session::ViewWorkSession, key : base_codec::Json) -> Result[Unit, String] {
   let whole = pc_read(s, patch(pc_topic("profile"), [("key", key)]))?.first()
   let kept = pc_read(s, patch(pc_topic("profileDetail"), [("key", key)]))?.last()
   ensure(j_s(kept, "state") == "fresh", "fresh " + encoded(key))?
@@ -78,7 +78,7 @@ fn account_as_whole(s : ViewWorkSession, key : base_codec::Json) -> Result[Unit,
   Ok(())
 }
 
-fn same_whole(s : ViewWorkSession, f : PcFixture, xs : Array[base_codec::Json], only : Array[String]) -> Result[Unit, String] {
+fn same_whole(s : gate_session::ViewWorkSession, f : PcFixture, xs : Array[base_codec::Json], only : Array[String]) -> Result[Unit, String] {
   let rows = whole_before(s)?
   let kept = pc_read(s, pc_topic("profiles"))?.last()
   ensure(get_arr(rows, "items").length() > 0 && get_arr(rows, "machineLogins").length() > 0 && protocol::json_equal(kept, rows),
@@ -87,7 +87,7 @@ fn same_whole(s : ViewWorkSession, f : PcFixture, xs : Array[base_codec::Json], 
   let runs = [s]
   if only.length() == 0 {
     for i in 0..<2 {
-      let copy = GateSql::open(f.dir + "/beside" + i.to_string())?
+      let copy = gate_session::GateSql::open(f.dir + "/beside" + i.to_string())?
       match copy.db.backup_from(s.gs.db) {
         Ok(_) => ()
         Err(e) => return Err(e.message)
@@ -137,14 +137,14 @@ fn pc_accounts(f : PcFixture) -> Result[Unit, String] {
   let follows = pc_read(s, ask)?.last()
   ensure(base_codec::json_eq(j_get(pc_by_id(get_arr(follows, "items"), "cedar"), "allowed"), enabled), "automatic whitelist")?
   let renamed = decoded(encoded(maple))?
-  put_field(pc_by_id(get_arr(renamed, "profiles"), PC_ID), "name", js("Renamed"))
-  let _ = gs.run("UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'", [js(encoded(renamed)), js(PC_MAPLE)])?
+  put_field(pc_by_id(get_arr(renamed, "profiles"), gate_session::PC_ID), "name", js("Renamed"))
+  let _ = gs.run("UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'", [js(encoded(renamed)), js(gate_session::PC_MAPLE)])?
   s.db.invalidate_caches()
   let stale = pc_read(s, detail())?
   ensure(j_s(stale.first(), "state") == "stale" && j_s(stale.last(), "state") == "fresh" && j_s(j_get(stale.last(), "profile"),
     "name") == "Renamed", "other core rename")?
   s.close()
-  let db = GateSql::open(path)?
+  let db = gate_session::GateSql::open(path)?
   let cut : Array[String] = []
   for row in db.all("SELECT key FROM pc_account ORDER BY ws, key LIMIT 3", [])? { cut.push(as_text(as_arr(row)[0])) }
   db.exec("DELETE FROM pc_view_gen;INSERT OR IGNORE INTO pc_dirty (address) SELECT address FROM station WHERE kind = 'overview';DELETE FROM pc_account WHERE key IN (SELECT key FROM pc_account ORDER BY ws, key LIMIT 3)")?
@@ -153,8 +153,8 @@ fn pc_accounts(f : PcFixture) -> Result[Unit, String] {
   ensure(j_s(a.first(), "state") == "notReady" && j_s(a.last(), "state") == "fresh", "interrupted rebuild")?
   same_whole(again, f, xs, cut)?
   again.close()
-  let later = pc_open(GateSql::open(path)?, xs, f.now)?
-  let _ = later.send("link", jobj([("station", js(PC_MAPLE)), ("state", js("offline"))]))?
+  let later = pc_open(gate_session::GateSql::open(path)?, xs, f.now)?
+  let _ = later.send("link", jobj([("station", js(gate_session::PC_MAPLE)), ("state", js("offline"))]))?
   let down = pc_read(later, detail())?
   ensure(j_s(down.first(), "state") == "stale" && j_s(down.last(),
     "state") == "fresh" && base_codec::json_eq(j_get(j_get(down.last(), "station"), "online"), jb(false)), "offline at startup")?

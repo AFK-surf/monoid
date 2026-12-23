@@ -350,7 +350,12 @@ _CONTRACT_PR_DIRECT_EXACT = frozenset({
 })
 
 
-CORE_TEST_INPUTS = ("pion/client-core/test/", "pion/client-core/packages/core_gate/")
+CORE_TEST_INPUTS = (
+    "pion/client-core/test/",
+    "pion/client-core/packages/core_gate/",
+    "pion/client-core/packages/gate_session/",
+    "pion/client-core/packages/pc_alloc_gate/",
+)
 
 # Packages of the core the web's core.wasm (core_runtime's [dependencies]) never links: the native hosts' SQLite driver
 # and the engine that links it, the real SQLite its tests run on, and test drivers (test_ci_plan_pion_ui.py holds them

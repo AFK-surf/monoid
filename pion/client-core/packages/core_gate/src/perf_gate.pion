@@ -140,7 +140,7 @@ let FIRST_FOUND_PLAN : Array[String] = [
 // ── the gate ──
 
 struct WsDb {
-  gs : GateSql
+  gs : gate_session::GateSql
   stations : Array[Station]
 }
 
@@ -151,19 +151,11 @@ struct PerfGate {
   print : Bool
   dbs : Array[WsDb]
   /// What each read a page asks counted at 1× and 3×, by name in the order asked (`measured_once`).
-  measured : Array[Array[(String, GateCount)]]
+  measured : Array[Array[(String, gate_session::GateCount)]]
   /// The entries of the chat the first cold open showed, at 1× and 3×.
   opened : Array[Int]
   /// The rows returned by each multi-station organize read, at 1× and 3×.
   organized : Array[Array[(String, Int)]]
-}
-
-fn fail(msg : String) -> Result[Unit, String] {
-  Err(msg)
-}
-
-fn ensure(cond : Bool, msg : String) -> Result[Unit, String] {
-  if cond { Ok(()) } else { Err(msg) }
 }
 
 fn ensure_eq_str(got : String, want : String, what : String) -> Result[Unit, String] {
@@ -235,7 +227,7 @@ fn strs_json(xs : Array[String]) -> String {
 }
 
 /// `f` with what it asked of `gs` counted as `op`'s.
-fn counted[T](gs : GateSql, op : String, f : () -> Result[T, String]) -> Result[(T, GateCount), String] {
+fn counted[T](gs : gate_session::GateSql, op : String, f : () -> Result[T, String]) -> Result[(T, gate_session::GateCount), String] {
   gs.measure(op)
   let r = f()
   let c = gs.measured()
@@ -270,7 +262,7 @@ fn made_lines(made : base_codec::Json, path : Array[String]) -> String {
 }
 
 /// `gs` made as the TypeScript core made `name` (`migrated`, `full`, `firstFound`, `before`, `fullAgain`).
-fn ts_made(g : PerfGate, gs : GateSql, name : String) -> Result[Unit, String] {
+fn ts_made(g : PerfGate, gs : gate_session::GateSql, name : String) -> Result[Unit, String] {
   let lines = made_lines(g.made, ["schemas", name])
   if lines.length() == 0 {
     return fail("no TypeScript-made schema " + name)
@@ -278,7 +270,7 @@ fn ts_made(g : PerfGate, gs : GateSql, name : String) -> Result[Unit, String] {
   gs.exec(lines)
 }
 
-fn all_json(gs : GateSql, sql : String, params : Array[base_codec::Json]) -> Result[String, String] {
+fn all_json(gs : gate_session::GateSql, sql : String, params : Array[base_codec::Json]) -> Result[String, String] {
   Ok(base_codec::json_stringify(jarr(gs.all(sql, params)?)))
 }
 
@@ -293,20 +285,20 @@ fn cell(rows : Array[base_codec::Json], r : Int, c : Int) -> base_codec::Json {
   base_codec::json_null()
 }
 
-fn first_int(gs : GateSql, sql : String, params : Array[base_codec::Json]) -> Result[Int, String] {
+fn first_int(gs : gate_session::GateSql, sql : String, params : Array[base_codec::Json]) -> Result[Int, String] {
   match cell(gs.all(sql, params)?, 0, 0) {
     base_codec::Json::Num(n, _) => Ok(n.to_int())
     _ => Err(sql + ": no number")
   }
 }
 
-fn count_of(m : Array[(String, GateCount)], name : String) -> GateCount {
+fn count_of(m : Array[(String, gate_session::GateCount)], name : String) -> gate_session::GateCount {
   for x in m {
     if x.0 == name {
       return x.1
     }
   }
-  GateCount::new(name)
+  gate_session::GateCount::new(name)
 }
 
 fn organize_rows_of(m : Array[(String, Int)], name : String) -> Int {
@@ -318,7 +310,7 @@ fn organize_rows_of(m : Array[(String, Int)], name : String) -> Int {
   0
 }
 
-fn check_organize_gate(name : String, a : GateCount, b : GateCount, rows_a : Int, rows_b : Int, want_rows : Int) -> Result[Unit, String] {
+fn check_organize_gate(name : String, a : gate_session::GateCount, b : gate_session::GateCount, rows_a : Int, rows_b : Int, want_rows : Int) -> Result[Unit, String] {
   ensure_eq_int(b.statements, a.statements, name + " statement count at 2 and 6 stations")?
   // perf_fixture assigns each row a distinct last_active so the tie query never fires; personal/unlocked stay at 1 SQL.
   let max_stmts = if name == "organize.unsorted" { 3 } else { 1 }
@@ -378,12 +370,12 @@ fn lists() -> Array[ChatList] {
 }
 
 /// Each read, at size `k`: name → its count.
-fn reads(g : PerfGate, k : Int) -> Result[Array[(String, GateCount)], String] {
+fn reads(g : PerfGate, k : Int) -> Result[Array[(String, gate_session::GateCount)], String] {
   let w = g.dbs[if k == 1 { 0 } else { 1 }]
   let gs = w.gs
   let stations = w.stations
   let st0 = stations[0].address
-  let out : Array[(String, GateCount)] = []
+  let out : Array[(String, gate_session::GateCount)] = []
   let (_, cold) = counted(gs, "perf.openChat", fn() -> Result[Int, String] { op_open_chat(gs, st0, 1, NOW, 30, false) })?
   out.push(("openChat.cold", cold))
   g.opened.push(op_open_chat(gs, st0, 1, NOW, 30, false)?)
@@ -410,7 +402,7 @@ fn reads(g : PerfGate, k : Int) -> Result[Array[(String, GateCount)], String] {
   org_rows.push(("organize.unsorted", org_unsorted_n))
   out.push(("organize.unsorted", org_unsorted))
   g.organized.push(org_rows)
-  let history = fn(what : String, n : Int) -> Result[GateCount, String] {
+  let history = fn(what : String, n : Int) -> Result[gate_session::GateCount, String] {
     let (_, c) = counted(gs, "l5real.history", fn() -> Result[Unit, String] { op_history(gs, what, st0, n, false) })?
     Ok(c)
   }
@@ -506,7 +498,7 @@ fn t_no_read_grows(g : PerfGate, world : World) -> Result[Unit, String] {
     }
   }
   if g.print {
-    let side = fn(m : Array[(String, GateCount)]) -> base_codec::Json {
+    let side = fn(m : Array[(String, gate_session::GateCount)]) -> base_codec::Json {
       let fs : Array[(String, base_codec::Json)] = []
       for x in m {
         fs.push((x.0, x.1.to_json()))
@@ -651,17 +643,6 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   ensure_same_map(gaps, known_plan_gaps(), "plans that read a table whole or sort apart (KNOWN_PLAN_GAPS only falls)")
 }
 
-fn joined(xs : Array[String], sep : String) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<xs.length() {
-    if i > 0 {
-      sb.write_string(sep)
-    }
-    sb.write_string(xs[i])
-  }
-  sb.to_string()
-}
-
 /// A history read of `t_first_found`: its label in `historySql`, what it asks and the parameters its plan is asked with.
 struct HistoryOp {
   label : String
@@ -684,7 +665,7 @@ fn t_first_found(g : PerfGate, world : World) -> Result[Unit, String] {
     HistoryOp::{ label: "numbersBelow", what: "numbersBelow", n: 0, older: false, params: [js("w/a"), ji(1), ji(600), ji(512)], same_sql: true, exact: false },
   ]
   for name in ["ts", "pion", "before"] {
-    let gs = GateSql::open(g.dir + "/first-found-" + name + ".db")?
+    let gs = gate_session::GateSql::open(g.dir + "/first-found-" + name + ".db")?
     if name == "ts" {
       ts_made(g, gs, "firstFound")?
     } else if name == "pion" {
@@ -784,13 +765,13 @@ fn source_sql(world : World, root : String, file : String, name : String, head :
 
 fn t_scoped_marks(g : PerfGate, world : World) -> Result[Unit, String] {
   let sql = source_sql(world, g.root, "pion/client-core/packages/sync/src/station_shared_row.pion", "shared_mark_points_sql", "")?
-  let gs = GateSql::open(":memory:")?
+  let gs = gate_session::GateSql::open(":memory:")?
   let r = scoped_marks(gs, sql)
   gs.close()
   r
 }
 
-fn scoped_marks(gs : GateSql, sql : String) -> Result[Unit, String] {
+fn scoped_marks(gs : gate_session::GateSql, sql : String) -> Result[Unit, String] {
   gs.exec("CREATE TABLE shared_mark (station TEXT, kind TEXT, k TEXT, v TEXT, PRIMARY KEY (station, kind, k)) WITHOUT ROWID")?
   let plan = gs.plan(sql, [])?
   ensure_same_list(bad_of(plan), [], "scoped marks' plan")?
@@ -857,7 +838,7 @@ fn t_station_events(g : PerfGate, world : World) -> Result[Unit, String] {
   ]
   for c in cases {
     let (event, data, query, expected) = c
-    let samples : Array[GateCount] = []
+    let samples : Array[gate_session::GateCount] = []
     for w in g.dbs {
       let gs = w.gs
       let station = w.stations[0].address
@@ -890,7 +871,7 @@ fn t_station_events(g : PerfGate, world : World) -> Result[Unit, String] {
   Ok(())
 }
 
-fn put_thread_99(gs : GateSql, station : String) -> Result[Unit, String] {
+fn put_thread_99(gs : gate_session::GateSql, station : String) -> Result[Unit, String] {
   let _ = gs.run("INSERT OR REPLACE INTO thread (station,id,listed,json,last,read,unread) VALUES (?,99,1,?,0,0,0)", [
     js(station), js("{\"id\":99,\"letters\":0,\"lettersLast\":0}"),
   ])?
@@ -1092,7 +1073,7 @@ fn t_workspace_marks(g : PerfGate, _world : World) -> Result[Unit, String] {
   ensure_eq_int(cold_counts[1], cold_counts[0], "as many statements at 6 stations as at 2")
 }
 
-fn held_digests(gs : GateSql, station : String) -> Result[String, String] {
+fn held_digests(gs : gate_session::GateSql, station : String) -> Result[String, String] {
   let rows = gs.all("SELECT id FROM thread_digest WHERE station = ? ORDER BY id", [js(station)])?
   let ids : Array[String] = []
   for r in rows {
@@ -1110,17 +1091,17 @@ fn held_digests(gs : GateSql, station : String) -> Result[String, String] {
 // (`cc_thread_list.pion` `load_persisted_thread_held`, read out of its source) finds them by key.
 fn t_thread_digest(g : PerfGate, world : World) -> Result[Unit, String] {
   let file = g.dir + "/thread-digest.db"
-  let gs = GateSql::open(file)?
+  let gs = gate_session::GateSql::open(file)?
   let r = thread_digest_first(g, gs)
   gs.close()
   r?
-  let again = GateSql::open(file)?
+  let again = gate_session::GateSql::open(file)?
   let r2 = thread_digest_again(g, again, world)
   again.close()
   r2
 }
 
-fn thread_digest_first(g : PerfGate, gs : GateSql) -> Result[Unit, String] {
+fn thread_digest_first(g : PerfGate, gs : gate_session::GateSql) -> Result[Unit, String] {
   ts_made(g, gs, "full")?
   op_init_pion_db(gs)?
   let triggers = gs.all("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'thread' AND name LIKE 'thread_digest_drop_%' ORDER BY name", [])?
@@ -1160,7 +1141,7 @@ fn thread_digest_first(g : PerfGate, gs : GateSql) -> Result[Unit, String] {
   ensure_eq_str(held_digests(gs, other)?, "2", "another station's same thread untouched")
 }
 
-fn thread_digest_again(g : PerfGate, gs : GateSql, world : World) -> Result[Unit, String] {
+fn thread_digest_again(g : PerfGate, gs : gate_session::GateSql, world : World) -> Result[Unit, String] {
   let st = WS + "/st-0"
   // Both cores open it again cold: the TypeScript core's migrations, then the Pion core's `open_account_db`.
   ts_made(g, gs, "full")?
@@ -1297,7 +1278,7 @@ fn gate_setup(g : PerfGate) -> Result[Unit, String] {
   for k in [1, 3] {
     let (_, _, n) = size_of(k)
     let stations = stations_of(n)
-    let gs = GateSql::open(g.dir + "/ws-" + k.to_string() + ".db")?
+    let gs = gate_session::GateSql::open(g.dir + "/ws-" + k.to_string() + ".db")?
     g.dbs.push(WsDb::{ gs, stations })
     // (with what `core_runtime`'s `account_db.pion` makes beside `open_account_db`, as the TypeScript core made them)
     ts_made(g, gs, "full")?

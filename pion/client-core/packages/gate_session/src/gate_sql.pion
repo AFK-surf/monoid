@@ -65,11 +65,11 @@ pub fn GateCount::to_json(self : GateCount) -> base_codec::Json {
 }
 
 pub struct GateSql {
-  mut db : sqlite_ffi::Db
+  pub mut db : sqlite_ffi::Db
   stmts : Map[String, sqlite_ffi::Stmt]
   len_buf : Ptr
   /// The step being measured, if one is.
-  mut count : Option[GateCount]
+  pub mut count : Option[GateCount]
   /// Every statement asked while a step was measured, first seen by which step.
   pub seen : Map[String, String]
   /// The statements asked in order (`exec`, `run`, `all`), while set.
@@ -101,7 +101,7 @@ pub fn GateSql::open(path : String) -> Result[GateSql, String] {
   })
 }
 
-fn GateSql::clear_stmts(self : GateSql) -> Unit {
+pub fn GateSql::clear_stmts(self : GateSql) -> Unit {
   for k in self.stmts.keys() {
     match self.stmts.get(k) {
       Some(st) => {
@@ -146,12 +146,12 @@ fn gs_is_ws(c : Int) -> Bool {
   c == 32 || c == 9 || c == 10 || c == 13 || c == 12 || c == 11
 }
 
-fn gs_is_word(c : Int) -> Bool {
+pub fn gs_is_word(c : Int) -> Bool {
   (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
 }
 
 /// The first word of `sql`, its letters made capitals, after what blank begins it.
-fn gs_first_word(sql : String) -> String {
+pub fn gs_first_word(sql : String) -> String {
   let bs = sql.to_bytes()
   let n = bs.length()
   let mut i = 0
@@ -173,7 +173,7 @@ pub fn gs_writes(sql : String) -> Bool {
   w == "INSERT" || w == "UPDATE" || w == "DELETE" || w == "REPLACE" || w == "CREATE" || w == "DROP" || w == "ALTER"
 }
 
-fn gs_norm_ws(sql : String) -> String {
+pub fn gs_norm_ws(sql : String) -> String {
   let bs = sql.to_bytes()
   let sb = StringBuilder::new()
   let mut in_ws = false

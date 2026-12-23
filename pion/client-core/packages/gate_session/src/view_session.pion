@@ -34,14 +34,14 @@ struct ViewWorkState {
   mut vault_box_pub : String
 }
 
-struct ViewWorkSession {
-  rt : effect::Runtime
-  db : sql::Sql
-  core : sync::ClientCore
-  gs : GateSql
+pub struct ViewWorkSession {
+  pub rt : effect::Runtime
+  pub db : sql::Sql
+  pub core : sync::ClientCore
+  pub gs : GateSql
   hosts : ViewWorkState
-  mut next : Int
-  ids : Map[Int, String]
+  pub mut next : Int
+  pub ids : Map[Int, String]
 }
 fn ViewWorkState::new() -> ViewWorkState {
   ViewWorkState::{
@@ -66,7 +66,7 @@ fn ViewWorkState::new() -> ViewWorkState {
   }
 }
 
-fn ViewWorkSession::stop(self : ViewWorkSession) -> Unit {
+pub fn ViewWorkSession::stop(self : ViewWorkSession) -> Unit {
   self.core.stop()
   let _ = self.db.flush_soon()
   self.hosts.resources_chunks.clear()
@@ -74,7 +74,7 @@ fn ViewWorkSession::stop(self : ViewWorkSession) -> Unit {
   self.hosts.events_streams.clear()
 }
 
-fn ViewWorkSession::close(self : ViewWorkSession) -> Unit {
+pub fn ViewWorkSession::close(self : ViewWorkSession) -> Unit {
   self.stop()
   self.gs.close()
 }
@@ -343,7 +343,7 @@ fn vw_install_hosts(sess : ViewWorkSession, vw : ViewWorkState) -> Unit {
   })
 }
 
-fn vw_open(gs : GateSql, args : base_codec::Json) -> Result[ViewWorkSession, String] {
+pub fn vw_open(gs : GateSql, args : base_codec::Json) -> Result[ViewWorkSession, String] {
   let vw = ViewWorkState::new()
   let rt = effect::Runtime::new_at(None, j_i64(args, "startMs"))
   let sh = gate_shell(rt, gs)
@@ -396,7 +396,7 @@ fn vw_open(gs : GateSql, args : base_codec::Json) -> Result[ViewWorkSession, Str
   Ok(sess)
 }
 
-fn ViewWorkSession::call(self : ViewWorkSession, op : String, args : base_codec::Json) -> Result[base_codec::Json, String] {
+pub fn ViewWorkSession::call(self : ViewWorkSession, op : String, args : base_codec::Json) -> Result[base_codec::Json, String] {
   let result = vw_action(op, args, self, self.hosts)
   if !self.db.is_closed() { let _ = self.db.flush_soon() }
   result
@@ -961,6 +961,3 @@ fn vw_action(op : String, args : base_codec::Json, sess : ViewWorkSession, vw : 
   }
   Err("unknown viewwork operation: " + op)
 }
-
-/// The profiling runtime's counters set back to none (`native/prof_reset.c`: nothing where it is not linked).
-extern "C" fn pion_prof_reset() -> Unit
