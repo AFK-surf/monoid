@@ -84,6 +84,11 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
     "vault-workspace-editor" =>
     sfpages::vault_editor_dialog(core, "ws1", "v1", Option::None, kind="token", targets=[("v1", "林的库"), ("v-ws", sf::t("web-pages.vault.workspaceVault"))])
     "vault-recover" => sfpages::vault_recover_dialog(core, "ws1")
+    "vault-reset-dialog" => {
+      let here = settings::here_of(core, "ws1", "星火工作室")
+      let v = ((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str("ws1"))]; collections::ordered_map_from_array(pairs) })).get().value)
+      sfpages::vault_reset_dialog(core, here, v)
+    }
     "vault-setup-confirm" => {
       let here = settings::here_of(core, "ws1", "星火工作室")
       let v = { let subject = ((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str("ws1"))]; collections::ordered_map_from_array(pairs) })).get().value); match subject {

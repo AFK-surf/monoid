@@ -12,7 +12,7 @@ import { log } from "../ops/log.ts";
 import { Browser } from "../browser/service.ts";
 import { Agents } from "../sessions/agents.ts";
 import { sender, senderTitleIfReady } from "../sessions/messages.ts";
-import { seenDevicesOf } from "../cloud/state.ts";
+import { personChainsOf, seenDevicesOf } from "../cloud/state.ts";
 import { ControlPlane, Events, Parts, Paths, Previous, Readers, Store } from "../services.ts";
 import { vaultTools } from "./tool.ts";
 import { SignIns } from "./signin.ts";
@@ -22,7 +22,8 @@ import { ofSites } from "../browser/signins.ts";
 import { plainStore, shown } from "./plain.ts";
 import { Secrets } from "./secrets.ts";
 import { vaultStore } from "./store.ts";
-import { type BoxCert, certOk } from "./crypto.ts";
+import { type BoxCert, type VaultReset, certOk, vaultResetOk } from "./crypto.ts";
+import { handlePutVaultReset, registerResetLiveCleanup } from "./reset.ts";
 import type { LockState } from "../../../shared/lock.ts";
 import { vaultWriteGate } from "./write-gate.ts";
 
@@ -38,7 +39,14 @@ export const VaultLive = Layer.effectDiscard(
     const previous = yield* Previous;
     const vaults = vaultStore(store.db, previous.pid === null);
     // (what the vault's lock where no safe mode is made of besides the person logs: cloud/vault-lock.ts)
-    const held = { version: () => vaults.version(), vaults: (w: string) => vaults.vaults(w), boxes: (w: string) => vaults.boxes(w), certOk: (l: LockState, c: BoxCert) => certOk(l, c) === null };
+    const held = {
+      version: () => vaults.version(),
+      vaults: (w: string) => vaults.vaults(w),
+      boxes: (w: string) => vaults.boxes(w),
+      resets: (w: string) => vaults.resets(w),
+      certOk: (l: LockState, c: BoxCert) => certOk(l, c) === null,
+      resetOk: (l: LockState, r: VaultReset) => vaultResetOk(l, r) === null,
+    };
     // The lock a workspace's vault goes by (Cloud `vaultLock`): its lock in force where it is in security mode, else its
     // members' own locks; the home workspace's by null. A member who asks (`viewer`) is known by it from then on.
     const lock = (ws: string | null, viewer?: { workspace: string; sub: string; email: string; role?: string }) => {
@@ -58,7 +66,7 @@ export const VaultLive = Layer.effectDiscard(
     const browsers = yield* Browser;
     // The vault's secrets, asked for by agents and granted from the members' apps.
     const secrets = new Secrets({
-      db: store.db, vaults, plain: plainStore(store.db), hub, cardOutcomes, data, home: () => cloud.home(), lock, now: () => wall.now(),
+      db: store.db, vaults, plain: plainStore(store.db), hub, cardOutcomes, data, home: () => cloud.home(), lock, personChains: () => [...personChainsOf(cloud).every()], now: () => wall.now(),
       title: (session) => sender(hub, session)[0] ?? null,
       titleIfReady: (session) => senderTitleIfReady(hub, session),
       // Commands with a secret on another station of the workspace ( 在另一台 station 上用).
@@ -82,6 +90,11 @@ export const VaultLive = Layer.effectDiscard(
     });
     // (nothing of a grant goes with it: who may see them reads GET vault/grants again)
     secrets.onGrantsChanged((ws) => events.tell("vault-grants-changed", {}, `vault-grants-changed\0${ws}`, { workspace: ws }));
+    registerResetLiveCleanup(store.db, {
+      beginReset: (ws, sub, gen) => secrets.beginReset(ws, sub, gen),
+      endReset: (ws, sub, prev) => secrets.endReset(ws, sub, prev),
+      applyResetCleanup: (ws, sub, ownerEmail, cancelled) => secrets.applyResetCleanup(ws, sub, ownerEmail, cancelled),
+    });
     const offCloud = cloud.listen(() => secrets.recheck());
     yield* Effect.addFinalizer(() => Effect.sync(() => offCloud()));
     yield* Effect.addFinalizer(() => Effect.promise(() => secrets.close()));
@@ -171,6 +184,19 @@ export const VaultLive = Layer.effectDiscard(
         chains: (ws) => cloud.vaultChains(ws, held),
         ownChains: (ws, sub) => cloud.vaultOwnChains(ws, sub),
         chainPaths: (ws) => cloud.vaultChainPaths(ws, held),
+        safeRoots: (ws) => cloud.vaultSafeRoots(ws),
+        resets: (ws, sub) => vaults.resets(ws, sub),
+        putReset: (viewer, rawBody) => handlePutVaultReset({
+          db: store.db,
+          vaults,
+          cloud,
+          now: () => wall.now(),
+          beginReset: (ws, sub, gen) => secrets.beginReset(ws, sub, gen),
+          endReset: (ws, sub, prev) => secrets.endReset(ws, sub, prev),
+          applyResetCleanup: (ws, sub, ownerEmail, cancelled) => secrets.applyResetCleanup(ws, sub, ownerEmail, cancelled),
+          tellReset: (rec, hash) => events.tell("vault-reset", { ...rec, hash }, `vault-reset\0${rec.ws}\0${rec.sub}\0${rec.gen}`, { workspace: rec.ws, subs: [rec.sub] }),
+          tellGrantsChanged: (ws) => events.tell("vault-grants-changed", {}, `vault-grants-changed\0${ws}`, { workspace: ws }),
+        }, viewer, rawBody, held),
         events,
         beforeWrite: () => writes.wait(),
         boxed: (l, cert) => secrets.boxed(l, cert),

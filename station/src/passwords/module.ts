@@ -7,7 +7,7 @@ import { wall } from "../ops/fibers.ts";
 import { Agents } from "../sessions/agents.ts";
 import { sender } from "../sessions/messages.ts";
 import { ControlPlane, Events, Parts, Paths, Previous, Store } from "../services.ts";
-import { type BoxCert, certOk } from "../vault/crypto.ts";
+import { type BoxCert, type VaultReset, certOk, vaultResetOk } from "../vault/crypto.ts";
 import { vaultStore } from "../vault/store.ts";
 import { Passwords } from "./passwords.ts";
 import { passwordTools } from "./tool.ts";
@@ -28,7 +28,9 @@ export const PasswordsLive = Layer.effectDiscard(
       version: () => vaults.version(),
       vaults: (w: string) => vaults.vaults(w),
       boxes: (w: string) => vaults.boxes(w),
+      resets: (w: string) => vaults.resets(w),
       certOk: (l: LockState, c: BoxCert) => certOk(l, c) === null,
+      resetOk: (l: LockState, r: VaultReset) => vaultResetOk(l, r) === null,
     };
     const lock = (ws: string, viewer?: { workspace: string; sub: string; email: string; role?: string }): LockState | null => {
       if (viewer !== undefined) seenDevicesOf(cloud).remember(viewer.workspace, viewer.sub, viewer.email.toLowerCase(), viewer.role);

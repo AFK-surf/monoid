@@ -9,14 +9,23 @@
 // someone holding their credential), the log their vaults are already signed by is theirs, then the one their box
 // certificate checks against, then the newest: so a log brought later takes neither their vaults nor the secrets kept
 // for them.
-import { type Device, type ExtraDevice, type LockState, type Member, type PersonSucceed, personFold, recoveryWsTag } from "../../../shared/lock.ts";
-import type { BoxCert, Vault } from "../vault/crypto.ts";
+import { createHash } from "node:crypto";
+import { type Device, type Entry, type ExtraDevice, type LockState, type Member, type PersonSucceed, fold as foldLock, personFold, recoveryWsTag } from "../../../shared/lock.ts";
+import { vault_reset_text_of } from "../../../shared/rules-runtime.ts";
+import { type BoxCert, type Vault, type VaultReset, vaultResetHistoryOk } from "../vault/crypto.ts";
 
 /// What the vault keeps of a workspace that this lock is made of: its vaults (whose owners and members it names, and
-/// whose signatures say which of a person's logs is theirs) and its box certificates; `version` moves on as either is
-/// written (vault/store.ts); `certOk` the vault's check of a box certificate against a lock (vault/crypto.ts, given:
-/// the platform imports none of the parts but their types).
-export type VaultsHeld = { version(): number; vaults(ws: string): Vault[]; boxes(ws: string): BoxCert[]; certOk(lock: LockState, cert: BoxCert): boolean };
+/// whose signatures say which of a person's logs is theirs), its box certificates, and append-only `vault_resets`
+/// records (Rule 0); `version` moves on as any is written (vault/store.ts); `certOk` checks a box certificate against
+/// a lock, and `resetOk` checks a reset record against a single-person `to` lock (vault/crypto.ts).
+export type VaultsHeld = {
+  version(): number;
+  vaults(ws: string): Vault[];
+  boxes(ws: string): BoxCert[];
+  resets?(ws: string): VaultReset[];
+  certOk(lock: LockState, cert: BoxCert): boolean;
+  resetOk?(toLock: LockState, rec: VaultReset): boolean;
+};
 
 /// What the lock is made of besides the vault: the person logs kept and the members known.
 export type PersonalSources = {
@@ -29,13 +38,22 @@ const made = new WeakMap<object, Map<string, Made>>();
 
 /// Workspace `ws`'s vault lock made of its members' own locks, the same object while nothing it is made of changed
 /// (GET /vault/requests reads whether it changed while it waited by that). `owner`: what the cache is kept by.
-export function personalVaultLock(owner: object, ws: string, from: PersonalSources, held?: VaultsHeld): LockState {
+export function personalVaultLock(
+  owner: object,
+  ws: string,
+  from: PersonalSources,
+  held?: VaultsHeld,
+  safeRoots?: ReadonlyMap<string, string>,
+): LockState {
   let of = made.get(owner);
   if (of === undefined) made.set(owner, (of = new Map()));
-  const key = `${from.chains.version()}/${from.members.version()}/${held?.version() ?? "-"}`;
+  const safeKey = safeRoots === undefined || safeRoots.size === 0
+    ? "-"
+    : [...safeRoots.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => `${k}=${v}`).join(",");
+  const key = `${from.chains.version()}/${from.members.version()}/${held?.version() ?? "-"}/${safeKey}`;
   const had = of.get(ws);
   if (had !== undefined && had.key === key) return had.state;
-  const state = makeLock(ws, from, held);
+  const state = makeLock(ws, from, held, safeRoots);
   of.set(ws, { key, state });
   return state;
 }
@@ -156,7 +174,7 @@ function bare(
 /// carry the exact same immutable `ed25519:` key in `recoveryPubs[t]`. Traversing the full undirected connected
 /// component makes selection confluent from ANY starting `base` in the component (multi-replace chains `A -> B -> C`,
 /// multi-parent merges `A -> C, B -> C, B -> D -> E`, and concurrent dual-station recoveries `A -> B1, A -> B2`).
-function successionResult(ws: string, sub: string, logs: Folded[], base: Folded): { winner: Folded | null; component: Folded[] } {
+function buildSuccessionEdges(ws: string, sub: string, logs: Folded[]) {
   const t = recoveryWsTag(sub, ws);
   const byGen = new Map<string, Folded>();
   for (const l of logs) byGen.set(l.genesis, l);
@@ -200,6 +218,74 @@ function successionResult(ws: string, sub: string, logs: Folded[], base: Folded)
       outEdges.set(x.genesis, list);
     }
   }
+  return { byGen, outEdges, inEdges };
+}
+
+export function isSameOrSuccessionDescendant(
+  ws: string,
+  sub: string,
+  logs: Folded[],
+  ancestorRoot: string,
+  targetRoot: string,
+): boolean {
+  if (ancestorRoot === "" || targetRoot === "") return false;
+  if (ancestorRoot === targetRoot) return true;
+  const { outEdges } = buildSuccessionEdges(ws, sub, logs);
+  if (outEdges.size === 0) return false;
+  const seen = new Set<string>([ancestorRoot]);
+  const q: string[] = [ancestorRoot];
+  for (let i = 0; i < q.length; i++) {
+    const u = q[i]!;
+    for (const e of outEdges.get(u) ?? []) {
+      if (e.to === targetRoot) return true;
+      if (!seen.has(e.to)) {
+        seen.add(e.to);
+        q.push(e.to);
+      }
+    }
+  }
+  return false;
+}
+
+/// Public helper for `reset.ts`: checks whether `targetRoot` equals `ancestorRoot` or descends from it
+/// along verified 24-word recovery succession edges across raw kept personal chains of `sub`.
+export function chainsSameOrSuccessionDescendant(
+  ws: string,
+  sub: string,
+  chains: readonly [string, unknown[]][],
+  ancestorRoot: string,
+  targetRoot: string,
+): boolean {
+  if (ancestorRoot === "" || targetRoot === "") return false;
+  if (ancestorRoot === targetRoot) return true;
+  const logs: Folded[] = [];
+  for (const [genesis, entries] of chains) {
+    if (subOf(entries) !== sub) continue;
+    const f = fold(genesis, entries, sub);
+    if (f !== null) logs.push(f);
+  }
+  return isSameOrSuccessionDescendant(ws, sub, logs, ancestorRoot, targetRoot);
+}
+
+/// Extract `(sub -> bound_root)` from the latest turned-off workspace lock log (`lock.off`) for P1-9.
+export function lockOffSafeRoots(kept: { entries: unknown[] } | null | undefined, ws: string): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!kept || !Array.isArray(kept.entries) || kept.entries.length === 0) return out;
+  try {
+    const st = foldLock(kept.entries as Entry[], null);
+    if (st.ws === ws) {
+      for (const [sub, root] of st.persons) {
+        if (root !== "") out.set(sub, root);
+      }
+    }
+  } catch {
+    // Unfoldable turned-off lock (e.g., moved lock without linear persons): leave empty.
+  }
+  return out;
+}
+
+function successionResult(ws: string, sub: string, logs: Folded[], base: Folded): { winner: Folded | null; component: Folded[] } {
+  const { byGen, outEdges, inEdges } = buildSuccessionEdges(ws, sub, logs);
   if (outEdges.size === 0) return { winner: base.retired ? null : base, component: [base] };
   // Undirected BFS over `outEdges ∪ inEdges` from `base.genesis` to collect the full connected component
   // (including retired predecessors so `A (retired) -> B (active)` remains connected and verifiable).
@@ -365,7 +451,121 @@ function newestLog(candidates: readonly Folded[]): Folded {
 /// following strict cryptographic supersede edges from `matched[0]` (preserving existing storage-order fallback when
 /// no supersede relation exists) — then advanced along verified 24-word recovery succession edges on `person:<sub>`
 /// for `(sub, ws)`.
-function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null, boxes: BoxCert[] | null, certOk: (lock: LockState, cert: BoxCert) => boolean): Folded | null {
+function resetRecordHash(rec: VaultReset): string | null {
+  try {
+    return createHash("sha256").update(vault_reset_text_of(rec)).digest("hex");
+  } catch {
+    return null;
+  }
+}
+
+/// Select the winning `vault.reset` prefix (`gen = 1 .. winner.gen`) for `(ws, sub)` by valid `prev` chain linkage,
+/// breaking ties by longest chain length (highest `gen`) then smallest canonical `hash` (never `at`).
+export function winningResetChain(
+  ws: string,
+  sub: string,
+  resets: readonly VaultReset[],
+): { hasReset: boolean; chain: VaultReset[] } {
+  const scoped = resets.filter((r) => r.ws === ws && r.sub === sub);
+  if (scoped.length === 0) return { hasReset: false, chain: [] };
+  const withHash: { rec: VaultReset; hash: string }[] = [];
+  for (const rec of scoped) {
+    const hash = resetRecordHash(rec);
+    if (
+      hash === null || rec.to === "" || rec.device === "" ||
+      !Number.isSafeInteger(rec.gen) || rec.gen < 1 ||
+      (rec.from !== "" && rec.from === rec.to)
+    ) continue;
+    withHash.push({ rec, hash });
+  }
+  const validHashes = new Map<string, number>();
+  const byHash = new Map<string, { rec: VaultReset; hash: string }>();
+  const valid: { rec: VaultReset; hash: string }[] = [];
+  for (const row of withHash) {
+    if (row.rec.gen === 1 && row.rec.prev === "" && !validHashes.has(row.hash)) {
+      validHashes.set(row.hash, 1);
+      byHash.set(row.hash, row);
+      valid.push(row);
+    }
+  }
+  let progress = true;
+  while (progress) {
+    progress = false;
+    for (const row of withHash) {
+      if (row.rec.gen <= 1 || row.rec.prev === "" || validHashes.has(row.hash)) continue;
+      const pg = validHashes.get(row.rec.prev);
+      if (pg !== undefined && pg + 1 === row.rec.gen) {
+        validHashes.set(row.hash, row.rec.gen);
+        byHash.set(row.hash, row);
+        valid.push(row);
+        progress = true;
+      }
+    }
+  }
+  if (valid.length === 0) return { hasReset: true, chain: [] };
+  valid.sort((a, b) => {
+    if (b.rec.gen !== a.rec.gen) return b.rec.gen - a.rec.gen;
+    return a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0;
+  });
+  const rev: VaultReset[] = [];
+  let cur: { rec: VaultReset; hash: string } | undefined = valid[0]!;
+  for (let steps = 0; cur !== undefined && steps <= valid.length; steps++) {
+    rev.push(cur.rec);
+    if (cur.rec.gen === 1 || cur.rec.prev === "") break;
+    cur = byHash.get(cur.rec.prev);
+  }
+  rev.reverse();
+  return { hasReset: true, chain: rev };
+}
+
+/// Select the winning `vault.reset` record for `(ws, sub)` by valid `prev` chain linkage,
+/// breaking ties by longest chain length (highest `gen`) then smallest canonical `hash` (never `at`).
+export function selectWinningReset(
+  ws: string,
+  sub: string,
+  resets: readonly VaultReset[],
+): { hasReset: boolean; winner: VaultReset | null } {
+  const { hasReset, chain } = winningResetChain(ws, sub, resets);
+  if (!hasReset) return { hasReset: false, winner: null };
+  return { hasReset: true, winner: chain.at(-1) ?? null };
+}
+
+function chosen(
+  ws: string,
+  sub: string,
+  logs: Folded[],
+  vaults: Vault[] | null,
+  boxes: BoxCert[] | null,
+  certOk: (lock: LockState, cert: BoxCert) => boolean,
+  resets: readonly VaultReset[] = [],
+  _resetOk: (toLock: LockState, rec: VaultReset) => boolean = () => false,
+  safeRoots?: ReadonlyMap<string, string>,
+): Folded | null {
+  // Rule 0: if `(ws, sub)` has any `vault_resets` row, start strictly from the winning reset's `to` root
+  // and advance ONLY via signed succession edges (`recovery_succeeds` / `chain.retire`).
+  // Missing, invalid, or retired-without-successor `to` root fails closed (`null`) — NEVER fall back to Rule 1/2/3.
+  const { hasReset, chain: winChain } = winningResetChain(ws, sub, resets);
+  if (hasReset) {
+    if (winChain.length === 0) return null;
+    const winner = winChain.at(-1)!;
+    const base = logs.find((l) => l.genesis === winner.to);
+    if (base === undefined) return null;
+    // P0-3: verify signer appeared as `(device, sign_key)` in verified `to` chain history (NOT `signedLogKeys`,
+    // and without requiring the signing device to remain active after subsequent device rotations or chain retirement).
+    if (vaultResetHistoryOk(ws, sub, base.chain, winner) !== null) return null;
+    const selected = advanceBySuccession(ws, sub, logs, base);
+    if (selected === null) return null;
+    // P1-9 / R3 P1-1: Safe-mode-off boundary (clock-independent).
+    const safeRoot = safeRoots?.get(sub) ?? "";
+    if (safeRoot !== "") {
+      const reaches = isSameOrSuccessionDescendant(ws, sub, logs, safeRoot, selected.genesis);
+      const startsFrom = winChain.some(
+        (r) => r.from === safeRoot || (r.from !== "" && isSameOrSuccessionDescendant(ws, sub, logs, safeRoot, r.from)),
+      );
+      if (!reaches && !startsFrom) return null;
+    }
+    return selected;
+  }
   const activeLogs = logs.filter((l) => !l.retired);
   if (activeLogs.length === 0) return null;
   if (logs.length === 1) return logs[0]!;
@@ -430,6 +630,7 @@ function selectLogs(
   from: PersonalSources,
   held?: VaultsHeld,
   knownSubs?: ReadonlySet<string>,
+  safeRoots?: ReadonlyMap<string, string>,
 ): { vaults: Vault[] | null; picked: Map<string, Folded>; logs: Map<string, Folded[]> } {
   // Scope personal logs to members of `ws` (seen members, known roles, active vaults in `ws`) or logs explicitly heard
   // in `ws`: never let another workspace's personal chain leak into `ws` or overwrite a shared device's owner.
@@ -459,17 +660,33 @@ function selectLogs(
   // (read only where they say something: a person with more than one log)
   const several = [...logs.values()].some((l) => l.length > 1);
   const boxes = held === undefined || !several ? null : held.boxes(ws);
+  const resets = held?.resets === undefined ? [] : held.resets(ws);
   const picked = new Map<string, Folded>();
   for (const [sub, of] of logs) {
-    const pickedLog = chosen(ws, sub, of, vaults, boxes?.filter((c) => of.some((l) => l.devices.some((d) => d.id === c.device))) ?? null, held?.certOk ?? (() => false));
+    const pickedLog = chosen(
+      ws,
+      sub,
+      of,
+      vaults,
+      boxes?.filter((c) => of.some((l) => l.devices.some((d) => d.id === c.device))) ?? null,
+      held?.certOk ?? (() => false),
+      resets,
+      held?.resetOk ?? (() => false),
+      safeRoots,
+    );
     if (pickedLog !== null) picked.set(sub, pickedLog);
   }
   return { vaults, picked, logs };
 }
 
 /// The personal chain selected for each member in `personalVaultLock` (for GET /vault/boxes outside security mode).
-export function personalVaultChains(ws: string, from: PersonalSources, held?: VaultsHeld): Record<string, unknown[]> {
-  const { picked } = selectLogs(ws, from, held);
+export function personalVaultChains(
+  ws: string,
+  from: PersonalSources,
+  held?: VaultsHeld,
+  safeRoots?: ReadonlyMap<string, string>,
+): Record<string, unknown[]> {
+  const { picked } = selectLogs(ws, from, held, undefined, safeRoots);
   const out: Record<string, unknown[]> = {};
   for (const [sub, f] of picked) out[sub] = f.chain;
   return out;
@@ -480,8 +697,13 @@ const MAX_CHAIN_PATH_PER_MEMBER = 32;
 /// Verified non-chosen chains in each member's connected 24-word recovery succession component for `(sub, ws)`
 /// (omitted for members with no succession edges). Allows a teammate who skipped an intermediate replacement
 /// (`A -> B -> C`) to verify the full succession path from their cached root `A` to the station's selected root `C`.
-export function personalVaultChainPaths(ws: string, from: PersonalSources, held?: VaultsHeld): Record<string, unknown[][]> {
-  const { picked, logs } = selectLogs(ws, from, held);
+export function personalVaultChainPaths(
+  ws: string,
+  from: PersonalSources,
+  held?: VaultsHeld,
+  safeRoots?: ReadonlyMap<string, string>,
+): Record<string, unknown[][]> {
+  const { picked, logs } = selectLogs(ws, from, held, undefined, safeRoots);
   const out: Record<string, unknown[][]> = {};
   for (const [sub, winner] of picked) {
     const of = logs.get(sub);
@@ -505,12 +727,12 @@ export function personalOwnVaultChains(_ws: string, from: PersonalSources, sub: 
   return out;
 }
 
-function makeLock(ws: string, from: PersonalSources, held?: VaultsHeld): LockState {
+function makeLock(ws: string, from: PersonalSources, held?: VaultsHeld, safeRoots?: ReadonlyMap<string, string>): LockState {
   const emails = from.members.members(ws);
   const roles = from.members.roles?.(ws);
   const knownSubs = new Set<string>(emails.keys());
   for (const sub of roles?.keys() ?? []) knownSubs.add(sub);
-  const { vaults, picked } = selectLogs(ws, from, held, knownSubs);
+  const { vaults, picked } = selectLogs(ws, from, held, knownSubs, safeRoots);
   const members = new Map<string, Member>();
   const name = (sub: string) => {
     const role = roles?.get(sub);

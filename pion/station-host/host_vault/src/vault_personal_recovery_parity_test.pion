@@ -177,7 +177,7 @@ test "parity(vault-replace-recovery): immutable recovery_pub rejection and concu
   let lock_of_st = fn(st : station_vault::VaultStore, chs : Array[(String, Array[form::Json])]) -> lock::LockState {
     station_cloud::personal_vault_lock(ws, station_cloud::PersonalLockSources::{
       chains: chs, member_emails: members, member_roles: roles, vaults: pr_vault_summaries(st, ws), boxes: [],
-      cert_ok: fn(_l : lock::LockState, _c : station_cloud::BoxCertSummary) -> Bool { false },
+      resets: [], cert_ok: fn(_l : lock::LockState, _c : station_cloud::BoxCertSummary) -> Bool { false },
     })
   }
   let ctx1 = station_vault::VaultRouteCtx::{ store: store1, lock_of: fn(_w : String) -> Option[lock::LockState] { Some(lock_of_st(store1, chains1)) }, on_event: None, before_write: None, boxed: None, verify_fn: None }
@@ -295,18 +295,18 @@ test "parity(vault-personal-lock): multi-log precedence (vault > box > newest), 
 
   // 1. Multi-log selection precedence: neither -> newest (g2); box cert -> g1; vault on g1 over newer box on g2 -> g1
   let l_newest = station_cloud::personal_vault_lock(ws_a, station_cloud::PersonalLockSources::{
-    chains: [(g1, [e1]), (g2, [e2])], member_emails: emails, member_roles: roles, vaults: [], boxes: [], cert_ok: cert_ok_fn,
+    chains: [(g1, [e1]), (g2, [e2])], member_emails: emails, member_roles: roles, vaults: [], boxes: [], resets: [], cert_ok: cert_ok_fn,
   })
   debug_assert(l_newest.genesis == "" && l_newest.devices.get(d2_dev).is_some() && l_newest.devices.get(d1_dev).is_none(), "newest log picked when no vault/box")
   let l_box = station_cloud::personal_vault_lock(ws_a, station_cloud::PersonalLockSources::{
     chains: [(g1, [e1]), (g2, [e2])], member_emails: emails, member_roles: roles, vaults: [],
-    boxes: [station_cloud::BoxCertSummary::{ device: d1_dev, at: 1000L, raw: cert1 }], cert_ok: cert_ok_fn,
+    boxes: [station_cloud::BoxCertSummary::{ device: d1_dev, at: 1000L, raw: cert1 }], resets: [], cert_ok: cert_ok_fn,
   })
   debug_assert(l_box.devices.get(d1_dev).is_some(), "box cert selects g1")
   let l_vault = station_cloud::personal_vault_lock(ws_a, station_cloud::PersonalLockSources::{
     chains: [(g1, [e1]), (g2, [e2])], member_emails: emails, member_roles: roles,
     vaults: [station_cloud::VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: "ed25519:" + d1_dev, members: ["alice"] }],
-    boxes: [station_cloud::BoxCertSummary::{ device: d2_dev, at: 3000L, raw: cert2 }], cert_ok: cert_ok_fn,
+    boxes: [station_cloud::BoxCertSummary::{ device: d2_dev, at: 3000L, raw: cert2 }], resets: [], cert_ok: cert_ok_fn,
   })
   let alice_role = match l_vault.members.get("alice") { Some(m) => m.role; None => "" }
   debug_assert(l_vault.devices.get(d1_dev).is_some() && alice_role == "owner", "vault beats newer box cert and preserves role")
@@ -328,7 +328,7 @@ test "parity(vault-personal-lock): multi-log precedence (vault > box > newest), 
   let all_chains = [(g1, [e1]), (gb, [eb]), (gd, [ed])]
   let pl_lock = fn(_w : String) -> Option[lock::LockState] {
     Some(station_cloud::personal_vault_lock(ws_a, station_cloud::PersonalLockSources::{
-      chains: all_chains, member_emails: emails, member_roles: roles, vaults: pr_vault_summaries(store, ws_a), boxes: [], cert_ok: cert_ok_fn,
+      chains: all_chains, member_emails: emails, member_roles: roles, vaults: pr_vault_summaries(store, ws_a), boxes: [], resets: [], cert_ok: cert_ok_fn,
     }))
   }
   let ctx = station_vault::VaultRouteCtx::{ store: store, lock_of: pl_lock, on_event: None, before_write: None, boxed: None, verify_fn: None }
@@ -369,8 +369,8 @@ test "parity(vault-personal-lock): multi-log precedence (vault > box > newest), 
   ea_map.set("acct_a", "a@x.com")
   let eb_map : Map[String, String] = Map::new()
   eb_map.set("acct_b", "b@x.com")
-  let lock_wsa = station_cloud::personal_vault_lock(ws_a, station_cloud::PersonalLockSources::{ chains: [(ga_s, [ea_s])], member_emails: ea_map, member_roles: Map::new(), vaults: [], boxes: [], cert_ok: cert_ok_fn })
-  let lock_wsb = station_cloud::personal_vault_lock(ws_b, station_cloud::PersonalLockSources::{ chains: [(gb_s, [eb_s])], member_emails: eb_map, member_roles: Map::new(), vaults: [], boxes: [], cert_ok: cert_ok_fn })
+  let lock_wsa = station_cloud::personal_vault_lock(ws_a, station_cloud::PersonalLockSources::{ chains: [(ga_s, [ea_s])], member_emails: ea_map, member_roles: Map::new(), vaults: [], boxes: [], resets: [], cert_ok: cert_ok_fn })
+  let lock_wsb = station_cloud::personal_vault_lock(ws_b, station_cloud::PersonalLockSources::{ chains: [(gb_s, [eb_s])], member_emails: eb_map, member_roles: Map::new(), vaults: [], boxes: [], resets: [], cert_ok: cert_ok_fn })
   let wsa_sub = match lock_wsa.devices.get(shared_dev) { Some(d) => d.sub; None => "" }
   let wsb_sub = match lock_wsb.devices.get(shared_dev) { Some(d) => d.sub; None => "" }
   debug_assert(wsa_sub == "acct_a" && !lock_wsa.members.contains("acct_b"), "WS_A isolated from WS_B")

@@ -3,7 +3,7 @@
 // checks here is who may write what, so a station or cloud taken over cannot add itself to a vault. Pure; the same
 // formats as client/core-ts/src/vault/crypto.ts, tested on the same values (test/fixtures/vault-vectors.json).
 import { createCipheriv, createDecipheriv, createHash, hkdfSync } from "node:crypto";
-import { type LockState, deviceEntriesFor } from "../../../shared/lock.ts";
+import { type LockState, deviceEntriesFor, lockRulesCrypto } from "../../../shared/lock.ts";
 import * as rules from "../../../shared/rules-runtime.ts";
 import { BOX, type Sig, boxBytes, boxPublic, isBoxKeyShape, newBoxPair, newHybridBoxPair, openSeal, seal, sealWith, sigOver, sigShapeOk, signedBytes, signedOk, signerOf, signersOf, usableBoxKey } from "../secret-run/seal.ts";
 
@@ -171,6 +171,20 @@ export type GrantRevoke = { v: 1; ws: string; station: string; request: string; 
 export type GrantAmend = { v: 1; ws: string; station: string; request: string; kind: "grant" | "pool"; scope: Scope; exp: number; timeout?: Timeout; at: number; sig: Sig };
 
 /// What each kind of record is signed under.
+export type VaultReset = {
+  v: 1;
+  kind: "vault.reset";
+  ws: string;
+  sub: string;
+  gen: number;
+  prev: string;
+  from: string;
+  to: string;
+  device: string;
+  at: number;
+  sig: Sig;
+};
+
 export const TAG = {
   box: "stillfail-vault-box/1",
   ask: "stillfail-vault-ask/1",
@@ -183,6 +197,7 @@ export const TAG = {
   browse: "stillfail-vault-browse/1",
   grantRevoke: "stillfail-vault-grant-revoke/1",
   grantAmend: "stillfail-vault-grant-amend/1",
+  reset: "stillfail-vault-reset/1",
 } as const;
 
 const REVOKE_KEYS = new Set(["v", "ws", "station", "request", "kind", "cascade", "at", "sig"]);
@@ -266,6 +281,7 @@ export function recoveryPair(entropy: Uint8Array): { pub: string; priv: Uint8Arr
 // The rules themselves (who may write which vault or item version, which box certificates count) are rules/'s, in
 // MoonBit: station and devices check by the same.
 const rulesCrypto = {
+  ...lockRulesCrypto,
   recordSigValid: (sig: Sig, tag: string, text: string) => sigOver(sig, Buffer.concat([Buffer.from(`${tag}\0`), sha256(text)])),
 };
 
@@ -484,3 +500,34 @@ export function itemOk(lock: LockState, vault: Vault, prev: Item | null, next: I
 /// `supersedes`, proved). `itemSupersedes`: an item's, by its version.
 export const vaultSupersedes = (a: Vault, b: Vault): boolean => rules.vault_supersedes_js(a, b);
 export const itemSupersedes = (a: Item, b: Item): boolean => rules.item_supersedes_js(a, b);
+
+/// Deterministic SHA-256 hex digest of a `vault.reset` record (`prev` linkage and fork tie-break).
+export function vaultResetHash(record: VaultReset): string {
+  return createHash("sha256").update(rules.vault_reset_text_of(record)).digest("hex");
+}
+
+/// Cryptographic self-signature check for a `vault.reset` record (e.g. historical retired `to` chain or `move.vault.put`).
+export function vaultResetSigOk(record: unknown): boolean {
+  try {
+    const r = record as VaultReset;
+    if (r === null || typeof r !== "object" || !sigShapeOk(r.sig)) return false;
+    const text = rules.vault_reset_text_of(r);
+    const prefix = "stillfail-vault-reset/1\n";
+    if (!text.startsWith(prefix)) return false;
+    const bodyCanon = text.slice(prefix.length);
+    return sigOver(r.sig, Buffer.concat([Buffer.from(`${TAG.reset}\0`), sha256(bodyCanon)]));
+  } catch {
+    return false;
+  }
+}
+
+/// Verify a signed `vault.reset` record against `toLock` (the single-person `LockState` of its `to` chain alone).
+export function vaultResetOk(toLock: LockState, record: unknown): string | null {
+  return rules.vault_reset_ok_js(toLock, record, rulesCrypto);
+}
+
+/// Verify a historical `vault.reset` record against the verified `to` chain's `(device, sign_key)` history
+/// (allows later device removal, sign_key rotation, or chain retirement; never checks log `key`s).
+export function vaultResetHistoryOk(ws: string, sub: string, chain: unknown[], record: unknown): string | null {
+  return rules.vault_reset_history_ok_js(ws, sub, chain, record, rulesCrypto);
+}

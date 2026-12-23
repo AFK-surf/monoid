@@ -637,13 +637,13 @@ fn held_field_ok(ws : String, key : String, v : base_codec::Json) -> Bool {
     "at" | "asked" | "refused" | "memberRoles" => each_value(v, is_str_v)
     "keeps" | "plainOn" => each_item(v, is_str_v)
     "hidden" => each_value(v, is_num_v)
-    "incompleteReanchor" => each_value(v, is_bool_v)
-    "uses" | "crossUses" | "memberChains" | "ownStationChains" => each_value(v, fn(x) { each_item(x, obj_v) })
+    "incompleteReanchor" | "servesReset" => each_value(v, is_bool_v)
+    "uses" | "crossUses" | "memberChains" | "ownStationChains" | "vaultResets" => each_value(v, fn(x) { each_item(x, obj_v) })
     "extraBoxes" | "asks" | "joins" | "joinDismisses" => each_value(v, fn(x) { each_value(x, obj_v) })
     "unrecoverableReanchor" => each_value(v, fn(x) { each_value(x, is_num_v) })
     "extraAsks" => each_value(v, fn(x) { each_value(x, fn(y) { each_value(y, obj_v) }) })
     "pendingPersonRecovery" => pending_person_recovery_ok(v)
-    "plainLasts" => bj_is_obj(v)
+    "plainLasts" | "resetWal" => bj_is_obj(v)
     _ => true
   }
 }

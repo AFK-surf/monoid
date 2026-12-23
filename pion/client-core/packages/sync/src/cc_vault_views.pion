@@ -619,7 +619,13 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
       if safe {
         base_codec::json_obj_set(base, "locked", base_codec::json_bool(true))
       }
-      return Ok(vault_core::vault_with_status(lang, base, [], 0))
+      self.vault_apply_reset_view_fields(ws, base, h, locked, None, [], safe, lang)
+      let out = vault_core::vault_with_status(lang, base, [], 0)
+      let st = vj_text(out, "state")
+      if st == "orphaned" || st == "resetting" || st == "partial" {
+        return Ok(vault_merge(out, [("statusText", base_codec::json_str(vj_text(base_codec::json_obj(base), "statusText"))), ("statusBad", base_codec::json_bool(true))]))
+      }
+      return Ok(out)
     }
   }
   let here = self.vault_here(ws, h, lock, shown=true)
@@ -812,7 +818,13 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
   if plain_left > 0 {
     base_codec::json_obj_set(base, "plainLeft", base_codec::json_int(plain_left))
   }
-  Ok(vault_core::vault_with_status(lang, base, vaults, requests.length()))
+  self.vault_apply_reset_view_fields(ws, base, h, locked, Some(here), vaults, safe, lang)
+  let out = vault_core::vault_with_status(lang, base, vaults, requests.length())
+  let st = vj_text(out, "state")
+  if st == "orphaned" || st == "resetting" || st == "partial" {
+    return Ok(vault_merge(out, [("statusText", base_codec::json_str(vj_text(base_codec::json_obj(base), "statusText"))), ("statusBad", base_codec::json_bool(true))]))
+  }
+  Ok(out)
 }
 
 fn vault_name_of(names : Array[(String, String)], id : String) -> Option[String] {

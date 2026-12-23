@@ -465,6 +465,33 @@ export class Keeper {
     return { boxes: [...this.#boxes].map(([id, priv]) => [id, Buffer.from(priv).toString("base64")]), held: [...this.#held.values()], pool: [...this.#pool.values()] };
   }
 
+  /// Drop all active grants, pooled shared grants, and pending request boxes for `(ws, sub)` on `PUT /vault/reset`.
+  revokeForSub(ws: string, sub: string, cancelledIds: ReadonlySet<string>): void {
+    const dropIds: string[] = [];
+    for (const [id, h] of this.#held) {
+      if (h.request.ws !== ws && h.request.cross?.workspace !== ws) continue;
+      if ((h.request.ws === ws && cancelledIds.has(id)) || h.signer?.sub === sub) dropIds.push(id);
+    }
+    for (const id of dropIds) {
+      this.#timers.get(id)?.();
+      this.#timers.delete(id);
+      const cur = this.#held.get(id);
+      if (cur !== undefined) {
+        this.#held.delete(id);
+        this.#removeFromSession(cur.request.session, id);
+        this.#heldOrder.delete(id);
+        this.#d.revoked?.(cur);
+      }
+    }
+    for (const id of cancelledIds) this.#boxes.delete(id);
+    const dropPool: string[] = [];
+    for (const [k, p] of this.#pool) {
+      if (p.request.ws === ws && p.signer?.sub === sub) dropPool.push(k);
+    }
+    for (const k of dropPool) this.#poolForget(k);
+    this.#d.changed?.(ws);
+  }
+
   /// What the process before held (`carried`), held here too: what runs out or ends with its chat goes as ever.
   carry(c: Carried) {
     for (const [id, priv] of c.boxes ?? []) if (!this.#boxes.has(id)) this.#boxes.set(id, new Uint8Array(Buffer.from(priv, "base64")));

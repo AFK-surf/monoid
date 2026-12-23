@@ -1,8 +1,12 @@
 import "base_codec"
 import "host_mesh"
+import "host_native"
 import "host_runtime"
 import "host_upkeep"
+import "jscase"
 import "sql_db"
+import "station_cloud"
+import "station_rules_bridge"
 import "station_store"
 import "station_sys"
 
@@ -713,6 +717,111 @@ fn MoveHandle::move_single_vault(self : MoveHandle, w : World, data : String, pl
       let req = base_codec::json_obj([("method", base_codec::json_str("move.vault.put")), ("workspace", base_codec::json_str(ws)), ("ws", base_codec::json_str(ws)), ("owner", base_codec::json_str(owner)), ("vault", vj), ("items", base_codec::json_arr(batch))])
       match ask_station(lang, plane, ws, to, req, None) { Err(e) => { db.close(); return failed_item("vault", item, e) }; Ok(_) => () }
       k += 200
+    }
+  }
+  // P0-4: Send ONLY `owner_sub`'s `vault_resets` with matching `resetChains`,
+  // distinguish `"no such table"` from real DB errors, and verify the receiver supports `vault-reset`.
+  let mut owner_sub = ""
+  if !owner.contains("@") {
+    owner_sub = owner
+  } else {
+    let lower_owner = jscase::lower(owner)
+    match station_sys::read_file_strict(data + "/mesh/seen-devices.json") {
+      Ok(raw_seen) => {
+        match base_codec::json_parse(raw_seen.to_string()) {
+          Ok(Arr(items)) => {
+            for it in items {
+              if field(it, "workspace") == ws && jscase::lower(field(it, "email").trim()) == lower_owner {
+                let s = field(it, "sub").trim()
+                if s != "" { owner_sub = s; break }
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      Err(_) => ()
+    }
+    if owner_sub == "" {
+      for vp in vaults_all {
+        let s = field(vp.1, "owner").trim()
+        if s != "" && !s.contains("@") { owner_sub = s; break }
+      }
+    }
+  }
+  let resets_all : Array[base_codec::Json] = []
+  if owner_sub != "" {
+    match db.all("SELECT body FROM vault_resets WHERE ws=?1 AND sub=?2 ORDER BY gen ASC, hash ASC", [base_codec::json_str(ws), base_codec::json_str(owner_sub)]) {
+      Ok(rows) => {
+        for r in rows {
+          match sql_db::row_val(r, "body") {
+            Str(b) => match base_codec::json_parse(b) { Ok(j) => resets_all.push(j); Err(e) => { db.close(); return failed_item("vault", item, "corrupt vault_resets row: " + e) } }
+            _ => ()
+          }
+        }
+      }
+      Err(e) => {
+        if !jscase::lower(e.message).contains("no such table") {
+          db.close()
+          return failed_item("vault", item, "failed reading vault_resets: " + e.message)
+        }
+      }
+    }
+  }
+  if resets_all.length() > 0 {
+    let files = host_native::cloud_files(w)
+    let st = station_cloud::CloudStore::open(data, files)
+    let reset_chains_fields : Array[(String, base_codec::Json)] = []
+    let seen_roots : Map[String, Bool] = Map::new()
+    for rr in resets_all {
+      for rk in [field(rr, "to"), field(rr, "from")] {
+        if rk == "" || seen_roots.contains(rk) { continue }
+        seen_roots.set(rk, true)
+        for kv in st.person_chains {
+          if kv.0 == rk && kv.1.length() > 0 {
+            let arr_b : Array[base_codec::Json] = []
+            for entry in kv.1 { arr_b.push(station_rules_bridge::form_to_base(entry)) }
+            reset_chains_fields.push((rk, base_codec::json_arr(arr_b)))
+            break
+          }
+        }
+      }
+    }
+    let reset_chains_json = base_codec::json_obj(reset_chains_fields)
+    let mut ri = 0
+    while ri < resets_all.length() {
+      let batch : Array[base_codec::Json] = []
+      let end = if ri + 200 < resets_all.length() { ri + 200 } else { resets_all.length() }
+      for j in ri..<end { batch.push(resets_all[j]) }
+      let req = base_codec::json_obj([
+        ("method", base_codec::json_str("move.vault.put")),
+        ("workspace", base_codec::json_str(ws)),
+        ("ws", base_codec::json_str(ws)),
+        ("owner", base_codec::json_str(owner)),
+        ("ownerSub", base_codec::json_str(owner_sub)),
+        ("resets", base_codec::json_arr(batch)),
+        ("resetChains", reset_chains_json),
+      ])
+      match ask_station(lang, plane, ws, to, req, None) {
+        Err(e) => { db.close(); return failed_item("vault", item, e) }
+        Ok(ans) => {
+          let mut supports_reset = false
+          match prop(ans, "serves") {
+            Arr(svs) => {
+              for sv in svs {
+                match sv { Str("vault-reset") => supports_reset = true; _ => () }
+              }
+            }
+            _ => ()
+          }
+          let has_count = match prop(ans, "resetsAccepted") { Num(_, _) => true; _ => false }
+          if !supports_reset || !has_count {
+            db.close()
+            return failed_item("vault", item, "destination station does not support vault-reset")
+          }
+        }
+      }
+      ri += 200
     }
   }
   db.close()

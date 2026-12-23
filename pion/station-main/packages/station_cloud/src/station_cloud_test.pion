@@ -1623,7 +1623,7 @@ test "R4 #2: verify_fn threaded through join_workspace/name_joined_lock and pers
     member_roles: Map::new(),
     vaults: [],
     boxes: [],
-    cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    resets: [], cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
   let mut vault_vf_calls = 0
   let vault_vf = fn(alg : String, key : Bytes, sig : Bytes, msg : Bytes) -> Bool {
@@ -1961,7 +1961,7 @@ test "FB-85: personal_vault_lock preserves sign_key for same-sub duplicate devic
       member_roles: Map::new(),
       vaults: [],
       boxes: [],
-      cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+      resets: [], cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
     },
     verify_fn=vf,
   )
@@ -2012,7 +2012,7 @@ test "FB-85: personal_vault_lock preserves sign_key for same-sub duplicate devic
       member_roles: Map::new(),
       vaults: [],
       boxes: [],
-      cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+      resets: [], cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
     },
     verify_fn=vf,
   )
@@ -2045,7 +2045,7 @@ test "FB-85: personal_vault_lock preserves sign_key for same-sub duplicate devic
       member_roles: Map::new(),
       vaults: [],
       boxes: [],
-      cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+      resets: [], cert_ok: fn(_s : lock::LockState, _c : BoxCertSummary) -> Bool { false },
     },
     verify_fn=vf,
   )

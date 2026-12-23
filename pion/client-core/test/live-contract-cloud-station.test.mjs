@@ -222,6 +222,22 @@ const SAID = [
     '("wasmSha256", base_codec::json_str(a.wasm_sha256)),',
     '("expectedEpoch", base_codec::json_int64(epoch)),',
   ]],
+  // (FB-241: append-only `vault_resets` Rule 0 routes on both Node and Pion stations)
+  ["station/src/api/routes/vault.ts", read("station/src/api/routes/vault.ts"), [
+    String.raw`pattern: /^\/vault\/resets$/,`,
+    'resets: rows, serves: ["vault-reset"]',
+    String.raw`pattern: /^\/vault\/reset$/,`,
+    'serves: ["vault-reset"],',
+  ]],
+  ["pion/station-host/host_vault/src/member_routes.pion", read("pion/station-host/host_vault/src/member_routes.pion"), [
+    '("GET", "/resets") => return self.actor.handle_get_resets(db, m, query)',
+    '("PUT", "/reset") => {',
+    'resets_fn=Some(fn(_ws : String) -> Array[form::Json] { pre_resets })',
+  ]],
+  ["pion/station-main/packages/station_vault/src/routes.pion", read("pion/station-main/packages/station_vault/src/routes.pion"), [
+    '("serves", form::Json::Arr([form::Json::Str("vault-reset")])),',
+    'resp_fields.push(("resets", form::Json::Arr(rs)))',
+  ]],
 
   ["cloud/src/login.ts", loginTs, ['url.searchParams.get("state")', 'url.searchParams.get("code_challenge")', 'url.searchParams.get("redirect_uri")', 'url.searchParams.get("code_challenge_method") !== "S256"', '(url.searchParams.get("name") ?? cloudProduct().name).slice(0, 80)', "(await digest(verifier)) !== attempt.challenge", "redirectUri !== attempt.redirect", 'finish.searchParams.set("code", `${id}.${secret}`)']],
   ["cloud/src/index.ts", indexTs, ['const [id, secret, extra] = body.code.split(".")', "!validSecret(body.code_verifier)", 'typeof body.redirect_uri !== "string"', "const requestId = body.request_id", "if (!validId(requestId))", 'typeof body.all !== "boolean"', 'verifyToken(env, token, "refresh")']],

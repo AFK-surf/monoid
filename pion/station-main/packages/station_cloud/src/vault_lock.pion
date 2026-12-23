@@ -18,6 +18,20 @@ pub struct BoxCertSummary {
   pub raw : form::Json
 }
 
+pub struct VaultResetSummary {
+  pub ws : String
+  pub sub : String
+  pub gen : Int64
+  pub prev : String
+  pub from_root : String
+  pub to_root : String
+  pub device : String
+  pub at : Int64
+  pub hash : String
+  pub sig_key : String
+  pub body : form::Json
+}
+
 pub struct PersonalLockSources {
   /// Kept person chains: `(genesis_hash, active_chain_entries)`.
   pub chains : Array[(String, Array[form::Json])]
@@ -29,6 +43,8 @@ pub struct PersonalLockSources {
   pub vaults : Array[VaultRecordSummary]
   /// Workspace box certificates (optional; empty if none).
   pub boxes : Array[BoxCertSummary]
+  /// Append-only `vault_resets` records for this workspace (Rule 0).
+  pub resets : Array[VaultResetSummary]
   /// Verify a box certificate against a single-person `LockState`.
   pub cert_ok : (lock::LockState, BoxCertSummary) -> Bool
 }
@@ -40,6 +56,7 @@ pub fn PersonalLockSources::empty() -> PersonalLockSources {
     member_roles: Map::new(),
     vaults: [],
     boxes: [],
+    resets: [],
     cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
 }
@@ -300,14 +317,11 @@ fn recovery_ws_tag(sub : String, ws : String) -> String {
   station_rules_bridge::sha256_hex_str("stillfail-person-recovery-ws/1:" + sub + ":" + ws)
 }
 
-/// Build the verified 24-word recovery succession graph for `(sub, ws)` and return `(winner, component)`
-/// over the full undirected connected component containing `base` (confluent from any starting `base`).
-fn succession_result(
+fn build_succession_edges(
   ws : String,
   sub : String,
   logs : Array[FoldedPerson],
-  base : FoldedPerson,
-) -> (Option[FoldedPerson], Array[FoldedPerson]) {
+) -> (Map[String, FoldedPerson], Map[String, Array[(String, Int64)]], Map[String, Array[String]], Int) {
   let t = recovery_ws_tag(sub, ws)
   let by_gen : Map[String, FoldedPerson] = Map::new()
   let mut li = 0
@@ -418,6 +432,89 @@ fn succession_result(
     }
     xi = xi + 1
   }
+  (by_gen, out_edges, in_edges, edge_count)
+}
+
+/// Whether `target_root` equals `ancestor_root` or is reachable from it along forward succession edges.
+pub fn is_same_or_succession_descendant(
+  ws : String,
+  sub : String,
+  logs : Array[FoldedPerson],
+  ancestor_root : String,
+  target_root : String,
+) -> Bool {
+  if ancestor_root == "" || target_root == "" {
+    return false
+  }
+  if ancestor_root == target_root {
+    return true
+  }
+  let (_, out_edges, _, edge_count) = build_succession_edges(ws, sub, logs)
+  if edge_count == 0 {
+    return false
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let q : Array[String] = [ancestor_root]
+  seen.set(ancestor_root, true)
+  let mut qi = 0
+  while qi < q.length() {
+    let u = q[qi]
+    match out_edges.get(u) {
+      Some(es) => {
+        for e in es {
+          if e.0 == target_root {
+            return true
+          }
+          if !seen.contains(e.0) {
+            seen.set(e.0, true)
+            q.push(e.0)
+          }
+        }
+      }
+      None => ()
+    }
+    qi = qi + 1
+  }
+  false
+}
+
+/// Public helper for `vault_reset.pion`: checks whether `target_root` equals `ancestor_root`
+/// or descends from it along verified 24-word recovery succession edges across raw personal chains of `sub`.
+pub fn chains_same_or_succession_descendant(
+  ws : String,
+  sub : String,
+  chains : Array[(String, Array[form::Json])],
+  ancestor_root : String,
+  target_root : String,
+) -> Bool {
+  if ancestor_root == "" || target_root == "" {
+    return false
+  }
+  if ancestor_root == target_root {
+    return true
+  }
+  let logs : Array[FoldedPerson] = []
+  for kv in chains {
+    if sub_of_chain(kv.1) != Some(sub) {
+      continue
+    }
+    match fold_one_person(kv.0, kv.1, sub, None) {
+      Some(fp) => logs.push(fp)
+      None => ()
+    }
+  }
+  is_same_or_succession_descendant(ws, sub, logs, ancestor_root, target_root)
+}
+
+/// Build the verified 24-word recovery succession graph for `(sub, ws)` and return `(winner, component)`
+/// over the full undirected connected component containing `base` (confluent from any starting `base`).
+fn succession_result(
+  ws : String,
+  sub : String,
+  logs : Array[FoldedPerson],
+  base : FoldedPerson,
+) -> (Option[FoldedPerson], Array[FoldedPerson]) {
+  let (by_gen, out_edges, in_edges, edge_count) = build_succession_edges(ws, sub, logs)
   if edge_count == 0 {
     return (if base.retired { None } else { Some(base) }, [base])
   }
@@ -745,6 +842,135 @@ fn resolve_incumbent_person_log(
   advance_by_succession(ws, sub, logs, incumbent)
 }
 
+/// Extract `(sub -> bound_root)` from the latest turned-off workspace lock log (`lock.off`) for P1-9.
+pub fn lock_off_safe_roots(
+  kept : Option[Kept],
+  ws : String,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  let k = match kept {
+    Some(v) if v.entries.length() > 0 => v
+    _ => return out
+  }
+  match station_rules_bridge::fold(k.entries, None, verify_fn=verify_fn) {
+    Ok(l) if l.ws == ws => {
+      for kv in l.persons.entries() {
+        if kv.1 != "" {
+          out.set(kv.0, kv.1)
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Select the winning `vault.reset` prefix (`gen = 1 .. winner.gen`) for `(ws, sub)` by valid `prev` chain linkage,
+/// breaking ties by longest chain length (highest `gen`) then smallest canonical `hash` (never `at`).
+pub fn winning_reset_chain(
+  ws : String,
+  sub : String,
+  resets : Array[VaultResetSummary],
+) -> (Bool, Array[VaultResetSummary]) {
+  let scoped : Array[VaultResetSummary] = []
+  for r in resets {
+    if r.ws == ws && r.sub == sub {
+      scoped.push(r)
+    }
+  }
+  if scoped.length() == 0 {
+    return (false, [])
+  }
+  // Compute valid reset records reachable from `gen == 1 && prev == ""` via `parent.hash == child.prev`.
+  let valid_hashes : Map[String, Int64] = Map::new()
+  let by_hash : Map[String, VaultResetSummary] = Map::new()
+  let valid_recs : Array[VaultResetSummary] = []
+  for r in scoped {
+    if r.gen == 1L && r.prev == "" && r.to_root != "" && r.device != "" && r.hash != "" && (r.from_root == "" || r.from_root != r.to_root) {
+      if !valid_hashes.contains(r.hash) {
+        valid_hashes.set(r.hash, 1L)
+        by_hash.set(r.hash, r)
+        valid_recs.push(r)
+      }
+    }
+  }
+  let mut progress = true
+  while progress {
+    progress = false
+    for r in scoped {
+      if r.gen <= 1L || r.prev == "" || r.to_root == "" || r.device == "" || r.hash == "" || (r.from_root != "" && r.from_root == r.to_root) {
+        continue
+      }
+      if valid_hashes.contains(r.hash) {
+        continue
+      }
+      match valid_hashes.get(r.prev) {
+        Some(pg) if pg + 1L == r.gen => {
+          valid_hashes.set(r.hash, r.gen)
+          by_hash.set(r.hash, r)
+          valid_recs.push(r)
+          progress = true
+        }
+        _ => ()
+      }
+    }
+  }
+  if valid_recs.length() == 0 {
+    return (true, [])
+  }
+  let mut best = valid_recs[0]
+  for i in 1..<valid_recs.length() {
+    let cur = valid_recs[i]
+    let better = if cur.gen != best.gen {
+      cur.gen > best.gen
+    } else {
+      cur.hash < best.hash
+    }
+    if better {
+      best = cur
+    }
+  }
+  let rev : Array[VaultResetSummary] = []
+  let mut cur = best
+  let mut steps = 0
+  while steps <= valid_recs.length() {
+    rev.push(cur)
+    if cur.gen == 1L || cur.prev == "" {
+      break
+    }
+    match by_hash.get(cur.prev) {
+      Some(p) => cur = p
+      None => break
+    }
+    steps = steps + 1
+  }
+  let prefix : Array[VaultResetSummary] = []
+  let mut idx = rev.length() - 1
+  while idx >= 0 {
+    prefix.push(rev[idx])
+    idx = idx - 1
+  }
+  (true, prefix)
+}
+
+/// Select the winning `vault.reset` record for `(ws, sub)` by valid `prev` chain linkage,
+/// breaking ties by longest chain length (highest `gen`) then smallest canonical `hash` (never `at`).
+pub fn select_winning_reset(
+  ws : String,
+  sub : String,
+  resets : Array[VaultResetSummary],
+) -> (Bool, Option[VaultResetSummary]) {
+  let (has_reset, prefix) = winning_reset_chain(ws, sub, resets)
+  if !has_reset {
+    return (false, None)
+  }
+  if prefix.length() == 0 {
+    return (true, None)
+  }
+  (true, Some(prefix[prefix.length() - 1]))
+}
+
 fn choose_person_log(
   ws : String,
   sub : String,
@@ -752,7 +978,65 @@ fn choose_person_log(
   vaults : Array[VaultRecordSummary],
   boxes : Array[BoxCertSummary],
   cert_ok : (lock::LockState, BoxCertSummary) -> Bool,
+  resets : Array[VaultResetSummary] = [],
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+  safe_roots : Map[String, String] = Map::new(),
 ) -> Option[FoldedPerson] {
+  // Rule 0: if `(ws, sub)` has any `vault_resets` row, start strictly from the winning reset's `to_root`
+  // and advance ONLY via signed succession edges (`recovery_succeeds` / `chain.retire`).
+  // Missing, invalid, or retired-without-successor `to_root` fails closed (`None`) — NEVER fall back to Rule 1/2/3.
+  let (has_reset, win_chain) = winning_reset_chain(ws, sub, resets)
+  if has_reset {
+    if win_chain.length() == 0 {
+      return None
+    }
+    let win = win_chain[win_chain.length() - 1]
+    let mut base_opt : Option[FoldedPerson] = None
+    for l in logs {
+      if l.genesis == win.to_root {
+        base_opt = Some(l)
+        break
+      }
+    }
+    let base = match base_opt {
+      Some(b) => b
+      None => return None
+    }
+    let body_sig_key = match form::json_field(form::json_field(Some(win.body), "sig"), "key") {
+      Some(form::Json::Str(k)) => k
+      _ => ""
+    }
+    // P0-3: verify signer appeared as `(device, sign_key)` in verified `to` chain history (NOT `signed_log_keys`,
+    // and without requiring the signing device to remain active after subsequent device rotations or chain retirement).
+    let sig_ok = win.sig_key != "" && win.sig_key == body_sig_key &&
+      station_rules_bridge::vault_reset_history_ok(ws, sub, base.chain, win.body, verify_fn=verify_fn) is None
+    if !sig_ok {
+      return None
+    }
+    let chosen = match advance_by_succession(ws, sub, logs, base) {
+      Some(c) => c
+      None => return None
+    }
+    // P1-9 / R3 P1-1: Safe-mode-off boundary (clock-independent). If the latest closed workspace lock bound `sub` to `safe_root`,
+    // a winning reset chain must either reach `safe_root` / its descendant OR contain a reset starting from `safe_root` or its succession descendant.
+    match safe_roots.get(sub) {
+      Some(sr) if sr != "" => {
+        let reaches = is_same_or_succession_descendant(ws, sub, logs, sr, chosen.genesis)
+        let mut starts_from = false
+        for r in win_chain {
+          if r.from_root == sr || (r.from_root != "" && is_same_or_succession_descendant(ws, sub, logs, sr, r.from_root)) {
+            starts_from = true
+            break
+          }
+        }
+        if !reaches && !starts_from {
+          return None
+        }
+      }
+      _ => ()
+    }
+    return Some(chosen)
+  }
   let active_logs : Array[FoldedPerson] = []
   let mut ai = 0
   while ai < logs.length() {
@@ -911,6 +1195,7 @@ fn select_person_logs_with_all(
   ws : String,
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
+  safe_roots : Map[String, String] = Map::new(),
 ) -> (form::OrderedMap[FoldedPerson], form::OrderedMap[Array[FoldedPerson]]) {
   let by_sub : form::OrderedMap[Array[FoldedPerson]] = form::OrderedMap::new()
   let mut i = 0
@@ -937,7 +1222,7 @@ fn select_person_logs_with_all(
   let mut ei = 0
   while ei < entries.length() {
     let (sub, logs) = entries[ei]
-    match choose_person_log(ws, sub, logs, sources.vaults, sources.boxes, sources.cert_ok) {
+    match choose_person_log(ws, sub, logs, sources.vaults, sources.boxes, sources.cert_ok, resets=sources.resets, verify_fn=verify_fn, safe_roots=safe_roots) {
       Some(chosen) => picked.set(sub, chosen)
       None => ()
     }
@@ -950,8 +1235,9 @@ fn select_person_logs(
   ws : String,
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
+  safe_roots : Map[String, String] = Map::new(),
 ) -> form::OrderedMap[FoldedPerson] {
-  select_person_logs_with_all(ws, sources, verify_fn).0
+  select_person_logs_with_all(ws, sources, verify_fn, safe_roots=safe_roots).0
 }
 
 fn normalize_role(r : Option[String]) -> String {
@@ -1131,8 +1417,9 @@ pub fn personal_vault_lock(
   ws : String,
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+  safe_roots : Map[String, String] = Map::new(),
 ) -> lock::LockState {
-  let picked = select_person_logs(ws, sources, verify_fn)
+  let picked = select_person_logs(ws, sources, verify_fn, safe_roots=safe_roots)
   build_personal_lock_from_picked(ws, sources, picked)
 }
 
@@ -1141,8 +1428,9 @@ pub fn personal_vault_chains(
   ws : String,
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+  safe_roots : Map[String, String] = Map::new(),
 ) -> Map[String, Array[form::Json]] {
-  let picked = select_person_logs(ws, sources, verify_fn)
+  let picked = select_person_logs(ws, sources, verify_fn, safe_roots=safe_roots)
   let out : Map[String, Array[form::Json]] = Map::new()
   let entries = picked.entries()
   let mut i = 0
@@ -1160,8 +1448,9 @@ pub fn personal_vault_chain_paths(
   ws : String,
   sources : PersonalLockSources,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+  safe_roots : Map[String, String] = Map::new(),
 ) -> Map[String, Array[Array[form::Json]]] {
-  let (picked, by_sub) = select_person_logs_with_all(ws, sources, verify_fn)
+  let (picked, by_sub) = select_person_logs_with_all(ws, sources, verify_fn, safe_roots=safe_roots)
   let out : Map[String, Array[Array[form::Json]]] = Map::new()
   let entries = picked.entries()
   let mut i = 0

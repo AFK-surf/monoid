@@ -1233,6 +1233,51 @@ pub extern "C" fn wasm_browser_listing_ok() -> Int {
   write_out_json(opt_str_json(vault::browser_listing_ok(kind, modes, hosts)))
 }
 
+pub extern "C" fn wasm_vault_reset_text() -> Int {
+  let j = match parse_in_json() {
+    Ok(v) => v
+    Err(e) => return write_out_str("!" + e)
+  }
+  match vault::vault_reset_text(j) {
+    Ok(s) => write_out_str(s)
+    Err(e) => write_out_str("!" + e)
+  }
+}
+
+pub extern "C" fn wasm_vault_reset_ok() -> Int {
+  let j = match parse_in_json() {
+    Ok(v) => Some(v)
+    Err(_) => return write_out_json(form::Json::Str("a vault reset record is JSON"))
+  }
+  let lv = parse_lock_view(form::json_field(j, "lock"))
+  let rec = match form::json_field(j, "record") {
+    Some(x) => x
+    None => form::Json::Null
+  }
+  write_out_json(opt_str_json(vault::vault_reset_ok(lv, rec, host_vault_crypto())))
+}
+
+pub extern "C" fn wasm_vault_reset_history_ok() -> Int {
+  let j = match parse_in_json() {
+    Ok(v) => Some(v)
+    Err(_) => return write_out_json(form::Json::Str("a vault reset record is JSON"))
+  }
+  let ws = j_str(form::json_field(j, "ws"))
+  let sub = j_str(form::json_field(j, "sub"))
+  let chain = j_arr(form::json_field(j, "chain"))
+  let rec = match form::json_field(j, "record") {
+    Some(x) => x
+    None => form::Json::Null
+  }
+  let lc = host_lock_crypto()
+  let p = match lock::fold_person(chain, sub, lc) {
+    Ok(res) => res
+    Err(e) => return write_out_json(form::Json::Str(lock::error_msg(e)))
+  }
+  let signers = lock::person_signer_history(chain, lc)
+  write_out_json(opt_str_json(vault::vault_reset_history_ok(ws, sub, p.genesis, signers, rec, host_vault_crypto())))
+}
+
 pub extern "C" fn wasm_signer_of() -> Int {
   let j = match parse_in_json() {
     Ok(v) => Some(v)

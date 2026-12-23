@@ -67,6 +67,19 @@ pub let VAULT_STORE_SCHEMA : String =
 ") WITHOUT ROWID;\n" +
 "CREATE INDEX IF NOT EXISTS vaults_workspace_active ON vaults (ws, id DESC)\n" +
 "  WHERE json_valid(body) AND json_extract(body, '$.scope') = 'workspace' AND json_type(body, '$.deleted') IS NOT 'true';\n" +
+"CREATE TABLE IF NOT EXISTS vault_resets (\n" +
+"  ws TEXT NOT NULL,\n" +
+"  sub TEXT NOT NULL,\n" +
+"  gen INTEGER NOT NULL,\n" +
+"  hash TEXT NOT NULL,\n" +
+"  prev TEXT NOT NULL,\n" +
+"  from_root TEXT NOT NULL,\n" +
+"  to_root TEXT NOT NULL,\n" +
+"  device TEXT NOT NULL,\n" +
+"  at INTEGER NOT NULL,\n" +
+"  body TEXT NOT NULL,\n" +
+"  PRIMARY KEY (ws, sub, gen, hash)\n" +
+") WITHOUT ROWID;\n" +
 "CREATE TABLE IF NOT EXISTS vault_ask_signers (\n" +
 "  ws TEXT NOT NULL,\n" +
 "  vault TEXT NOT NULL,\n" +
@@ -2047,6 +2060,120 @@ pub fn VaultStore::join_dismisses_for_vaults(
     next_cursor = last_visited
   }
   Ok(DismissesPage::{ dismisses: out, next_cursor: next_cursor })
+}
+
+/// One row of the append-only `vault_resets` table.
+pub struct VaultResetRow {
+  pub ws : String
+  pub sub : String
+  pub gen : Int64
+  pub hash : String
+  pub prev : String
+  pub from_root : String
+  pub to_root : String
+  pub device : String
+  pub at : Int64
+  pub body : String
+}
+
+/// Read append-only `vault_resets` rows for `ws` (optionally scoped to `sub`), ordered by `sub, gen ASC, hash ASC`.
+pub fn VaultStore::resets(
+  self : VaultStore,
+  ws : String,
+  sub : Option[String] = None,
+) -> Result[Array[VaultResetRow], String] {
+  let db = self.db
+  let rows = match sub {
+    Some(s) => (db.all)(
+      "SELECT ws, sub, gen, hash, prev, from_root, to_root, device, at, body FROM vault_resets WHERE ws = ? AND sub = ? ORDER BY gen ASC, hash ASC",
+      [base_codec::json_str(ws), base_codec::json_str(s)],
+    )
+    None => (db.all)(
+      "SELECT ws, sub, gen, hash, prev, from_root, to_root, device, at, body FROM vault_resets WHERE ws = ? ORDER BY sub ASC, gen ASC, hash ASC",
+      [base_codec::json_str(ws)],
+    )
+  }
+  match rows {
+    Ok(rs) => {
+      let out : Array[VaultResetRow] = []
+      for r in rs {
+        out.push(VaultResetRow::{
+          ws: row_str(r, "ws").unwrap_or(""),
+          sub: row_str(r, "sub").unwrap_or(""),
+          gen: row_i64(r, "gen"),
+          hash: row_str(r, "hash").unwrap_or(""),
+          prev: row_str(r, "prev").unwrap_or(""),
+          from_root: row_str(r, "from_root").unwrap_or(""),
+          to_root: row_str(r, "to_root").unwrap_or(""),
+          device: row_str(r, "device").unwrap_or(""),
+          at: row_i64(r, "at"),
+          body: row_str(r, "body").unwrap_or(""),
+        })
+      }
+      Ok(out)
+    }
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Highest-`gen` reset row for `(ws, sub)`, tie-broken by smallest canonical `hash`.
+pub fn VaultStore::latest_reset(
+  self : VaultStore,
+  ws : String,
+  sub : String,
+) -> Result[Option[VaultResetRow], String] {
+  let db = self.db
+  match (db.first)(
+    "SELECT ws, sub, gen, hash, prev, from_root, to_root, device, at, body FROM vault_resets WHERE ws = ? AND sub = ? ORDER BY gen DESC, hash ASC LIMIT 1",
+    [base_codec::json_str(ws), base_codec::json_str(sub)],
+  ) {
+    Ok(Some(r)) => Ok(Some(VaultResetRow::{
+      ws: row_str(r, "ws").unwrap_or(""),
+      sub: row_str(r, "sub").unwrap_or(""),
+      gen: row_i64(r, "gen"),
+      hash: row_str(r, "hash").unwrap_or(""),
+      prev: row_str(r, "prev").unwrap_or(""),
+      from_root: row_str(r, "from_root").unwrap_or(""),
+      to_root: row_str(r, "to_root").unwrap_or(""),
+      device: row_str(r, "device").unwrap_or(""),
+      at: row_i64(r, "at"),
+      body: row_str(r, "body").unwrap_or(""),
+    }))
+    Ok(None) => Ok(None)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Current append-only reset generation for `(ws, sub)` (`0` if never reset).
+pub fn VaultStore::reset_generation(self : VaultStore, ws : String, sub : String) -> Result[Int64, String] {
+  match self.latest_reset(ws, sub)? {
+    Some(r) => Ok(r.gen)
+    None => Ok(0L)
+  }
+}
+
+/// Append-only insert of a verified `vault_resets` row when `(ws, sub, gen, hash)` is absent (used by `move_vault` / copy).
+/// Never updates or deletes an existing row.
+pub fn VaultStore::put_reset_copy(self : VaultStore, row : VaultResetRow) -> Result[Bool, String] {
+  let db = self.db
+  match (db.run)(
+    "INSERT OR IGNORE INTO vault_resets (ws, sub, gen, hash, prev, from_root, to_root, device, at, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    [
+      base_codec::json_str(row.ws),
+      base_codec::json_str(row.sub),
+      base_codec::json_int64(row.gen),
+      base_codec::json_str(row.hash),
+      base_codec::json_str(row.prev),
+      base_codec::json_str(row.from_root),
+      base_codec::json_str(row.to_root),
+      base_codec::json_str(row.device),
+      base_codec::json_int64(row.at),
+      base_codec::json_str(row.body),
+    ],
+  ) {
+    Ok(n) => Ok(n > 0)
+    Err(e) => Err(e.message)
+  }
 }
 
 /// Direct O(1) PK lookup of `sub`'s own active join state on each discoverable workspace vault.

@@ -144,6 +144,12 @@ fn ClientCore::vault_read_station(self : ClientCore, address : String, force : B
 /// once after it, every such ask sharing that read (`VaultStationRead`), so stations told at once, a link opening and
 /// an event never read a station's vault, and each of its vaults' uses, twice side by side.
 fn ClientCore::vault_read_station_k(self : ClientCore, address : String, force : Bool, done : () -> Unit) -> Unit {
+  self.vault_read_station_ok_k(address, force, fn(_ok : Bool) -> Unit { done() })
+}
+
+/// Same single-flight read as `vault_read_station_k`, passing `true` only when `/vault/vaults`, `/vault/items`,
+/// and `/vault/boxes` all succeeded for this turn (R3 P2: never masked by an earlier queued read's success).
+fn ClientCore::vault_read_station_ok_k(self : ClientCore, address : String, force : Bool, done : (Bool) -> Unit) -> Unit {
   match self.vault.station_reads.get(address) {
     Some(r) => {
       r.again = true
@@ -156,7 +162,7 @@ fn ClientCore::vault_read_station_k(self : ClientCore, address : String, force :
   let r = VaultStationRead::{ again: false, again_force: false, again_dones: [] }
   self.vault.station_reads.set(address, r)
   let epoch = self.account_epoch
-  self.vault_read_station_once(address, force, fn() -> Unit {
+  self.vault_read_station_once(address, force, fn(ok_this : Bool) -> Unit {
     let mine = match self.vault.station_reads.get(address) {
       Some(cur) => physical_equal(cur, r)
       None => false
@@ -164,38 +170,39 @@ fn ClientCore::vault_read_station_k(self : ClientCore, address : String, force :
     if mine {
       self.vault.station_reads.remove(address)
     }
-    done()
+    done(ok_this)
     // (asked while it ran: read once more, after it; let go of with the account, those waiting told already)
     if mine && r.again {
       let dones = r.again_dones
       if self.account_epoch != epoch {
         // (its account went as it ended: those asked behind it told, nothing read after it)
-        for d in dones { d() }
+        for d in dones { d(false) }
         return
       }
-      self.vault_read_station_k(address, r.again_force, fn() -> Unit {
-        for d in dones { d() }
+      self.vault_read_station_ok_k(address, r.again_force, fn(ok_next : Bool) -> Unit {
+        for d in dones { d(ok_next) }
       })
     }
   })
 }
 
 /// One `readStation` of `address`.
-fn ClientCore::vault_read_station_once(self : ClientCore, address : String, force : Bool, done : () -> Unit) -> Unit {
+fn ClientCore::vault_read_station_once(self : ClientCore, address : String, force : Bool, done : (Bool) -> Unit) -> Unit {
   let ended = [false]
-  let done = fn() -> Unit {
+  let done_res = fn(succeeded : Bool) -> Unit {
     if !ended[0] {
       ended[0] = true
-      done()
+      done(succeeded)
     }
   }
+  let fail = fn() -> Unit { done_res(false) }
   if !force && (!self.stars_reached(address) || self.station_down(address)) {
-    done()
+    fail()
     return
   }
   let (ws, station) = self.vault_station_of(address)
   if !self.can_read_workspace(ws) {
-    done()
+    fail()
     return
   }
   let epoch = self.account_epoch
@@ -278,14 +285,14 @@ fn ClientCore::vault_read_station_once(self : ClientCore, address : String, forc
     }
     let asked = self.vault_get(address, "/vault/requests", fn(rst : Int, rq : base_codec::Json) -> Unit {
       let requests = if vault_ok_status(rst) { vj_arr(base_codec::json_get(rq, "requests")) } else { [] }
-      self.vault_read_vaults(address, ws, station, requests, force, ok, done, plain_items.is_some())
-    }, on_drop=done, may=ok)
+      self.vault_read_vaults(address, ws, station, requests, force, ok, done_res, plain_items.is_some())
+    }, on_drop=fail, may=ok)
     if !asked {
-      done()
+      fail()
     }
-  }, on_drop=done, may=ok)
+  }, on_drop=fail, may=ok)
   if !sent {
-    done()
+    fail()
   }
 }
 
@@ -294,11 +301,12 @@ fn vault_core_scope(s : String) -> Bool {
 }
 
 /// `readStation`'s vaults: what was held as they were asked (a listing says nothing of a vault written there after).
-fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : String, station : String, requests : Array[base_codec::Json], force : Bool, ok : () -> Bool, done : () -> Unit, plain_read : Bool) -> Unit {
+fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : String, station : String, requests : Array[base_codec::Json], force : Bool, ok : () -> Bool, done : (Bool) -> Unit, plain_read : Bool) -> Unit {
+  let fail = fn() -> Unit { done(false) }
   let then = match self.vault_held(ws) {
     Ok(x) => VaultHeldEdit::of(x)
     Err(_) => {
-      done()
+      fail()
       return
     }
   }
@@ -318,26 +326,26 @@ fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : Strin
         })
       }
       if ok() { self.vault_take_requests(ws, station, requests) }
-      done()
+      fail()
       return
     }
     let list = vj_arr(base_codec::json_get(vs, "vaults"))
     let discoverable = vj_arr(base_codec::json_get(vs, "discoverable"))
     let a = self.vault_get(address, "/vault/items", fn(ist : Int, its : base_codec::Json) -> Unit {
       if !vault_ok_status(ist) {
-        done()
+        fail()
         return
       }
       let all = match base_codec::json_get(its, "items") {
         Some(base_codec::Json::Arr(items)) => items
         _ => {
-          done()
+          fail()
           return
         }
       }
       let b = self.vault_get(address, "/vault/boxes", fn(bst : Int, bx : base_codec::Json) -> Unit {
         if !vault_ok_status(bst) {
-          done()
+          fail()
           return
         }
         let c = self.vault_get(address, "/vault/asks", fn(ast : Int, ak : base_codec::Json) -> Unit {
@@ -346,24 +354,26 @@ fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : Strin
           self.vault_read_joins_pages(address, ok, fn(joins : Option[VaultJoinsRead]) -> Unit {
             if ok() {
               self.vault_took_station(address, ws, station, then, list, all, bx, asks, requests, force, discoverable, joins, ok, plain_read)
+              done(true)
+            } else {
+              fail()
             }
-            done()
-          }, done)
-        }, on_drop=done, may=ok)
+          }, fail)
+        }, on_drop=fail, may=ok)
         if !c {
-          done()
+          fail()
         }
-      }, on_drop=done, may=ok)
+      }, on_drop=fail, may=ok)
       if !b {
-        done()
+        fail()
       }
-    }, on_drop=done, may=ok)
+    }, on_drop=fail, may=ok)
     if !a {
-      done()
+      fail()
     }
-  }, on_drop=done, may=ok)
+  }, on_drop=fail, may=ok)
   if !read {
-    done()
+    fail()
   }
 }
 
@@ -386,11 +396,15 @@ fn ClientCore::vault_took_station(
   plain_read : Bool,
 ) -> Unit {
   if !ok() { return }
+  let prev_seq = match self.vault.vault_read_seq.get(address) { Some(n) => n; None => 0L }
+  self.vault.vault_read_seq.set(address, prev_seq + 1L)
   let boxes = vj_arr(base_codec::json_get(bx, "boxes"))
   let lock = match self.vault_lock_of(ws) { Ok(l) => Some(l); Err(_) => None }
   let sub = self.membership.effective_sub()
   // (the members' chains and roles first, so their certificates and workspace vaults check out on this very read)
-  self.vault_take_chains(ws, sub, bx, listed=list)
+  if self.vault_take_chains(ws, sub, bx, listed=list, station=station) {
+    self.vault_maybe_replay_reset(ws, station, bx)
+  }
   // (the plain library's uses where the station said it keeps one, then each vault's: `readStationChecked`)
   if plain_read {
     self.vault_read_uses(address, VAULT_PLAIN)

@@ -15,7 +15,8 @@ import { basename } from "node:path";
 import * as attribution from "./attribution.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type { Clock } from "effect";
-import { devicesFor, memberWithEmail, membersWithEmail, type LockState } from "../../../shared/lock.ts";
+import { type LockState, devicesFor, memberWithEmail, membersWithEmail } from "../../../shared/lock.ts";
+import { chainsSameOrSuccessionDescendant, selectWinningReset } from "../cloud/vault-lock.ts";
 import type { To } from "../api/events.ts";
 import type { SignInInstallReport } from "../browser/signins.ts";
 import { UNDECIDED, threadAddress } from "../agents/instructions.ts";
@@ -203,6 +204,8 @@ export type SecretsDeps = {
   data: string;
   /// The lock pinned in a workspace (null: the station's home workspace); null when none is.
   lock(ws: string | null): LockState | null;
+  /// Kept personal lock chains for Rule 0 succession descendant verification (R3 P0-B).
+  personChains?: () => [string, unknown[]][];
   /// Milliseconds.
   now(): number;
   /// The clock a waiting request's deadline is kept by (the live one where none; a test's, with `now` read from it).
@@ -337,6 +340,8 @@ export class Secrets {
   /// The secrets agents asked to keep, by request, until decided: only in memory (a restart forgets them). The plain
   /// library's is written from here once approved; a vault's is sealed to its owner's devices set up later.
   readonly #unsaved = new Map<string, Record<string, string>>();
+  /// Per `(ws + "\n" + sub)` reset generation barrier preventing stale plaintext sealing during `PUT /vault/reset`.
+  readonly #resetGens = new Map<string, number>();
   /// The held saves by workspace and owner. The fields remain only in `#unsaved`.
   readonly #savesByOwner = new Map<string, Map<string, Set<string>>>();
   readonly #saveScopes = new Map<string, SaveScope[]>();
@@ -1050,13 +1055,68 @@ export class Secrets {
     return changed;
   }
 
+  #resetGenOf(ws: string, sub: string): number {
+    if (!ws || !sub) return 0;
+    const mem = this.#resetGens.get(`${ws}\n${sub}`) ?? 0;
+    const { winner } = selectWinningReset(ws, sub, this.#d.vaults.resets(ws, sub));
+    const db = winner?.gen ?? 0;
+    return mem > db ? mem : db;
+  }
+
+  #lockMatchesWinningReset(lock: LockState, sub: string): boolean {
+    if (lock.genesis !== "" || !lock.ws || !sub) return true;
+    const { hasReset, winner } = selectWinningReset(lock.ws, sub, this.#d.vaults.resets(lock.ws, sub));
+    if (!hasReset) return true;
+    if (winner === null) return false;
+    const sel = lock.persons.get(sub) ?? "";
+    if (sel === "") return false;
+    if (sel === winner.to) return true;
+    const chains = this.#d.personChains?.() ?? [];
+    return chains.length > 0 && chainsSameOrSuccessionDescendant(lock.ws, sub, chains, winner.to, sel);
+  }
+
+  /// Block old-generation sealing before `PUT /vault/reset` commits; returns the prior memory barrier.
+  beginReset(ws: string, sub: string, targetGen: number): number {
+    const key = `${ws}\n${sub}`;
+    const prev = this.#resetGens.get(key) ?? 0;
+    if (targetGen > prev) this.#resetGens.set(key, targetGen);
+    return prev;
+  }
+
+  /// Restore memory barrier if `PUT /vault/reset` rolled back or conflicted.
+  endReset(ws: string, sub: string, prevGen: number): void {
+    this.#resetGens.set(`${ws}\n${sub}`, prevGen);
+  }
+
+  /// Post-commit cleanup for `PUT /vault/reset`: forget staged plaintext, drop held/pooled grants, notify subscribers.
+  applyResetCleanup(ws: string, sub: string, ownerEmail: string, cancelledRequests: Request[]): void {
+    const ids = new Set(cancelledRequests.map((r) => r.id));
+    for (const id of ids) {
+      this.#forgetSave(id, ws);
+      this.#postingSaves.delete(id);
+    }
+    if (ownerEmail !== "") {
+      const ownerIds = [...(this.#savesByOwner.get(ws)?.get(ownerEmail) ?? [])];
+      for (const id of ownerIds) {
+        this.#forgetSave(id, ws);
+        this.#postingSaves.delete(id);
+      }
+    }
+    this.keeper.revokeForSub(ws, sub, ids);
+    for (const r of cancelledRequests) this.#told(r);
+  }
+
   #reconcileCarriedSave(id: string) {
     let found = false;
     for (const { ws, owner } of this.#saveScopes.get(id) ?? []) {
       const kept = this.#kept(ws, id);
       if (kept?.request.status !== "pending" || !kept.request.save || kept.request.owner !== owner) continue;
       found = true;
+      const lock = this.#d.lock(ws);
+      const sub = lock === null ? null : this.#memberOf(lock, owner);
+      const genBefore = sub ? this.#resetGenOf(ws, sub) : 0;
       if (this.#sealCurrentSave(kept.request)) {
+        if (sub && this.#resetGenOf(ws, sub) !== genBefore) continue;
         this.#save(kept);
         this.#told(kept.request);
       }
@@ -2514,6 +2574,7 @@ export class Secrets {
     lock = currentLock();
     sub = lock === null ? null : this.#memberOf(lock, email);
     if (lock !== null && sub === null && lock.genesis !== "") throw new Refused(`${email} is not in the workspace's security mode: there is no vault of theirs to keep it in.`);
+    const saveResetGen = sub !== null ? this.#resetGenOf(ws, sub) : 0;
     const fields = typed ? null : fieldsOf(value);
     const requestedAt = this.#d.now();
     const id = `r_${ulid(requestedAt)}`;
@@ -2550,6 +2611,9 @@ export class Secrets {
       }
       // If the predecessor exited while the card was being posted, its last certificate must be included before this
       // request is written. The exit callback may already have observed the still-unwritten posting above.
+      if (sub !== null && this.#resetGenOf(ws, sub) !== saveResetGen) {
+        throw new Refused("vault reset in progress; resend the save request");
+      }
       if (duringHandover && this.#previousExited) this.#sealCurrentSave(request);
       this.#save(kept);
     } catch (error) {
@@ -2708,11 +2772,15 @@ export class Secrets {
     const read = this.#d.db.prepare("SELECT body, thread, card_ts FROM vault_requests WHERE ws = ? AND id = ? AND status = 'pending'");
     const write = this.#d.db.prepare(`UPDATE vault_requests SET body = ?
       WHERE ws = ? AND id = ? AND status = 'pending' AND body = ? AND thread IS ? AND card_ts IS ?
-        AND EXISTS (SELECT 1 FROM vault_box_signers WHERE ws = ? AND device = ? AND signer = ? AND body = ?)`);
+        AND EXISTS (SELECT 1 FROM vault_box_signers WHERE ws = ? AND device = ? AND signer = ? AND body = ?)
+        AND (SELECT COUNT(*) FROM vault_resets WHERE ws = ? AND sub = ?) = ?`);
+    const genBefore = this.#resetGenOf(lock.ws, sub);
+    const countBefore = (this.#d.db.prepare("SELECT COUNT(*) AS c FROM vault_resets WHERE ws = ? AND sub = ?").get(lock.ws, sub) as { c: number }).c;
     let checked = JSON.stringify(cert), complete = true;
     for (const id of requests) {
       let settled = false;
       for (let attempt = 0; attempt < 3; attempt++) {
+        if (this.#resetGenOf(lock.ws, sub) !== genBefore || !this.#lockMatchesWinningReset(lock, sub)) { settled = true; break; }
         // Another connection may have published a certificate after this callback was scheduled. Only trust that
         // replacement after checking it against the lock, and write a request only while both records are unchanged.
         const held = this.#d.vaults.boxSnapshot(lock.ws, cert.device, signer);
@@ -2727,7 +2795,8 @@ export class Secrets {
         if (row === undefined) { settled = true; break; }
         const k: Kept = { request: JSON.parse(row.body), thread: row.thread ?? null, cardTs: row.card_ts ?? null };
         if (!this.#sealSave(k.request, lock, held.value, sub, email)) { settled = true; break; }
-        if (write.run(JSON.stringify(k.request), lock.ws, id, row.body, k.thread, k.cardTs, lock.ws, cert.device, signer, held.body).changes === 0) continue;
+        if (this.#resetGenOf(lock.ws, sub) !== genBefore || !this.#lockMatchesWinningReset(lock, sub)) { settled = true; break; }
+        if (write.run(JSON.stringify(k.request), lock.ws, id, row.body, k.thread, k.cardTs, lock.ws, cert.device, signer, held.body, lock.ws, sub, countBefore).changes === 0) continue;
         this.#trackSaved(k);
         this.#told(k.request);
         settled = true;
@@ -3034,8 +3103,31 @@ export class Secrets {
     const vault = lock === null ? null : this.#d.vaults.vault(lock.ws, r.vault);
     const item = vault === null ? null : this.#d.vaults.item(lock!.ws, r.vault, r.item);
     if (lock === null || vault === null || vault.deleted || (item !== null && item.deleted)) return;
-    const certs = vault.members.flatMap((sub) => this.#certsOf(lock, sub));
+    const memberGens = new Map<string, number>(vault.members.map((sub) => [sub, this.#resetGenOf(r.ws, sub)]));
+    // P0-5: For shared workspace vaults, seal renewal cookies ONLY to `(device, signer)` pairs
+    // currently holding a valid wrapped key in `vault.keys` — never auto-expand to a member's
+    // newly reset lock devices before an admin approves them.
+    const isShared = vault.scope === "workspace";
+    const allowedShared = new Set<string>();
+    if (isShared) {
+      for (const k of vault.keys ?? []) {
+        if (typeof k?.wrapped !== "string" || k.wrapped === "") continue;
+        const dev = k?.cert?.device;
+        const signer = k?.cert?.sig?.key;
+        if (typeof dev === "string" && dev !== "" && typeof signer === "string" && signer !== "") {
+          allowedShared.add(`${dev}\0${signer}`);
+        }
+      }
+      if (allowedShared.size === 0) return;
+    }
+    const certs = vault.members.flatMap((sub) => this.#certsOf(lock, sub)).filter((c) => {
+      if (!isShared) return true;
+      return allowedShared.has(`${c.device}\0${c.sig?.key ?? ""}`);
+    });
     if (certs.length === 0) return;
+    for (const [sub, gen] of memberGens) {
+      if (this.#resetGenOf(r.ws, sub) !== gen) return;
+    }
     const id = `n_${ulid(this.#d.now())}`;
     const body = { id, sealed: certs.map((c) => this.#sealTo(c, r.ws, id, { cookies })), digest: digestOf(cookies) };
     this.#d.db.prepare("INSERT INTO vault_renewals (ws, item, body) VALUES (?, ?, ?) ON CONFLICT (ws, item) DO UPDATE SET body = excluded.body").run(r.ws, r.item, JSON.stringify(body));

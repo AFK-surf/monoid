@@ -68,7 +68,12 @@ fn ClientCore::vault_is_unverified_cross_root_member(
   // Also recognize same-root revoked devices on `cur_chain` (since `personal_lock_of` only places active devices
   // into `lock.devices`): if `member_sub` already had a device on `cur_chain` in `v.keys`, `cur_root` is already
   // authorized on this vault (allows same-root device revoke + add with zero cross-member DoS).
+  // P1-10: Never bypass admin per-device confirmation when a verified `vault_resets` winner exists for `member_sub`.
+  let has_verified_reset = self.vault_reset_verified_latest_for(h, lock.ws, member_sub).0
   let chain_ever_had_signer = fn(entries : Array[form::Json], sk : String) -> Bool {
+    if has_verified_reset {
+      return false
+    }
     for e in entries {
       let kind = form_str(e, "kind").unwrap_or("")
       let dev = if kind == "genesis" {

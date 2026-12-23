@@ -19,7 +19,7 @@ import { type Kept, type LogRules, type OffChain, hashOf, keep, rechoose } from 
 import { PersonChains, isRetiredChain, subOf as personSubOf } from "../mesh/person-chains.ts";
 import { SeenDevices } from "../mesh/seen-devices.ts";
 import { PreRegDeviceKeys } from "../mesh/device-keys.ts";
-import { type VaultsHeld, personalOwnVaultChains, personalVaultChainPaths, personalVaultChains, personalVaultLock } from "./vault-lock.ts";
+import { type VaultsHeld, lockOffSafeRoots, personalOwnVaultChains, personalVaultChainPaths, personalVaultChains, personalVaultLock } from "./vault-lock.ts";
 import { type Provider, providerOf } from "./provider.ts";
 import { parseCloudGarden } from "../garden/index.ts";
 
@@ -980,7 +980,7 @@ export class Cloud {
     if (id === "") return null;
     const l = this.locked(at);
     if (l !== null) return l.state;
-    return personalVaultLock(this, id, { chains: personChainsOf(this), members: seenDevicesOf(this) }, held);
+    return personalVaultLock(this, id, { chains: personChainsOf(this), members: seenDevicesOf(this) }, held, lockOffSafeRoots(this.lockOff(at), id));
   }
 
   /// The personal chains selected for each member outside security mode (GET /vault/boxes); empty in security mode.
@@ -988,7 +988,7 @@ export class Cloud {
     const at = ws === undefined || ws === null || ws === this.home() ? null : ws;
     const id = this.idOf(at);
     if (id === "" || this.locked(at) !== null) return {};
-    return personalVaultChains(id, { chains: personChainsOf(this), members: seenDevicesOf(this) }, held);
+    return personalVaultChains(id, { chains: personChainsOf(this), members: seenDevicesOf(this) }, held, lockOffSafeRoots(this.lockOff(at), id));
   }
 
   /// All valid kept personal-lock chains of `sub` on this station outside security mode (GET /vault/boxes `ownChains`).
@@ -1005,7 +1005,15 @@ export class Cloud {
     const at = ws === undefined || ws === null || ws === this.home() ? null : ws;
     const id = this.idOf(at);
     if (id === "" || this.locked(at) !== null) return {};
-    return personalVaultChainPaths(id, { chains: personChainsOf(this), members: seenDevicesOf(this) }, held);
+    return personalVaultChainPaths(id, { chains: personChainsOf(this), members: seenDevicesOf(this) }, held, lockOffSafeRoots(this.lockOff(at), id));
+  }
+
+  /// Security-mode-off `safe_root` boundaries per member outside security mode (`GET /vault/boxes` `safeRoots`).
+  vaultSafeRoots(ws?: string | null): Record<string, string> {
+    const at = ws === undefined || ws === null || ws === this.home() ? null : ws;
+    const id = this.idOf(at);
+    if (id === "" || this.locked(at) !== null) return {};
+    return Object.fromEntries(lockOffSafeRoots(this.lockOff(at), id));
   }
 
   /// What says which of the stations the control plane lists in `ws` are the workspace's: the lock in force, or, where

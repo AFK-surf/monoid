@@ -1,0 +1,2880 @@
+// FB-241 R2 Client Core E2E regression tests.
+// Every test uses DISTINCT seeds for device log `key` vs vault `sign_key` (P0-3).
+// Covers:
+//   - Rule 0 deterministic parity with `station_cloud::select_winning_reset` (gen DESC -> hash ASC, ignoring `at`, rejecting `from == to`)
+//   - P0-1: real `vault.reset` WAL checkpoint-resume (crash-safe saved checkpoint, dropped-ack 409-with-hash idempotency, WAL save failure refuses side effects, zero plaintext/words in WAL)
+//   - P0-3: post-reset add D2 + remove D1 keeps Rule 0 chain selection alive; log key signing reset rejected
+//   - P0-6: live `vault-reset` push wakes old device -> `canRevertReset: true` -> real `vault.revertReset` signs `gen + 1` back to `from_root`
+//   - P1-1/P1-2: offline station 2-gen replay via `vault_maybe_replay_reset` (`chain` + `chains`)
+//   - P1-3/Astra #4: all-legacy workspace refuses `vault.reset` BEFORE `personal_restart_k`; partial workspace persists `resetPending` after WAL clear
+//   - P1-4: `vault_take_reset_meta` rejects bad-signature resets; 64/65-gen `vault_reset_merge_lists` keeps FULL winning prefix from `gen=1`; `vault_member_chain_ex` fail-closed removal
+//   - P1-10: `vault_is_unverified_cross_root_member` blocks `chain_ever_had_signer` bypass when verified `vault_resets` winner exists
+//   - P2-1: `legacyStations` / `blockedStations` report display names ("Station One"), not raw IDs
+//   - Astra #1: `vault_fold_any_pub` accepts `genesis_recovery_pub`
+//   - Astra #6: all-online wrong 24 words NOT misreported as offline
+//   - Astra P2-#1: workspace-only keyed vault does NOT mark personal state `unlocked`
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "form"
+import "lock"
+import "protocol"
+import "vault_core"
+
+fn fb_seed(tag : Int) -> Bytes {
+  let b = Bytes::new(32)
+  for i in 0..<32 { b[i] = ((tag + i * 13) % 256) as Byte }
+  b
+}
+
+fn fb_concat(a : Bytes, b : Bytes) -> Bytes {
+  let out = Bytes::new(a.length() + b.length())
+  for i in 0..<a.length() { out[i] = a[i] }
+  for j in 0..<b.length() { out[a.length() + j] = b[j] }
+  out
+}
+
+fn fb_pub(tag : Int) -> String {
+  match crypto::ed25519_public_key(fb_seed(tag)) { Ok(b) => crypto::bytes_to_hex(b); Err(e) => panic(e) }
+}
+
+fn fb_sign_reset_form(ws : String, sub : String, gen : Int64, prev : String, from_r : String, to_r : String, dev : String, at : Int64, sign_seed_tag : Int) -> VaultResetParsed {
+  let seed = fb_seed(sign_seed_tag)
+  fb_sign_reset_bytes(ws, sub, gen, prev, from_r, to_r, dev, at, seed)
+}
+
+fn fb_sign_reset_bytes(ws : String, sub : String, gen : Int64, prev : String, from_r : String, to_r : String, dev : String, at : Int64, sign_seed : Bytes) -> VaultResetParsed {
+  let pub_b = match crypto::ed25519_public_key(sign_seed) { Ok(b) => b; Err(e) => panic(e) }
+  let pk = "ed25519:" + crypto::bytes_to_hex(pub_b)
+  let without_sig = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("kind", form::Json::Str("vault.reset")),
+    ("ws", form::Json::Str(ws)),
+    ("sub", form::Json::Str(sub)),
+    ("gen", form::Json::Num(gen.to_double())),
+    ("prev", form::Json::Str(prev)),
+    ("from", form::Json::Str(from_r)),
+    ("to", form::Json::Str(to_r)),
+    ("device", form::Json::Str(dev)),
+    ("at", form::Json::Num(at.to_double())),
+  ])
+  let canon = match form::canonical(without_sig) { Ok(s) => s; Err(e) => panic(e) }
+  let digest = crypto::sha256(canon.to_bytes())
+  let sig_b = match crypto::ed25519_sign(sign_seed, fb_concat("stillfail-vault-reset/1\x00".to_bytes(), digest)) { Ok(s) => s; Err(e) => panic(e) }
+  let raw = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("kind", form::Json::Str("vault.reset")),
+    ("ws", form::Json::Str(ws)),
+    ("sub", form::Json::Str(sub)),
+    ("gen", form::Json::Num(gen.to_double())),
+    ("prev", form::Json::Str(prev)),
+    ("from", form::Json::Str(from_r)),
+    ("to", form::Json::Str(to_r)),
+    ("device", form::Json::Str(dev)),
+    ("at", form::Json::Num(at.to_double())),
+    ("sig", form::Json::Obj([("key", form::Json::Str(pk)), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(crypto::bytes_to_hex(sig_b)))])),
+  ])
+  match vault_reset_parse(raw) {
+    Some(p) => p
+    None => panic("vault_reset_parse failed")
+  }
+}
+
+fn fb_genesis_distinct(sub : String, log_tag : Int, sign_tag : Int, at : Double) -> (String, String, String, Array[form::Json]) {
+  let log_pub = fb_pub(log_tag)
+  let sign_pub = fb_pub(sign_tag)
+  let e = lw_entry(fb_seed(log_tag), lock::person_ws(sub), 0, None, at, "genesis", form::Json::Obj([
+    ("sub", form::Json::Str(sub)),
+    ("device", form::Json::Obj([
+      ("key", form::Json::Str("ed25519:" + log_pub)),
+      ("id", form::Json::Str(log_pub)),
+      ("label", form::Json::Str("dev")),
+      ("sign_key", form::Json::Str("ed25519:" + sign_pub)),
+    ])),
+  ]))
+  (lw_hash(e), log_pub, sign_pub, [e])
+}
+
+fn fb_reply(status : Int, body : String) -> effect::Exit[HttpReply] {
+  effect::Exit::Succeeded(HttpReply::{ status, body: body.to_bytes(), headers: [] })
+}
+
+test "FB-241 R2 #6 parity + P0-2/P0-3: fork convergence, from==to reject, post-reset D1->D2 rotation, and wrong-signer rejection" {
+  let ws = "ws_fb241_vec"
+  let sub = "alice"
+  let (r_a, _, _, ch_a) = fb_genesis_distinct(sub, 51, 151, 1000.0)
+  let (r_b, dev_b, _, ch_b) = fb_genesis_distinct(sub, 52, 152, 1005.0)
+  let (r_c, dev_c, _, _) = fb_genesis_distinct(sub, 53, 153, 1010.0)
+
+  let f_short = fb_sign_reset_form(ws, sub, 1L, "", r_a, r_b, dev_b, 9999999999L, 152)
+  let f_tie = fb_sign_reset_form(ws, sub, 1L, "", r_a, r_c, dev_c, 10L, 153)
+  let expected_tie = if f_short.hash < f_tie.hash { f_short.hash } else { f_tie.hash }
+  let (has1, w1) = vault_reset_select_winner(ws, sub, [f_short, f_tie])
+  let (has2, w2) = vault_reset_select_winner(ws, sub, [f_tie, f_short])
+  vt_must(has1 && has2, "both orders see resets")
+  vt_must((match w1 { Some(x) => x.hash; None => "" }) == expected_tie, "tie breaks by hash ASC, ignoring future `at`")
+  vt_must((match w2 { Some(x) => x.hash; None => "" }) == expected_tie, "order independent")
+
+  let f_long = fb_sign_reset_form(ws, sub, 2L, f_tie.hash, r_c, r_b, dev_b, 20L, 152)
+  let f_orphan = fb_sign_reset_form(ws, sub, 99L, "0000000000000000000000000000000000000000000000000000000000000000", r_a, r_b, dev_b, 9999999999L, 152)
+  let (_, wa) = vault_reset_select_winner(ws, sub, [f_short, f_tie, f_long, f_orphan])
+  let (_, wb) = vault_reset_select_winner(ws, sub, [f_orphan, f_long, f_short, f_tie])
+  vt_must((match wa { Some(x) => x.hash; None => "" }) == f_long.hash && (match wb { Some(x) => x.hash; None => "" }) == f_long.hash, "longer valid chain wins")
+
+  // P0-2: `from == to` must be ignored by `vault_reset_select_winner`.
+  let f_self = fb_sign_reset_form(ws, sub, 1L, "", r_b, r_b, dev_b, 20L, 152)
+  let (has_s, ws_opt) = vault_reset_select_winner(ws, sub, [f_self])
+  vt_must(has_s && ws_opt.is_none(), "P0-2: from == to must yield no valid winner")
+
+  // P0-3: Post-reset add D2 and remove original reset signer D1 keeps Rule 0 selecting `r_b`!
+  let dev_d2 = fb_pub(54)
+  let e1 = lw_entry(fb_seed(52), lock::person_ws(sub), 1, Some(r_b), 1020.0, "device", form::Json::Obj([
+    ("key", form::Json::Str("ed25519:" + dev_d2)),
+    ("id", form::Json::Str(dev_d2)),
+    ("label", form::Json::Str("D2")),
+    ("sign_key", form::Json::Str("ed25519:" + fb_pub(154))),
+  ]))
+  let e2 = lw_entry(fb_seed(54), lock::person_ws(sub), 2, Some(lw_hash(e1)), 1030.0, "device.remove", form::Json::Obj([
+    ("key", form::Json::Str("ed25519:" + dev_b)),
+  ]))
+  let ch_b_rot = [ch_b[0], e1, e2]
+  let (hr, chosen_opt) = vault_reset_choose_chain(ws, sub, [ch_a, ch_b_rot], [form_to_codec(f_short.raw)], native_person_crypto())
+  vt_must(hr && chosen_opt.is_some(), "P0-3: removing original signer D1 after adding D2 MUST NOT fail Rule 0")
+  vt_must(vault_root_of(match chosen_opt { Some(c) => c; None => [] }) == r_b, "P0-3: Rule 0 stays on r_b")
+
+  // P0-3: Reset signed with log key (52) instead of sign_key (152) MUST fail closed!
+  let f_log_sig = fb_sign_reset_form(ws, sub, 1L, "", r_a, r_b, dev_b, 2000L, 52)
+  let (hl, cl_opt) = vault_reset_choose_chain(ws, sub, [ch_a, ch_b], [form_to_codec(f_log_sig.raw)], native_person_crypto())
+  vt_must(hl && cl_opt.is_none(), "P0-3: log key signing reset MUST fail closed")
+
+  // P1-4: `vault_member_chain_ex` returns `Some(None)` (fail-closed removal) when Rule 0 target is missing.
+  let mc_res = vault_member_chain_ex(
+    Some(lw_codec(ch_a)),
+    [lw_codec(ch_a)],
+    sub,
+    ws,
+    [],
+    native_person_crypto(),
+    resets=[form_to_codec(f_short.raw)],
+  )
+  match mc_res {
+    Some(None) => ()
+    _ => panic("P1-4: vault_member_chain_ex must return Some(None) on missing Rule 0 target")
+  }
+}
+
+test "FB-241 R2 P1-4: 64/65-gen prefix preservation and bad-signature ingest rejection" {
+  let ws = "ws_fb241_65"
+  let sub = "u-alice"
+  let (r_a, dev_a, _, _) = fb_genesis_distinct(sub, 61, 161, 1000.0)
+  let (r_b, dev_b, _, _) = fb_genesis_distinct(sub, 62, 162, 1010.0)
+  // Build a valid 65-gen winning chain + 5 unrelated orphan records.
+  let prefix : Array[base_codec::Json] = []
+  let mut prev = ""
+  let mut g = 1L
+  while g <= 65L {
+    let from_r = if g % 2L == 1L { r_a } else { r_b }
+    let to_r = if g % 2L == 1L { r_b } else { r_a }
+    let dev = if g % 2L == 1L { dev_b } else { dev_a }
+    let s_tag = if g % 2L == 1L { 162 } else { 161 }
+    let rec = fb_sign_reset_form(ws, sub, g, prev, from_r, to_r, dev, 1000L + g, s_tag)
+    prefix.push(form_to_codec(rec.raw))
+    prev = rec.hash
+    g = g + 1L
+  }
+  let orphans : Array[base_codec::Json] = []
+  for i in 0..<5 {
+    let bad_prev = "000000000000000000000000000000000000000000000000000000000000000" + i.to_string()
+    let orph = fb_sign_reset_form(ws, sub, 90L + i.to_int64(), bad_prev, r_a, r_b, dev_b, 99999L, 162)
+    orphans.push(form_to_codec(orph.raw))
+  }
+  let merged = vault_reset_merge_lists(orphans, prefix)
+  vt_must(merged.length() == 65, "P1-4: 65-gen winning prefix MUST stay intact (trimming orphans first), got " + merged.length().to_string())
+  vt_must(vj_num(merged[0], "gen") == 1L && vj_num(merged[64], "gen") == 65L, "P1-4: gen=1 MUST never be sliced off head")
+
+  // Bad-signature record pushed via `/vault/boxes` must be rejected by `vault_take_reset_meta`.
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "fb241-badsig")
+  let forged = base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("kind", base_codec::json_str("vault.reset")),
+    ("ws", base_codec::json_str(LW_WS)),
+    ("sub", base_codec::json_str(W2_SUB)),
+    ("gen", base_codec::json_int(1)),
+    ("prev", base_codec::json_str("")),
+    ("from", base_codec::json_str(r_a)),
+    ("to", base_codec::json_str(r_b)),
+    ("device", base_codec::json_str(dev_b)),
+    ("at", base_codec::json_int(2000)),
+    ("sig", base_codec::json_obj([
+      ("key", base_codec::json_str("ed25519:" + fb_pub(162))),
+      ("alg", base_codec::json_str("Ed25519")),
+      ("sig", base_codec::json_str("00")),
+    ])),
+  ])
+  w.core.vault_take_reset_meta(LW_WS, LW_ST, base_codec::json_obj([
+    ("serves", vj_json_strings(["vault-reset"])),
+    ("resets", base_codec::json_arr([forged])),
+  ]))
+  vt_must(vault_reset_resets_for(w2_held(w.core), W2_SUB).length() == 0, "P1-4: forged reset record MUST be dropped before persisting")
+}
+
+test "FB-241 R2 P0-1/P1-1/P1-3/P2-1/P2-2/Astra #1/#4/P2-#1: real vault.reset WAL resume, dropped-ack 409 idempotency, all-legacy refuse, pending partial, and offline 2-gen replay" {
+  // Astra #1: `vault_fold_any_pub` accepts `genesis_recovery_pub`.
+  let sub = "u-alice"
+  let ws_tag = vault_core::recovery_ws_tag(sub, LW_WS)
+  let ent = Bytes::new(32)
+  for i in 0..<32 { ent[i] = 77 as Byte }
+  let (rpub, rseed) = match vault_core::recovery_sign_pair(ent) { Ok(p) => p; Err(e) => panic(e) }
+  let dev_seed = lw_seed(771)
+  let dev_key = ed25519_key_id(dev_seed)
+  let gsig = match vault_core::sign_person_recovery_genesis(rseed, sub, dev_key) { Ok(s) => s; Err(e) => panic(e) }
+  let gen_only = lw_entry(dev_seed, lock::person_ws(sub), 0, None, 1.0, "genesis", form::Json::Obj([
+    ("sub", form::Json::Str(sub)),
+    ("device", form::Json::Obj([("key", form::Json::Str(dev_key)), ("id", form::Json::Str(lw_pub_hex(dev_seed))), ("label", form::Json::Str("Phone"))])),
+    ("recovery_pub", form::Json::Obj([("pub", form::Json::Str(rpub)), ("sig", form::Json::Str(gsig))])),
+  ]))
+  match lock::fold_person([gen_only], sub, native_person_crypto()) {
+    Ok(p) => vt_must(p.recovery_pubs.get(ws_tag).is_none() && vault_fold_any_pub(p, ws_tag) == Some(rpub), "Astra #1: genesis_recovery_pub accepted")
+    Err(_) => panic("fold_person failed")
+  }
+  vault_core::zero_bytes(rseed)
+
+  // P1-3: All-legacy workspace MUST refuse `vault.reset` BEFORE calling `personal_restart_k`.
+  let rt = effect::Runtime::new()
+  let w_leg = w2_core(rt, "fb241-all-legacy")
+  let _ = w_leg.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(false)))
+  })
+  let posts_before = w_leg.posts.length()
+  let leg_res = vt_call(w_leg.core, 1, "vault.reset", "{" + vt_ws() + "}")
+  let leg_err = base_codec::json_stringify(leg_res)
+  vt_must(leg_err.contains("vault_reset_legacy_stations") && w_leg.posts.length() == posts_before, "P1-3: all-legacy must refuse before personal_restart_k, got " + leg_err)
+
+  // P2-1: `legacyStations` reports display name "Station One", NOT raw `LW_ST`.
+  let st_leg = vt_ok(vt_call(w_leg.core, 2, "vault.state", "{" + vt_ws() + "}"))
+  let leg_names = vj_strings(base_codec::json_get(st_leg, "legacyStations"))
+  vt_must(leg_names.contains("Station One") && !leg_names.contains(LW_ST), "P2-1: legacyStations must report display name, got " + leg_names.join(","))
+
+  // Astra P2-#1: Workspace-only keyed vault MUST NOT mark personal state as `unlocked` when personal vault is unkeyed.
+  let w_ws = w2_core(rt, "fb241-ws-only")
+  let ws_root = match w_ws.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("root") }
+  let (r1_a, _, _, _) = fb_genesis_distinct(W2_SUB, 81, 181, 1000.0)
+  // Sign `r1_rec` with `to_root`'s signer (`lw_keys().a1_sign`), matching real protocol rules.
+  let r1_rec = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", r1_a, ws_root, lw_pub_hex(lw_keys().a1_base), 2000L, lw_keys().a1_sign)
+  let other_box_pub = match vault_core::box_public(lw_seed(987)) { Ok(p) => p; Err(e) => panic(e) }
+  let other_cert = match vault_core::sign_record(lw_keys().a1_sign, vault_core::tag_box, form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", lw_s(LW_WS)), ("device", lw_s(lw_pub_hex(lw_keys().a1_base))), ("box", lw_s(other_box_pub)), ("at", form::Json::Num(150.0)),
+  ])) { Ok(r) => form_to_codec(r); Err(e) => panic(e) }
+  let ws_v_signed = match vault_core::sign_record(lw_keys().a1_sign, vault_core::tag_vault, codec_to_form(base_codec::json_obj([
+    ("v", base_codec::json_int(1)), ("ws", base_codec::json_str(LW_WS)), ("id", base_codec::json_str("v_01J00000000000000000000WS1")), ("seq", base_codec::json_int(0)),
+    ("scope", base_codec::json_str("workspace")), ("owner", base_codec::json_str(W2_SUB)),
+    ("name", base_codec::json_str("Team")), ("members", base_codec::json_arr([base_codec::json_str(W2_SUB)])),
+    ("epoch", base_codec::json_int(0)), ("keys", base_codec::json_arr([base_codec::json_obj([("cert", vt_cert(lw_keys(), 100)), ("wrapped", base_codec::json_str(match vault_core::try_seal_with(vt_box_pub(), lw_seed(988), vault_core::key_context(LW_WS, "v_01J00000000000000000000WS1", 0L), lw_seed(989)) { Some(w) => w; None => panic("seal ws") }))])])),
+    ("at", base_codec::json_int(200)),
+  ]))) { Ok(r) => form_to_codec(r); Err(e) => panic(e) }
+  let p_v_unkeyed = match vault_core::sign_record(lw_keys().a1_sign, vault_core::tag_vault, codec_to_form(base_codec::json_obj([
+    ("v", base_codec::json_int(1)), ("ws", base_codec::json_str(LW_WS)), ("id", base_codec::json_str("v_01J00000000000000000000PP1")), ("seq", base_codec::json_int(0)),
+    ("owner", base_codec::json_str(W2_SUB)),
+    ("name", base_codec::json_str("Mine")), ("members", base_codec::json_arr([base_codec::json_str(W2_SUB)])),
+    ("epoch", base_codec::json_int(0)), ("keys", base_codec::json_arr([base_codec::json_obj([("cert", other_cert), ("wrapped", base_codec::json_str(match vault_core::try_seal_with(other_box_pub, lw_seed(990), vault_core::key_context(LW_WS, "v_01J00000000000000000000PP1", 0L), lw_seed(991)) { Some(w) => w; None => panic("seal p") }))])])),
+    ("at", base_codec::json_int(201)),
+  ]))) { Ok(r) => form_to_codec(r); Err(e) => panic(e) }
+  let _ = w_ws.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.put("vaults", base_codec::json_obj([
+      ("v_01J00000000000000000000WS1", ws_v_signed),
+      ("v_01J00000000000000000000PP1", p_v_unkeyed),
+    ]))
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+  })
+  let st_ws_only = vt_ok(vt_call(w_ws.core, 30, "vault.state", "{" + vt_ws() + "}"))
+  vt_must(vj_text(st_ws_only, "state") == "locked", "Astra P2-#1: workspace-only keyed vault with unkeyed personal vault must stay locked, got " + vj_text(st_ws_only, "state"))
+  // Astra #4: `resetPending` must keep `state == partial` after WAL clear.
+  let _ = w_ws.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(r1_rec.raw)])))
+    vault_reset_pending_set(he, W2_SUB, r1_rec.hash, ["st_offline_2"], [])
+  })
+  let st_part = vt_ok(vt_call(w_ws.core, 3, "vault.state", "{" + vt_ws() + "}"))
+  vt_must(vj_text(st_part, "state") == "partial", "Astra #4: resetPending must keep state == partial after WAL clear, got " + vj_text(st_part, "state"))
+
+  // P0-1: Real `vault.reset` with dropped-ack `409` containing the exact reset hash MUST succeed idempotently and clear WAL!
+  let w_ok = w2_core(rt, "fb241-reset-real")
+  let seen_put_reset : Array[String] = []
+  let first_409 = [true]
+  let saved_resets : Array[base_codec::Json] = []
+  let custom_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        let bs = bytes_to_str(b)
+        seen_put_reset.push(bs)
+        match base_codec::json_parse(bs) {
+          Ok(jb) => {
+            let rec = match base_codec::json_get(jb, "reset") { Some(r) => r; None => base_codec::json_null() }
+            if saved_resets.length() == 0 { saved_resets.push(rec) }
+            if first_409[0] {
+              first_409[0] = false
+              // Simulate dropped 200 followed by retry returning 409 carrying our own hash!
+              let body409 = base_codec::json_stringify(base_codec::json_obj([
+                ("code", base_codec::json_str("vault_reset_conflict")),
+                ("resets", base_codec::json_arr(saved_resets)),
+              ]))
+              k(fb_reply(409, body409))
+              return
+            }
+            let body200 = base_codec::json_stringify(base_codec::json_obj([
+              ("ok", base_codec::json_bool(true)),
+              ("idempotent", base_codec::json_bool(true)),
+              ("serves", vj_json_strings(["vault-reset"])),
+              ("cancelled", vj_json_strings([])),
+            ]))
+            k(fb_reply(200, body200))
+            return
+          }
+          Err(_) => ()
+        }
+      }
+      (w_ok.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_ok.core.attach_station_transport(LW_WS + "/" + LW_ST, custom_tr, workspace=LW_WS)
+  let _ = w_ok.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+  })
+  let res_reset = vt_ok(vt_call(w_ok.core, 10, "vault.reset", "{" + vt_ws() + ",\"name\":\"Fresh\"}"))
+  vt_must(vj_text(res_reset, "state") == "unlocked" && vj_text(res_reset, "words").length() > 10 && seen_put_reset.length() == 1, "P0-1: dropped-ack 409 carrying exact hash MUST succeed idempotently: " + base_codec::json_stringify(res_reset))
+  vt_must(w2_held(w_ok.core).held.get("resetWal").is_none(), "P0-1: WAL cleared after successful reset")
+
+  // P1-1 / P1-2: `vault_maybe_replay_reset` sends BOTH missing generations (`chain` of len 2 + `chains`) to a reconnecting station.
+  let replayed_bodies : Array[String] = []
+  let replay_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        replayed_bodies.push(bytes_to_str(b))
+        k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"resetsAccepted\":2}"))
+        return
+      }
+      (w_ok.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_ok.core.attach_station_transport(LW_WS + "/" + LW_ST, replay_tr, workspace=LW_WS)
+  let root_cur = match w_ok.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("root_cur") }
+  let (r_old_x, dev_old_x, _, ch_old_x) = fb_genesis_distinct(W2_SUB, 91, 191, 900.0)
+  let changed_replay = w_ok.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("ownStationChains", r_old_x, Some(lw_codec(ch_old_x)))
+    let rp1 = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", root_cur, r_old_x, dev_old_x, 2001L, fb_seed(191))
+    let rp2 = fb_sign_reset_bytes(LW_WS, W2_SUB, 2L, rp1.hash, r_old_x, root_cur, lw_pub_hex(lw_keys().a1_base), 2002L, lw_keys().a1_sign)
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(rp1.raw), form_to_codec(rp2.raw)])))
+  })
+  vt_must(changed_replay, "P1-1: replay test vault_change must persist")
+  w_ok.core.vault_maybe_replay_reset(LW_WS, LW_ST, base_codec::json_obj([
+    ("serves", vj_json_strings(["vault-reset"])),
+    ("resets", base_codec::json_arr([])),
+  ]))
+  let _ = rt.run_ready()
+  vt_must(replayed_bodies.length() == 1 && replayed_bodies[0].contains("\"chain\"") && replayed_bodies[0].contains("\"chains\"") && replayed_bodies[0].contains("\"gen\":1") && replayed_bodies[0].contains("\"gen\":2"), "P1-1: offline replay must send full 2-gen prefix and chains")
+}
+
+test "FB-241 R2 P0-6 + P1-10 + Astra #6: vault-reset push wakes old device -> canRevertReset -> vault.revertReset; share bypass blocked; wrong words not misreported offline" {
+  let rt = effect::Runtime::new()
+  // P0-6: Old device is on `old_root`, receives live `"vault-reset"` push from station reporting gen=1 `old_root -> new_root`.
+  let w = w2_core(rt, "fb241-old-revert")
+  let old_root = match w.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("old_root") }
+  let old_dev = lw_pub_hex(lw_keys().a1_base)
+  let (new_root, new_dev, _, ch_new) = fb_genesis_distinct(W2_SUB, 111, 211, 1500.0)
+  let r1 = fb_sign_reset_form(LW_WS, W2_SUB, 1L, "", old_root, new_root, new_dev, 2000L, 211)
+  w.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  w.st.boxes_more.push(("resets", base_codec::json_arr([form_to_codec(r1.raw)])))
+  w.st.boxes_more.push(("ownChains", base_codec::json_arr([lw_codec(ch_new)])))
+  let put_rev : Array[String] = []
+  let rev_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        put_rev.push(bytes_to_str(b))
+        k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"resetsAccepted\":1}"))
+        return
+      }
+      (w.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w.core.attach_station_transport(LW_WS + "/" + LW_ST, rev_tr, workspace=LW_WS)
+  // Simulate live `"vault-reset"` push event!
+  w.core.vault_heard(LW_WS + "/" + LW_ST, "vault-reset", form_to_codec(r1.raw))
+  let _ = rt.run_ready()
+  let st_alert = vt_ok(vt_call(w.core, 1, "vault.state", "{" + vt_ws() + "}"))
+  vt_must(match base_codec::json_get(st_alert, "canRevertReset") { Some(base_codec::Json::Bool(true)) => true; _ => false }, "P0-6: live vault-reset push MUST wake old device and set canRevertReset=true: " + base_codec::json_stringify(st_alert))
+  let rev_out = vt_ok(vt_call(w.core, 2, "vault.revertReset", "{" + vt_ws() + "}"))
+  vt_must(vj_num(rev_out, "gen") == 2L && vj_text(rev_out, "to") == old_root && put_rev.length() == 1 && put_rev[0].contains(old_dev), "P0-6: vault.revertReset must sign gen=2 back to old_root")
+
+  // P1-10: `vault_is_unverified_cross_root_member` must NOT bypass admin confirmation via `chain_ever_had_signer` when verified reset exists!
+  let bob_sub = "u-bob"
+  let (b_old_r, b_old_dev, _, b_old_ch) = fb_genesis_distinct(bob_sub, 121, 221, 1000.0)
+  let (b_new_r, b_new_dev, _, b_new_ch) = fb_genesis_distinct(bob_sub, 122, 222, 1100.0)
+  let b_box = match vault_core::box_public(fb_seed(123)) { Ok(p) => p; Err(e) => panic(e) }
+  let b_stale_cert = match vault_core::sign_record(fb_seed(221), vault_core::tag_box, form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", lw_s(LW_WS)), ("device", lw_s(b_old_dev)), ("box", lw_s(b_box)), ("at", form::Json::Num(50.0)),
+  ])) { Ok(r) => form_to_codec(r); Err(e) => panic(e) }
+  let b_reset = fb_sign_reset_form(LW_WS, bob_sub, 1L, "", b_old_r, b_new_r, b_new_dev, 1200L, 222)
+  let _ = b_old_ch
+  let _ = w.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("memberChains", bob_sub, Some(lw_codec(b_new_ch)))
+    he.set_in("vaultResets", bob_sub, Some(base_codec::json_arr([form_to_codec(b_reset.raw)])))
+  })
+  let bob_members : form::OrderedMap[Bool] = form::OrderedMap::new()
+  bob_members.set(bob_sub, true)
+  let bob_roles : form::OrderedMap[String] = form::OrderedMap::new()
+  bob_roles.set(bob_sub, "member")
+  let bob_devs : form::OrderedMap[vault::Device] = form::OrderedMap::new()
+  bob_devs.set(b_new_dev, vault::Device::{ sub: bob_sub, kind: "app", sign_key: Some("ed25519:" + fb_pub(222)), own: true })
+  let bob_sks : form::OrderedMap[Array[String]] = form::OrderedMap::new()
+  bob_sks.set(b_new_dev, ["ed25519:" + fb_pub(222)])
+  let lv = vault::LockView::{ ws: LW_WS, members: bob_members, roles: bob_roles, devices: bob_devs, sign_keys: bob_sks, extra_devices: [] }
+  let shared_v = base_codec::json_obj([
+    ("scope", base_codec::json_str("workspace")),
+    ("keys", base_codec::json_arr([base_codec::json_obj([("cert", b_stale_cert), ("wrapped", base_codec::json_str("W"))])])),
+  ])
+  vt_must(w.core.vault_is_unverified_cross_root_member(w2_held(w.core), lv, shared_v, bob_sub), "P1-10: reset member with stale key MUST require admin per-device confirmation")
+
+  // Astra #6: All-online wrong 24 words MUST NOT misreport offline/unanswered stations.
+  let (wrong_words, _, _, _) = w2_words(909)
+  let (right_words, rpub_r, spub_r, sseed_r) = w2_words(910)
+  let _ = right_words
+  let w_rec = w2_core(rt, "fb241-astra6")
+  w2_replaced(w_rec, w2_chain_a(Some((spub_r, sseed_r))), lw_seed(911), rpub_r, [("i_01J00000000000000000000AA1", "s-1")])
+  let rec_err = base_codec::json_stringify(vt_call(w_rec.core, 3, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + wrong_words + "\"}"))
+  vt_must(!rec_err.contains("offline") && !rec_err.contains("unreachable") && !rec_err.contains("vault_station_offline"), "Astra #6: all-online wrong 24 words must NOT misreport offline: " + rec_err)
+}
+
+test "FB-241 R3 Client Core P0-A/P0-B/P1-4/P1-5/P1-6/P1-7/P2: winnerHash race, WAL step resumes, recovery slot guard, A->B->B2 unlocked, unverified reset ignored, upgraded legacy stays partial, queued read bool" {
+  let rt = effect::Runtime::new()
+
+  // P0-A: Interactive `vault.reset` sends NO `mode: "sync"`, handles 200 carrying foreign `winnerHash` as conflict,
+  // merges verified winner, clears `resetWal`, and exits `resetting`!
+  let w_race = w2_core(rt, "fb241-r3-race")
+  let my_r = match w_race.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("my_r") }
+  let (alt_r, alt_d, _, alt_ch) = fb_genesis_distinct(W2_SUB, 201, 301, 1200.0)
+  let alt_win = fb_sign_reset_form(LW_WS, W2_SUB, 1L, "", my_r, alt_r, alt_d, 2000L, 301)
+  let race_bodies : Array[String] = []
+  let race_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        race_bodies.push(bytes_to_str(b))
+        let body = base_codec::json_stringify(base_codec::json_obj([
+          ("ok", base_codec::json_bool(true)),
+          ("winnerChanged", base_codec::json_bool(false)),
+          ("winner", form_to_codec(alt_win.raw)),
+          ("winnerHash", base_codec::json_str(alt_win.hash)),
+          ("hash", base_codec::json_str(alt_win.hash)),
+          ("resets", base_codec::json_arr([form_to_codec(alt_win.raw)])),
+          ("serves", vj_json_strings(["vault-reset"])),
+        ]))
+        k(fb_reply(200, body))
+        return
+      }
+      (w_race.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_race.core.attach_station_transport(LW_WS + "/" + LW_ST, race_tr, workspace=LW_WS)
+  let _ = w_race.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", alt_r, Some(lw_codec(alt_ch)))
+  })
+  let race_res = base_codec::json_stringify(vt_call(w_race.core, 1, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(race_res.contains("vault_reset_conflict"), "R3 P0-A: foreign winnerHash on 200 MUST surface conflict: " + race_res)
+  vt_must(race_bodies.length() == 1 && !race_bodies[0].contains("\"mode\":\"sync\""), "R3 P0-A: interactive PUT /vault/reset must NOT include mode:sync")
+  vt_must(w2_held(w_race.core).held.get("resetWal").is_none(), "R3 P0-A: resetWal MUST be cleared after conflict so client exits resetting")
+  let (has_alt_w, alt_w_opt) = w_race.core.vault_reset_verified_latest_for(w2_held(w_race.core), LW_WS, W2_SUB)
+  vt_must(has_alt_w && (match alt_w_opt { Some(x) => x.hash; None => "" }) == alt_win.hash, "R3 P0-A: losing client MUST merge verified foreign winner")
+
+  // P1-4: Missing `to_root` chain record MUST be ignored by `vault_reset_verified_latest_for` AND must NOT prune teammate chain!
+  let (miss_r, miss_d, _, _) = fb_genesis_distinct(W2_SUB, 202, 302, 1210.0)
+  let miss_rec = fb_sign_reset_form(LW_WS, W2_SUB, 1L, "", my_r, miss_r, miss_d, 2010L, 302)
+  let w_miss = w2_core(rt, "fb241-r3-missing-chain")
+  let _ = w_miss.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(miss_rec.raw)])))
+  })
+  let (_, miss_win) = w_miss.core.vault_reset_verified_latest_for(w2_held(w_miss.core), LW_WS, W2_SUB)
+  vt_must(miss_win.is_none(), "R3 P1-4: unchained reset record MUST NOT be returned by vault_reset_verified_latest_for")
+  let (tm_r, tm_d, _, tm_ch) = fb_genesis_distinct("u-bob", 203, 303, 1000.0)
+  let (tm_miss_r, tm_miss_d, _, _) = fb_genesis_distinct("u-bob", 204, 304, 1100.0)
+  let tm_miss_rec = fb_sign_reset_form(LW_WS, "u-bob", 1L, "", tm_r, tm_miss_r, tm_miss_d, 1200L, 304)
+  let _ = tm_d
+  let filtered_tm = vault_reset_filter_verified_chains(LW_WS, "u-bob", [form_to_codec(tm_miss_rec.raw)], [tm_ch], native_person_crypto())
+  vt_must(filtered_tm.length() == 0, "R3 P1-4: unchained reset must be filtered out before teammate chain pruning")
+
+  // P1-5a: `replace_lock` WAL with empty `toRoot` when `my_root_now` is already replaced skips `personal_restart_k`!
+  let w_rep = w2_core(rt, "fb241-r3-wal-norepeat")
+  let rep_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        let body200 = base_codec::json_stringify(base_codec::json_obj([
+          ("ok", base_codec::json_bool(true)),
+          ("idempotent", base_codec::json_bool(true)),
+          ("serves", vj_json_strings(["vault-reset"])),
+          ("cancelled", vj_json_strings([])),
+        ]))
+        k(fb_reply(200, body200))
+        return
+      }
+      (w_rep.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_rep.core.attach_station_transport(LW_WS + "/" + LW_ST, rep_tr, workspace=LW_WS)
+  let (old_p_r, _, _, _) = fb_genesis_distinct(W2_SUB, 205, 305, 900.0)
+  let posts_rep_before = w_rep.posts.length()
+  let _ = w_rep.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("replace_lock")), ("fromRoot", base_codec::json_str(old_p_r)),
+      ("toRoot", base_codec::json_str("")), ("vaultName", base_codec::json_str("Resumed")),
+    ]))
+  })
+  let root_rep_before = match w_rep.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => "" }
+  let rep_out = vt_ok(vt_call(w_rep.core, 2, "vault.reset", "{" + vt_ws() + "}"))
+  let root_rep_after = match w_rep.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => "" }
+  let mut posted_genesis = false
+  for i in posts_rep_before..<w_rep.posts.length() {
+    if w_rep.posts[i].contains("\"kind\":\"genesis\"") { posted_genesis = true }
+  }
+  vt_must(vj_text(rep_out, "state") == "unlocked" && !posted_genesis && root_rep_before == root_rep_after && root_rep_after != "", "R3 P1-5a: already-replaced lock MUST skip personal_restart_k; state=" + vj_text(rep_out, "state") + " posted_genesis=" + posted_genesis.to_string() + " same_root=" + (root_rep_before == root_rep_after).to_string())
+
+  // P1-5b: `vault_drop_unstaged_k` MUST protect `resetWal.recoverySlot`!
+  let w_slot = w2_core(rt, "fb241-r3-slot-guard")
+  let (_, _, _, _) = w2_words(920)
+  let ent_g = Bytes::new(32)
+  for i in 0..<32 { ent_g[i] = 42 as Byte }
+  let (slot_kept, slot_gen) = {
+    let res : Array[Result[(String, Int64), protocol::CoreError]] = []
+    w_slot.core.vault_save_entropy_k(W2_SUB, ent_g, "rpub_guard", fn() { true }, w_slot.core.account_epoch, fn(r) { res.push(r) })
+    let _ = rt.run_ready()
+    match res[0] { Ok(p) => p; Err(e) => panic(e.message) }
+  }
+  let _ = w_slot.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("create_vault")), ("recoverySlot", base_codec::json_str(slot_kept)),
+    ]))
+  })
+  w_slot.core.vault_drop_unstaged_k(W2_SUB, slot_kept, slot_gen, fn() { () })
+  let _ = rt.run_ready()
+  let still_there = {
+    let got : Array[Result[Option[Bytes], protocol::CoreError]] = []
+    w_slot.core.vault_load_entropy_k(slot_kept, "check", fn(r) { got.push(r) })
+    let _ = rt.run_ready()
+    match got[0] { Ok(Some(b)) => b.length() == 32; _ => false }
+  }
+  vt_must(still_there, "R3 P1-5b: vault_drop_unstaged_k MUST NOT delete active resetWal.recoverySlot")
+
+  // P1-5c: `wal_planned` resumed before `vault_stage_keep_k` runs `prepare_on_replay=true`, stages keep, and reuses `plannedVaultId`!
+  let w_plan = w2_core(rt, "fb241-r3-wal-planned")
+  let (_, p_rpub, _, _) = w2_words(921)
+  let p_ent = Bytes::new(32)
+  for i in 0..<32 { p_ent[i] = ((i * 7 + 91) % 256) as Byte }
+  let (p_rpub2, _) = match vault_core::recovery_pair(p_ent) { Ok(x) => x; Err(e) => panic(e) }
+  let _ = p_rpub
+  let (p_slot, _) = {
+    let res : Array[Result[(String, Int64), protocol::CoreError]] = []
+    w_plan.core.vault_save_entropy_k(W2_SUB, p_ent, p_rpub2, fn() { true }, w_plan.core.account_epoch, fn(r) { res.push(r) })
+    let _ = rt.run_ready()
+    match res[0] { Ok(p) => p; Err(e) => panic(e.message) }
+  }
+  let p_root = match w_plan.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("p_root") }
+  let (p_old, _, _, _) = fb_genesis_distinct(W2_SUB, 206, 306, 950.0)
+  let p_sr = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", p_old, p_root, lw_pub_hex(lw_keys().a1_base), 2050L, lw_keys().a1_sign)
+  let planned_id = "v_01J0000000000000000000PLAN"
+  let planned_v = base_codec::json_obj([
+    ("v", base_codec::json_int(1)), ("ws", base_codec::json_str(LW_WS)), ("id", base_codec::json_str(planned_id)),
+    ("seq", base_codec::json_int(0)), ("owner", base_codec::json_str(W2_SUB)), ("name", base_codec::json_str("Planned")),
+    ("members", base_codec::json_arr([base_codec::json_str(W2_SUB)])), ("epoch", base_codec::json_int(0)),
+    ("keys", base_codec::json_arr([])), ("at", base_codec::json_int(2050)),
+  ])
+  let plan_puts = [0]
+  let plan_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        plan_puts[0] = plan_puts[0] + 1
+        k(fb_reply(200, "{\"ok\":true,\"idempotent\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+        return
+      }
+      (w_plan.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_plan.core.attach_station_transport(LW_WS + "/" + LW_ST, plan_tr, workspace=LW_WS)
+  let _ = w_plan.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("create_vault")), ("fromRoot", base_codec::json_str(p_old)),
+      ("toRoot", base_codec::json_str(p_root)), ("gen", base_codec::json_int(1)), ("prev", base_codec::json_str("")),
+      ("resetHash", base_codec::json_str(p_sr.hash)), ("signedReset", form_to_codec(p_sr.raw)),
+      ("vaultName", base_codec::json_str("Planned")), ("ackedStations", vj_json_strings([LW_ST])),
+      ("recoverySlot", base_codec::json_str(p_slot)), ("recoveryPub", base_codec::json_str(p_rpub2)),
+      ("plannedVaultId", base_codec::json_str(planned_id)), ("plannedVault", planned_v),
+    ]))
+  })
+  let plan_out = vt_ok(vt_call(w_plan.core, 3, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(plan_puts[0] == 1 && vj_text(plan_out, "made") == planned_id, "R3 P1-5c: resumed vault_reset MUST recheck acked station and reuse exact plannedVaultId, puts=" + plan_puts[0].to_string() + " made=" + vj_text(plan_out, "made"))
+
+  // P0-B: Reset A->B then 24-word recovery B->B2 -> state is `unlocked` (NOT `orphaned`), `canRevertReset == false`, allows vault create!
+  let w_b2 = w2_core(rt, "fb241-r3-b2")
+  let b2_root = match w_b2.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("b2_root") }
+  let (b1_r, b1_d, _, b1_ch_0) = fb_genesis_distinct(W2_SUB, 207, 307, 1000.0)
+  let (a0_r, _, _, _) = fb_genesis_distinct(W2_SUB, 208, 308, 900.0)
+  let rec_s_seed = fb_seed(407)
+  let rec_s_pub = "ed25519:" + crypto::bytes_to_hex(match crypto::ed25519_public_key(rec_s_seed) { Ok(b) => b; Err(e) => panic(e) })
+  let tag_b2 = vault_core::recovery_ws_tag(W2_SUB, LW_WS)
+  let b1_pub_dig = crypto::sha256(match form::canonical(form::Json::Obj([
+    ("genesis", form::Json::Str(b1_r)), ("pub", form::Json::Str(rec_s_pub)), ("sub", form::Json::Str(W2_SUB)),
+    ("t", form::Json::Str(tag_b2)), ("v", form::Json::Num(1.0)),
+  ])) { Ok(s) => s.to_bytes(); Err(e) => panic(e) })
+  let b1_pub_sig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s_seed, fb_concat("stillfail-person-recovery-pub/1\x00".to_bytes(), b1_pub_dig)) { Ok(b) => b; Err(e) => panic(e) })
+  let b1_rec_e = lw_entry(fb_seed(207), lock::person_ws(W2_SUB), 1, Some(b1_r), 1001.0, "device", form::Json::Obj([
+    ("key", form::Json::Str("ed25519:" + b1_d)),
+    ("id", form::Json::Str(b1_d)),
+    ("label", form::Json::Str("B1")),
+    ("sign_key", form::Json::Str("ed25519:" + fb_pub(307))),
+    ("recovery_pub", form::Json::Obj([("t", form::Json::Str(tag_b2)), ("pub", form::Json::Str(rec_s_pub)), ("sig", form::Json::Str(b1_pub_sig))])),
+  ]))
+  let b1_ch = [b1_ch_0[0], b1_rec_e]
+  let b2_pub_dig = crypto::sha256(match form::canonical(form::Json::Obj([
+    ("genesis", form::Json::Str(b2_root)), ("pub", form::Json::Str(rec_s_pub)), ("sub", form::Json::Str(W2_SUB)),
+    ("t", form::Json::Str(tag_b2)), ("v", form::Json::Num(1.0)),
+  ])) { Ok(s) => s.to_bytes(); Err(e) => panic(e) })
+  let b2_pub_sig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s_seed, fb_concat("stillfail-person-recovery-pub/1\x00".to_bytes(), b2_pub_dig)) { Ok(b) => b; Err(e) => panic(e) })
+  let b2_suc_dig = crypto::sha256(match form::canonical(form::Json::Obj([
+    ("genesis", form::Json::Str(b2_root)), ("root", form::Json::Str(b1_r)), ("sub", form::Json::Str(W2_SUB)),
+    ("t", form::Json::Str(tag_b2)), ("v", form::Json::Num(1.0)),
+  ])) { Ok(s) => s.to_bytes(); Err(e) => panic(e) })
+  let b2_suc_sig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s_seed, fb_concat("stillfail-person-succeed/1\x00".to_bytes(), b2_suc_dig)) { Ok(b) => b; Err(e) => panic(e) })
+  let b2_base_hex = lw_pub_hex(w_b2.ph.seed)
+  let b2_rec_e = lw_entry(w_b2.ph.seed, lock::person_ws(W2_SUB), 1, Some(b2_root), 1011.0, "device", form::Json::Obj([
+    ("key", form::Json::Str("ed25519:" + b2_base_hex)),
+    ("id", form::Json::Str(b2_base_hex)),
+    ("label", form::Json::Str("B2")),
+    ("sign_key", form::Json::Str(lw_key_id(lw_keys().a1_sign))),
+    ("recovery_pub", form::Json::Obj([("t", form::Json::Str(tag_b2)), ("pub", form::Json::Str(rec_s_pub)), ("sig", form::Json::Str(b2_pub_sig))])),
+    ("recovery_succeeds", form::Json::Obj([("t", form::Json::Str(tag_b2)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(b1_r)), ("sig", form::Json::Str(b2_suc_sig))])]))])),
+  ]))
+  let b2_ch_full = [w_b2.core.vault_pinned_of(W2_SUB)[0], b2_rec_e]
+  let reset_to_b1 = fb_sign_reset_form(LW_WS, W2_SUB, 1L, "", a0_r, b1_r, b1_d, 1020L, 307)
+  let _ = w_b2.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("ownStationChains", b1_r, Some(lw_codec(b1_ch)))
+    he.set_in("ownStationChains", b2_root, Some(lw_codec(b2_ch_full)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(reset_to_b1.raw)])))
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+  })
+  vt_must(w_b2.core.vault_reset_root_matches_winner(w2_held(w_b2.core), LW_WS, W2_SUB, b1_r, b2_root), "R3 P0-B: B2 must match winning reset B1")
+  vt_must(!w_b2.core.vault_reset_root_matches_winner(w2_held(w_b2.core), LW_WS, W2_SUB, b1_r, a0_r), "R3 P0-B: unrelated A0 must NOT match B1")
+  let st_b2 = vt_ok(vt_call(w_b2.core, 4, "vault.state", "{" + vt_ws() + "}"))
+  vt_must(vj_text(st_b2, "state") != "orphaned", "R3 P0-B: B2 descendant must NOT appear orphaned, got " + vj_text(st_b2, "state"))
+  vt_must(match base_codec::json_get(st_b2, "canRevertReset") { Some(base_codec::Json::Bool(true)) => false; _ => true }, "R3 P0-B: B2 descendant must NOT set canRevertReset=true")
+
+  // P1-6: Upgraded legacy station declaring `serves: ["vault-reset"]` with empty `resets` moves `legacy -> blocked`
+  // and stays `partial` until replay confirms target `pending.hash` (and replay body sends `mode: "sync"`!).
+  let w_up = w2_core(rt, "fb241-r3-upgrade")
+  let up_root = match w_up.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("up_root") }
+  let (up_old, _, _, _) = fb_genesis_distinct(W2_SUB, 209, 309, 900.0)
+  let up_rec = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", up_old, up_root, lw_pub_hex(lw_keys().a1_base), 2100L, lw_keys().a1_sign)
+  let _ = w_up.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(up_rec.raw)])))
+    vault_reset_pending_set(he, W2_SUB, up_rec.hash, [], [LW_ST])
+  })
+  let up_bodies : Array[String] = []
+  let up_fail_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        up_bodies.push(bytes_to_str(b))
+        k(fb_reply(500, "{\"error\":\"boom\"}"))
+        return
+      }
+      (w_up.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_up.core.attach_station_transport(LW_WS + "/" + LW_ST, up_fail_tr, workspace=LW_WS)
+  let up_bx = base_codec::json_obj([("serves", vj_json_strings(["vault-reset"])), ("resets", base_codec::json_arr([]))])
+  w_up.core.vault_take_reset_meta(LW_WS, LW_ST, up_bx)
+  w_up.core.vault_maybe_replay_reset(LW_WS, LW_ST, up_bx)
+  let _ = rt.run_ready()
+  vt_must(up_bodies.length() == 1 && up_bodies[0].contains("\"mode\":\"sync\""), "R3 P0-A/P1-6: vault_maybe_replay_reset MUST send mode:sync")
+  let st_still_part = vt_ok(vt_call(w_up.core, 5, "vault.state", "{" + vt_ws() + "}"))
+  vt_must(vj_text(st_still_part, "state") == "partial" && vj_strings(base_codec::json_get(st_still_part, "blockedStations")).contains("Station One"), "R3 P1-6: upgraded station with failed replay MUST stay partial/blocked: " + base_codec::json_stringify(st_still_part))
+
+  // R4 Astra P2-2: Explicitly hold read 1's `/vault/boxes` callback until read 2 is queued,
+  // then finish read 1 with 200 and read 2 with 500, asserting 2 real requests and `[true, false]`.
+  let ok_flags : Array[Bool] = []
+  let req_count = [0]
+  let held_read1 : Array[() -> Unit] = []
+  let q_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if p == "/vault/boxes" {
+        req_count[0] = req_count[0] + 1
+        let n = req_count[0]
+        if n == 1 {
+          held_read1.push(fn() -> Unit {
+            (w_up.st.transport().request_k)(m, p, h, b, k)
+          })
+          return
+        }
+        k(fb_reply(500, "{\"error\":\"boxes down\"}"))
+        return
+      }
+      (w_up.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_up.core.attach_station_transport(LW_WS + "/" + LW_ST, q_tr, workspace=LW_WS)
+  w_up.core.vault_read_station_ok_k(LW_WS + "/" + LW_ST, true, fn(ok1) { ok_flags.push(ok1) })
+  let _ = rt.run_ready()
+  vt_must(held_read1.length() == 1 && ok_flags.length() == 0, "R4 Astra P2-2: read 1 must be held in flight before queueing read 2")
+  w_up.core.vault_read_station_ok_k(LW_WS + "/" + LW_ST, true, fn(ok2) { ok_flags.push(ok2) })
+  let _ = rt.run_ready()
+  vt_must(req_count[0] == 1 && ok_flags.length() == 0, "R4 Astra P2-2: read 2 must queue behind held read 1")
+  held_read1[0]()
+  let _ = rt.run_ready()
+  vt_must(req_count[0] == 2 && ok_flags.length() == 2 && ok_flags[0] == true && ok_flags[1] == false, "R4 Astra P2-2: expected 2 real requests and [true, false], got count=" + req_count[0].to_string())
+}
+
+test "FB-241 R4 Client Core P1-1/P1-2/P1-3/P1-5/Astra P1-1/P1-3/P1-4/P2-4: teammate missing intermediate chain, succession chains_for, resume conflict/recheck/beforeReplaceRoot, safe_root escape + gen+2, cross-ws slot avoidance, atomic mid-reset upgrade" {
+  let rt = effect::Runtime::new()
+
+  // Opus P1-1: Teammate `A->B->A` and `A->B->C` missing intermediate `B` locally MUST keep `A`/`C` (never prune teammate chain!).
+  let bob = "u-bob"
+  let (b_a, b_da, _, ch_ba) = fb_genesis_distinct(bob, 311, 411, 1000.0)
+  let (b_b, b_db, _, ch_bb) = fb_genesis_distinct(bob, 312, 412, 1010.0)
+  let (b_c, b_dc, _, ch_bc) = fb_genesis_distinct(bob, 313, 413, 1020.0)
+  let ab = fb_sign_reset_form(LW_WS, bob, 1L, "", b_a, b_b, b_db, 1100L, 412)
+  let aba = fb_sign_reset_form(LW_WS, bob, 2L, ab.hash, b_b, b_a, b_da, 1200L, 411)
+  let abc = fb_sign_reset_form(LW_WS, bob, 2L, ab.hash, b_b, b_c, b_dc, 1210L, 413)
+  let kept_aba = vault_reset_filter_verified_chains(LW_WS, bob, [form_to_codec(ab.raw), form_to_codec(aba.raw)], [ch_ba], native_person_crypto())
+  vt_must(kept_aba.length() == 2 && (match vault_reset_hash_of(codec_to_form(kept_aba[1])) { Ok(h) => h; Err(_) => "" }) == aba.hash, "R4 Opus P1-1: A->B->A without local B must keep full prefix and pick A")
+  let kept_abc = vault_reset_filter_verified_chains(LW_WS, bob, [form_to_codec(ab.raw), form_to_codec(abc.raw)], [ch_bc], native_person_crypto())
+  vt_must(kept_abc.length() == 2 && (match vault_reset_hash_of(codec_to_form(kept_abc[1])) { Ok(h) => h; Err(_) => "" }) == abc.hash, "R4 Opus P1-1: A->B->C without local B must keep full prefix and pick C")
+  // Contradicted local B chain (signed by wrong key) rejects the whole poisoned branch!
+  let bad_ab = fb_sign_reset_form(LW_WS, bob, 1L, "", b_a, b_b, b_db, 1100L, 411)
+  let bad_aba = fb_sign_reset_form(LW_WS, bob, 2L, bad_ab.hash, b_b, b_a, b_da, 1200L, 411)
+  let kept_bad = vault_reset_filter_verified_chains(LW_WS, bob, [form_to_codec(bad_ab.raw), form_to_codec(bad_aba.raw)], [ch_ba, ch_bb], native_person_crypto())
+  vt_must(kept_bad.length() == 0, "R4 Opus P1-1: contradicted local B chain must be rejected")
+  // Only unverified tip (local `to_root` missing for ALL tips) returns empty!
+  let kept_none = vault_reset_filter_verified_chains(LW_WS, bob, [form_to_codec(ab.raw)], [ch_ba], native_person_crypto())
+  vt_must(kept_none.length() == 0, "R4 Opus P1-1: unverified tip alone must yield empty")
+
+  // Opus P1-2: `vault_reset_chains_for` carries `pinned` + verified `A -> A2` forward succession descendants.
+  let w_suc = w2_core(rt, "fb241-r4-suc-chains")
+  let pin_r = match w_suc.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("pin_r") }
+  let (a0_r, a0_d, _, a0_ch0) = fb_genesis_distinct(W2_SUB, 321, 421, 1000.0)
+  let (a2_r, a2_d, _, a2_ch0) = fb_genesis_distinct(W2_SUB, 322, 422, 1010.0)
+  let rec_s = fb_seed(522)
+  let rec_sp = "ed25519:" + crypto::bytes_to_hex(match crypto::ed25519_public_key(rec_s) { Ok(b) => b; Err(e) => panic(e) })
+  let tag_suc = vault_core::recovery_ws_tag(W2_SUB, LW_WS)
+  let a0_pdig = crypto::sha256(match form::canonical(form::Json::Obj([("genesis", form::Json::Str(a0_r)), ("pub", form::Json::Str(rec_sp)), ("sub", form::Json::Str(W2_SUB)), ("t", form::Json::Str(tag_suc)), ("v", form::Json::Num(1.0))])) { Ok(s) => s.to_bytes(); Err(e) => panic(e) })
+  let a0_psig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s, fb_concat("stillfail-person-recovery-pub/1\x00".to_bytes(), a0_pdig)) { Ok(b) => b; Err(e) => panic(e) })
+  let a0_ch = [a0_ch0[0], lw_entry(fb_seed(321), lock::person_ws(W2_SUB), 1, Some(a0_r), 1001.0, "device", form::Json::Obj([
+    ("key", form::Json::Str("ed25519:" + a0_d)), ("id", form::Json::Str(a0_d)), ("label", form::Json::Str("A0")),
+    ("sign_key", form::Json::Str("ed25519:" + fb_pub(421))),
+    ("recovery_pub", form::Json::Obj([("t", form::Json::Str(tag_suc)), ("pub", form::Json::Str(rec_sp)), ("sig", form::Json::Str(a0_psig))])),
+  ]))]
+  let a2_pdig = crypto::sha256(match form::canonical(form::Json::Obj([("genesis", form::Json::Str(a2_r)), ("pub", form::Json::Str(rec_sp)), ("sub", form::Json::Str(W2_SUB)), ("t", form::Json::Str(tag_suc)), ("v", form::Json::Num(1.0))])) { Ok(s) => s.to_bytes(); Err(e) => panic(e) })
+  let a2_psig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s, fb_concat("stillfail-person-recovery-pub/1\x00".to_bytes(), a2_pdig)) { Ok(b) => b; Err(e) => panic(e) })
+  let a2_sdig = crypto::sha256(match form::canonical(form::Json::Obj([("genesis", form::Json::Str(a2_r)), ("root", form::Json::Str(a0_r)), ("sub", form::Json::Str(W2_SUB)), ("t", form::Json::Str(tag_suc)), ("v", form::Json::Num(1.0))])) { Ok(s) => s.to_bytes(); Err(e) => panic(e) })
+  let a2_ssig = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s, fb_concat("stillfail-person-succeed/1\x00".to_bytes(), a2_sdig)) { Ok(b) => b; Err(e) => panic(e) })
+  let a2_ch = [a2_ch0[0], lw_entry(fb_seed(322), lock::person_ws(W2_SUB), 1, Some(a2_r), 1011.0, "device", form::Json::Obj([
+    ("key", form::Json::Str("ed25519:" + a2_d)), ("id", form::Json::Str(a2_d)), ("label", form::Json::Str("A2")),
+    ("sign_key", form::Json::Str("ed25519:" + fb_pub(422))),
+    ("recovery_pub", form::Json::Obj([("t", form::Json::Str(tag_suc)), ("pub", form::Json::Str(rec_sp)), ("sig", form::Json::Str(a2_psig))])),
+    ("recovery_succeeds", form::Json::Obj([("t", form::Json::Str(tag_suc)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(a0_r)), ("sig", form::Json::Str(a2_ssig))])]))])),
+  ]))]
+  let _ = w_suc.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("ownStationChains", a0_r, Some(lw_codec(a0_ch)))
+    he.set_in("ownStationChains", a2_r, Some(lw_codec(a2_ch)))
+  })
+  let suc_r1 = fb_sign_reset_form(LW_WS, W2_SUB, 1L, "", b_a, a0_r, a0_d, 1020L, 421)
+  let suc_chains = w_suc.core.vault_reset_chains_for(w2_held(w_suc.core), LW_WS, W2_SUB, [suc_r1])
+  let suc_roots : Array[String] = []
+  for kv in suc_chains { suc_roots.push(kv.0) }
+  vt_must(suc_roots.contains(pin_r) && suc_roots.contains(a0_r) && suc_roots.contains(a2_r), "R4 Opus P1-2: vault_reset_chains_for must carry pinned, A, and A2; got " + suc_roots.join(","))
+
+  // Opus P1-3 + Astra P1-2 + P2-4:
+  // (a) Resume with local superseded winner clears WAL + returns `vault_reset_conflict`.
+  let w_sup = w2_core(rt, "fb241-r4-sup-wal")
+  let sup_r = match w_sup.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("sup_r") }
+  let sup_r1 = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", a0_r, sup_r, lw_pub_hex(lw_keys().a1_base), 2000L, lw_keys().a1_sign)
+  let sup_r2 = fb_sign_reset_form(LW_WS, W2_SUB, 2L, sup_r1.hash, sup_r, a0_r, a0_d, 2100L, 421)
+  let _ = w_sup.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", a0_r, Some(lw_codec(a0_ch)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(sup_r1.raw), form_to_codec(sup_r2.raw)])))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("publish_cert")), ("fromRoot", base_codec::json_str(a0_r)),
+      ("toRoot", base_codec::json_str(sup_r)), ("gen", base_codec::json_int(1)), ("prev", base_codec::json_str("")),
+      ("resetHash", base_codec::json_str(sup_r1.hash)), ("signedReset", form_to_codec(sup_r1.raw)),
+      ("ackedStations", vj_json_strings([LW_ST])),
+    ]))
+  })
+  let sup_out = base_codec::json_stringify(vt_call(w_sup.core, 1, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(sup_out.contains("vault_reset_conflict") && w2_held(w_sup.core).held.get("resetWal").is_none(), "R4 P1-3: local superseded winner must clear WAL and return conflict: " + sup_out)
+
+  // (b) Resume with changed `toRoot` clears WAL + returns `vault_reset_conflict`.
+  let _ = w_sup.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("create_vault")), ("fromRoot", base_codec::json_str(a0_r)),
+      ("toRoot", base_codec::json_str(b_c)), ("gen", base_codec::json_int(1)), ("prev", base_codec::json_str("")),
+      ("resetHash", base_codec::json_str(sup_r1.hash)), ("signedReset", form_to_codec(sup_r1.raw)),
+      ("ackedStations", vj_json_strings([LW_ST])),
+    ]))
+  })
+  let chg_out = base_codec::json_stringify(vt_call(w_sup.core, 2, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(chg_out.contains("vault_reset_conflict") && w2_held(w_sup.core).held.get("resetWal").is_none(), "R4 P1-3: changed toRoot must clear WAL and return conflict: " + chg_out)
+
+  // (c) Resume MUST re-send idempotent PUT to previously `ackedStations`; 409 clears WAL + returns conflict.
+  let ack_puts = [0]
+  let ack_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        ack_puts[0] = ack_puts[0] + 1
+        let body409 = base_codec::json_stringify(base_codec::json_obj([
+          ("code", base_codec::json_str("vault_reset_conflict")),
+          ("winner", form_to_codec(sup_r2.raw)),
+          ("winnerHash", base_codec::json_str(sup_r2.hash)),
+          ("resets", base_codec::json_arr([form_to_codec(sup_r1.raw), form_to_codec(sup_r2.raw)])),
+        ]))
+        k(fb_reply(409, body409))
+        return
+      }
+      (w_sup.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_sup.core.attach_station_transport(LW_WS + "/" + LW_ST, ack_tr, workspace=LW_WS)
+  let _ = w_sup.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(sup_r1.raw)])))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("publish_cert")), ("fromRoot", base_codec::json_str(a0_r)),
+      ("toRoot", base_codec::json_str(sup_r)), ("gen", base_codec::json_int(1)), ("prev", base_codec::json_str("")),
+      ("resetHash", base_codec::json_str(sup_r1.hash)), ("signedReset", form_to_codec(sup_r1.raw)),
+      ("ackedStations", vj_json_strings([LW_ST])),
+    ]))
+  })
+  let recheck_out = base_codec::json_stringify(vt_call(w_sup.core, 3, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(ack_puts[0] == 1 && recheck_out.contains("vault_reset_conflict") && w2_held(w_sup.core).held.get("resetWal").is_none(), "R4 Astra P1-2: resume must re-send PUT to acked station and clear WAL on 409: puts=" + ack_puts[0].to_string() + " out=" + recheck_out)
+
+  // (d) Opus P2-4: `beforeReplaceRoot != my_root_now` skips second `personal_restart_k`.
+  let w_br = w2_core(rt, "fb241-r4-before-rep")
+  let br_puts : Array[String] = []
+  let br_posts_before = w_br.posts.length()
+  let br_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        br_puts.push(bytes_to_str(b))
+        k(fb_reply(200, "{\"ok\":true,\"idempotent\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+        return
+      }
+      (w_br.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_br.core.attach_station_transport(LW_WS + "/" + LW_ST, br_tr, workspace=LW_WS)
+  let _ = w_br.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("replace_lock")), ("fromRoot", base_codec::json_str(b_c)),
+      ("beforeReplaceRoot", base_codec::json_str(a0_r)), ("toRoot", base_codec::json_str("")),
+      ("vaultName", base_codec::json_str("NoRepeat")),
+    ]))
+  })
+  let br_res = vt_ok(vt_call(w_br.core, 4, "vault.reset", "{" + vt_ws() + "}"))
+  let mut br_genesis = false
+  for i in br_posts_before..<w_br.posts.length() {
+    if w_br.posts[i].contains("\"kind\":\"genesis\"") { br_genesis = true }
+  }
+  vt_must(vj_text(br_res, "state") == "unlocked" && !br_genesis && br_puts.length() == 1, "R4 P2-4: beforeReplaceRoot must prevent second personal_restart_k")
+
+  // Opus P1-5: Client signs `gen=win.gen+1, prev=win.hash, from=safe_root` when `safeRoots` sets boundary outside `win.to_root`;
+  // AND on subsequent `gen+2` after escaping onto `safe_root`, client signs `from=win.to_root` (NOT stale `safe_root`)!
+  let w_sr = w2_core(rt, "fb241-r4-saferoot")
+  let sr_root = match w_sr.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("sr_root") }
+  let sr_sent : Array[String] = []
+  let sr_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        sr_sent.push(bytes_to_str(b))
+        k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+        return
+      }
+      (w_sr.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_sr.core.attach_station_transport(LW_WS + "/" + LW_ST, sr_tr, workspace=LW_WS)
+  let (sr_old, _, _, _) = fb_genesis_distinct(W2_SUB, 331, 431, 1000.0)
+  let (sr_mid, sr_mid_d, _, ch_sr_mid) = fb_genesis_distinct(W2_SUB, 332, 432, 1010.0)
+  let (sr_safe, _, _, ch_sr_safe) = fb_genesis_distinct(W2_SUB, 333, 433, 1020.0)
+  let sr_g1 = fb_sign_reset_form(LW_WS, W2_SUB, 1L, "", sr_old, sr_mid, sr_mid_d, 1100L, 432)
+  let _ = w_sr.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", sr_mid, Some(lw_codec(ch_sr_mid)))
+    he.set_in("ownStationChains", sr_safe, Some(lw_codec(ch_sr_safe)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(sr_g1.raw)])))
+  })
+  w_sr.core.vault_take_reset_meta(LW_WS, LW_ST, base_codec::json_obj([
+    ("serves", vj_json_strings(["vault-reset"])),
+    ("safeRoots", base_codec::json_obj([(W2_SUB, base_codec::json_str(sr_safe))])),
+  ]))
+  let sr_out1 = vt_ok(vt_call(w_sr.core, 5, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(vj_num(sr_out1, "gen") == 2L && vj_text(sr_out1, "from") == sr_safe && vj_text(sr_out1, "to") == sr_root, "R4 Opus P1-5: gen=2 must escape with from=safe_root, got " + base_codec::json_stringify(sr_out1))
+  // Now gen=2 already started from `safe_root = sr_safe`, so gen=3 MUST use `from = sr_root` (win.to_root), NOT stale `sr_safe`!
+  let sr_out2 = vt_ok(vt_call(w_sr.core, 6, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(vj_num(sr_out2, "gen") == 3L && vj_text(sr_out2, "from") == sr_root, "R4 Opus P1-5: gen=3 after escape must use from=win.to_root, got " + base_codec::json_stringify(sr_out2))
+
+  // Astra P1-1: Workspace A `create_vault` interrupted -> Workspace B `vault_save_entropy_k` avoids Workspace A's `recoverySlot`!
+  let w_xs = w2_core(rt, "fb241-r4-cross-ws-slot")
+  let ent_a = Bytes::new(32)
+  let ent_b = Bytes::new(32)
+  for i in 0..<32 { ent_a[i] = (10 + i) as Byte; ent_b[i] = (90 + i) as Byte }
+  let (pub_a, _) = match vault_core::recovery_pair(ent_a) { Ok(p) => p; Err(e) => panic(e) }
+  let (pub_b, _) = match vault_core::recovery_pair(ent_b) { Ok(p) => p; Err(e) => panic(e) }
+  let (slot_a, _) = {
+    let res : Array[Result[(String, Int64), protocol::CoreError]] = []
+    w_xs.core.vault_save_entropy_k(W2_SUB, ent_a, pub_a, fn() { true }, w_xs.core.account_epoch, fn(r) { res.push(r) })
+    let _ = rt.run_ready()
+    match res[0] { Ok(p) => p; Err(e) => panic(e.message) }
+  }
+  let _ = w_xs.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("create_vault")), ("recoverySlot", base_codec::json_str(slot_a)),
+      ("recoveryPub", base_codec::json_str(pub_a)),
+    ]))
+  })
+  let (slot_b, _) = {
+    let res : Array[Result[(String, Int64), protocol::CoreError]] = []
+    w_xs.core.vault_save_entropy_k(W2_SUB, ent_b, pub_b, fn() { true }, w_xs.core.account_epoch, fn(r) { res.push(r) })
+    let _ = rt.run_ready()
+    match res[0] { Ok(p) => p; Err(e) => panic(e.message) }
+  }
+  vt_must(slot_b != slot_a, "R4 Astra P1-1: Workspace B must avoid Workspace A resetWal.recoverySlot")
+  let got_a = {
+    let res : Array[Result[Option[Bytes], protocol::CoreError]] = []
+    w_xs.core.vault_load_entropy_k(slot_a, "check-a", fn(r) { res.push(r) })
+    let _ = rt.run_ready()
+    match res[0] { Ok(Some(b)) => b.length() == 32 && b[0] == (10 as Byte); _ => false }
+  }
+  vt_must(got_a, "R4 Astra P1-1: Workspace A recoverySlot bytes must stay intact")
+
+  // Astra P1-4: Station upgraded mid-reset (`servesReset` flipped `false -> true` during `PUT /vault/reset`)
+  // must be recomputed into `final_blocked` and keep state `partial` in final atomic commit!
+  let w_mid = w2_core(rt, "fb241-r4-mid-upgrade")
+  let mid_st2 = "st_mid_2"
+  let mid_ws = mt_make_ws(LW_WS, "W", "owner", [LW_ST, mid_st2], sub=W2_SUB)
+  let _ = w_mid.core.commit_cloud_workspace(mid_ws, req_seq=w_mid.core.membership.next_cloud_seq(), captured_cred_epoch=w_mid.core.membership.cred_epoch_of(LW_WS))
+  let mid_tr1 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        // Flip Station Two from legacy `false` to upgraded `true` while Station One is answering!
+        let _ = w_mid.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+          he.set_in("servesReset", mid_st2, Some(base_codec::json_bool(true)))
+        })
+        k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+        return
+      }
+      (w_mid.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_mid.core.attach_station_transport(LW_WS + "/" + LW_ST, mid_tr1, workspace=LW_WS)
+  let _ = w_mid.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("servesReset", mid_st2, Some(base_codec::json_bool(false)))
+  })
+  let mid_out = vt_ok(vt_call(w_mid.core, 7, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(vj_text(mid_out, "state") == "partial" && vj_strings(base_codec::json_get(mid_out, "blockedStations")).contains("Station " + mid_st2) && vj_strings(base_codec::json_get(mid_out, "legacyStations")).length() == 0, "R4 Astra P1-4: mid-reset upgraded station must move into blockedStations: " + base_codec::json_stringify(mid_out))
+  vt_must(w2_held(w_mid.core).held.get("resetWal").is_none() && w2_held(w_mid.core).get_in("resetPending", W2_SUB).is_some(), "R4 Astra P1-3/P1-4: final commit atomically sets resetPending and clears resetWal")
+}
+
+test "FB-241 R5 Client Core: gen>=2 WAL resume, per-station safeRoots + 400 clear, lagging-station sync catch-up, unique reset slot + cleanup, mid-flow ack merge, pinned merge" {
+  let rt = effect::Runtime::new()
+
+  // Item 1 (a)+(b): gen 1 landed locally, gen 2 signed into WAL -> all stations unreachable -> resume succeeds
+  // with SAME gen 2 hash and NO second lock replace; (b) gen 2 accepted with dropped ack -> idempotent same hash.
+  let w_g2 = w2_core(rt, "fb241-r5-gen2-wal")
+  w_g2.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  let g2_root = match w_g2.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("g2_root") }
+  let (g2_old, g2_old_d, _, g2_old_ch) = fb_genesis_distinct(W2_SUB, 611, 711, 1000.0)
+  let g2_r1 = fb_sign_reset_form(LW_WS, W2_SUB, 1L, "", g2_root, g2_old, g2_old_d, 1100L, 711)
+  let g2_r2 = fb_sign_reset_bytes(LW_WS, W2_SUB, 2L, g2_r1.hash, g2_old, g2_root, lw_pub_hex(lw_keys().a1_base), 1200L, lw_keys().a1_sign)
+  let g2_mode = [0]
+  let g2_posts_before = w_g2.posts.length()
+  let g2_sent_hashes : Array[String] = []
+  let g2_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        match base_codec::json_parse(bytes_to_str(b)) {
+          Ok(jb) => match base_codec::json_get(jb, "reset") {
+            Some(rr) => match vault_reset_hash_of(codec_to_form(rr)) { Ok(rh) => g2_sent_hashes.push(rh); Err(_) => () }
+            None => ()
+          }
+          Err(_) => ()
+        }
+        if g2_mode[0] == 0 {
+          k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+          return
+        }
+        let body = base_codec::json_stringify(base_codec::json_obj([
+          ("ok", base_codec::json_bool(true)),
+          ("idempotent", base_codec::json_bool(g2_mode[0] == 2)),
+          ("winnerHash", base_codec::json_str(g2_r2.hash)),
+          ("hash", base_codec::json_str(g2_r2.hash)),
+          ("serves", vj_json_strings(["vault-reset"])),
+          ("cancelled", vj_json_strings([])),
+        ]))
+        k(fb_reply(200, body))
+        return
+      }
+      (w_g2.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_g2.core.attach_station_transport(LW_WS + "/" + LW_ST, g2_tr, workspace=LW_WS)
+  let _ = w_g2.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", g2_old, Some(lw_codec(g2_old_ch)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(g2_r1.raw)])))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("put_reset")), ("fromRoot", base_codec::json_str(g2_old)),
+      ("toRoot", base_codec::json_str(g2_root)), ("gen", base_codec::json_int(2)),
+      ("prev", base_codec::json_str(g2_r1.hash)), ("resetHash", base_codec::json_str(g2_r2.hash)),
+      ("signedReset", form_to_codec(g2_r2.raw)), ("vaultName", base_codec::json_str("G2")),
+    ]))
+  })
+  let g2_fail = base_codec::json_stringify(vt_call(w_g2.core, 1, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(g2_fail.contains("vault_reset_blocked") && w2_held(w_g2.core).held.get("resetWal").is_some(), "R5 Item 1a: offline gen 2 must retain WAL")
+  g2_mode[0] = 1
+  let g2_ok = vt_ok(vt_call(w_g2.core, 2, "vault.reset", "{" + vt_ws() + "}"))
+  let mut g2_genesis = false
+  for i in g2_posts_before..<w_g2.posts.length() {
+    if w_g2.posts[i].contains("\"kind\":\"genesis\"") { g2_genesis = true }
+  }
+  vt_must(vj_text(g2_ok, "state") == "unlocked" && vj_text(g2_ok, "hash") == g2_r2.hash && !g2_genesis, "R5 Item 1a: gen 2 resume must keep same hash with zero lock replace: " + base_codec::json_stringify(g2_ok))
+  // (b) Dropped ack after station already persisted gen 2 -> idempotent resume returns same hash.
+  let _ = w_g2.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(g2_r1.raw)])))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("put_reset")), ("fromRoot", base_codec::json_str(g2_old)),
+      ("toRoot", base_codec::json_str(g2_root)), ("gen", base_codec::json_int(2)),
+      ("prev", base_codec::json_str(g2_r1.hash)), ("resetHash", base_codec::json_str(g2_r2.hash)),
+      ("signedReset", form_to_codec(g2_r2.raw)), ("vaultName", base_codec::json_str("G2")),
+    ]))
+  })
+  g2_mode[0] = 2
+  let g2_idemp = vt_ok(vt_call(w_g2.core, 3, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(vj_text(g2_idemp, "state") == "unlocked" && vj_text(g2_idemp, "hash") == g2_r2.hash, "R5 Item 1b: dropped-ack gen 2 resume must succeed idempotently with same hash")
+
+  // Item 2: forged safeRoots ignored; plain 409 `from = B2` without `safeRoot` does not pollute;
+  // per-station safeRoots cleared independently; HTTP 400 `vault_invalid` clears WAL.
+  let w_sr2 = w2_core(rt, "fb241-r5-saferoots")
+  w_sr2.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  let sr2_st2 = "st_sr_2"
+  let (sr2_a, _, _, ch_sr2_a) = fb_genesis_distinct(W2_SUB, 621, 721, 1000.0)
+  let (sr2_b, _, _, ch_sr2_b) = fb_genesis_distinct(W2_SUB, 622, 722, 1010.0)
+  let sr2_bogus = "abababababababababababababababababababababababababababababababab"
+  let sr2_to = match w_sr2.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("sr2_to") }
+  let _ = w_sr2.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("ownStationChains", sr2_a, Some(lw_codec(ch_sr2_a)))
+    he.set_in("ownStationChains", sr2_b, Some(lw_codec(ch_sr2_b)))
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+  })
+  w_sr2.core.vault_take_reset_meta(LW_WS, LW_ST, base_codec::json_obj([
+    ("serves", vj_json_strings(["vault-reset"])),
+    ("safeRoots", base_codec::json_obj([(W2_SUB, base_codec::json_str(sr2_bogus))])),
+  ]))
+  vt_must(w_sr2.core.vault_reset_pick_safe_root(w2_held(w_sr2.core), LW_WS, W2_SUB, [], sr2_to, "").is_none(), "R5 Item 2: forged unfoldable safeRoot MUST be ignored")
+  w_sr2.core.vault_take_reset_meta(LW_WS, LW_ST, base_codec::json_obj([
+    ("serves", vj_json_strings(["vault-reset"])),
+    ("safeRoots", base_codec::json_obj([(W2_SUB, base_codec::json_str(sr2_a))])),
+  ]))
+  w_sr2.core.vault_take_reset_meta(LW_WS, sr2_st2, base_codec::json_obj([
+    ("serves", vj_json_strings(["vault-reset"])),
+    ("safeRoots", base_codec::json_obj([(W2_SUB, base_codec::json_str(sr2_b))])),
+  ]))
+  // Clear st1 safeRoots by omitting it; st2's sr2_b MUST remain intact!
+  w_sr2.core.vault_take_reset_meta(LW_WS, LW_ST, base_codec::json_obj([
+    ("serves", vj_json_strings(["vault-reset"])),
+  ]))
+  let left_srs = w_sr2.core.vault_reset_safe_roots_for(LW_WS, w2_held(w_sr2.core), W2_SUB)
+  vt_must(!left_srs.contains(sr2_a) && left_srs.contains(sr2_b), "R5 Item 2: clearing st1 safeRoots must not clobber st2: " + left_srs.join(","))
+  // Plain 409 returning `from = sr2_a` without `safeRoot` must NOT pollute; HTTP 400 `vault_invalid` clears WAL.
+  let sr2_tr_mode = [0]
+  let sr2_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        if sr2_tr_mode[0] == 0 {
+          k(fb_reply(409, base_codec::json_stringify(base_codec::json_obj([
+            ("code", base_codec::json_str("vault_reset_conflict")),
+            ("from", base_codec::json_str(sr2_a)),
+          ]))))
+        } else {
+          k(fb_reply(400, "{\"code\":\"vault_invalid\",\"error\":\"bad reset\"}"))
+        }
+        return
+      }
+      (w_sr2.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_sr2.core.attach_station_transport(LW_WS + "/" + LW_ST, sr2_tr, workspace=LW_WS)
+  let err_409 = base_codec::json_stringify(vt_call(w_sr2.core, 4, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(err_409.contains("vault_reset_conflict"), "R5 Item 2: plain 409 must report vault_reset_conflict: " + err_409)
+  let after_409_srs = w_sr2.core.vault_reset_safe_roots_for(LW_WS, w2_held(w_sr2.core), W2_SUB)
+  vt_must(!after_409_srs.contains(sr2_a), "R5 Item 2: plain 409 `from` without `safeRoot` must NOT pollute safeRoots")
+  sr2_tr_mode[0] = 1
+  let sr2_to_now = match w_sr2.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("sr2_to_now") }
+  let _ = w_sr2.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("put_reset")), ("fromRoot", base_codec::json_str(sr2_b)),
+      ("toRoot", base_codec::json_str(sr2_to_now)), ("gen", base_codec::json_int(1)),
+      ("vaultName", base_codec::json_str("Bad")),
+    ]))
+  })
+  let err_400 = base_codec::json_stringify(vt_call(w_sr2.core, 5, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(err_400.contains("vault_invalid") && err_400.contains("bad reset") && w2_held(w_sr2.core).held.get("resetWal").is_none(), "R5 Item 2: HTTP 400 vault_invalid MUST clear WAL: " + err_400)
+
+  // Item 3: Station A at H2, Station B lagging at H1, Core sends H3 (prev = H2):
+  // (a) B reachable -> sends mode:"sync" H1..H2 then Interactive H3, both converge;
+  // (b) B catch-up fails -> A succeeds, B stays resetPending (partial), AND covers vault.revertReset!
+  let w_lag = w2_core(rt, "fb241-r5-lagging")
+  w_lag.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  let lag_st2 = "st_lag_2"
+  let lag_ws = mt_make_ws(LW_WS, "W", "owner", [LW_ST, lag_st2], sub=W2_SUB)
+  let _ = w_lag.core.commit_cloud_workspace(lag_ws, req_seq=w_lag.core.membership.next_cloud_seq(), captured_cred_epoch=w_lag.core.membership.cred_epoch_of(LW_WS))
+  let lag_my = match w_lag.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("lag_my") }
+  let (lag_b, lag_bd, _, ch_lag_b) = fb_genesis_distinct(W2_SUB, 631, 731, 1000.0)
+  let lag_h1 = fb_sign_reset_form(LW_WS, W2_SUB, 1L, "", lag_my, lag_b, lag_bd, 1100L, 731)
+  let lag_h2 = fb_sign_reset_bytes(LW_WS, W2_SUB, 2L, lag_h1.hash, lag_b, lag_my, lw_pub_hex(lw_keys().a1_base), 1200L, lw_keys().a1_sign)
+  let lag_b_seq : Array[String] = []
+  let lag_b_fail_sync = [false]
+  let lag_b_has_h2 = [false]
+  let lag_tr1 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+        return
+      }
+      (w_lag.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  let lag_tr2 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        let s = bytes_to_str(b)
+        if s.contains("\"mode\":\"sync\"") {
+          lag_b_seq.push("sync")
+          if lag_b_fail_sync[0] {
+            k(fb_reply(503, "{\"error\":\"sync down\"}"))
+          } else {
+            lag_b_has_h2[0] = true
+            k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"winnerHash\":\"" + lag_h2.hash + "\"}"))
+          }
+        } else if !lag_b_has_h2[0] {
+          lag_b_seq.push("409")
+          k(fb_reply(409, base_codec::json_stringify(base_codec::json_obj([
+            ("code", base_codec::json_str("vault_reset_conflict")),
+            ("winner", form_to_codec(lag_h1.raw)),
+            ("winnerHash", base_codec::json_str(lag_h1.hash)),
+            ("resets", base_codec::json_arr([form_to_codec(lag_h1.raw)])),
+          ]))))
+        } else {
+          lag_b_seq.push("interactive-200")
+          k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+        }
+        return
+      }
+      (w_lag.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_lag.core.attach_station_transport(LW_WS + "/" + LW_ST, lag_tr1, workspace=LW_WS)
+  w_lag.core.attach_station_transport(LW_WS + "/" + lag_st2, lag_tr2, workspace=LW_WS)
+  let _ = w_lag.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("ownStationChains", lag_b, Some(lw_codec(ch_lag_b)))
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("servesReset", lag_st2, Some(base_codec::json_bool(true)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(lag_h1.raw), form_to_codec(lag_h2.raw)])))
+  })
+  // (a) Reachable lagging station: 409 -> sync -> interactive 200 -> unlocked!
+  // (`GET /vault/boxes` without `resets` during publish_cert may trigger a trailing background `sync` replay.)
+  let lag_ok = vt_ok(vt_call(w_lag.core, 6, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(vj_text(lag_ok, "state") == "unlocked" && lag_b_seq.length() >= 3 && lag_b_seq[0] == "409" && lag_b_seq[1] == "sync" && lag_b_seq[2] == "interactive-200", "R5 Item 3a: lagging station must catch up via sync then accept H3: " + lag_b_seq.join(",") + " out=" + base_codec::json_stringify(lag_ok))
+  // (b) Failed sync catch-up on `vault.revertReset`: A finishes, B stays blocked/partial (NOT conflict!).
+  let lag_h4 = fb_sign_reset_form(LW_WS, W2_SUB, 4L, vj_text(lag_ok, "hash"), lag_my, lag_b, lag_bd, 1400L, 731)
+  let _ = w_lag.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr(vault_reset_merge_lists(vault_reset_resets_for(he, W2_SUB), [form_to_codec(lag_h4.raw)]))))
+  })
+  lag_b_seq.clear()
+  lag_b_has_h2[0] = false
+  lag_b_fail_sync[0] = true
+  let lag_rev = vt_ok(vt_call(w_lag.core, 7, "vault.revertReset", "{" + vt_ws() + "}"))
+  vt_must(vj_text(lag_rev, "state") == "partial" && vj_strings(base_codec::json_get(lag_rev, "blockedStations")).contains("Station " + lag_st2) && lag_b_seq.contains("sync"), "R5 Item 3b: revertReset with failed sync catch-up must keep partial/blocked instead of conflict: " + base_codec::json_stringify(lag_rev))
+
+  // Item 4: unique reset slot avoids default slot before WAL writes `recoverySlot`, AND async cleanup deletes unreferenced slot.
+  let w_u4 = w2_core(rt, "fb241-r5-unique-slot")
+  let ent_u1 = Bytes::new(32)
+  let ent_u2 = Bytes::new(32)
+  for i in 0..<32 { ent_u1[i] = (30 + i) as Byte; ent_u2[i] = (130 + i) as Byte }
+  let (pub_u1, _) = match vault_core::recovery_pair(ent_u1) { Ok(p) => p; Err(e) => panic(e) }
+  let (pub_u2, _) = match vault_core::recovery_pair(ent_u2) { Ok(p) => p; Err(e) => panic(e) }
+  let (slot_u1, _) = {
+    let res : Array[Result[(String, Int64), protocol::CoreError]] = []
+    w_u4.core.vault_save_entropy_k(W2_SUB, ent_u1, pub_u1, fn() { true }, w_u4.core.account_epoch, fn(r) { res.push(r) }, unique_slot=true)
+    let _ = rt.run_ready()
+    match res[0] { Ok(p) => p; Err(e) => panic(e.message) }
+  }
+  vt_must(slot_u1 == vault_core::recovery_slot_for(W2_SUB, pub_u1), "R5 Item 4a: unique_slot=true must write pubkey-derived slot")
+  let (slot_u2, _) = {
+    let res : Array[Result[(String, Int64), protocol::CoreError]] = []
+    w_u4.core.vault_save_entropy_k(W2_SUB, ent_u2, pub_u2, fn() { true }, w_u4.core.account_epoch, fn(r) { res.push(r) })
+    let _ = rt.run_ready()
+    match res[0] { Ok(p) => p; Err(e) => panic(e.message) }
+  }
+  vt_must(slot_u2 != slot_u1, "R5 Item 4a: Workspace B setup must not share WS A's unique reset slot")
+  // Async cleanup removes unreferenced slot once resetWal is cleared and keep is absent.
+  w_u4.core.vault_reset_cleanup_slot_soon(W2_SUB, slot_u1)
+  let _ = rt.run_ready()
+  let after_clean = {
+    let got : Array[Result[Option[Bytes], protocol::CoreError]] = []
+    w_u4.core.vault_load_entropy_k(slot_u1, "verify-cleaned", fn(r) { got.push(r) })
+    let _ = rt.run_ready()
+    match got[0] { Ok(None) => true; _ => false }
+  }
+  vt_must(after_clean, "R5 Item 4b: vault_reset_cleanup_slot_soon must delete unreferenced unique slot")
+
+  // Item 5a: Legacy station upgrades & replays during create_vault (`ackedStations` written mid-flow) -> final state `unlocked`!
+  let w_up5 = w2_core(rt, "fb241-r5-midflow-ack")
+  w_up5.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  let up5_st2 = "st_up5_2"
+  let up5_ws = mt_make_ws(LW_WS, "W", "owner", [LW_ST, up5_st2], sub=W2_SUB)
+  let _ = w_up5.core.commit_cloud_workspace(up5_ws, req_seq=w_up5.core.membership.next_cloud_seq(), captured_cred_epoch=w_up5.core.membership.cred_epoch_of(LW_WS))
+  let up5_tr1 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+        return
+      }
+      if m == "PUT" && p == "/vault/vaults" {
+        // Simulate `vault_maybe_replay_reset` recording `up5_st2` into `resetWal.ackedStations` during `create_vault`!
+        let _ = w_up5.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+          he.set_in("servesReset", up5_st2, Some(base_codec::json_bool(true)))
+          match vault_reset_wal_of(he, W2_SUB) {
+            Some(cw) => {
+              let acked = vj_strings(base_codec::json_get(cw, "ackedStations"))
+              if !acked.contains(up5_st2) { acked.push(up5_st2) }
+              he.put("resetWal", vault_merge(cw, [("ackedStations", vj_json_strings(acked))]))
+            }
+            None => ()
+          }
+        })
+      }
+      (w_up5.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_up5.core.attach_station_transport(LW_WS + "/" + LW_ST, up5_tr1, workspace=LW_WS)
+  let _ = w_up5.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("servesReset", up5_st2, Some(base_codec::json_bool(false)))
+  })
+  let up5_out = vt_ok(vt_call(w_up5.core, 8, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(vj_text(up5_out, "state") == "unlocked" && vj_strings(base_codec::json_get(up5_out, "blockedStations")).length() == 0, "R5 Item 5a: mid-flow replay ack must produce unlocked (not partial): " + base_codec::json_stringify(up5_out))
+
+  // Item 5b: `replace_lock` canonically merges `prev_pinned_form` into `ownStationChains[my_root_now]` (keeps extra seq=1 entry!).
+  let w_pm = w2_core(rt, "fb241-r5-pinned-merge")
+  w_pm.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  let pm_root = match w_pm.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("pm_root") }
+  let pm_gen = w_pm.core.vault_pinned_of(W2_SUB)[0]
+  let pm_d2 = fb_pub(651)
+  let pm_e1 = lw_entry(w_pm.ph.seed, lock::person_ws(W2_SUB), 1, Some(pm_root), 1500.0, "device", form::Json::Obj([
+    ("key", form::Json::Str("ed25519:" + pm_d2)), ("id", form::Json::Str(pm_d2)),
+    ("label", form::Json::Str("Extra")), ("sign_key", form::Json::Str("ed25519:" + fb_pub(751))),
+  ]))
+  let _ = w_pm.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", pm_root, Some(lw_codec([pm_gen, pm_e1])))
+  })
+  let _ = vt_call(w_pm.core, 9, "vault.reset", "{\"workspace\":\"" + LW_WS + "\",\"replaceLock\":true}")
+  let kept_pm = match w2_held(w_pm.core).get_in("ownStationChains", pm_root) { Some(base_codec::Json::Arr(xs)) => xs.length(); _ => 0 }
+  vt_must(kept_pm == 2, "R5 Item 5b: replace_lock must canonically merge prev_pinned and preserve existing seq=1 entry, got len=" + kept_pm.to_string())
+}
+
+test "FB-241 R6 Client Core: zero-ack stays put_reset, old device revert on A->Y1->Y2 & from=\"\", safeRoot direction, prev-fork guard, partial 400" {
+  let rt = effect::Runtime::new()
+
+  // --- R6 Item 1: Zero-ack all-offline keeps step=put_reset; reconnecting boxes read never sends mode:sync ---
+  let w_za = w2_core(rt, "fb241-r6-zero-ack")
+  w_za.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  let za_old_root = match w_za.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("za_old_root") }
+  let za_sync_seen : Array[String] = []
+  let za_mode = [0]
+  let za_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        let bs = bytes_to_str(b)
+        if bs.contains("\"mode\":\"sync\"") { za_sync_seen.push(bs) }
+        if za_mode[0] == 0 {
+          k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+          return
+        }
+        k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+        return
+      }
+      (w_za.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_za.core.attach_station_transport(LW_WS + "/" + LW_ST, za_tr, workspace=LW_WS)
+  let _ = w_za.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+  })
+  let za_err = base_codec::json_stringify(vt_call(w_za.core, 1, "vault.reset", "{\"workspace\":\"" + LW_WS + "\",\"replaceLock\":true}"))
+  vt_must(za_err.contains("vault_reset_blocked"), "R6 Item 1: all-offline reset must return vault_reset_blocked: " + za_err)
+  let za_wal = match vault_reset_wal_of(w2_held(w_za.core), W2_SUB) { Some(w) => w; None => panic("za_wal missing") }
+  vt_must(vj_text(za_wal, "step") == "put_reset" && vj_strings(base_codec::json_get(za_wal, "ackedStations")).length() == 0, "R6 Item 1: zero-ack WAL must stay step=put_reset with empty ackedStations: " + base_codec::json_stringify(za_wal))
+  // Reconnect and read boxes (both with competitor gen=1 and with empty resets): NEVER emit mode:sync for unconfirmed proposal.
+  za_mode[0] = 1
+  w_za.core.vault_maybe_replay_reset(LW_WS, LW_ST, base_codec::json_obj([
+    ("serves", vj_json_strings(["vault-reset"])),
+    ("resets", base_codec::json_arr([])),
+  ]))
+  let _ = rt.run_ready()
+  vt_must(za_sync_seen.length() == 0, "R6 Item 1: boxes read on reconnect must NOT send mode:sync for zero-ack proposal")
+  // Even if competitor landed gen=1 while offline, manual resume clears WAL with vault_reset_conflict without stealing gen=1.
+  let (za_comp_r, za_comp_dev, _, za_comp_ch) = fb_genesis_distinct(W2_SUB, 801, 901, 1500.0)
+  let za_comp = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", za_old_root, za_comp_r, za_comp_dev, 2000L, fb_seed(901))
+  let _ = w_za.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("ownStationChains", za_comp_r, Some(lw_codec(za_comp_ch)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(za_comp.raw)])))
+  })
+  w_za.core.vault_maybe_replay_reset(LW_WS, LW_ST, base_codec::json_obj([
+    ("serves", vj_json_strings(["vault-reset"])),
+    ("resets", base_codec::json_arr([form_to_codec(za_comp.raw)])),
+  ]))
+  let _ = rt.run_ready()
+  vt_must(za_sync_seen.length() == 0, "R6 Item 1: competitor gen=1 must NOT be overwritten via mode:sync")
+  let za_res_conf = base_codec::json_stringify(vt_call(w_za.core, 2, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(za_res_conf.contains("vault_reset_conflict") && w2_held(w_za.core).held.get("resetWal").is_none(), "R6 Item 1: manual resume after competitor wins must clear WAL with conflict: " + za_res_conf)
+
+  // --- R6 Item 1b: No competition -> manual resume succeeds cleanly ---
+  let w_za2 = w2_core(rt, "fb241-r6-zero-ack-resume")
+  w_za2.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  let za2_mode = [0]
+  let za2_sync : Array[String] = []
+  let za2_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        let bs = bytes_to_str(b)
+        if bs.contains("\"mode\":\"sync\"") { za2_sync.push(bs) }
+        if za2_mode[0] == 0 {
+          k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+          return
+        }
+        k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+        return
+      }
+      (w_za2.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_za2.core.attach_station_transport(LW_WS + "/" + LW_ST, za2_tr, workspace=LW_WS)
+  let _ = w_za2.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+  })
+  let _ = vt_call(w_za2.core, 1, "vault.reset", "{\"workspace\":\"" + LW_WS + "\",\"replaceLock\":true}")
+  za2_mode[0] = 1
+  w_za2.core.vault_maybe_replay_reset(LW_WS, LW_ST, base_codec::json_obj([("serves", vj_json_strings(["vault-reset"])), ("resets", base_codec::json_arr([]))]))
+  let _ = rt.run_ready()
+  vt_must(za2_sync.length() == 0, "R6 Item 1b: no-competition boxes read must not sneak-send mode:sync")
+  let za2_ok = vt_ok(vt_call(w_za2.core, 2, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(vj_text(za2_ok, "state") == "unlocked", "R6 Item 1b: manual resume must succeed: " + base_codec::json_stringify(za2_ok))
+
+  // --- R6 Item 2: Old device alert + revert on A -> Y1 -> Y2 AND gen=1 with from="" ---
+  let w_rev2 = w2_core(rt, "fb241-r6-revert-multi")
+  w_rev2.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  let root_a = match w_rev2.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("root_a") }
+  let (r_y1, d_y1, _, ch_y1) = fb_genesis_distinct(W2_SUB, 811, 911, 1600.0)
+  let (r_y2, d_y2, _, ch_y2) = fb_genesis_distinct(W2_SUB, 812, 912, 1700.0)
+  let rr1 = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", root_a, r_y1, d_y1, 2001L, fb_seed(911))
+  let rr2 = fb_sign_reset_bytes(LW_WS, W2_SUB, 2L, rr1.hash, r_y1, r_y2, d_y2, 2002L, fb_seed(912))
+  let _ = w_rev2.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", r_y1, Some(lw_codec(ch_y1)))
+    he.set_in("ownStationChains", r_y2, Some(lw_codec(ch_y2)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(rr1.raw), form_to_codec(rr2.raw)])))
+  })
+  let rev2_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+        return
+      }
+      (w_rev2.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_rev2.core.attach_station_transport(LW_WS + "/" + LW_ST, rev2_tr, workspace=LW_WS)
+  let st_rev2 = vt_ok(vt_call(w_rev2.core, 3, "vault.state", "{" + vt_ws() + "}"))
+  vt_must(vj_true(st_rev2, "canRevertReset") && vj_text(st_rev2, "resetNoticeText").length() > 0, "R6 Item 2a: A->Y1->Y2 must keep canRevertReset=true and notice on A: " + base_codec::json_stringify(st_rev2))
+  let do_rev2 = vt_ok(vt_call(w_rev2.core, 4, "vault.revertReset", "{" + vt_ws() + "}"))
+  vt_must(vj_text(do_rev2, "to") == root_a && vj_num(do_rev2, "gen") == 3L, "R6 Item 2a: revert must target A at gen=3: " + base_codec::json_stringify(do_rev2))
+  // Case 2b: gen=1 with from="" where A signed a personal vault in this workspace.
+  let w_rev_empty = w2_core(rt, "fb241-r6-revert-empty")
+  w_rev_empty.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  let re_a = match w_rev_empty.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("re_a") }
+  let re_ask = "ed25519:" + lw_pub_hex(lw_keys().a1_sign)
+  let re_v = base_codec::json_obj([
+    ("v", base_codec::json_int(1)), ("ws", base_codec::json_str(LW_WS)), ("id", base_codec::json_str("v_01J00000000000000000000REV")),
+    ("seq", base_codec::json_int(0)), ("owner", base_codec::json_str(W2_SUB)), ("name", base_codec::json_str("Mine")),
+    ("members", vj_json_strings([W2_SUB])), ("epoch", base_codec::json_int(0)), ("keys", base_codec::json_arr([])),
+    ("at", base_codec::json_int(1000)), ("sig", base_codec::json_obj([("key", base_codec::json_str(re_ask)), ("alg", base_codec::json_str("Ed25519")), ("sig", base_codec::json_str(crypto::bytes_to_hex(Bytes::new(64))))])),
+  ])
+  let re_g1 = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", "", r_y1, d_y1, 2005L, fb_seed(911))
+  let re_saved = w_rev_empty.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("vaults", "v_01J00000000000000000000REV", Some(re_v))
+    he.set_in("ownStationChains", r_y1, Some(lw_codec(ch_y1)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(re_g1.raw)])))
+  })
+  vt_must(re_saved, "R6 Item 2b: vault_change must persist test fixture")
+  w_rev_empty.core.attach_station_transport(LW_WS + "/" + LW_ST, rev2_tr, workspace=LW_WS)
+  let st_re = vt_ok(vt_call(w_rev_empty.core, 5, "vault.state", "{" + vt_ws() + "}"))
+  vt_must(vj_true(st_re, "canRevertReset") && vj_text(st_re, "resetNoticeText").length() > 0, "R6 Item 2b: gen=1 from=\"\" must show canRevertReset on A: " + base_codec::json_stringify(st_re))
+  let do_re = vt_ok(vt_call(w_rev_empty.core, 6, "vault.revertReset", "{" + vt_ws() + "}"))
+  vt_must(vj_text(do_re, "to") == re_a && vj_num(do_re, "gen") == 2L, "R6 Item 2b: revert from=\"\" must target A at gen=2: " + base_codec::json_stringify(do_re))
+
+  // --- R6 Item 3: vault_reset_pick_safe_root direction (A -> B -> B2, safeRoot=B2, new device D picks B2) ---
+  let w_sr_dir = w2_core(rt, "fb241-r6-saferoot-dir")
+  let (b_r, b_dev_h, _, b_g0) = fb_genesis_distinct(W2_SUB, 821, 921, 1000.0)
+  let (b2_r, _, _, b2_g0) = fb_genesis_distinct(W2_SUB, 822, 922, 1100.0)
+  let rec_s = fb_seed(955)
+  let rec_pk = "ed25519:" + crypto::bytes_to_hex(match crypto::ed25519_public_key(rec_s) { Ok(x) => x; Err(e) => panic(e) })
+  let tag_ws = vault_core::recovery_ws_tag(W2_SUB, LW_WS)
+  let p_b = fb_pub(821)
+  let p_b_s = fb_pub(921)
+  let p_b2 = fb_pub(822)
+  let p_b2_s = fb_pub(922)
+  let mk_rp = fn(gen_r : String) -> form::Json {
+    let c = match form::canonical(form::Json::Obj([
+      ("genesis", form::Json::Str(gen_r)), ("pub", form::Json::Str(rec_pk)),
+      ("sub", form::Json::Str(W2_SUB)), ("t", form::Json::Str(tag_ws)), ("v", form::Json::Num(1.0)),
+    ])) { Ok(x) => x; Err(e) => panic(e) }
+    let sg = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s, fb_concat("stillfail-person-recovery-pub/1\x00".to_bytes(), crypto::sha256(c.to_bytes()))) { Ok(x) => x; Err(e) => panic(e) })
+    form::Json::Obj([("t", form::Json::Str(tag_ws)), ("pub", form::Json::Str(rec_pk)), ("sig", form::Json::Str(sg))])
+  }
+  let b_e1 = lw_entry(fb_seed(821), lock::person_ws(W2_SUB), 1, Some(b_r), 1010.0, "device", form::Json::Obj([
+    ("key", form::Json::Str("ed25519:" + p_b)), ("id", form::Json::Str(p_b)), ("label", form::Json::Str("B")),
+    ("sign_key", form::Json::Str("ed25519:" + p_b_s)), ("recovery_pub", mk_rp(b_r)),
+  ]))
+  let suc_c = match form::canonical(form::Json::Obj([
+    ("genesis", form::Json::Str(b2_r)), ("root", form::Json::Str(b_r)),
+    ("sub", form::Json::Str(W2_SUB)), ("t", form::Json::Str(tag_ws)), ("v", form::Json::Num(1.0)),
+  ])) { Ok(x) => x; Err(e) => panic(e) }
+  let suc_sg = crypto::bytes_to_hex(match crypto::ed25519_sign(rec_s, fb_concat("stillfail-person-succeed/1\x00".to_bytes(), crypto::sha256(suc_c.to_bytes()))) { Ok(x) => x; Err(e) => panic(e) })
+  let b2_e1 = lw_entry(fb_seed(822), lock::person_ws(W2_SUB), 1, Some(b2_r), 1110.0, "device", form::Json::Obj([
+    ("key", form::Json::Str("ed25519:" + p_b2)), ("id", form::Json::Str(p_b2)), ("label", form::Json::Str("B2")),
+    ("sign_key", form::Json::Str("ed25519:" + p_b2_s)), ("recovery_pub", mk_rp(b2_r)),
+    ("recovery_succeeds", form::Json::Obj([("t", form::Json::Str(tag_ws)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(b_r)), ("sig", form::Json::Str(suc_sg))])]))])),
+  ]))
+  let d_to = match w_sr_dir.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("d_to") }
+  let (a0_r, _, _, a0_ch) = fb_genesis_distinct(W2_SUB, 823, 923, 900.0)
+  let r_ab = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", a0_r, b_r, b_dev_h, 2001L, fb_seed(921))
+  let _ = w_sr_dir.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("ownStationChains", a0_r, Some(lw_codec(a0_ch)))
+    he.set_in("ownStationChains", b_r, Some(lw_codec([b_g0[0], b_e1])))
+    he.set_in("ownStationChains", b2_r, Some(lw_codec([b2_g0[0], b2_e1])))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(r_ab.raw)])))
+  })
+  w_sr_dir.core.vault_take_reset_meta(LW_WS, LW_ST, base_codec::json_obj([
+    ("serves", vj_json_strings(["vault-reset"])),
+    ("safeRoots", base_codec::json_obj([(W2_SUB, base_codec::json_str(b2_r))])),
+  ]))
+  let picked_dir = w_sr_dir.core.vault_reset_pick_safe_root(w2_held(w_sr_dir.core), LW_WS, W2_SUB, [r_ab], d_to, b_r)
+  vt_must(picked_dir == Some(b2_r), "R6 Item 3: B must NOT cover safeRoot B2; pick_safe_root must return Some(B2)")
+
+  // --- R6 Item 4: WAL gen=2 (prev=A) vs competing gen=1 X -> clear WAL, conflict, never send [X, B] ---
+  let w_pf = w2_core(rt, "fb241-r6-prev-fork")
+  w_pf.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  let pf_to = match w_pf.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("pf_to") }
+  let (pf_a, pf_a_dev, _, pf_a_ch) = fb_genesis_distinct(W2_SUB, 831, 931, 1000.0)
+  let (pf_x, pf_x_dev, _, pf_x_ch) = fb_genesis_distinct(W2_SUB, 832, 932, 1010.0)
+  let pf_r1_a = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", pf_x, pf_a, pf_a_dev, 2001L, fb_seed(931))
+  let pf_r1_x = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", pf_a, pf_x, pf_x_dev, 2002L, fb_seed(932))
+  let pf_r2_b = fb_sign_reset_bytes(LW_WS, W2_SUB, 2L, pf_r1_a.hash, pf_a, pf_to, lw_pub_hex(lw_keys().a1_base), 2003L, lw_keys().a1_sign)
+  let pf_puts : Array[String] = []
+  let pf_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        pf_puts.push(bytes_to_str(b))
+        k(fb_reply(500, "{\"error\":\"should never send\"}"))
+        return
+      }
+      (w_pf.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w_pf.core.attach_station_transport(LW_WS + "/" + LW_ST, pf_tr, workspace=LW_WS)
+  let _ = w_pf.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", pf_a, Some(lw_codec(pf_a_ch)))
+    he.set_in("ownStationChains", pf_x, Some(lw_codec(pf_x_ch)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(pf_r1_x.raw)])))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("put_reset")), ("fromRoot", base_codec::json_str(pf_a)),
+      ("toRoot", base_codec::json_str(pf_to)), ("gen", base_codec::json_int(2)),
+      ("prev", base_codec::json_str(pf_r1_a.hash)), ("resetHash", base_codec::json_str(pf_r2_b.hash)),
+      ("signedReset", form_to_codec(pf_r2_b.raw)), ("vaultName", base_codec::json_str("Fork")),
+    ]))
+  })
+  let pf_res = base_codec::json_stringify(vt_call(w_pf.core, 7, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(pf_res.contains("vault_reset_conflict") && pf_puts.length() == 0 && w2_held(w_pf.core).held.get("resetWal").is_none(), "R6 Item 4: forked prev MUST clear WAL and never send [X, B]: " + pf_res)
+
+  // --- R6 Item 5: 2-station [200, 400] and [400, 200] keep WAL and finish partial; single 400 clears WAL ---
+  let run_p5 = fn(label : String, first_400 : Bool) -> Unit {
+    let w5 = w2_core(rt, label)
+    w5.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+    let st2 = "st_p5_2"
+    let ws5 = mt_make_ws(LW_WS, "W", "owner", [LW_ST, st2], sub=W2_SUB)
+    let _ = w5.core.commit_cloud_workspace(ws5, req_seq=w5.core.membership.next_cloud_seq(), captured_cred_epoch=w5.core.membership.cred_epoch_of(LW_WS))
+    let hold_200 : Array[() -> Unit] = []
+    let hold_400 : Array[() -> Unit] = []
+    let maybe_release = fn() -> Unit {
+      if hold_200.length() > 0 && hold_400.length() > 0 {
+        match (hold_200.pop(), hold_400.pop()) {
+          (Some(f200), Some(f400)) => if first_400 { f400(); f200() } else { f200(); f400() }
+          _ => ()
+        }
+      }
+    }
+    let tr1 = StationTransport::{
+      request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+        if m == "PUT" && p == "/vault/reset" {
+          hold_200.push(fn() { k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}")) })
+          maybe_release()
+          return
+        }
+        (w5.st.transport().request_k)(m, p, h, b, k)
+      },
+      stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+      },
+    }
+    let tr2 = StationTransport::{
+      request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+        if m == "PUT" && p == "/vault/reset" {
+          hold_400.push(fn() { k(fb_reply(400, "{\"code\":\"vault_invalid\",\"error\":\"chain quota full\"}")) })
+          maybe_release()
+          return
+        }
+        if m == "PUT" && p == "/vault/boxes" {
+          k(fb_reply(200, "{\"ok\":true}"))
+          return
+        }
+        if m == "PUT" && p == "/vault/vaults" {
+          k(fb_reply(200, "{\"ok\":true}"))
+          return
+        }
+        (w5.st.transport().request_k)(m, p, h, b, k)
+      },
+      stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+      },
+    }
+    w5.core.attach_station_transport(LW_WS + "/" + LW_ST, tr1, workspace=LW_WS)
+    w5.core.attach_station_transport(LW_WS + "/" + st2, tr2, workspace=LW_WS)
+    let _ = w5.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+      he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+      he.set_in("servesReset", st2, Some(base_codec::json_bool(true)))
+    })
+    let out5 = vt_ok(vt_call(w5.core, 1, "vault.reset", "{\"workspace\":\"" + LW_WS + "\",\"replaceLock\":true}"))
+    vt_must(vj_text(out5, "state") == "partial" && vj_strings(base_codec::json_get(out5, "blockedStations")).length() == 1, "R6 Item 5 " + label + " must succeed as partial with 400 station blocked: " + base_codec::json_stringify(out5))
+  }
+  run_p5("fb241-r6-p5-200-400", false)
+  run_p5("fb241-r6-p5-400-200", true)
+}
+
+test "FB-241 R7 Client Core: Item 1 gen>=2 preflight 409, Item 3 all-legacy revert, Item 4 mixed 400+offline, Item 6 concurrent wordsConfirmed" {
+  let rt = effect::Runtime::new()
+
+  // --- Item 1: gen=2 offline WAL (from=B, to=D, prev=H1) receives 409 + winnerHash=H1 + safeRoot=B2.
+  // Must NOT send mode:"sync" for H1, clears WAL, saves safeRoot=B2; next vault.reset signs from=B2 without replacing lock twice.
+  let w1 = w2_core(rt, "fb241-r7-item1")
+  w1.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  let r_d = match w1.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("r_d") }
+  let (r_b, d_b, _, ch_b) = fb_genesis_distinct(W2_SUB, 841, 941, 1000.0)
+  let (r_b2, _, _, ch_b2) = fb_genesis_distinct(W2_SUB, 842, 942, 1010.0)
+  let h1 = fb_sign_reset_form(LW_WS, W2_SUB, 1L, "", r_d, r_b, d_b, 1100L, 941)
+  let h2 = fb_sign_reset_bytes(LW_WS, W2_SUB, 2L, h1.hash, r_b, r_d, lw_pub_hex(lw_keys().a1_base), 1200L, lw_keys().a1_sign)
+  let i1_mode = [0]
+  let i1_sync : Array[String] = []
+  let i1_froms : Array[String] = []
+  let i1_posts_before = w1.posts.length()
+  let i1_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        let bs = bytes_to_str(b)
+        if bs.contains("\"mode\":\"sync\"") { i1_sync.push(bs) }
+        match base_codec::json_parse(bs) {
+          Ok(jb) => match base_codec::json_get(jb, "reset") {
+            Some(rr) => i1_froms.push(vj_text(rr, "from"))
+            None => ()
+          }
+          Err(_) => ()
+        }
+        if i1_mode[0] == 0 {
+          let body = base_codec::json_stringify(base_codec::json_obj([
+            ("code", base_codec::json_str("vault_reset_conflict")),
+            ("error", base_codec::json_str("preflight safeRoot mismatch")),
+            ("gen", base_codec::json_int(1)),
+            ("winnerHash", base_codec::json_str(h1.hash)),
+            ("winner", form_to_codec(h1.raw)),
+            ("resets", base_codec::json_arr([form_to_codec(h1.raw)])),
+            ("safeRoot", base_codec::json_str(r_b2)),
+          ]))
+          k(fb_reply(409, body))
+          return
+        }
+        let body = base_codec::json_stringify(base_codec::json_obj([
+          ("ok", base_codec::json_bool(true)),
+          ("serves", vj_json_strings(["vault-reset"])),
+          ("cancelled", vj_json_strings([])),
+        ]))
+        k(fb_reply(200, body))
+        return
+      }
+      (w1.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w1.core.attach_station_transport(LW_WS + "/" + LW_ST, i1_tr, workspace=LW_WS)
+  let _ = w1.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", r_b, Some(lw_codec(ch_b)))
+    he.set_in("ownStationChains", r_b2, Some(lw_codec(ch_b2)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(h1.raw)])))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("put_reset")), ("fromRoot", base_codec::json_str(r_b)),
+      ("toRoot", base_codec::json_str(r_d)), ("gen", base_codec::json_int(2)),
+      ("prev", base_codec::json_str(h1.hash)), ("resetHash", base_codec::json_str(h2.hash)),
+      ("signedReset", form_to_codec(h2.raw)), ("vaultName", base_codec::json_str("R7")),
+    ]))
+  })
+  let i1_err = base_codec::json_stringify(vt_call(w1.core, 1, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(i1_err.contains("vault_reset_conflict"), "R7 Item 1: preflight 409 with winnerHash==rec_prev must return conflict: " + i1_err)
+  vt_must(i1_sync.length() == 0, "R7 Item 1: must NOT send mode:sync catch-up for rec_prev H1")
+  vt_must(w2_held(w1.core).held.get("resetWal").is_none(), "R7 Item 1: zero-ack preflight 409 must clear WAL")
+  let sr_saved = w1.core.vault_reset_safe_roots_for(LW_WS, w2_held(w1.core), W2_SUB)
+  vt_must(sr_saved.contains(r_b2), "R7 Item 1: safeRoot B2 must be saved after 409")
+  i1_mode[0] = 1
+  let i1_ok = vt_ok(vt_call(w1.core, 2, "vault.reset", "{" + vt_ws() + "}"))
+  let mut i1_genesis = false
+  for i in i1_posts_before..<w1.posts.length() {
+    if w1.posts[i].contains("\"kind\":\"genesis\"") { i1_genesis = true }
+  }
+  vt_must(vj_text(i1_ok, "state") == "unlocked" && vj_text(i1_ok, "from") == r_b2 && vj_text(i1_ok, "to") == r_d && !i1_genesis, "R7 Item 1: subsequent vault.reset must sign from=B2 and keep root D without replacing lock twice: " + base_codec::json_stringify(i1_ok))
+
+  // --- Item 3: All-legacy (404) vault.revertReset returns vault_reset_legacy_stations, does NOT write vaultResets,
+  // and does NOT auto-send mode:"sync" after station upgrades.
+  let w3 = w2_core(rt, "fb241-r7-item3")
+  w3.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  let r3_a = match w3.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("r3_a") }
+  let (r3_b, d3_b, _, ch3_b) = fb_genesis_distinct(W2_SUB, 843, 943, 1000.0)
+  let r3_g1 = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", r3_a, r3_b, d3_b, 2000L, fb_seed(943))
+  let i3_sync : Array[String] = []
+  let i3_upgraded = [false]
+  let i3_tr = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        let bs = bytes_to_str(b)
+        if bs.contains("\"mode\":\"sync\"") { i3_sync.push(bs) }
+        if !i3_upgraded[0] {
+          k(fb_reply(404, "{\"error\":\"not found\"}"))
+          return
+        }
+        k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+        return
+      }
+      (w3.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w3.core.attach_station_transport(LW_WS + "/" + LW_ST, i3_tr, workspace=LW_WS)
+  let _ = w3.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", r3_b, Some(lw_codec(ch3_b)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(r3_g1.raw)])))
+  })
+  let i3_err = base_codec::json_stringify(vt_call(w3.core, 3, "vault.revertReset", "{" + vt_ws() + "}"))
+  vt_must(i3_err.contains("vault_reset_legacy_stations"), "R7 Item 3: all-legacy revert must fail with vault_reset_legacy_stations: " + i3_err)
+  let i3_resets = vault_reset_resets_for(w2_held(w3.core), W2_SUB)
+  vt_must(i3_resets.length() == 1, "R7 Item 3: unconfirmed revert must NOT be persisted in vaultResets, got " + i3_resets.length().to_string())
+  i3_upgraded[0] = true
+  w3.core.vault_maybe_replay_reset(LW_WS, LW_ST, base_codec::json_obj([
+    ("serves", vj_json_strings(["vault-reset"])),
+    ("resets", base_codec::json_arr([form_to_codec(r3_g1.raw)])),
+  ]))
+  let _ = rt.run_ready()
+  vt_must(i3_sync.length() == 0, "R7 Item 3: upgraded station read must NOT auto-sync unconfirmed revert")
+
+  // --- Item 4a: station 1 offline/dropped + station 2 returns 400 vault_invalid -> keeps WAL, returns vault_reset_blocked.
+  let w4a = w2_core(rt, "fb241-r7-item4a")
+  let st4a_2 = "st_r7_4a_2"
+  let ws4a = mt_make_ws(LW_WS, "W", "owner", [LW_ST, st4a_2], sub=W2_SUB)
+  let _ = w4a.core.commit_cloud_workspace(ws4a, req_seq=w4a.core.membership.next_cloud_seq(), captured_cred_epoch=w4a.core.membership.cred_epoch_of(LW_WS))
+  let tr4a_1 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+        return
+      }
+      (w4a.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  let tr4a_2 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        k(fb_reply(400, "{\"code\":\"vault_invalid\",\"error\":\"chain quota full\"}"))
+        return
+      }
+      (w4a.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w4a.core.attach_station_transport(LW_WS + "/" + LW_ST, tr4a_1, workspace=LW_WS)
+  w4a.core.attach_station_transport(LW_WS + "/" + st4a_2, tr4a_2, workspace=LW_WS)
+  let _ = w4a.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("servesReset", st4a_2, Some(base_codec::json_bool(true)))
+  })
+  let i4a_err = base_codec::json_stringify(vt_call(w4a.core, 4, "vault.reset", "{\"workspace\":\"" + LW_WS + "\",\"replaceLock\":true}"))
+  vt_must(i4a_err.contains("vault_reset_blocked") && w2_held(w4a.core).held.get("resetWal").is_some(), "R7 Item 4a: offline + 400 vault_invalid must keep WAL and return vault_reset_blocked: " + i4a_err)
+
+  // --- Item 4b: create_vault resume where previously-acked station 1 is offline + station 2 returns 400 vault_invalid
+  // -> must NOT clear WAL; plannedVaultId & recoverySlot stay intact.
+  let w4b = w2_core(rt, "fb241-r7-item4b")
+  let st4b_2 = "st_r7_4b_2"
+  let ws4b = mt_make_ws(LW_WS, "W", "owner", [LW_ST, st4b_2], sub=W2_SUB)
+  let _ = w4b.core.commit_cloud_workspace(ws4b, req_seq=w4b.core.membership.next_cloud_seq(), captured_cred_epoch=w4b.core.membership.cred_epoch_of(LW_WS))
+  let r4b_to = match w4b.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("r4b_to") }
+  let (r4b_old, _, _, ch4b_old) = fb_genesis_distinct(W2_SUB, 844, 944, 1000.0)
+  let r4b_rec = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", r4b_old, r4b_to, lw_pub_hex(lw_keys().a1_base), 1200L, lw_keys().a1_sign)
+  let slot4b = "personal-tofu-rec-r7-4b"
+  let plan4b = "v_01J0000000000000000R74BP"
+  w4b.core.attach_station_transport(LW_WS + "/" + LW_ST, tr4a_1, workspace=LW_WS)
+  w4b.core.attach_station_transport(LW_WS + "/" + st4b_2, tr4a_2, workspace=LW_WS)
+  let _ = w4b.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("servesReset", st4b_2, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", r4b_old, Some(lw_codec(ch4b_old)))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("create_vault")), ("fromRoot", base_codec::json_str(r4b_old)),
+      ("toRoot", base_codec::json_str(r4b_to)), ("gen", base_codec::json_int(1)),
+      ("prev", base_codec::json_str("")), ("resetHash", base_codec::json_str(r4b_rec.hash)),
+      ("signedReset", form_to_codec(r4b_rec.raw)), ("vaultName", base_codec::json_str("R74B")),
+      ("ackedStations", vj_json_strings([LW_ST])),
+      ("plannedVaultId", base_codec::json_str(plan4b)),
+      ("recoverySlot", base_codec::json_str(slot4b)),
+    ]))
+  })
+  let i4b_err = base_codec::json_stringify(vt_call(w4b.core, 5, "vault.reset", "{" + vt_ws() + "}"))
+  let i4b_wal = match vault_reset_wal_of(w2_held(w4b.core), W2_SUB) { Some(w) => w; None => panic("R7 Item 4b: WAL was erroneously cleared! err=" + i4b_err) }
+  vt_must(vj_text(i4b_wal, "plannedVaultId") == plan4b && vj_text(i4b_wal, "recoverySlot") == slot4b && vj_strings(base_codec::json_get(i4b_wal, "ackedStations")).contains(LW_ST), "R7 Item 4b: WAL must keep plannedVaultId, recoverySlot, and prev_acked: " + base_codec::json_stringify(i4b_wal))
+
+  // --- Item 6: Concurrent vault_reset_mark_wal_confirmed while plannedVault resume is in flight
+  // must preserve wordsConfirmed:true in vault_reset_save_wal, skip re-staging keep in on_prepared, and release slot after completion.
+  let w6 = w2_core(rt, "fb241-r7-item6")
+  w6.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  let r6_to = match w6.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("r6_to") }
+  let (r6_old, _, _, ch6_old) = fb_genesis_distinct(W2_SUB, 846, 946, 1000.0)
+  let r6_rec = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", r6_old, r6_to, lw_pub_hex(lw_keys().a1_base), 1200L, lw_keys().a1_sign)
+  let slot6 = "personal-tofu-rec-r7-6"
+  let plan6 = "v_01J000000000000000000R76"
+  // Verify vault_reset_save_wal merges wordsConfirmed:true across same recoverySlot even if caller passes false.
+  let _ = w6.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("create_vault")), ("recoverySlot", base_codec::json_str(slot6)),
+      ("resetHash", base_codec::json_str(r6_rec.hash)), ("wordsConfirmed", base_codec::json_bool(true)),
+    ]))
+  })
+  let save_r = w6.core.vault_reset_save_wal(LW_WS, base_codec::json_obj([
+    ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+    ("step", base_codec::json_str("confirm_words")), ("recoverySlot", base_codec::json_str(slot6)),
+    ("resetHash", base_codec::json_str("")), ("wordsConfirmed", base_codec::json_bool(false)),
+  ]))
+  vt_must(save_r is Ok(_), "R7 Item 6 save_wal merge must succeed")
+  let after_w = match vault_reset_wal_of(w2_held(w6.core), W2_SUB) { Some(w) => w; None => panic("missing wal") }
+  vt_must(vj_true(after_w, "wordsConfirmed"), "R7 Item 6: vault_reset_save_wal must preserve wordsConfirmed:true by same recoverySlot")
+  // Now exercise real plannedVault resume with concurrent vault_reset_mark_wal_confirmed while PUT /vault/vaults is in flight.
+  let r6_ent = Bytes::new(32)
+  let r6_pub = match vault_core::recovery_pair(r6_ent) {
+    Ok((rp, rpriv)) => { vault_core::zero_bytes(rpriv); rp }
+    Err(e) => panic(e.to_string())
+  }
+  let saved_slot : Array[String] = [""]
+  w6.core.vault_save_entropy_k(W2_SUB, r6_ent, r6_pub, fn() { true }, w6.core.account_epoch, fn(r) {
+    match r { Ok((s, _)) => saved_slot[0] = s; Err(e) => panic("vault_save_entropy_k: " + e.message) }
+  }, unique_slot=true)
+  let _ = rt.run_ready()
+  let real_slot6 = saved_slot[0]
+  vt_must(real_slot6.length() > 0, "R7 Item 6: expected unique recovery slot")
+  let hold_v : Array[() -> Unit] = []
+  let tr6 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+        return
+      }
+      if m == "PUT" && p == "/vault/boxes" {
+        hold_v.push(fn() { (w6.st.transport().request_k)(m, p, h, b, k) })
+        return
+      }
+      (w6.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+  w6.core.attach_station_transport(LW_WS + "/" + LW_ST, tr6, workspace=LW_WS)
+  let _ = w6.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", r6_old, Some(lw_codec(ch6_old)))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("create_vault")), ("fromRoot", base_codec::json_str(r6_old)),
+      ("toRoot", base_codec::json_str(r6_to)), ("gen", base_codec::json_int(1)),
+      ("prev", base_codec::json_str("")), ("resetHash", base_codec::json_str(r6_rec.hash)),
+      ("signedReset", form_to_codec(r6_rec.raw)), ("vaultName", base_codec::json_str("R76")),
+      ("ackedStations", vj_json_strings([LW_ST])),
+      ("plannedVaultId", base_codec::json_str(plan6)),
+      ("recoverySlot", base_codec::json_str(real_slot6)),
+      ("recoveryPub", base_codec::json_str(r6_pub)),
+      ("wordsConfirmed", base_codec::json_bool(false)),
+    ]))
+  })
+  let reqs6 : Array[String] = []
+  let tr6_dbg = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      reqs6.push(m + " " + p)
+      (tr6.request_k)(m, p, h, b, k)
+    },
+    stream_k: tr6.stream_k,
+  }
+  w6.core.attach_station_transport(LW_WS + "/" + LW_ST, tr6_dbg, workspace=LW_WS)
+  let _ = w6.core.handle_wire("{\"id\":60,\"call\":\"vault.reset\",\"params\":{" + vt_ws() + "}}")
+  let _ = rt.run_ready()
+  let evs6a = w6.core.drain_pending_wire_events()
+  let mut ev6_info = "pending"
+  for ev in evs6a {
+    if ev.0.contains("\"id\":60") { ev6_info = ev.0 }
+  }
+  vt_must(hold_v.length() == 1, "R7 Item 6: expected PUT /vault/boxes held in flight; got " + hold_v.length().to_string() + " reqs=" + reqs6.join(",") + " ev6=" + ev6_info)
+  // Concurrently mark wordsConfirmed=true while resume is paused at PUT /vault/boxes (before wal_create/wal_planned/on_prepared).
+  let mark_r = w6.core.vault_reset_mark_wal_confirmed(W2_SUB, real_slot6)
+  vt_must(mark_r is Ok(_), "R7 Item 6: vault_reset_mark_wal_confirmed must succeed")
+  // Save WAL with wordsConfirmed:false and confirm merge keeps true.
+  let cur6 = match vault_reset_wal_of(w2_held(w6.core), W2_SUB) { Some(w) => w; None => panic("missing wal6") }
+  let merge_r = w6.core.vault_reset_save_wal(LW_WS, vault_merge(cur6, [("wordsConfirmed", base_codec::json_bool(false))]))
+  vt_must(merge_r is Ok(_), "R7 Item 6: save_wal merge must succeed")
+  let cur6b = match vault_reset_wal_of(w2_held(w6.core), W2_SUB) { Some(w) => w; None => panic("missing wal6b") }
+  vt_must(vj_true(cur6b, "wordsConfirmed"), "R7 Item 6: vault_reset_save_wal must NOT overwrite wordsConfirmed:true")
+  match hold_v.pop() { Some(go) => go(); None => () }
+  let _ = rt.run_ready()
+  let evs6b = w6.core.drain_pending_wire_events()
+  let mut ev6_ok = false
+  for ev in evs6b {
+    if ev.0.contains("\"id\":60") && ev.0.contains("\"ok\"") { ev6_ok = true }
+  }
+  vt_must(ev6_ok, "R7 Item 6: resumed reset must complete Ok")
+  // Pending keeps must NOT contain real_slot6 and real_slot6 must be deleted after completion.
+  let keeps_after : Array[vault_core::RecoveryKeep] = []
+  w6.core.vault_keeps_read_k(W2_SUB, fn(r) {
+    match r { Ok(ks) => { for kp in ks { keeps_after.push(kp) } }; Err(e) => panic("vault_keeps_read_k: " + e.message) }
+  })
+  let _ = rt.run_ready()
+  for kp in keeps_after {
+    vt_must(kp.slot != real_slot6, "R7 Item 6: on_prepared must NOT re-stage pending keep for already-confirmed words")
+  }
+  let mut slot6_still = false
+  w6.core.vault_load_entropy_k(real_slot6, "check", fn(r) {
+    match r { Ok(Some(_)) => slot6_still = true; _ => () }
+  })
+  let _ = rt.run_ready()
+  vt_must(!slot6_still, "R7 Item 6: recovery slot must be released after completion")
+}
+
+fn r8_station_tr(
+  base : StationTransport,
+  on_reset : (String, (effect::Exit[HttpReply]) -> Unit) -> Unit,
+) -> StationTransport {
+  StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        on_reset(bytes_to_str(b), k)
+        return
+      }
+      (base.request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+}
+
+test "FB-241 R8 Client Core: Item 1 prior_confirmed, Item 2 deterministic priority & partial preflight 409, Item 3 empty stations, Item 4 disk-turn keep guard, Item 5 safeRoot refresh" {
+  let rt = effect::Runtime::new()
+
+  // --- Item 1 (a): prev_acked non-empty + remaining current targets all 400 vault_invalid -> keep WAL.
+  let w1a = w2_core(rt, "fb241-r8-1a")
+  let st1a_2 = "st_r8_1a_2"
+  let ws1a = mt_make_ws(LW_WS, "W", "owner", [st1a_2], sub=W2_SUB)
+  let _ = w1a.core.commit_cloud_workspace(ws1a, req_seq=w1a.core.membership.next_cloud_seq(), captured_cred_epoch=w1a.core.membership.cred_epoch_of(LW_WS))
+  let r1a_to = match w1a.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("r1a_to") }
+  let (r1a_old, _, _, ch1a_old) = fb_genesis_distinct(W2_SUB, 851, 951, 1000.0)
+  let r1a_rec = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", r1a_old, r1a_to, lw_pub_hex(lw_keys().a1_base), 1200L, lw_keys().a1_sign)
+  w1a.core.attach_station_transport(LW_WS + "/" + st1a_2, r8_station_tr(w1a.st.transport(), fn(_bs, k) {
+    k(fb_reply(400, "{\"code\":\"vault_invalid\",\"error\":\"bad rec\"}"))
+  }), workspace=LW_WS)
+  let _ = w1a.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", st1a_2, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", r1a_old, Some(lw_codec(ch1a_old)))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("put_reset")), ("fromRoot", base_codec::json_str(r1a_old)),
+      ("toRoot", base_codec::json_str(r1a_to)), ("gen", base_codec::json_int(1)),
+      ("prev", base_codec::json_str("")), ("resetHash", base_codec::json_str(r1a_rec.hash)),
+      ("signedReset", form_to_codec(r1a_rec.raw)), ("vaultName", base_codec::json_str("R81A")),
+      ("ackedStations", vj_json_strings([LW_ST])),
+    ]))
+  })
+  let e1a = base_codec::json_stringify(vt_call(w1a.core, 1, "vault.reset", "{" + vt_ws() + "}"))
+  let wal1a = match vault_reset_wal_of(w2_held(w1a.core), W2_SUB) { Some(w) => w; None => panic("R8 Item 1a: WAL cleared! err=" + e1a) }
+  vt_must(e1a.contains("vault_reset_blocked") && vj_strings(base_codec::json_get(wal1a, "ackedStations")).contains(LW_ST), "R8 Item 1a: must keep WAL and prev_acked: " + e1a)
+
+  // --- Item 1 (b): prev_acked empty, vaultResets[sub] has rec_hash, all targets 400 -> keep WAL.
+  let w1b = w2_core(rt, "fb241-r8-1b")
+  let r1b_to = match w1b.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("r1b_to") }
+  let (r1b_old, _, _, ch1b_old) = fb_genesis_distinct(W2_SUB, 852, 952, 1000.0)
+  let r1b_rec = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", r1b_old, r1b_to, lw_pub_hex(lw_keys().a1_base), 1200L, lw_keys().a1_sign)
+  w1b.core.attach_station_transport(LW_WS + "/" + LW_ST, r8_station_tr(w1b.st.transport(), fn(_bs, k) {
+    k(fb_reply(400, "{\"code\":\"vault_invalid\",\"error\":\"bad rec\"}"))
+  }), workspace=LW_WS)
+  let _ = w1b.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", r1b_old, Some(lw_codec(ch1b_old)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(r1b_rec.raw)])))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("put_reset")), ("fromRoot", base_codec::json_str(r1b_old)),
+      ("toRoot", base_codec::json_str(r1b_to)), ("gen", base_codec::json_int(1)),
+      ("prev", base_codec::json_str("")), ("resetHash", base_codec::json_str(r1b_rec.hash)),
+      ("signedReset", form_to_codec(r1b_rec.raw)), ("vaultName", base_codec::json_str("R81B")),
+    ]))
+  })
+  let e1b = base_codec::json_stringify(vt_call(w1b.core, 2, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(e1b.contains("vault_reset_blocked") && vault_reset_wal_of(w2_held(w1b.core), W2_SUB).is_some(), "R8 Item 1b: must keep WAL when vaultResets has rec_hash: " + e1b)
+
+  // --- Item 1 (c): true zero-ack + all targets 400 -> clear WAL and return vault_invalid.
+  let w1c = w2_core(rt, "fb241-r8-1c")
+  let r1c_to = match w1c.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("r1c_to") }
+  let (r1c_old, _, _, ch1c_old) = fb_genesis_distinct(W2_SUB, 853, 953, 1000.0)
+  let r1c_rec = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", r1c_old, r1c_to, lw_pub_hex(lw_keys().a1_base), 1200L, lw_keys().a1_sign)
+  w1c.core.attach_station_transport(LW_WS + "/" + LW_ST, r8_station_tr(w1c.st.transport(), fn(_bs, k) {
+    k(fb_reply(400, "{\"code\":\"vault_invalid\",\"error\":\"bad rec\"}"))
+  }), workspace=LW_WS)
+  let _ = w1c.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", r1c_old, Some(lw_codec(ch1c_old)))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("put_reset")), ("fromRoot", base_codec::json_str(r1c_old)),
+      ("toRoot", base_codec::json_str(r1c_to)), ("gen", base_codec::json_int(1)),
+      ("prev", base_codec::json_str("")), ("resetHash", base_codec::json_str(r1c_rec.hash)),
+      ("signedReset", form_to_codec(r1c_rec.raw)), ("vaultName", base_codec::json_str("R81C")),
+    ]))
+  })
+  let e1c = base_codec::json_stringify(vt_call(w1c.core, 3, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(e1c.contains("vault_invalid") && vault_reset_wal_of(w2_held(w1c.core), W2_SUB).is_none(), "R8 Item 1c: true zero-ack all-400 must clear WAL and return vault_invalid: " + e1c)
+
+  // --- Item 2: Deterministic order-independent priority with fixed station roles, explicit arrival-order assertions,
+  // and SQLite reopen resume reusing original resetHash, plannedVaultId, and ackedStations.
+  let orders : Array[(String, Int, Int, Bool, String)] = [
+    ("200-403", 200, 403, false, "200,403"),
+    ("403-200", 200, 403, true, "403,200"),
+    ("409-403", 409, 403, false, "409,403"),
+    ("403-409", 409, 403, true, "403,409"),
+  ]
+  let mut oid = 10
+  for ord in orders {
+    let (label, s1_code, s2_code, hold_s1, expected_order) = ord
+    oid += 1
+    let db_name = "fb241-r8-2-" + label
+    let w2 = w2_core(rt, db_name)
+    w2.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+    let st2 = "st_r8_2"
+    let ws2 = mt_make_ws(LW_WS, "W", "owner", [LW_ST, st2], sub=W2_SUB)
+    let _ = w2.core.commit_cloud_workspace(ws2, req_seq=w2.core.membership.next_cloud_seq(), captured_cred_epoch=w2.core.membership.cred_epoch_of(LW_WS))
+    let r2_to = match w2.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("r2_to") }
+    let (r2_old, _, _, ch2_old) = fb_genesis_distinct(W2_SUB, 860 + oid, 960 + oid, 1000.0)
+    let (r2_fork, d2_fork, _, ch2_fork) = fb_genesis_distinct(W2_SUB, 890 + oid, 990 + oid, 1010.0)
+    let r2_rec = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", r2_old, r2_to, lw_pub_hex(lw_keys().a1_base), 1200L, lw_keys().a1_sign)
+    let r2_other = fb_sign_reset_form(LW_WS, W2_SUB, 1L, "", r2_old, r2_fork, d2_fork, 1201L, 990 + oid)
+    let plan2 = "v_01J00000000000000000R82" + oid.to_string()
+    let mode2 = [0]
+    let first_done = [false]
+    let arrived : Array[String] = []
+    let held_second : Array[() -> Unit] = []
+    let reply_for = fn(code : Int, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if mode2[0] == 0 { arrived.push(code.to_string()) }
+      if mode2[0] == 1 || code == 200 {
+        k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+      } else if code == 403 {
+        k(fb_reply(403, "{\"code\":\"vault_safe_mode\",\"error\":\"safe mode\"}"))
+      } else {
+        let b409 = base_codec::json_stringify(base_codec::json_obj([
+          ("code", base_codec::json_str("vault_reset_conflict")),
+          ("winnerHash", base_codec::json_str(r2_other.hash)),
+          ("winner", form_to_codec(r2_other.raw)),
+          ("resets", base_codec::json_arr([form_to_codec(r2_other.raw)])),
+        ]))
+        k(fb_reply(409, b409))
+      }
+    }
+    w2.core.attach_station_transport(LW_WS + "/" + LW_ST, r8_station_tr(w2.st.transport(), fn(_bs, k) {
+      if mode2[0] == 0 && hold_s1 && !first_done[0] {
+        held_second.push(fn() { reply_for(s1_code, k) })
+      } else {
+        reply_for(s1_code, k)
+        if mode2[0] == 0 && !hold_s1 {
+          first_done[0] = true
+          match held_second.pop() { Some(go) => go(); None => () }
+        }
+      }
+    }), workspace=LW_WS)
+    w2.core.attach_station_transport(LW_WS + "/" + st2, r8_station_tr(w2.st.transport(), fn(_bs, k) {
+      if mode2[0] == 0 && !hold_s1 && !first_done[0] {
+        held_second.push(fn() { reply_for(s2_code, k) })
+      } else {
+        reply_for(s2_code, k)
+        if mode2[0] == 0 && hold_s1 {
+          first_done[0] = true
+          match held_second.pop() { Some(go) => go(); None => () }
+        }
+      }
+    }), workspace=LW_WS)
+    let _ = w2.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+      he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+      he.set_in("servesReset", st2, Some(base_codec::json_bool(true)))
+      he.set_in("ownStationChains", r2_old, Some(lw_codec(ch2_old)))
+      he.set_in("ownStationChains", r2_fork, Some(lw_codec(ch2_fork)))
+      he.put("resetWal", base_codec::json_obj([
+        ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+        ("step", base_codec::json_str("put_reset")), ("fromRoot", base_codec::json_str(r2_old)),
+        ("toRoot", base_codec::json_str(r2_to)), ("gen", base_codec::json_int(1)),
+        ("prev", base_codec::json_str("")), ("resetHash", base_codec::json_str(r2_rec.hash)),
+        ("signedReset", form_to_codec(r2_rec.raw)), ("vaultName", base_codec::json_str("R82")),
+        ("plannedVaultId", base_codec::json_str(plan2)),
+      ]))
+    })
+    let res2 = base_codec::json_stringify(vt_call(w2.core, oid, "vault.reset", "{" + vt_ws() + "}"))
+    vt_must(arrived.join(",") == expected_order, "R9 Item 5 (" + label + "): actual arrival order mismatch: got " + arrived.join(",") + " want " + expected_order)
+    vt_must(res2.contains("vault_safe_mode"), "R8 Item 2 (" + label + "): must return vault_safe_mode: " + res2)
+    let wal2 = match vault_reset_wal_of(w2_held(w2.core), W2_SUB) { Some(w) => w; None => panic("R8 Item 2 (" + label + "): WAL cleared!") }
+    vt_must(vj_text(wal2, "plannedVaultId") == plan2 && vj_text(wal2, "resetHash") == r2_rec.hash, "R8 Item 2 (" + label + "): plannedVaultId/resetHash lost")
+    if s1_code == 200 || s2_code == 200 {
+      vt_must(vj_strings(base_codec::json_get(wal2, "ackedStations")).contains(LW_ST), "R8 Item 2 (" + label + "): ackedStations missing " + LW_ST)
+      // R9 Item 5: Reopen a fresh ClientCore on the same SQLite DB after safe mode turns off.
+      mode2[0] = 1
+      let w2b = w2_core(rt, db_name, kept=Some((w2.sim, w2.st, w2.h, w2.ph)))
+      let ws2b = mt_make_ws(LW_WS, "W", "owner", [LW_ST, st2], sub=W2_SUB)
+      let _ = w2b.core.commit_cloud_workspace(ws2b, req_seq=w2b.core.membership.next_cloud_seq(), captured_cred_epoch=w2b.core.membership.cred_epoch_of(LW_WS))
+      let ok_tr = r8_station_tr(w2b.st.transport(), fn(_bs, k) {
+        k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+      })
+      w2b.core.attach_station_transport(LW_WS + "/" + LW_ST, ok_tr, workspace=LW_WS)
+      w2b.core.attach_station_transport(LW_WS + "/" + st2, ok_tr, workspace=LW_WS)
+      let wal2b = match vault_reset_wal_of(w2_held(w2b.core), W2_SUB) { Some(w) => w; None => panic("R9 Item 5 (" + label + "): reopened WAL missing!") }
+      vt_must(vj_text(wal2b, "resetHash") == r2_rec.hash && vj_text(wal2b, "plannedVaultId") == plan2 && vj_strings(base_codec::json_get(wal2b, "ackedStations")).contains(LW_ST), "R9 Item 5 (" + label + "): reopened WAL lost state")
+      let ok2 = vt_ok(vt_call(w2b.core, oid + 100, "vault.reset", "{" + vt_ws() + "}"))
+      vt_must(vj_text(ok2, "hash") == r2_rec.hash && vj_text(ok2, "made") == plan2 && vj_strings(base_codec::json_get(ok2, "stations")).contains(LW_ST), "R9 Item 5 (" + label + "): reopened resume must reuse resetHash, plannedVaultId, and ackedStations")
+    }
+  }
+
+  // --- Item 2 (Opus P2-1): [200, preflight-409 (winnerHash == rec_prev)] -> partial success with 409 station blocked.
+  let wp = w2_core(rt, "fb241-r8-2-preflight-partial")
+  wp.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  let stp2 = "st_r8_p2"
+  let wsp = mt_make_ws(LW_WS, "W", "owner", [LW_ST, stp2], sub=W2_SUB)
+  let _ = wp.core.commit_cloud_workspace(wsp, req_seq=wp.core.membership.next_cloud_seq(), captured_cred_epoch=wp.core.membership.cred_epoch_of(LW_WS))
+  let rp_d = match wp.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("rp_d") }
+  let (rp_b, dp_b, _, chp_b) = fb_genesis_distinct(W2_SUB, 871, 971, 1000.0)
+  let (rp_b2, _, _, chp_b2) = fb_genesis_distinct(W2_SUB, 872, 972, 1010.0)
+  let hp1 = fb_sign_reset_form(LW_WS, W2_SUB, 1L, "", rp_d, rp_b, dp_b, 1100L, 971)
+  let hp2 = fb_sign_reset_bytes(LW_WS, W2_SUB, 2L, hp1.hash, rp_b, rp_d, lw_pub_hex(lw_keys().a1_base), 1200L, lw_keys().a1_sign)
+  wp.core.attach_station_transport(LW_WS + "/" + LW_ST, r8_station_tr(wp.st.transport(), fn(_bs, k) {
+    k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+  }), workspace=LW_WS)
+  wp.core.attach_station_transport(LW_WS + "/" + stp2, r8_station_tr(wp.st.transport(), fn(_bs, k) {
+    let body = base_codec::json_stringify(base_codec::json_obj([
+      ("code", base_codec::json_str("vault_reset_conflict")),
+      ("winnerHash", base_codec::json_str(hp1.hash)),
+      ("winner", form_to_codec(hp1.raw)),
+      ("resets", base_codec::json_arr([form_to_codec(hp1.raw)])),
+      ("safeRoot", base_codec::json_str(rp_b2)),
+    ]))
+    k(fb_reply(409, body))
+  }), workspace=LW_WS)
+  let _ = wp.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("servesReset", stp2, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", rp_b, Some(lw_codec(chp_b)))
+    he.set_in("ownStationChains", rp_b2, Some(lw_codec(chp_b2)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(hp1.raw)])))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("put_reset")), ("fromRoot", base_codec::json_str(rp_b)),
+      ("toRoot", base_codec::json_str(rp_d)), ("gen", base_codec::json_int(2)),
+      ("prev", base_codec::json_str(hp1.hash)), ("resetHash", base_codec::json_str(hp2.hash)),
+      ("signedReset", form_to_codec(hp2.raw)), ("vaultName", base_codec::json_str("R8P")),
+    ]))
+  })
+  let okp = vt_ok(vt_call(wp.core, 20, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(vj_text(okp, "state") == "partial" && vj_strings(base_codec::json_get(okp, "blockedStations")).length() == 1, "R8 Item 2 preflight-409 partial failed: " + base_codec::json_stringify(okp))
+
+  // --- Item 3 (a): Initial 0 stations -> vault_reset_blocked before lock replace / WAL write.
+  let w3a = w2_core(rt, "fb241-r8-3a")
+  let ws3a = mt_make_ws(LW_WS, "W", "owner", [], sub=W2_SUB)
+  let _ = w3a.core.commit_cloud_workspace(ws3a, req_seq=w3a.core.membership.next_cloud_seq(), captured_cred_epoch=w3a.core.membership.cred_epoch_of(LW_WS))
+  let posts3a = w3a.posts.length()
+  let e3a = base_codec::json_stringify(vt_call(w3a.core, 30, "vault.reset", "{\"workspace\":\"" + LW_WS + "\",\"replaceLock\":true}"))
+  vt_must(e3a.contains("vault_reset_blocked") && w3a.posts.length() == posts3a && vault_reset_wal_of(w2_held(w3a.core), W2_SUB).is_none(), "R8 Item 3a: empty station list must refuse before lock replace / WAL: " + e3a)
+
+  // --- Item 3 (b): Last station removed mid-flight -> stays put_reset, returns vault_reset_blocked, no vault / no vaultResets.
+  let w3b = w2_core(rt, "fb241-r8-3b")
+  let r3b_to = match w3b.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("r3b_to") }
+  let (r3b_old, _, _, ch3b_old) = fb_genesis_distinct(W2_SUB, 875, 975, 1000.0)
+  let r3b_rec = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", r3b_old, r3b_to, lw_pub_hex(lw_keys().a1_base), 1200L, lw_keys().a1_sign)
+  let _ = w3b.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", r3b_old, Some(lw_codec(ch3b_old)))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("put_reset")), ("fromRoot", base_codec::json_str(r3b_old)),
+      ("toRoot", base_codec::json_str(r3b_to)), ("gen", base_codec::json_int(1)),
+      ("prev", base_codec::json_str("")), ("resetHash", base_codec::json_str(r3b_rec.hash)),
+      ("signedReset", form_to_codec(r3b_rec.raw)), ("vaultName", base_codec::json_str("R83B")),
+    ]))
+  })
+  let vault_puts3b = [0]
+  w3b.core.attach_station_transport(LW_WS + "/" + LW_ST, StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" { vault_puts3b[0] += 1 }
+      (w3b.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }, workspace=LW_WS)
+  let orig_ph = match w3b.core.lock_writes.personal_host { Some(ph) => ph; None => panic("missing ph") }
+  w3b.core.set_personal_host(PersonalHost::{
+    key_id: orig_ph.key_id,
+    key_id_k: orig_ph.key_id_k,
+    make: orig_ph.make,
+    unseal: fn(rsn, uk) {
+      let empty_ws = mt_make_ws(LW_WS, "W", "owner", [], sub=W2_SUB)
+      let _ = w3b.core.commit_cloud_workspace(empty_ws, req_seq=w3b.core.membership.next_cloud_seq(), captured_cred_epoch=w3b.core.membership.cred_epoch_of(LW_WS))
+      (orig_ph.unseal)(rsn, uk)
+    },
+    unseal_with: orig_ph.unseal_with,
+    sign: orig_ph.sign,
+    release: orig_ph.release,
+    sign_base: orig_ph.sign_base,
+    read: orig_ph.read,
+    write: orig_ph.write,
+    forget_fresh: orig_ph.forget_fresh,
+    make_quiet: orig_ph.make_quiet,
+    keep_fresh: orig_ph.keep_fresh,
+    prereg_make: orig_ph.prereg_make,
+    prereg_unseal: orig_ph.prereg_unseal,
+    prereg_drop: orig_ph.prereg_drop,
+  })
+  let e3b = base_codec::json_stringify(vt_call(w3b.core, 31, "vault.reset", "{" + vt_ws() + "}"))
+  let wal3b = match vault_reset_wal_of(w2_held(w3b.core), W2_SUB) { Some(w) => w; None => panic("R8 Item 3b: WAL missing") }
+  vt_must(e3b.contains("vault_reset_blocked") && vj_text(wal3b, "step") == "put_reset" && vault_puts3b[0] == 0 && vault_reset_all_parsed(w2_held(w3b.core), LW_WS, W2_SUB).length() == 0, "R8 Item 3b: mid-flight empty targets must stay put_reset with no vault/vaultResets: " + e3b)
+
+  // --- Item 4: Block real vault_clear_keeps_k storage callback, queue vault_stage_keep_k(skip_if_reset_confirmed=true),
+  // release confirm callback -> queued stage skips write, keeps stays empty, staged == false.
+  let st4 = VtStation::new()
+  let h4 = VtHost::new()
+  let (core4, rpub4, slot4) = r3_committed(rt, "fb241-r8-item4", st4, h4)
+  let _ = core4.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str("u-alice")),
+      ("step", base_codec::json_str("create_vault")), ("recoverySlot", base_codec::json_str(slot4)),
+      ("wordsConfirmed", base_codec::json_bool(false)),
+    ]))
+  })
+  h4.hold_get = true
+  let cleared4 : Array[Result[Unit, protocol::CoreError]] = []
+  let staged_res4 : Array[Result[Unit, protocol::CoreError]] = []
+  let staged4 = [true]
+  core4.vault_clear_keeps_k("u-alice", Some(rpub4), None, fn() { true }, core4.account_epoch, fn(r) { cleared4.push(r) })
+  let _ = rt.run_ready()
+  core4.vault_stage_keep_k("u-alice", LW_WS, rpub4, "v_01J000000000000000000R84", base_codec::json_obj([("id", base_codec::json_str("v_01J000000000000000000R84"))]), slot4, fn() { true }, core4.account_epoch, fn(r) { staged_res4.push(r) }, skip_if_reset_confirmed=true, staged_out=Some(staged4))
+  let _ = rt.run_ready()
+  vt_must(staged_res4.length() == 0 && h4.held.length() == 1, "R8 Item 4: stage must queue behind blocked clear")
+  h4.hold_get = false
+  vr_release(rt, h4.held)
+  vt_must(cleared4.length() == 1 && (cleared4[0] is Ok(_)), "R8 Item 4: clear must succeed")
+  vt_must(staged_res4.length() == 1 && (staged_res4[0] is Ok(_)), "R8 Item 4: queued stage must succeed as no-op")
+  vt_must(!staged4[0] && r3_keeps(h4).length() == 0, "R8 Item 4: queued stage must skip write and leave keeps empty")
+
+  // --- Item 5: Missing safeRoot=B2 chain triggers background station read; next vault.reset signs from=B2 and succeeds.
+  let w5 = w2_core(rt, "fb241-r8-item5")
+  let r5_d = match w5.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("r5_d") }
+  let (r5_b, d5_b, _, ch5_b) = fb_genesis_distinct(W2_SUB, 881, 981, 1000.0)
+  let (r5_b2, _, _, ch5_b2) = fb_genesis_distinct(W2_SUB, 882, 982, 1010.0)
+  let h5_1 = fb_sign_reset_form(LW_WS, W2_SUB, 1L, "", r5_d, r5_b, d5_b, 1100L, 981)
+  let h5_2 = fb_sign_reset_bytes(LW_WS, W2_SUB, 2L, h5_1.hash, r5_b, r5_d, lw_pub_hex(lw_keys().a1_base), 1200L, lw_keys().a1_sign)
+  w5.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  w5.st.boxes_more.push(("safeRoots", base_codec::json_obj([(W2_SUB, base_codec::json_str(r5_b2))])))
+  w5.st.boxes_more.push(("resets", base_codec::json_arr([form_to_codec(h5_1.raw)])))
+  w5.st.boxes_more.push(("ownChains", base_codec::json_arr([lw_codec(ch5_b2)])))
+  let boxes_reads5 = [0]
+  let froms5 : Array[String] = []
+  w5.core.attach_station_transport(LW_WS + "/" + LW_ST, StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p == "/vault/boxes" { boxes_reads5[0] += 1 }
+      if m == "PUT" && p == "/vault/reset" {
+        let mut req_from = ""
+        match base_codec::json_parse(bytes_to_str(b)) {
+          Ok(jb) => match base_codec::json_get(jb, "reset") {
+            Some(rr) => req_from = vj_text(rr, "from")
+            None => ()
+          }
+          Err(_) => ()
+        }
+        froms5.push(req_from)
+        if req_from != r5_b2 {
+          let body = base_codec::json_stringify(base_codec::json_obj([
+            ("code", base_codec::json_str("vault_reset_conflict")),
+            ("winnerHash", base_codec::json_str(h5_1.hash)),
+            ("winner", form_to_codec(h5_1.raw)),
+            ("resets", base_codec::json_arr([form_to_codec(h5_1.raw)])),
+            ("safeRoot", base_codec::json_str(r5_b2)),
+          ]))
+          k(fb_reply(409, body))
+          return
+        }
+        k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+        return
+      }
+      (w5.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }, workspace=LW_WS)
+  let _ = w5.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", r5_b, Some(lw_codec(ch5_b)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(h5_1.raw)])))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("put_reset")), ("fromRoot", base_codec::json_str(r5_b)),
+      ("toRoot", base_codec::json_str(r5_d)), ("gen", base_codec::json_int(2)),
+      ("prev", base_codec::json_str(h5_1.hash)), ("resetHash", base_codec::json_str(h5_2.hash)),
+      ("signedReset", form_to_codec(h5_2.raw)), ("vaultName", base_codec::json_str("R85")),
+    ]))
+  })
+  let e5 = base_codec::json_stringify(vt_call(w5.core, 50, "vault.reset", "{" + vt_ws() + "}"))
+  let _ = rt.run_ready()
+  vt_must(e5.contains("vault_reset_conflict"), "R8 Item 5: first attempt must return 409 conflict: " + e5)
+  vt_must(boxes_reads5[0] > 0 && w5.core.vault_find_own_chain(w2_held(w5.core), W2_SUB, r5_b2).is_some(), "R8 Item 5: must trigger background read and pull B2 chain (reads=" + boxes_reads5[0].to_string() + ")")
+  let ok5 = vt_ok(vt_call(w5.core, 51, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(vj_text(ok5, "from") == r5_b2 && froms5.length() == 2 && froms5[1] == r5_b2, "R8 Item 5: second vault.reset must automatically sign from=B2: r5_b2=" + r5_b2 + " froms5=" + froms5.join(",") + " ok5=" + base_codec::json_stringify(ok5))
+}
+
+test "FB-241 R9 Client Core: partial create picks acked station, uncovered safeRoot stays partial, preflight+drop keeps WAL, sync 403 safe_mode, safe view hides resetting" {
+  let rt = effect::Runtime::new()
+
+  // --- R9 Item 1 [Astra R8 P1-1]: S1 listed FIRST returns preflight 409 and 400 on cert/vault PUT;
+  // S2 accepts reset, cert, and vault -> vault created ONCE on S2, state partial.
+  let w1 = w2_core(rt, "fb241-r9-item1")
+  w1.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  let st1_first = "st_r9_1_first"
+  let st1_second = "st_r9_1_second"
+  let ws1 = mt_make_ws(LW_WS, "W", "owner", [st1_first, st1_second], sub=W2_SUB)
+  let _ = w1.core.commit_cloud_workspace(ws1, req_seq=w1.core.membership.next_cloud_seq(), captured_cred_epoch=w1.core.membership.cred_epoch_of(LW_WS))
+  let r1_d = match w1.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("r1_d") }
+  let (r1_b, d1_b, _, ch1_b) = fb_genesis_distinct(W2_SUB, 901, 1001, 1000.0)
+  let (r1_b2, _, _, ch1_b2) = fb_genesis_distinct(W2_SUB, 902, 1002, 1010.0)
+  let h1_1 = fb_sign_reset_form(LW_WS, W2_SUB, 1L, "", r1_d, r1_b, d1_b, 1100L, 1001)
+  let h1_2 = fb_sign_reset_bytes(LW_WS, W2_SUB, 2L, h1_1.hash, r1_b, r1_d, lw_pub_hex(lw_keys().a1_base), 1200L, lw_keys().a1_sign)
+  let s1_vault_puts = [0]
+  let s2_vault_puts = [0]
+  w1.core.attach_station_transport(LW_WS + "/" + st1_first, StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        let body = base_codec::json_stringify(base_codec::json_obj([
+          ("code", base_codec::json_str("vault_reset_conflict")),
+          ("winnerHash", base_codec::json_str(h1_1.hash)),
+          ("winner", form_to_codec(h1_1.raw)),
+          ("resets", base_codec::json_arr([form_to_codec(h1_1.raw)])),
+          ("safeRoot", base_codec::json_str(r1_b2)),
+        ]))
+        k(fb_reply(409, body))
+        return
+      }
+      if m == "PUT" && p == "/vault/boxes" {
+        k(fb_reply(400, "{\"code\":\"vault_invalid\",\"error\":\"old root\"}"))
+        return
+      }
+      if m == "PUT" && p == "/vault/vaults" {
+        s1_vault_puts[0] += 1
+        k(fb_reply(400, "{\"code\":\"vault_invalid\",\"error\":\"old root\"}"))
+        return
+      }
+      (w1.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }, workspace=LW_WS)
+  w1.core.attach_station_transport(LW_WS + "/" + st1_second, StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+        return
+      }
+      if m == "PUT" && p == "/vault/vaults" {
+        s2_vault_puts[0] += 1
+      }
+      (w1.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }, workspace=LW_WS)
+  let _ = w1.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", st1_first, Some(base_codec::json_bool(true)))
+    he.set_in("servesReset", st1_second, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", r1_b, Some(lw_codec(ch1_b)))
+    he.set_in("ownStationChains", r1_b2, Some(lw_codec(ch1_b2)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(h1_1.raw)])))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("put_reset")), ("fromRoot", base_codec::json_str(r1_b)),
+      ("toRoot", base_codec::json_str(r1_d)), ("gen", base_codec::json_int(2)),
+      ("prev", base_codec::json_str(h1_1.hash)), ("resetHash", base_codec::json_str(h1_2.hash)),
+      ("signedReset", form_to_codec(h1_2.raw)), ("vaultName", base_codec::json_str("R91")),
+    ]))
+  })
+  let ok1 = vt_ok(vt_call(w1.core, 1, "vault.reset", "{" + vt_ws() + "}"))
+  vt_must(vj_text(ok1, "state") == "partial", "R9 Item 1: expected partial: " + base_codec::json_stringify(ok1))
+  vt_must(s1_vault_puts[0] == 0 && s2_vault_puts[0] == 1, "R9 Item 1: vault must be created once on S2, got s1=" + s1_vault_puts[0].to_string() + " s2=" + s2_vault_puts[0].to_string())
+
+  // --- R9 Item 2 [Astra R8 P1-2]: Reconnect sync of H2(B->D) to S1 holding uncovered safeRoot=B2 must NOT clear partial;
+  // only once H3(from=B2->D) covers B2 and syncs to S1 does state become unlocked.
+  let w2 = w2_core(rt, "fb241-r9-item2")
+  let st2_s1 = "st_r9_2_s1"
+  let st2_s2 = "st_r9_2_s2"
+  let ws2 = mt_make_ws(LW_WS, "W", "owner", [st2_s1, st2_s2], sub=W2_SUB)
+  let _ = w2.core.commit_cloud_workspace(ws2, req_seq=w2.core.membership.next_cloud_seq(), captured_cred_epoch=w2.core.membership.cred_epoch_of(LW_WS))
+  let r2_d = match w2.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("r2_d") }
+  let (r2_b, d2_b, _, ch2_b) = fb_genesis_distinct(W2_SUB, 911, 1011, 1000.0)
+  let (r2_b2, _, _, ch2_b2) = fb_genesis_distinct(W2_SUB, 912, 1012, 1010.0)
+  let h2_1 = fb_sign_reset_form(LW_WS, W2_SUB, 1L, "", r2_d, r2_b, d2_b, 1100L, 1011)
+  let h2_2 = fb_sign_reset_bytes(LW_WS, W2_SUB, 2L, h2_1.hash, r2_b, r2_d, lw_pub_hex(lw_keys().a1_base), 1200L, lw_keys().a1_sign)
+  let h2_3 = fb_sign_reset_bytes(LW_WS, W2_SUB, 3L, h2_2.hash, r2_b2, r2_d, lw_pub_hex(lw_keys().a1_base), 1300L, lw_keys().a1_sign)
+  let s1_sync_hits = [0]
+  w2.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  w2.core.attach_station_transport(LW_WS + "/" + st2_s1, StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/reset" {
+        let bs = bytes_to_str(b)
+        if bs.contains("\"mode\":\"sync\"") {
+          s1_sync_hits[0] += 1
+          k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+          return
+        }
+        let body = base_codec::json_stringify(base_codec::json_obj([
+          ("code", base_codec::json_str("vault_reset_conflict")),
+          ("winnerHash", base_codec::json_str(h2_1.hash)),
+          ("winner", form_to_codec(h2_1.raw)),
+          ("resets", base_codec::json_arr([form_to_codec(h2_1.raw)])),
+          ("safeRoot", base_codec::json_str(r2_b2)),
+        ]))
+        k(fb_reply(409, body))
+        return
+      }
+      if m == "PUT" && p == "/vault/boxes" {
+        k(fb_reply(400, "{\"code\":\"vault_invalid\",\"error\":\"old root\"}"))
+        return
+      }
+      (w2.st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }, workspace=LW_WS)
+  w2.core.attach_station_transport(LW_WS + "/" + st2_s2, r8_station_tr(w2.st.transport(), fn(_bs, k) {
+    k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+  }), workspace=LW_WS)
+  let _ = w2.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", st2_s1, Some(base_codec::json_bool(true)))
+    he.set_in("servesReset", st2_s2, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", r2_b, Some(lw_codec(ch2_b)))
+    he.set_in("ownStationChains", r2_b2, Some(lw_codec(ch2_b2)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(h2_1.raw)])))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("put_reset")), ("fromRoot", base_codec::json_str(r2_b)),
+      ("toRoot", base_codec::json_str(r2_d)), ("gen", base_codec::json_int(2)),
+      ("prev", base_codec::json_str(h2_1.hash)), ("resetHash", base_codec::json_str(h2_2.hash)),
+      ("signedReset", form_to_codec(h2_2.raw)), ("vaultName", base_codec::json_str("R92")),
+    ]))
+  })
+  let r2_res = vt_ok(vt_call(w2.core, 2, "vault.reset", "{" + vt_ws() + "}"))
+  let _ = rt.run_ready()
+  vt_must(vj_text(r2_res, "state") == "partial", "R9 Item 2: initial reset must be partial")
+  // Reconnect S1 with safeRoots={sub: B2} and only H1 -> sync H2 returns 200 -> MUST stay partial!
+  let bx_h1 = base_codec::json_obj([
+    ("serves", vj_json_strings(["vault-reset"])),
+    ("safeRoots", base_codec::json_obj([(W2_SUB, base_codec::json_str(r2_b2))])),
+    ("resets", base_codec::json_arr([form_to_codec(h2_1.raw)])),
+  ])
+  w2.core.vault_maybe_replay_reset(LW_WS, st2_s1, bx_h1)
+  let _ = rt.run_ready()
+  let st_after_sync_h2 = vt_ok(vt_call(w2.core, 3, "vault.state", "{" + vt_ws() + "}"))
+  vt_must(s1_sync_hits[0] == 1 && vj_text(st_after_sync_h2, "state") == "partial", "R9 Item 2: sync of uncovered H2 must stay partial: hits=" + s1_sync_hits[0].to_string() + " state=" + base_codec::json_stringify(st_after_sync_h2))
+  // Also missing.length() == 0 branch with uncovered safeRoot=B2 must stay partial.
+  let bx_h2 = base_codec::json_obj([
+    ("serves", vj_json_strings(["vault-reset"])),
+    ("safeRoots", base_codec::json_obj([(W2_SUB, base_codec::json_str(r2_b2))])),
+    ("resets", base_codec::json_arr([form_to_codec(h2_1.raw), form_to_codec(h2_2.raw)])),
+  ])
+  w2.core.vault_maybe_replay_reset(LW_WS, st2_s1, bx_h2)
+  let _ = rt.run_ready()
+  let st_after_eq_h2 = vt_ok(vt_call(w2.core, 4, "vault.state", "{" + vt_ws() + "}"))
+  vt_must(vj_text(st_after_eq_h2, "state") == "partial", "R9 Item 2: missing==0 with uncovered safeRoot must stay partial: " + base_codec::json_stringify(st_after_eq_h2))
+  // Now land H3(from=B2 -> D) covering B2 and sync S1 -> clears partial to unlocked!
+  let _ = w2.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(h2_1.raw), form_to_codec(h2_2.raw), form_to_codec(h2_3.raw)])))
+    vault_reset_pending_set(he, W2_SUB, h2_3.hash, [st2_s1], [])
+  })
+  w2.core.vault_maybe_replay_reset(LW_WS, st2_s1, bx_h2)
+  let _ = rt.run_ready()
+  let st_after_h3 = vt_ok(vt_call(w2.core, 5, "vault.state", "{" + vt_ws() + "}"))
+  vt_must(s1_sync_hits[0] == 2 && vj_text(st_after_h3, "state") == "unlocked", "R9 Item 2: H3 covering B2 must clear partial to unlocked: hits=" + s1_sync_hits[0].to_string() + " state=" + base_codec::json_stringify(st_after_h3))
+
+  // --- R9 Item 3 [Astra R8 P2-1]: S1 dropped/unknown + S2 preflight 409 -> keep WAL (do not re-sign gen-2).
+  let w3 = w2_core(rt, "fb241-r9-item3")
+  let st3_2 = "st_r9_3_2"
+  let ws3 = mt_make_ws(LW_WS, "W", "owner", [LW_ST, st3_2], sub=W2_SUB)
+  let _ = w3.core.commit_cloud_workspace(ws3, req_seq=w3.core.membership.next_cloud_seq(), captured_cred_epoch=w3.core.membership.cred_epoch_of(LW_WS))
+  let r3_d = match w3.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("r3_d") }
+  let (r3_b, d3_b, _, ch3_b) = fb_genesis_distinct(W2_SUB, 921, 1021, 1000.0)
+  let (r3_b2, _, _, ch3_b2) = fb_genesis_distinct(W2_SUB, 922, 1022, 1010.0)
+  let h3_1 = fb_sign_reset_form(LW_WS, W2_SUB, 1L, "", r3_d, r3_b, d3_b, 1100L, 1021)
+  let h3_2 = fb_sign_reset_bytes(LW_WS, W2_SUB, 2L, h3_1.hash, r3_b, r3_d, lw_pub_hex(lw_keys().a1_base), 1200L, lw_keys().a1_sign)
+  w3.core.attach_station_transport(LW_WS + "/" + LW_ST, r8_station_tr(w3.st.transport(), fn(_bs, k) {
+    k(effect::Exit::Failed(effect::EffectError::Custom("dropped")))
+  }), workspace=LW_WS)
+  w3.core.attach_station_transport(LW_WS + "/" + st3_2, r8_station_tr(w3.st.transport(), fn(_bs, k) {
+    let body = base_codec::json_stringify(base_codec::json_obj([
+      ("code", base_codec::json_str("vault_reset_conflict")),
+      ("winnerHash", base_codec::json_str(h3_1.hash)),
+      ("winner", form_to_codec(h3_1.raw)),
+      ("resets", base_codec::json_arr([form_to_codec(h3_1.raw)])),
+      ("safeRoot", base_codec::json_str(r3_b2)),
+    ]))
+    k(fb_reply(409, body))
+  }), workspace=LW_WS)
+  let _ = w3.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("servesReset", st3_2, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", r3_b, Some(lw_codec(ch3_b)))
+    he.set_in("ownStationChains", r3_b2, Some(lw_codec(ch3_b2)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(h3_1.raw)])))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("put_reset")), ("fromRoot", base_codec::json_str(r3_b)),
+      ("toRoot", base_codec::json_str(r3_d)), ("gen", base_codec::json_int(2)),
+      ("prev", base_codec::json_str(h3_1.hash)), ("resetHash", base_codec::json_str(h3_2.hash)),
+      ("signedReset", form_to_codec(h3_2.raw)), ("vaultName", base_codec::json_str("R93")),
+    ]))
+  })
+  let e3 = base_codec::json_stringify(vt_call(w3.core, 6, "vault.reset", "{" + vt_ws() + "}"))
+  let wal3 = match vault_reset_wal_of(w2_held(w3.core), W2_SUB) { Some(w) => w; None => panic("R9 Item 3: WAL cleared on preflight+drop! err=" + e3) }
+  vt_must(e3.contains("vault_reset_blocked") && vj_text(wal3, "resetHash") == h3_2.hash, "R9 Item 3: must return vault_reset_blocked preserving original WAL hash: " + e3)
+
+  // --- R9 Item 4 [Astra R8 P2-2]: Lagging S1 returns 409 -> catch-up mode:sync returns 403 vault_safe_mode,
+  // S2 returns 200 -> returns vault_safe_mode, preserves WAL and S2 ack.
+  let w4 = w2_core(rt, "fb241-r9-item4")
+  let st4_2 = "st_r9_4_2"
+  let ws4 = mt_make_ws(LW_WS, "W", "owner", [LW_ST, st4_2], sub=W2_SUB)
+  let _ = w4.core.commit_cloud_workspace(ws4, req_seq=w4.core.membership.next_cloud_seq(), captured_cred_epoch=w4.core.membership.cred_epoch_of(LW_WS))
+  let r4_d = match w4.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("r4_d") }
+  let (r4_b, d4_b, _, ch4_b) = fb_genesis_distinct(W2_SUB, 931, 1031, 1000.0)
+  let h4_1 = fb_sign_reset_form(LW_WS, W2_SUB, 1L, "", r4_d, r4_b, d4_b, 1100L, 1031)
+  let h4_2 = fb_sign_reset_bytes(LW_WS, W2_SUB, 2L, h4_1.hash, r4_b, r4_d, lw_pub_hex(lw_keys().a1_base), 1200L, lw_keys().a1_sign)
+  let s1_saw_sync = [0]
+  w4.core.attach_station_transport(LW_WS + "/" + LW_ST, r8_station_tr(w4.st.transport(), fn(bs, k) {
+    if bs.contains("\"mode\":\"sync\"") {
+      s1_saw_sync[0] += 1
+      k(fb_reply(403, "{\"code\":\"vault_safe_mode\",\"error\":\"safe mode\"}"))
+      return
+    }
+    k(fb_reply(409, "{\"code\":\"vault_reset_conflict\",\"winnerHash\":\"\",\"resets\":[]}"))
+  }), workspace=LW_WS)
+  w4.core.attach_station_transport(LW_WS + "/" + st4_2, r8_station_tr(w4.st.transport(), fn(_bs, k) {
+    k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+  }), workspace=LW_WS)
+  let _ = w4.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", LW_ST, Some(base_codec::json_bool(true)))
+    he.set_in("servesReset", st4_2, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", r4_b, Some(lw_codec(ch4_b)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(h4_1.raw)])))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("put_reset")), ("fromRoot", base_codec::json_str(r4_b)),
+      ("toRoot", base_codec::json_str(r4_d)), ("gen", base_codec::json_int(2)),
+      ("prev", base_codec::json_str(h4_1.hash)), ("resetHash", base_codec::json_str(h4_2.hash)),
+      ("signedReset", form_to_codec(h4_2.raw)), ("vaultName", base_codec::json_str("R94")),
+    ]))
+  })
+  let e4 = base_codec::json_stringify(vt_call(w4.core, 7, "vault.reset", "{" + vt_ws() + "}"))
+  let wal4 = match vault_reset_wal_of(w2_held(w4.core), W2_SUB) { Some(w) => w; None => panic("R9 Item 4: WAL cleared! err=" + e4) }
+  vt_must(s1_saw_sync[0] == 1 && e4.contains("vault_safe_mode") && vj_strings(base_codec::json_get(wal4, "ackedStations")).contains(st4_2), "R9 Item 4: catch-up 403 must pause with vault_safe_mode keeping S2 ack: " + e4)
+
+  // --- R9 Item 6 [Opus R8 P2-1]: While safe mode is ON, active resetWal does not show state=="resetting";
+  // once safe mode turns OFF, state resumes "resetting" with resetStep.
+  let lk4 = w4.core.vault_lock_of(LW_WS)
+  let base_safe : Array[(String, base_codec::Json)] = []
+  w4.core.vault_apply_reset_view_fields(LW_WS, base_safe, w2_held(w4.core), lk4, None, [], true, "en")
+  let safe_view = base_codec::json_obj(base_safe)
+  vt_must(vj_text(safe_view, "state") != "resetting" && vault_reset_wal_of(w2_held(w4.core), W2_SUB).is_some(), "R9 Item 6: safe mode view must not show resetting: " + base_codec::json_stringify(safe_view))
+  let base_off : Array[(String, base_codec::Json)] = []
+  w4.core.vault_apply_reset_view_fields(LW_WS, base_off, w2_held(w4.core), lk4, None, [], false, "en")
+  let off_view = base_codec::json_obj(base_off)
+  vt_must(vj_text(off_view, "state") == "resetting" && vj_text(off_view, "resetStep") == "put_reset", "R9 Item 6: safe mode off must restore resetting view: " + base_codec::json_stringify(off_view))
+}
+
+test "FB-241 R10: real vault_take_chains ordering, fail-closed missing safeRoot, and S1 write/read after unlock" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "fb241-r10-take-chains")
+  let s1 = "st_r10_s1"
+  let s2 = "st_r10_s2"
+  let ws_obj = mt_make_ws(LW_WS, "W", "owner", [s1, s2], sub=W2_SUB)
+  let _ = w.core.commit_cloud_workspace(ws_obj, req_seq=w.core.membership.next_cloud_seq(), captured_cred_epoch=w.core.membership.cred_epoch_of(LW_WS))
+  let r_d = match w.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("r_d") }
+  let (r_b, d_b, _, ch_b) = fb_genesis_distinct(W2_SUB, 941, 1041, 1000.0)
+  let (r_b2, _, _, ch_b2) = fb_genesis_distinct(W2_SUB, 942, 1042, 1010.0)
+  let h1 = fb_sign_reset_form(LW_WS, W2_SUB, 1L, "", r_d, r_b, d_b, 1100L, 1041)
+  let h2 = fb_sign_reset_bytes(LW_WS, W2_SUB, 2L, h1.hash, r_b, r_d, lw_pub_hex(lw_keys().a1_base), 1200L, lw_keys().a1_sign)
+  let h3 = fb_sign_reset_bytes(LW_WS, W2_SUB, 3L, h2.hash, r_b2, r_d, lw_pub_hex(lw_keys().a1_base), 1300L, lw_keys().a1_sign)
+  let s1_allow_boxes = [false]
+  let s1_h3_sync_hits = [0]
+  let s1_vault_puts = [0]
+  let s1_item_puts = [0]
+  let s1_vault_put_statuses : Array[Int] = []
+  let s1_item_put_statuses : Array[Int] = []
+  let s1_st = VtStation::new()
+  s1_st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  w.st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  w.core.attach_station_transport(LW_WS + "/" + s1, StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p == "/vault/boxes" && !s1_allow_boxes[0] {
+        let bx_s1 = base_codec::json_stringify(base_codec::json_obj([
+          ("serves", vj_json_strings(["vault-reset"])),
+          ("safeRoots", base_codec::json_obj([(W2_SUB, base_codec::json_str(r_b2))])),
+          ("resets", base_codec::json_arr([form_to_codec(h1.raw)])),
+          ("boxes", base_codec::json_arr([])),
+        ]))
+        k(fb_reply(200, bx_s1))
+        return
+      }
+      if m == "PUT" && p == "/vault/reset" {
+        let bs = bytes_to_str(b)
+        if bs.contains("\"mode\":\"sync\"") && bs.contains(h2.hash) && bs.contains(r_b2) {
+          s1_h3_sync_hits[0] += 1
+          k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+          return
+        }
+        let body = base_codec::json_stringify(base_codec::json_obj([
+          ("code", base_codec::json_str("vault_reset_conflict")),
+          ("winnerHash", base_codec::json_str(h1.hash)),
+          ("winner", form_to_codec(h1.raw)),
+          ("resets", base_codec::json_arr([form_to_codec(h1.raw)])),
+          ("safeRoot", base_codec::json_str(r_b2)),
+        ]))
+        k(fb_reply(409, body))
+        return
+      }
+      if m == "PUT" && p == "/vault/boxes" && !s1_allow_boxes[0] {
+        k(fb_reply(400, "{\"code\":\"vault_invalid\",\"error\":\"old root\"}"))
+        return
+      }
+      if m == "PUT" && p == "/vault/vaults" {
+        s1_vault_puts[0] += 1
+        (s1_st.transport().request_k)(m, p, h, b, fn(ex) {
+          match ex { effect::Exit::Succeeded(rep) => s1_vault_put_statuses.push(rep.status); _ => s1_vault_put_statuses.push(-1) }
+          k(ex)
+        })
+        return
+      }
+      if m == "PUT" && p.contains("/items") {
+        s1_item_puts[0] += 1
+        (s1_st.transport().request_k)(m, p, h, b, fn(ex) {
+          match ex { effect::Exit::Succeeded(rep) => s1_item_put_statuses.push(rep.status); _ => s1_item_put_statuses.push(-1) }
+          k(ex)
+        })
+        return
+      }
+      (s1_st.transport().request_k)(m, p, h, b, k)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }, workspace=LW_WS)
+  let s2_st = VtStation::new()
+  s2_st.boxes_more.push(("serves", vj_json_strings(["vault-reset"])))
+  w.core.attach_station_transport(LW_WS + "/" + s2, r8_station_tr(s2_st.transport(), fn(_bs, k) {
+    k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+  }), workspace=LW_WS)
+  // Seed without B2 in ownStationChains so step (1) proves fail-closed on missing safeRoot chain.
+  let _ = w.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("servesReset", s1, Some(base_codec::json_bool(true)))
+    he.set_in("servesReset", s2, Some(base_codec::json_bool(true)))
+    he.set_in("ownStationChains", r_b, Some(lw_codec(ch_b)))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(h1.raw)])))
+    he.put("resetWal", base_codec::json_obj([
+      ("ws", base_codec::json_str(LW_WS)), ("sub", base_codec::json_str(W2_SUB)),
+      ("step", base_codec::json_str("put_reset")), ("fromRoot", base_codec::json_str(r_b)),
+      ("toRoot", base_codec::json_str(r_d)), ("gen", base_codec::json_int(2)),
+      ("prev", base_codec::json_str(h1.hash)), ("resetHash", base_codec::json_str(h2.hash)),
+      ("signedReset", form_to_codec(h2.raw)), ("vaultName", base_codec::json_str("R10")),
+    ]))
+  })
+  let r_init = vt_ok(vt_call(w.core, 1, "vault.reset", "{" + vt_ws() + "}"))
+  let _ = rt.run_ready()
+  vt_must(vj_text(r_init, "state") == "partial", "R10 init: expected partial: " + base_codec::json_stringify(r_init))
+  let ch_d = match w.core.vault_held(LW_WS) {
+    Ok(hx) => match VaultHeldEdit::of(hx).get_in("ownStationChains", r_d) { Some(c) => c; None => base_codec::json_arr([]) }
+    Err(_) => base_codec::json_arr([])
+  }
+  // (1) S1 returns [H1, H2] + safeRoots={sub: B2} with missing B2 chain -> MUST stay partial (fail-closed).
+  let bx_no_b2 = base_codec::json_obj([
+    ("serves", vj_json_strings(["vault-reset"])),
+    ("safeRoots", base_codec::json_obj([(W2_SUB, base_codec::json_str(r_b2))])),
+    ("resets", base_codec::json_arr([form_to_codec(h1.raw), form_to_codec(h2.raw)])),
+    ("ownChains", base_codec::json_arr([lw_codec(ch_b), ch_d])),
+  ])
+  vt_must(w.core.vault_take_chains(LW_WS, W2_SUB, bx_no_b2, station=s1), "R10 (1): vault_take_chains ok")
+  w.core.vault_maybe_replay_reset(LW_WS, s1, bx_no_b2)
+  let _ = rt.run_ready()
+  let st1 = vt_ok(vt_call(w.core, 2, "vault.state", "{" + vt_ws() + "}"))
+  vt_must(vj_text(st1, "state") == "partial" && vj_strings(base_codec::json_get(st1, "blockedStations")).contains("Station " + s1), "R10 (1): missing B2 chain must stay partial: " + base_codec::json_stringify(st1))
+  // (2) S1 returns [H1, H2] + safeRoots={sub: B2} with B2 chain arriving in ownChains -> MUST still stay partial.
+  let bx_with_b2 = base_codec::json_obj([
+    ("serves", vj_json_strings(["vault-reset"])),
+    ("safeRoots", base_codec::json_obj([(W2_SUB, base_codec::json_str(r_b2))])),
+    ("resets", base_codec::json_arr([form_to_codec(h1.raw), form_to_codec(h2.raw)])),
+    ("ownChains", base_codec::json_arr([lw_codec(ch_b), lw_codec(ch_b2), ch_d])),
+  ])
+  vt_must(w.core.vault_take_chains(LW_WS, W2_SUB, bx_with_b2, station=s1), "R10 (2): vault_take_chains ok")
+  w.core.vault_maybe_replay_reset(LW_WS, s1, bx_with_b2)
+  let _ = rt.run_ready()
+  let st2 = vt_ok(vt_call(w.core, 3, "vault.state", "{" + vt_ws() + "}"))
+  let b2_stored = w2_held(w.core).get_in("ownStationChains", r_b2).is_some()
+  vt_must(b2_stored && vj_text(st2, "state") == "partial" && vj_strings(base_codec::json_get(st2, "blockedStations")).contains("Station " + s1), "R10 (2): B2 arriving in ownChains must still stay partial: b2=" + b2_stored.to_string() + " state=" + base_codec::json_stringify(st2))
+  // (3) Local already has H3 covering B2 while S1 only returns [H1, H2] -> vault_take_chains must NOT clear partial; replay sends H3.
+  let _ = w.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(h1.raw), form_to_codec(h2.raw), form_to_codec(h3.raw)])))
+    vault_reset_pending_set(he, W2_SUB, h3.hash, [s1], [])
+  })
+  vt_must(w.core.vault_take_chains(LW_WS, W2_SUB, bx_with_b2, station=s1), "R10 (3): vault_take_chains ok")
+  let st3_before = vt_ok(vt_call(w.core, 4, "vault.state", "{" + vt_ws() + "}"))
+  vt_must(vj_text(st3_before, "state") == "partial" && vj_strings(base_codec::json_get(st3_before, "blockedStations")).contains("Station " + s1), "R10 (3): vault_take_chains must not clear partial when S1 lacks H3: " + base_codec::json_stringify(st3_before))
+  w.core.vault_maybe_replay_reset(LW_WS, s1, bx_with_b2)
+  let _ = rt.run_ready()
+  vt_must(s1_h3_sync_hits[0] == 1, "R10 (3): replay must push H3 to S1, got hits=" + s1_h3_sync_hits[0].to_string())
+  // (4) S1 returns [H1, H2, H3] + safeRoots={sub: B2} -> clears partial to unlocked, then real vault write + readback on independent S1 succeeds.
+  s1_allow_boxes[0] = true
+  let bx_with_h3 = base_codec::json_obj([
+    ("serves", vj_json_strings(["vault-reset"])),
+    ("safeRoots", base_codec::json_obj([(W2_SUB, base_codec::json_str(r_b2))])),
+    ("resets", base_codec::json_arr([form_to_codec(h1.raw), form_to_codec(h2.raw), form_to_codec(h3.raw)])),
+    ("ownChains", base_codec::json_arr([lw_codec(ch_b), lw_codec(ch_b2), ch_d])),
+  ])
+  vt_must(w.core.vault_take_chains(LW_WS, W2_SUB, bx_with_h3, station=s1), "R10 (4): vault_take_chains ok")
+  let st4 = vt_ok(vt_call(w.core, 5, "vault.state", "{" + vt_ws() + "}"))
+  vt_must(vj_text(st4, "state") == "unlocked" && vj_strings(base_codec::json_get(st4, "blockedStations")).length() == 0, "R10 (4): H3 covering B2 must unlock: " + base_codec::json_stringify(st4))
+  let created = vt_ok(vt_call(w.core, 6, "vault.create", "{" + vt_ws() + ",\"station\":\"" + s1 + "\",\"name\":\"AfterR10\"}"))
+  let vid = vj_text(created, "id")
+  let put_ok = vt_ok(vt_call(w.core, 7, "vault.putItem", "{" + vt_ws() + ",\"vault\":\"" + vid + "\",\"plain\":{\"kind\":\"token\",\"name\":\"R10Item\",\"fields\":{\"value\":\"r10-example-secret\"}}}"))
+  let item_id = vj_text(put_ok, "id")
+  let opened = vt_ok(vt_call(w.core, 8, "vault.open", "{" + vt_ws() + ",\"item\":\"" + item_id + "\"}"))
+  let opened_val = match base_codec::json_get(opened, "fields") {
+    Some(fs) => vj_text(fs, "value")
+    None => match base_codec::json_get(opened, "plain") {
+      Some(pl) => match base_codec::json_get(pl, "fields") { Some(fs) => vj_text(fs, "value"); None => "" }
+      None => ""
+    }
+  }
+  vt_must(s1_vault_puts[0] >= 1 && s1_item_puts[0] >= 1 && s1_vault_put_statuses.contains(200) && s1_item_put_statuses.contains(200) && s1_st.vaults.contains(vid) && s1_st.items.contains(vid + "/" + item_id) && opened_val == "r10-example-secret", "R10 (4): S1 write/readback failed: vp=" + s1_vault_puts[0].to_string() + " ip=" + s1_item_puts[0].to_string() + " opened=" + base_codec::json_stringify(opened))
+  vt_must(!w.st.vaults.contains(vid) && !w.st.items.contains(vid + "/" + item_id), "R11 Item 3: independent S1 must not rely on w.st")
+  // Direct readback from independent S1 station over GET /vault/items?vault=<vid>.
+  let s1_get_body = [""]
+  let s1_get_status = [0]
+  (s1_st.transport().request_k)("GET", "/vault/items?vault=" + vid, [], Bytes::new(0), fn(ex) {
+    match ex {
+      effect::Exit::Succeeded(rep) => {
+        s1_get_status[0] = rep.status
+        s1_get_body[0] = bytes_to_str(rep.body)
+      }
+      _ => s1_get_status[0] = -1
+    }
+  })
+  vt_must(s1_get_status[0] == 200 && s1_get_body[0].contains(item_id) && s1_get_body[0].contains("\"vault\":\"" + vid + "\"") && !s1_get_body[0].contains("r10-example-secret"), "R11 Item 3: direct S1 GET /vault/items must return encrypted item only: status=" + s1_get_status[0].to_string() + " body=" + s1_get_body[0])
+}
+
+test "FB-241 R11: atomic legacy->blocked transition and read-only vault_take_chains" {
+  let rt = effect::Runtime::new()
+  // (1a) Executing only vault_take_reset_meta_inner atomically moves S1 from legacy -> blocked so offline reopen stays partial.
+  let w1 = w2_core(rt, "fb241-r11-atomic")
+  let s1 = "st_r11_s1"
+  let ws1 = mt_make_ws(LW_WS, "W", "owner", [s1], sub=W2_SUB)
+  let _ = w1.core.commit_cloud_workspace(ws1, req_seq=w1.core.membership.next_cloud_seq(), captured_cred_epoch=w1.core.membership.cred_epoch_of(LW_WS))
+  let r_d = match w1.core.vault_person_root(LW_WS, W2_SUB) { Some(r) => r; None => panic("r_d") }
+  let (r_prev, _, _, _) = fb_genesis_distinct(W2_SUB, 961, 1061, 1000.0)
+  let h1 = fb_sign_reset_bytes(LW_WS, W2_SUB, 1L, "", r_prev, r_d, lw_pub_hex(lw_keys().a1_base), 1100L, lw_keys().a1_sign)
+  let ch_d = lw_codec(w1.core.vault_pinned_of(W2_SUB))
+  let _ = w1.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("ownStationChains", r_d, Some(ch_d))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(h1.raw)])))
+    vault_reset_pending_set(he, W2_SUB, h1.hash, [], [s1])
+  })
+  let bx_s1 = base_codec::json_obj([
+    ("serves", vj_json_strings(["vault-reset"])),
+    ("resets", base_codec::json_arr([form_to_codec(h1.raw)])),
+    ("ownChains", base_codec::json_arr([ch_d])),
+  ])
+  let meta1 = w1.core.vault_take_reset_meta_inner(LW_WS, s1, bx_s1)
+  vt_must(meta1.is_some(), "R11 (1a): vault_take_reset_meta_inner must succeed")
+  let w1_reopen = w2_core(rt, "fb241-r11-atomic", kept=Some((w1.sim, w1.st, w1.h, w1.ph)))
+  let _ = w1_reopen.core.commit_cloud_workspace(ws1, req_seq=w1_reopen.core.membership.next_cloud_seq(), captured_cred_epoch=w1_reopen.core.membership.cred_epoch_of(LW_WS))
+  let st1 = vt_ok(vt_call(w1_reopen.core, 1, "vault.state", "{" + vt_ws() + "}"))
+  vt_must(vj_text(st1, "state") == "partial" && vj_strings(base_codec::json_get(st1, "blockedStations")).contains("Station " + s1) && vj_strings(base_codec::json_get(st1, "legacyStations")).length() == 0, "R11 (1a): offline reopen after step 1 must stay partial with S1 blocked: " + base_codec::json_stringify(st1))
+  // (1b) Read-only DB makes vault_take_chains return false, keeps partial, and skips vault_maybe_replay_reset.
+  let w2 = w2_core(rt, "fb241-r11-ro")
+  let _ = w2.core.commit_cloud_workspace(ws1, req_seq=w2.core.membership.next_cloud_seq(), captured_cred_epoch=w2.core.membership.cred_epoch_of(LW_WS))
+  let replay_hits = [0]
+  w2.core.attach_station_transport(LW_WS + "/" + s1, r8_station_tr(w2.st.transport(), fn(_bs, k) {
+    replay_hits[0] += 1
+    k(fb_reply(200, "{\"ok\":true,\"serves\":[\"vault-reset\"],\"cancelled\":[]}"))
+  }), workspace=LW_WS)
+  let _ = w2.core.vault_change(LW_WS, fn(he : VaultHeldEdit) -> Unit {
+    he.set_in("ownStationChains", r_d, Some(ch_d))
+    he.set_in("vaultResets", W2_SUB, Some(base_codec::json_arr([form_to_codec(h1.raw)])))
+    vault_reset_pending_set(he, W2_SUB, h1.hash, [], [s1])
+  })
+  let fail_pref = [false]
+  b10k_guard(rt, w2.core, w2.sim, "fb241-r11-ro", fn(op : String, text : String, _ps : Array[base_codec::Json]) -> Option[String] {
+    if fail_pref[0] && op == "sql.run" && text.contains("workspace_pref") {
+      Some("database or disk is full")
+    } else {
+      None
+    }
+  })
+  fail_pref[0] = true
+  let took_ro = w2.core.vault_take_chains(LW_WS, W2_SUB, bx_s1, station=s1)
+  if took_ro {
+    w2.core.vault_maybe_replay_reset(LW_WS, s1, bx_s1)
+  }
+  let _ = rt.run_ready()
+  fail_pref[0] = false
+  let st2 = vt_ok(vt_call(w2.core, 2, "vault.state", "{" + vt_ws() + "}"))
+  vt_must(!took_ro && replay_hits[0] == 0 && vj_text(st2, "state") == "partial" && vj_strings(base_codec::json_get(st2, "legacyStations")).contains("Station " + s1), "R11 (1b): read-only vault_take_chains must return false, skip replay, and keep partial: took=" + took_ro.to_string() + " hits=" + replay_hits[0].to_string() + " state=" + base_codec::json_stringify(st2))
+  // Safe-mode `{ boxes: [] }` response (no `serves`, `roles`, or `chains`) must not downgrade `servesReset` to false,
+  // whereas a non-safe-mode legacy response (`roles`/`chains` without `serves`) still marks the station legacy.
+  let _ = w1.core.vault_take_reset_meta_inner(LW_WS, s1, base_codec::json_obj([("boxes", base_codec::json_arr([]))]))
+  vt_must(vault_reset_serves_station(w2_held(w1.core), s1) == Some(true), "safe-mode /vault/boxes without serves/roles/chains must preserve servesReset=true")
+  let _ = w1.core.vault_take_reset_meta_inner(LW_WS, s1, base_codec::json_obj([("boxes", base_codec::json_arr([])), ("roles", base_codec::json_obj([]))]))
+  vt_must(vault_reset_serves_station(w2_held(w1.core), s1) == Some(false), "legacy /vault/boxes with roles and no serves must mark servesReset=false")
+}

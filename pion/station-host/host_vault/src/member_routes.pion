@@ -84,6 +84,7 @@ pub fn VaultDoor::member(self : VaultDoor, w : World, m : Member, method : Strin
     chain_paths_fn=Some(fn(ws : String) -> form::Json { personal_chain_paths_for_boxes(self.data, ws, files, Some(db)) }),
     cancel=cancel,
     now_ms_fn=Some(fn() -> Int64 { clock_now_ms(w) }),
+    files=Some(files),
   )
   db.close()
   answer
@@ -107,9 +108,10 @@ fn VaultDoor::member_with(
   cancel : Option[host_runtime::CancelToken] = None,
   prepare_pending_fn : Option[(String, Bool, host_runtime::CancelToken) -> Result[Unit, String]] = None,
   now_ms_fn : Option[() -> Int64] = None,
+  files : Option[station_cloud::CloudFs] = None,
 ) -> (Int, String) {
   let db = match sql_db::Db::attach(self.actor.path, wait_ms=2000) { Ok(d) => d; Err(_) => return said(503, "vault_unavailable", "vault storage unavailable") }
-  let answer = self.route_with(db, m, method, rest, query_pairs(query), raw, now_ms, home, plain_fn, lock_fn, told=told, chains_fn=chains_fn, own_chains_fn=own_chains_fn, chain_paths_fn=chain_paths_fn, cancel=cancel, prepare_pending_fn=prepare_pending_fn, now_ms_fn=now_ms_fn)
+  let answer = self.route_with(db, m, method, rest, query_pairs(query), raw, now_ms, home, plain_fn, lock_fn, told=told, chains_fn=chains_fn, own_chains_fn=own_chains_fn, chain_paths_fn=chain_paths_fn, cancel=cancel, prepare_pending_fn=prepare_pending_fn, now_ms_fn=now_ms_fn, files=files)
   db.close()
   answer
 }
@@ -133,8 +135,19 @@ fn VaultDoor::route_with(
   cancel : Option[host_runtime::CancelToken] = None,
   prepare_pending_fn : Option[(String, Bool, host_runtime::CancelToken) -> Result[Unit, String]] = None,
   now_ms_fn : Option[() -> Int64] = None,
+  files : Option[station_cloud::CloudFs] = None,
 ) -> (Int, String) {
   let handover = self.actor.handover
+  match files {
+    Some(fs) => {
+      let chains_path = self.data + "/mesh/person-chains.json"
+      match (fs.read_text)(chains_path) {
+        Ok(Some(raw_chains)) => handover.set_chains_json(raw_chains)
+        _ => handover.set_chains_json("")
+      }
+    }
+    None => ()
+  }
   if handover.legacy_copied.load() == 0 {
     match handover.try_legacy_copy(db, false) {
       Err(e) => if !sql_db::is_busy(e) { return said(500, "vault_error", e.message) }
@@ -159,6 +172,18 @@ fn VaultDoor::route_with(
   // (a request decided here: told as it is kept now to whom it is told, secrets.ts `#settle` -> `#told`)
   let request_told = fn(rid : String) -> Unit { self.actor.publish_vault_request_from_db(db, m.workspace, rid.trim()) }
   match (method, rest) {
+    ("GET", "/resets") => return self.actor.handle_get_resets(db, m, query)
+    ("PUT", "/reset") => {
+      let handing_over = handover.previous_gone.load() == 0
+      if handing_over && !self.actor.wait_previous_gone(cancel.unwrap_or(self.actor.stop)) {
+        return said(503, "vault_unavailable", "handover wait cancelled")
+      }
+      let fs = match files {
+        Some(f) => f
+        None => return said(503, "vault_unavailable", "cloud store unavailable for vault reset")
+      }
+      return self.actor.handle_put_reset(db, self.data, self.station, fs, m, body, now_ms, told=told, grants_told=Some(grants_told))
+    }
     ("GET", "/grants") => {
       let v = GrantViewer::{ sub: m.sub, email: m.email, lock: lock_fn(m.workspace) }
       return (200, self.actor.grants_page(db, m.workspace, v, now_ms / 1000L))
@@ -336,7 +361,38 @@ fn VaultDoor::route_with(
     ("PUT", "/vaults") => station_vault::handle_put_vault(ctx, viewer, next, query)
     ("POST", "/vaults/latest") => station_vault::handle_post_vaults_latest(ctx, viewer, next)
     ("GET", "/discover") => station_vault::handle_get_discover(ctx, viewer)
-    ("GET", "/boxes") => station_vault::handle_get_boxes(ctx, viewer, chains_fn=chains_fn, own_chains_fn=own_chains_fn, chain_paths_fn=chain_paths_fn)
+    ("GET", "/boxes") => {
+      let pre_resets = match personal_reset_summaries_for_boxes(Some(db), m.workspace) {
+        Ok(rs) => rs
+        Err(e) => return said(500, "vault_error", e)
+      }
+      let safe_roots_fn : Option[(String) -> form::Json] = match files {
+        Some(fs) => {
+          let store = station_cloud::CloudStore::open(self.data, fs)
+          match store.lock_off_checked(ws=Some(m.workspace)) {
+            Ok(off) => {
+              let sr_map = station_cloud::lock_off_safe_roots(off, m.workspace)
+              let sr_fields : Array[(String, form::Json)] = []
+              for k in sr_map.keys() {
+                match sr_map.get(k) {
+                  Some(v) if v != "" => sr_fields.push((k, form::Json::Str(v)))
+                  _ => ()
+                }
+              }
+              if sr_fields.length() > 0 {
+                let sr_json = form::Json::Obj(sr_fields)
+                Some(fn(_ws : String) -> form::Json { sr_json })
+              } else {
+                None
+              }
+            }
+            Err(_) => None
+          }
+        }
+        None => None
+      }
+      station_vault::handle_get_boxes(ctx, viewer, chains_fn=chains_fn, own_chains_fn=own_chains_fn, chain_paths_fn=chain_paths_fn, resets_fn=Some(fn(_ws : String) -> Array[form::Json] { pre_resets }), safe_roots_fn=safe_roots_fn)
+    }
     ("PUT", "/boxes") => station_vault::handle_put_box(ctx, viewer, next, now_ms=now_ms)
     ("GET", "/items") => station_vault::handle_get_items(ctx, viewer, query)
     ("PUT", "/items") => station_vault::handle_put_item(ctx, viewer, next, query)

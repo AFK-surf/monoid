@@ -28,6 +28,11 @@ export type VaultDeps = {
   vaults: {
     vaults(ws: string): Json[]; vault(ws: string, id: string): Json | null; items(ws: string, vault: string): Json[]; item(ws: string, vault: string, id: string): Json | null;
     putVault(v: Json): void; putItem(i: Json): void; forgetItem(ws: string, vault: string, id: string): void; forgetVault(ws: string, id: string): void;
+    resets?(ws: string, sub?: string): Json[];
+    ownerSub?(ws: string, owner: string): string | null;
+    ownerEmail?(ws: string, ownerSub: string): string | null;
+    chainsFor?(roots: string[]): Record<string, unknown[]>;
+    applyResets?(ws: string, ownerSub: string, ownerEmail: string, resets: Json[], resetChains: Record<string, unknown[]>): { ok: true; accepted: number } | { ok: false; error: string };
   };
   ask: (station: string, request: Json) => Promise<Json>;
 };
@@ -70,9 +75,35 @@ export class VaultModule implements Module {
     const { owner, ws } = this.#of(item);
     const plain = this.#d.plain.items(ws, owner);
     for (let i = 0; i < plain.length || i === 0; i += PAGE) await this.#d.ask(to, { method: "move.vault.put", workspace: ws, ws, owner, plain: plain.slice(i, i + PAGE) });
-    for (const v of this.#d.vaults.vaults(ws).filter((x) => x?.owner === owner)) {
+    const ownedVaults = this.#d.vaults.vaults(ws).filter((x) => x?.owner === owner);
+    for (const v of ownedVaults) {
       const items = this.#d.vaults.items(ws, v.id);
       for (let i = 0; i < items.length || i === 0; i += PAGE) await this.#d.ask(to, { method: "move.vault.put", workspace: ws, ws, owner, vault: v, items: items.slice(i, i + PAGE) });
+    }
+    const ownerSub = this.#d.vaults.ownerSub?.(ws, owner)
+      ?? (!owner.includes("@") ? owner : (ownedVaults.find((v) => typeof v?.owner === "string" && !v.owner.includes("@"))?.owner ?? null));
+    // P0-4: Send ONLY `ownerSub`'s `vault_resets` + matching `resetChains`, propagating DB errors
+    // (never swallowing real errors) and verifying receiver advertises `serves: ["vault-reset"]`.
+    const resets = ownerSub !== null && this.#d.vaults.resets !== undefined ? this.#d.vaults.resets(ws, ownerSub) : [];
+    if (resets.length > 0 && ownerSub !== null) {
+      const roots = [...new Set(resets.flatMap((r) => [r?.to, r?.from]).filter((x): x is string => typeof x === "string" && x !== ""))];
+      const resetChains = this.#d.vaults.chainsFor?.(roots) ?? {};
+      for (let i = 0; i < resets.length; i += PAGE) {
+        const ans = await this.#d.ask(to, {
+          method: "move.vault.put",
+          workspace: ws,
+          ws,
+          owner,
+          ownerSub,
+          resets: resets.slice(i, i + PAGE),
+          resetChains,
+        });
+        const servesOk = Array.isArray(ans?.serves) && ans.serves.includes("vault-reset");
+        const countOk = typeof ans?.resetsAccepted === "number";
+        if (!servesOk || !countOk) {
+          throw new Refused("destination station does not support vault-reset");
+        }
+      }
     }
     await this.#moved.add(item.id);
   }
@@ -126,7 +157,30 @@ export class VaultModule implements Module {
         }
       }
       await this.#save();
-      return { ok: true };
+      let resetsAccepted = 0;
+      if (Array.isArray(request.resets) && request.resets.length > 0) {
+        if (request.resets.length > PAGE) throw new Refused("too many vault resets in one move.vault.put page");
+        const ownerSub = typeof request.ownerSub === "string" && request.ownerSub.trim() !== ""
+          ? request.ownerSub.trim()
+          : (typeof request.resets[0]?.sub === "string" ? request.resets[0].sub.trim() : "");
+        if (ownerSub === "") throw new Refused("move.vault.put resets require ownerSub");
+        for (const r of request.resets) {
+          if (r?.sub !== ownerSub) throw new Refused("move.vault.put resets must belong to ownerSub alone");
+        }
+        if (this.#d.vaults.applyResets === undefined) {
+          throw new Refused("vault-reset acceptance is not wired on this station");
+        }
+        const resetChains = request.resetChains !== null && typeof request.resetChains === "object" && !Array.isArray(request.resetChains)
+          ? (request.resetChains as Record<string, unknown[]>)
+          : {};
+        const resolvedEmail = owner.includes("@")
+          ? owner
+          : (this.#d.vaults.ownerEmail?.(ws, ownerSub) ?? "");
+        const applied = this.#d.vaults.applyResets(ws, ownerSub, resolvedEmail, request.resets, resetChains);
+        if (!applied.ok) throw new Refused(applied.error);
+        resetsAccepted = applied.accepted;
+      }
+      return { ok: true, serves: ["vault-reset"], resetsAccepted };
     }
     if (request.method === "move.vault.back") {
       for (const id of put.plain) this.#d.plain.forget(ws, id);

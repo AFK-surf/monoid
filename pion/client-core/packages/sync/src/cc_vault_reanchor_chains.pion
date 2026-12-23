@@ -60,6 +60,17 @@ fn vault_fold_pub(p : lock::Person, tag : String) -> Option[String] {
   }
 }
 
+/// Workspace-scoped `recovery_pubs[tag]`, falling back to account-level `genesis_recovery_pub` (Astra fix #1).
+fn vault_fold_any_pub(p : lock::Person, tag : String) -> Option[String] {
+  match vault_fold_pub(p, tag) {
+    Some(k) => Some(k)
+    None => match p.genesis_recovery_pub {
+      Some(k) => if k.starts_with("ed25519:") { Some(k) } else { None }
+      None => None
+    }
+  }
+}
+
 /// The roots a person's folded chain says it succeeds for `tag` (`recovery_succeeds[t]`).
 fn vault_fold_succeeds(p : lock::Person, tag : String) -> Array[lock::PersonSucceed] {
   match p.recovery_succeeds.get(tag) {
@@ -125,7 +136,15 @@ fn vault_same_root_kept(had : Array[form::Json], incoming : Array[form::Json], r
 /// succession of the chains given (`chainPaths`) leads to (`mergeMemberChain`); the person's own other chains
 /// (`chains` of their own and `ownChains`) kept apart (`ownStationChains`, `mergeOwnStationChains`), `listed` the vaults
 /// the station listed with them.
-fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, bx : base_codec::Json, listed : Array[base_codec::Json] = []) -> Unit {
+fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, bx : base_codec::Json, listed : Array[base_codec::Json] = [], station~ : String = "") -> Bool {
+  let reset_meta = if station.length() > 0 {
+    match self.vault_take_reset_meta_inner(ws, station, bx) {
+      Some(x) => Some(x)
+      None => return false
+    }
+  } else {
+    None
+  }
   let chains : Array[(String, Array[base_codec::Json])] = []
   let own_in : Array[Array[form::Json]] = []
   for f in vj_fields(base_codec::json_get(bx, "chains")) {
@@ -164,14 +183,12 @@ fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, b
   }
   let roles = vj_fields(base_codec::json_get(bx, "roles"))
   let cloud = vault_cloud_subs(self.vault_ws_view(ws))
-  if chains.length() == 0 && own_in.length() == 0 && roles.length() == 0 && cloud.is_none() {
-    return
-  }
+  let chains_ok = if !(chains.length() == 0 && own_in.length() == 0 && roles.length() == 0 && cloud.is_none()) {
   let pinned_root = if sub.length() > 0 { self.vault_person_root(ws, sub) } else { None }
   let given_boxes = vj_arr(base_codec::json_get(bx, "boxes"))
   let pc = self.verified_person_crypto()
   let checks = self.vault_verify_crypto()
-  let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+  self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
     // (the vaults held and the certificates held and given, which choose between two roots no succession joins)
     let held_vaults : Array[base_codec::Json] = []
     for f in h.map("vaults") {
@@ -207,8 +224,32 @@ fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, b
             extra = p.1
           }
         }
-        match vault_member_chain(base_codec::json_obj_get(next, f.0), f.1, f.0, ws, extra, pc, vaults=held_vaults, boxes~, checks~) {
-          Some(chosen) => base_codec::json_obj_set(next, f.0, base_codec::json_arr(chosen))
+        let member_chains : Array[Array[form::Json]] = []
+        let cur_mc = vj_arr(base_codec::json_obj_get(next, f.0))
+        if cur_mc.length() > 0 { member_chains.push(vault_form_entries(cur_mc)) }
+        if f.1.length() > 0 { member_chains.push(vault_form_entries(f.1)) }
+        for xp in extra { if xp.length() > 0 { member_chains.push(xp) } }
+        match h.get_in("memberChainPaths", f.0) {
+          Some(base_codec::Json::Arr(ps)) => {
+            for raw_p in ps {
+              let es = vj_arr(Some(raw_p))
+              if es.length() > 0 { member_chains.push(vault_form_entries(es)) }
+            }
+          }
+          _ => ()
+        }
+        let verified_resets = vault_reset_filter_verified_chains(ws, f.0, vault_reset_resets_for(h, f.0), member_chains, pc, checks=checks)
+        match vault_member_chain_ex(base_codec::json_obj_get(next, f.0), f.1, f.0, ws, extra, pc, vaults=held_vaults, boxes~, checks~, resets=verified_resets) {
+          Some(Some(chosen)) => base_codec::json_obj_set(next, f.0, base_codec::json_arr(chosen))
+          Some(None) => {
+            // P1-4: Rule 0 returned fail-closed None — remove any stale chain for `f.0` instead of keeping it.
+            let kept : Array[(String, base_codec::Json)] = []
+            for kv in next {
+              if kv.0 != f.0 { kept.push(kv) }
+            }
+            next.clear()
+            for kv in kept { next.push(kv) }
+          }
           None => ()
         }
       }
@@ -341,6 +382,18 @@ fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, b
       h.put("memberRoles", base_codec::json_obj(next))
     }
   })
+  } else {
+    true
+  }
+  if !chains_ok {
+    return false
+  }
+  match reset_meta {
+    Some((supports_reset, verified_hashes_by_sub)) =>
+      self.vault_reset_ack_verified_pending(ws, station, supports_reset, verified_hashes_by_sub)
+    None => ()
+  }
+  true
 }
 
 fn vault_form_equal(a : form::Json, b : form::Json) -> Bool {
@@ -463,7 +516,7 @@ fn vault_own_chains_merged(
               signs = true
             }
           }
-          tier = if signs { 2 } else if vault_fold_pub(p, tag).is_some() { 1 } else { 0 }
+          tier = if signs { 2 } else if vault_fold_any_pub(p, tag).is_some() { 1 } else { 0 }
         }
         None => ()
       }
@@ -509,7 +562,57 @@ fn vault_own_rank_after(a : (Int, Double, String, Array[form::Json]), b : (Int, 
 /// that folds is kept; on the same root the rules' fork choice of the two; of another root, the root the words'
 /// succession leads to over the connected roots of the two and `extra` (`chainPaths`), where it joins them; else as
 /// the station chooses (`vault_member_fallback`). None where nothing changes.
+fn vault_member_chain_ex(
+  existing : Option[base_codec::Json],
+  incoming : Array[base_codec::Json],
+  sub : String,
+  ws : String,
+  extra : Array[Array[form::Json]],
+  pc : lock::Crypto,
+  vaults~ : Array[base_codec::Json] = [],
+  boxes~ : Array[base_codec::Json] = [],
+  checks : vault::Crypto = native_vault_crypto(),
+  resets~ : Array[base_codec::Json] = [],
+) -> Option[Option[Array[base_codec::Json]]] {
+  if resets.length() > 0 {
+    let all_chains : Array[Array[form::Json]] = []
+    let cur_existing = vj_arr(existing)
+    if cur_existing.length() > 0 { all_chains.push(vault_form_entries(cur_existing)) }
+    if incoming.length() > 0 { all_chains.push(vault_form_entries(incoming)) }
+    for x in extra { if x.length() > 0 { all_chains.push(x) } }
+    let (has_reset, r_chosen) = vault_reset_choose_chain(ws, sub, all_chains, resets, pc, checks=checks)
+    if has_reset {
+      return match r_chosen {
+        Some(ch) => Some(Some(vault_codec_entries(ch)))
+        None => Some(None)
+      }
+    }
+  }
+  match vault_member_chain_legacy(existing, incoming, sub, ws, extra, pc, vaults~, boxes~, checks~) {
+    Some(ch) => Some(Some(ch))
+    None => None
+  }
+}
+
 fn vault_member_chain(
+  existing : Option[base_codec::Json],
+  incoming : Array[base_codec::Json],
+  sub : String,
+  ws : String,
+  extra : Array[Array[form::Json]],
+  pc : lock::Crypto,
+  vaults~ : Array[base_codec::Json] = [],
+  boxes~ : Array[base_codec::Json] = [],
+  checks : vault::Crypto = native_vault_crypto(),
+  resets~ : Array[base_codec::Json] = [],
+) -> Option[Array[base_codec::Json]] {
+  match vault_member_chain_ex(existing, incoming, sub, ws, extra, pc, vaults~, boxes~, checks~, resets~) {
+    Some(Some(ch)) => Some(ch)
+    _ => None
+  }
+}
+
+fn vault_member_chain_legacy(
   existing : Option[base_codec::Json],
   incoming : Array[base_codec::Json],
   sub : String,
@@ -838,7 +941,7 @@ fn ClientCore::vault_replace_candidate(self : ClientCore, ws : String, lock : va
       continue
     }
     match vault_fold_of(x.1, sub, self.verified_person_crypto()) {
-      Some(p) => if vault_fold_pub(p, tag).is_some() && vault_fold_signs(p, key) { return true }
+      Some(p) => if vault_fold_any_pub(p, tag).is_some() && vault_fold_signs(p, key) { return true }
       None => ()
     }
   }

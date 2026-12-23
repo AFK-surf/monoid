@@ -226,6 +226,12 @@ fn vault_library_keys(v : Option[codec::Json]) -> Array[String] {
   let plain = settings::flag(v, "plain")
   let vaults = settings::items(v, "vaults")
   let out : Array[String] = []
+  if !plain && (settings::text(v, "state") == "partial" || !settings::items(v, "legacyStations").is_empty() || !settings::items(v, "blockedStations").is_empty()) {
+    out.push("partial")
+  }
+  if !plain && settings::flag(v, "canRevertReset") {
+    out.push("reset-alert")
+  }
   if !plain && vault_has_pending_recovery(v) {
     out.push("pending-recovery")
   }
@@ -270,6 +276,9 @@ fn vault_library_keys(v : Option[codec::Json]) -> Array[String] {
     }
   }
   out.push("kept")
+  if !plain && !settings::flag(v, "canRevertReset") && settings::number(v, "archivedVaultCount") > 0.0 {
+    out.push("archived-vaults")
+  }
   if !plain && settings::flag(v, "canRecoverReplaced") {
     out.push("recover-replaced")
   }
@@ -290,6 +299,9 @@ fn vault_library_block(b : view::View, core : settings::Core, here : () -> setti
   let ws = fn() { here().workspace }
   let vault_of = fn(id : String) { fn() { vaults.get(id) } }
   match key {
+    "partial" => vault_partial_node(b, v)
+    "reset-alert" => vault_reset_alert_node(b, core, here, v)
+    "archived-vaults" => vault_archived_node(b, v)
     "pending-recovery" => vault_pending_recovery_node(b, core, ws, v)
     "recovery-lost" => sf::page_card_node(b, fn(k) { sf::card_lines_node(k, fn() { sf::t("web-pages.vault.recoveryLost") }, loc="src/sfpages/vault.pion@stillfail") }, loc="src/sfpages/vault.pion@stillfail")
     "recover-replaced" =>
@@ -921,6 +933,13 @@ pub fn vault_setup_confirm(core : settings::Core, here : settings::Here, v : Opt
   let resuming = setup_pending == "resume"
   let create_only_eff = create_only && !resuming
   let has_recovery = create_only_eff || settings::flag(v, "hasRecovery")
+  let is_tombstone_reset = !resuming && !create_only_eff && settings::text(v, "state") == "orphaned" && settings::flag(v, "tombstoneOnly")
+  if is_tombstone_reset {
+    sf::confirm(sf::t("web-pages.vault.setupConfirm.title"), sf::t("web-pages.vault.setupConfirm.body"), sf::t("web-pages.vault.setupConfirm.action"), warning=sf::t("web-pages.vault.setupConfirm.warning"), facts=vault_confirm_facts(here, v), fn() {
+      vault_run_reset(core, here.workspace)
+    })
+    return
+  }
   let is_first_personal = !resuming && !create_only_eff && !has_recovery && !settings::flag(v, "locked")
   if !is_first_personal {
     sf::confirm(sf::t("web-pages.vault.setupConfirm.title"), sf::t(if has_recovery && !resuming { "web-pages.vault.setupConfirm.bodyExisting" } else { "web-pages.vault.setupConfirm.body" }), sf::t("web-pages.vault.setupConfirm.action"), warning=sf::t(if has_recovery && !resuming { "web-pages.vault.setupConfirm.warningExisting" } else { "web-pages.vault.setupConfirm.warning" }), facts=vault_confirm_facts(here, v), fn() {
@@ -1137,6 +1156,238 @@ fn vault_workspace_create_confirm(core : settings::Core, here : settings::Here, 
 }
 
 ///|
+/// Execute `vault.reset`, keeping any returned 24 recovery words in `settings::recovery_words` so the user saves them.
+fn vault_run_reset(core : settings::Core, ws : String) -> Unit {
+  settings::vault_act(core, ws, "reset", [], sf::t("web-pages.vault.resetDialogAction"), then=fn(said) {
+    if settings::opt_text(Some(said), "words") is Some(words) {
+      if settings::opt_text(Some(said), "recoveryId") is Some(rid) && rid != "" {
+        recovery_ids.set(ws, rid)
+      } else {
+        recovery_ids.remove(ws)
+      }
+      settings::recovery_words.set(ws, (collections::arr_filter(collections::arr_map(utf16::trim(words, chars=" \n").split(" "), fn(w) { w }), fn(w) { w != "" })))
+      settings::recovery_words_changed()
+    } else if settings::flag(Some(said), "recoveryLost") {
+      sfbase::toast_later(sf::t("web-pages.vault.recoveryLost"))
+    }
+  })
+}
+
+///|
+/// iOS 27 concentric confirmation dialog for `vault.reset`: fixed short title, 4 single-line facts
+/// (workspace, device, archived previous vault, shared vaults), and a warning only when another trusted device was active recently.
+pub fn vault_reset_dialog(core : settings::Core, here : settings::Here, v : Option[codec::Json]) -> Unit {
+  let facts : Array[(String, String)] = vault_confirm_facts(here, v)
+  facts.push((sf::t("web-pages.vault.resetDialogArchive"), sf::t("web-pages.vault.resetDialogArchiveVal")))
+  facts.push((sf::t("web-pages.vault.resetDialogShared"), sf::t("web-pages.vault.resetDialogSharedVal")))
+  let recent = settings::flag(v, "oldDeviceRecent")
+  sf::confirm(sf::t("web-pages.vault.resetDialogTitle"), "", sf::t("web-pages.vault.resetDialogAction"), danger=true, facts=facts, body=fn(b) {
+    sf::style_node(b, fn() { vt_tofu_body() }, loc="src/sfpages/vault.pion@stillfail")
+    sf::dialog_facts_card_node(b, facts, inset_out=false, loc="src/sfpages/vault.pion@stillfail")
+    if recent {
+      b.box(fn(w) {
+        sf::style_node(w, fn() { vt_tofu_prose() }, loc="src/sfpages/vault.pion@stillfail")
+        sf::words_node(w, fn() { sf::t("web-pages.vault.resetDialogRecentWarn") }, fn() { vt_warn_words }, loc="src/sfpages/vault.pion@stillfail") |> ignore
+      }, loc="src/sfpages/vault.pion@stillfail") |> ignore
+    }
+  }, fn() {
+    vault_run_reset(core, here.workspace)
+  })
+}
+
+///|
+/// Confirmation dialog for `vault.revertReset` on an active device belonging to the previous trusted root.
+fn vault_revert_dialog(core : settings::Core, here : settings::Here, v : Option[codec::Json]) -> Unit {
+  let facts : Array[(String, String)] = vault_confirm_facts(here, v)
+  let dev = settings::text(v, "latestResetDeviceText")
+  let at = settings::text(v, "latestResetAtText")
+  if dev != "" && at != "" {
+    facts.push((sf::t("common.confirmFact.device"), dev + " (" + at + ")"))
+  } else if dev != "" {
+    facts.push((sf::t("common.confirmFact.device"), dev))
+  }
+  sf::confirm(sf::t("web-pages.vault.revertResetTitle"), sf::t("web-pages.vault.revertResetNote"), sf::t("web-pages.vault.revertResetAction"), facts=facts, fn() {
+    settings::vault_act(core, here.workspace, "revertReset", [], sf::t("web-pages.vault.revertResetAction"))
+  })
+}
+
+fn vault_station_list_text(ids : Array[String]) -> String {
+  ids.join(", ")
+}
+
+///|
+/// Station upgrade / offline warning card for `partial` or blocked resets (`legacyStations` / `blockedStations`).
+fn vault_partial_node(b : view::View, v : () -> Option[codec::Json]) -> Unit {
+  let legacy = fn() { settings::strings(v(), "legacyStations") }
+  let blocked = fn() { settings::strings(v(), "blockedStations") }
+  sf::page_card_node(b, fn(k) {
+    sf::card_lines_node(k, fn() {
+      if !legacy().is_empty() {
+        sf::t("web-pages.vault.partialTitle")
+      } else {
+        sf::t("web-pages.vault.waitingStationsTitle")
+      }
+    }, words=fn() {
+      if !legacy().is_empty() {
+        sf::t("web-pages.vault.partialNote")
+      } else {
+        sf::t("web-pages.vault.partialNoteOffline")
+      }
+    }, loc="src/sfpages/vault.pion@stillfail")
+    sf::icon_points_node(k, fn(p) {
+      p.show(fn() { !legacy().is_empty() }, fn(r) {
+        sf::icon_point_row_node(r, "server", fn() { vault_station_list_text(legacy()) }, loc="src/sfpages/vault.pion@stillfail")
+      }, loc="src/sfpages/vault.pion@stillfail")
+      p.show(fn() { !blocked().is_empty() }, fn(r) {
+        sf::icon_point_row_node(r, "refresh", fn() { vault_station_list_text(blocked()) }, loc="src/sfpages/vault.pion@stillfail")
+      }, loc="src/sfpages/vault.pion@stillfail")
+    }, loc="src/sfpages/vault.pion@stillfail")
+  }, loc="src/sfpages/vault.pion@stillfail")
+}
+
+///|
+/// Urgent unexpected-reset alert card (`canRevertReset == true`) at the top of the library.
+fn vault_reset_alert_node(b : view::View, core : settings::Core, here : () -> settings::Here, v : () -> Option[codec::Json]) -> Unit {
+  let ws = fn() { here().workspace }
+  sf::page_card_node(b, footed=true, fn(k) {
+    sf::card_lines_node(k, fn() { sf::t("web-pages.vault.resetAlertTitle") }, loc="src/sfpages/vault.pion@stillfail")
+    k.show(fn() { settings::text(v(), "resetNoticeText") != "" }, fn(w) {
+      sf::words_node(w, fn() { settings::text(v(), "resetNoticeText") }, fn() { vt_warn_words }, loc="src/sfpages/vault.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/vault.pion@stillfail")
+    sf::card_foot_node(k, fn(f) {
+      sf::button_node(f, fn() { sf::t("web-pages.vault.revertResetAction") }, fn() {
+        vault_revert_dialog(core, signals::untracked(here), signals::untracked(v))
+      }, tone=.Plain, busy=fn() { settings::is_doing(core, ["vault.revertReset"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/vault.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/vault.pion@stillfail")
+  }, loc="src/sfpages/vault.pion@stillfail")
+}
+
+///|
+/// Quiet native group row summarizing archived previous vaults (`!canRevertReset && archivedVaultCount > 0`).
+fn vault_archived_node(b : view::View, v : () -> Option[codec::Json]) -> Unit {
+  let archived_n = fn() { settings::number(v(), "archivedVaultCount").to_int() }
+  let dev = fn() { settings::text(v(), "latestResetDeviceText") }
+  let at = fn() { settings::text(v(), "latestResetAtText") }
+  sf::group_node(b, fn(g) {
+    sf::link_row_node(
+      g,
+      fn() { sf::t("web-pages.vault.archivedTitle") },
+      fn() { },
+      value=fn() { sf::t("web-pages.vault.archivedCount", args=[("n", archived_n().to_string())]) },
+      note=fn() {
+        let d = dev()
+        let t = at()
+        if d != "" && t != "" {
+          sf::t("web-pages.vault.archivedMeta", args=[("device", d), ("when", t)])
+        } else {
+          d
+        }
+      },
+      goes=false,
+      chevron=false,
+      loc="src/sfpages/vault.pion@stillfail",
+    )
+  }, loc="src/sfpages/vault.pion@stillfail")
+}
+
+///|
+/// Path 3 — Orphaned personal vault (`state == "orphaned"`): mirrors `vault_locked_node` layout with
+/// reverse-wrapping recovery footer (`Approve` + conditional `Use recovery key`) and `.Ghost` reset below the card.
+fn vault_orphaned_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read) -> Unit {
+  let ws = fn() { here().workspace }
+  let adb = fn() { (core.topic)("adbShare", collections::ordered_map_new()).get().value }
+  let mine = fn() { settings::personal_lock_step(adb(), here().sub) }
+  let pair_state = fn() { settings::text(settings::field(mine(), "pair"), "state") }
+  let v = fn() { view().value }
+  let can_recover = fn() { settings::flag(v(), "canRecoverReplaced") }
+  let legacy = fn() { settings::strings(v(), "legacyStations") }
+  let blocked = fn() { settings::strings(v(), "blockedStations") }
+  let approve_label = fn() { sf::t("web-pages.vault.approveOnOtherDevice") }
+  let recover_label = fn() { sf::t("web-pages.vault.unlockWithRecovery") }
+  let reset_label = fn() { sf::t("web-pages.vault.resetLostLink") }
+  let doing_join = fn() { settings::is_doing(core, ["adb.personalJoin", "adb.personalCode"], []) }
+  let doing_recover = fn() { settings::is_doing(core, ["vault.recover"], [("workspace", ws())]) }
+  let doing_reset = fn() { settings::is_doing(core, ["vault.reset"], [("workspace", ws())]) }
+  let any_doing = fn() { doing_join() || doing_recover() || doing_reset() }
+  sf::page_card_node(b, footed=true, fn(k) {
+    sf::card_lines_node(
+      k,
+      fn() { sf::t("web-pages.vault.orphanedTitle") },
+      words=fn() {
+        if can_recover() {
+          sf::t("web-pages.vault.orphanedNoteRecoverable")
+        } else {
+          sf::t("web-pages.vault.orphanedNote")
+        }
+      },
+      loc="src/sfpages/vault.pion@stillfail",
+    )
+    k.show(fn() { !legacy().is_empty() || !blocked().is_empty() }, fn(info) {
+      sf::icon_points_node(info, fn(p) {
+        p.show(fn() { !legacy().is_empty() }, fn(r) {
+          sf::icon_point_row_node(r, "server", fn() { sf::t("web-pages.vault.legacyStationsCount", args=[("n", legacy().length().to_string())]) }, rest=fn() { vault_station_list_text(legacy()) }, loc="src/sfpages/vault.pion@stillfail")
+        }, loc="src/sfpages/vault.pion@stillfail")
+        p.show(fn() { !blocked().is_empty() }, fn(r) {
+          sf::icon_point_row_node(r, "refresh", fn() { sf::t("web-pages.vault.waitingStationsTitle") }, rest=fn() { vault_station_list_text(blocked()) }, loc="src/sfpages/vault.pion@stillfail")
+        }, loc="src/sfpages/vault.pion@stillfail")
+      }, loc="src/sfpages/vault.pion@stillfail")
+    }, loc="src/sfpages/vault.pion@stillfail")
+    sf::card_foot_node(k, fn(f) {
+      sf::button_node(f, approve_label, fn() {
+        settings::act(core, signals::untracked(approve_label), "adb.personalJoin", settings::obj([("sub", settings::str(signals::untracked(here).sub))]))
+      }, tone=.Primary, busy=doing_join, disabled=any_doing, card_words=true, loc="src/sfpages/vault.pion@stillfail")
+      |> ignore
+      f.show(can_recover, fn(r) {
+        sf::button_node(r, recover_label, fn() {
+          vault_recover_dialog(core, signals::untracked(ws))
+        }, tone=.Plain, busy=doing_recover, disabled=any_doing, card_words=true, loc="src/sfpages/vault.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/vault.pion@stillfail")
+    }, loc="src/sfpages/vault.pion@stillfail")
+  }, loc="src/sfpages/vault.pion@stillfail")
+  b.show(fn() { pair_state() != "" && pair_state() != "done" }, fn(j) {
+    sf::style_node(j, fn() { vault_elsewhere_join() }, loc="src/sfpages/vault.pion@stillfail")
+    settings::personal_join_node(j, core, mine)
+    j.show(fn() { pair_state() == "finding" || pair_state() == "code" || pair_state() == "wrong" }, fn(c) {
+      let cancel_label = fn() { sf::t("common.cancel") }
+      sf::button_node(c, cancel_label, fn() {
+        settings::act(core, signals::untracked(cancel_label), "adb.personalCancel", settings::obj([]))
+      }, tone=.Ghost, card_words=true, loc="src/sfpages/vault.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/vault.pion@stillfail")
+  }, loc="src/sfpages/vault.pion@stillfail")
+  sf::button_node(b, reset_label, fn() {
+    vault_reset_dialog(core, signals::untracked(here), signals::untracked(v))
+  }, tone=.Ghost, busy=doing_reset, disabled=any_doing, card_words=true, loc="src/sfpages/vault.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// WAL checkpoint-resume card shown when `state == "resetting"`.
+fn vault_resetting_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read) -> Unit {
+  let ws = fn() { here().workspace }
+  let v = fn() { view().value }
+  let blocked = fn() { settings::strings(v(), "blockedStations") }
+  let doing = fn() { settings::is_doing(core, ["vault.reset"], [("workspace", ws())]) }
+  sf::page_card_node(b, footed=true, fn(k) {
+    sf::card_lines_node(k, fn() { sf::t("web-pages.vault.resettingTitle") }, words=fn() { sf::t("web-pages.vault.resettingNote") }, loc="src/sfpages/vault.pion@stillfail")
+    k.show(fn() { !blocked().is_empty() }, fn(info) {
+      sf::icon_points_node(info, fn(p) {
+        sf::icon_point_row_node(p, "server", fn() { sf::t("web-pages.vault.waitingStationsTitle") }, rest=fn() { vault_station_list_text(blocked()) }, loc="src/sfpages/vault.pion@stillfail")
+      }, loc="src/sfpages/vault.pion@stillfail")
+    }, loc="src/sfpages/vault.pion@stillfail")
+    sf::card_foot_node(k, fn(f) {
+      sf::button_node(f, fn() { sf::t("web-pages.vault.resetResume") }, fn() {
+        vault_run_reset(core, signals::untracked(ws))
+      }, tone=.Primary, busy=doing, disabled=doing, card_words=true, loc="src/sfpages/vault.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/vault.pion@stillfail")
+  }, loc="src/sfpages/vault.pion@stillfail")
+}
+
+///|
 /// This device set up (`vault.setup`, which makes the person's own vault when they have none): the first time the
 /// recovery words come back, to be saved.
 fn vault_setup(core : settings::Core, ws : String, snapshot_id? : String, trust_devices? : Array[codec::Json]) -> Unit {
@@ -1324,6 +1575,9 @@ fn vault_first_keys(ws : String, v : Option[codec::Json], include_discover? : Bo
     _ if collections::ordered_map_get_mapkey(settings::recovery_words, ws) is Some(_) => Some(["words"])
     Option::None => Some(["waiting"])
     Some(_) if settings::flag(v, "plain") => Option::None
+    Some(_) if settings::text(v, "state") == "resetting" => Some(with_pending(["vault-resetting"]))
+    Some(_) if settings::text(v, "state") == "orphaned" && settings::flag(v, "tombstoneOnly") => Some(with_pending(["off"]))
+    Some(_) if settings::text(v, "state") == "orphaned" => Some(with_pending(collections::arr_concat(["vault-orphaned"], collections::arr_map(settings::items(v, "vaults"), fn(r) { "named/" + settings::text(Some(r), "id") }))))
     Some(_) if !settings::flag(v, "available") => Some(collections::arr_concat(["read-only"], collections::arr_map(settings::items(v, "vaults"), fn(r) { "named/" + settings::text(Some(r), "id") })))
     Some(_) if !settings::flag(v, "canSign") && settings::text(v, "confirmText") != "" => Some(with_pending(["confirm-signer"]))
     Some(_) if !settings::flag(v, "canSign") && settings::text(v, "stateText") != "" => Some(with_pending(["lock-waiting"]))
@@ -1372,6 +1626,8 @@ fn vault_first_node(b : view::View, core : settings::Core, here : () -> settings
     "read-only" => sf::page_note_node(b, fn() { sf::t("android-settings.vault.readOnly") }, loc="src/sfpages/vault.pion@stillfail")
     "not-signer" => vault_gate_node(b, core, "web-pages.vault.notSigner", "web-pages.vault.notSignerWhy")
     "tofu-confirm" => vault_tofu_confirm_node(b, core, here, view)
+    "vault-orphaned" => vault_orphaned_node(b, core, here, view)
+    "vault-resetting" => vault_resetting_node(b, core, here, view)
     "vault-locked" => vault_locked_node(b, core, here, view)
     "confirm-signer" => vault_confirm_node(b, core, ws, view)
     // (what it waits for, in the core's words, nothing to press: it comes by itself)
@@ -1404,7 +1660,7 @@ fn vault_locked_node(b : view::View, core : settings::Core, here : () -> setting
   let reset_label = fn() { sf::t("web-pages.vault.resetLostLink") }
   let doing_join = fn() { settings::is_doing(core, ["adb.personalJoin", "adb.personalCode"], []) }
   let doing_recover = fn() { settings::is_doing(core, ["vault.recover"], [("workspace", ws())]) }
-  let doing_reset = fn() { settings::is_doing(core, ["adb.personalRestart"], []) }
+  let doing_reset = fn() { settings::is_doing(core, ["vault.reset", "adb.personalRestart"], [("workspace", ws())]) }
   let any_doing = fn() { doing_join() || doing_recover() || doing_reset() }
   sf::page_card_node(b, footed=true, fn(k) {
     k.show(fn() { notice.get() != "" }, fn(w) {
@@ -1441,15 +1697,7 @@ fn vault_locked_node(b : view::View, core : settings::Core, here : () -> setting
     }, loc="src/sfpages/vault.pion@stillfail")
   }, loc="src/sfpages/vault.pion@stillfail")
   sf::button_node(b, reset_label, fn() {
-    let sub = signals::untracked(here).sub
-    sf::confirm(
-      sf::t("web-pages.vault.resetConfirmTitle"),
-      sf::t("web-pages.vault.resetConfirmNote"),
-      sf::t("web-pages.vault.resetConfirmAction"),
-      fn() {
-        settings::act(core, sf::t("web-pages.vault.resetConfirmAction"), "adb.personalRestart", settings::obj([("sub", settings::str(sub))]))
-      },
-    )
+    vault_reset_dialog(core, signals::untracked(here), signals::untracked(view).value)
   }, tone=.Ghost, busy=doing_reset, disabled=any_doing, card_words=true, loc="src/sfpages/vault.pion@stillfail")
   |> ignore
 }
@@ -1556,9 +1804,11 @@ fn vault_tofu_confirm_node(b : view::View, core : settings::Core, here : () -> s
 fn vault_off_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read) -> Unit {
   let ws = fn() { here().workspace }
   sf::page_card_node(b, footed=true, fn(k) {
-    sf::card_lines_node(k, fn() { sf::t("android-settings.vault.offTitle") }, words=fn() { sf::t("android-settings.vault.offWhat") }, note=fn() { sf::t("android-settings.vault.offAgents") + "\n" + sf::t("android-settings.vault.offUnlock") }, loc="src/sfpages/vault.pion@stillfail")
+    sf::card_lines_node(k, fn() { sf::t("android-settings.vault.offTitle") }, words=fn() { sf::t("android-settings.vault.offWhat") }, note=fn() {
+      sf::t("android-settings.vault.offAgents") + "\n" + sf::t("android-settings.vault.offUnlock")
+    }, loc="src/sfpages/vault.pion@stillfail")
     sf::card_foot_node(k, fn(f) {
-      sf::button_node(f, fn() { sf::t("android-settings.vault.turnOn") }, fn() { vault_setup_confirm(core, signals::untracked(here), signals::untracked(view).value, create_only=false) }, tone=.Primary, busy=fn() { settings::is_doing(core, ["vault.setup"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/vault.pion@stillfail")
+      sf::button_node(f, fn() { sf::t("android-settings.vault.turnOn") }, fn() { vault_setup_confirm(core, signals::untracked(here), signals::untracked(view).value, create_only=false) }, tone=.Primary, busy=fn() { settings::is_doing(core, ["vault.setup", "vault.reset"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/vault.pion@stillfail")
       |> ignore
       f.show(fn() { !settings::flag(view().value, "plain") && settings::flag(view().value, "canRecoverReplaced") }, fn(r) {
         sf::button_node(r, fn() { sf::t("web-pages.vault.recoverReplaced.recover") }, fn() { vault_recover_dialog(core, signals::untracked(ws)) }, tone=.Ghost, busy=fn() { settings::is_doing(core, ["vault.recover"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/vault.pion@stillfail")
@@ -2113,7 +2363,7 @@ fn vault_id(r : codec::Json) -> String {
 fn vault_named_by(v : view::View, view : () -> settings::Read) -> signals::KeyedList[String, codec::Json] {
   let named = signals::computed(fn(_) {
     let x = view().value
-    if x is Some(_) && (!settings::flag(x, "available") || settings::text(x, "lockedReason") == "unverified_new_root") {
+    if x is Some(_) && (!settings::flag(x, "available") || settings::text(x, "lockedReason") == "unverified_new_root" || (settings::text(x, "state") == "orphaned" && !settings::flag(x, "tombstoneOnly"))) {
       settings::items(x, "vaults")
     } else {
       []

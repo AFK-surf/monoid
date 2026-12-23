@@ -1,5 +1,9 @@
 import "base_codec"
+import "form"
+import "host_native"
 import "sql_db"
+import "station_cloud"
+import "station_rules_bridge"
 import "station_sys"
 import "station_vault"
 
@@ -152,23 +156,51 @@ fn resolve_move_ws(auth_ws : String, body : base_codec::Json) -> Result[String, 
   Ok(eff_ws)
 }
 
-pub fn move_vault_put(_w : World, data : String, auth_ws : String, body : base_codec::Json) -> Result[String, String] {
-  move_vault_put_local(data, auth_ws, body)
+pub fn move_vault_put(
+  w : World,
+  data : String,
+  auth_ws : String,
+  body : base_codec::Json,
+  actor_opt : Option[VaultActor] = None,
+  told : Option[(VaultTold) -> Unit] = None,
+  grants_told : Option[() -> Unit] = None,
+) -> Result[String, String] {
+  move_vault_put_local(data, auth_ws, body, actor_opt=actor_opt, files_opt=Some(host_native::cloud_files(w)), now_ms=clock_now_ms(w), told=told, grants_told=grants_told)
 }
 
-pub fn move_vault_put_local(data : String, auth_ws : String, body : base_codec::Json) -> Result[String, String] {
+pub fn move_vault_put_local(
+  data : String,
+  auth_ws : String,
+  body : base_codec::Json,
+  actor_opt : Option[VaultActor] = None,
+  files_opt : Option[station_cloud::CloudFs] = None,
+  now_ms : Int64 = 0L,
+  told : Option[(VaultTold) -> Unit] = None,
+  grants_told : Option[() -> Unit] = None,
+) -> Result[String, String] {
   let eff_ws = resolve_move_ws(auth_ws, body)?
   let owner = field(body, "owner").trim()
   if owner == "" { return Err("ws and owner are required") }
   let key = move_vault_key(eff_ws, owner)
 
   let _ = MOVE_VAULT_LOCK.lock()
-  let out = move_vault_put_locked(data, eff_ws, owner, key, body)
+  let out = move_vault_put_locked(data, eff_ws, owner, key, body, actor_opt, files_opt, now_ms, told, grants_told)
   MOVE_VAULT_LOCK.unlock()
   out
 }
 
-fn move_vault_put_locked(data : String, eff_ws : String, owner : String, key : String, body : base_codec::Json) -> Result[String, String] {
+fn move_vault_put_locked(
+  data : String,
+  eff_ws : String,
+  owner : String,
+  key : String,
+  body : base_codec::Json,
+  actor_opt : Option[VaultActor],
+  files_opt : Option[station_cloud::CloudFs],
+  now_ms : Int64,
+  told : Option[(VaultTold) -> Unit],
+  grants_told : Option[() -> Unit],
+) -> Result[String, String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
     Err(e) => return Err(e.message)
@@ -290,11 +322,116 @@ fn move_vault_put_locked(data : String, eff_ws : String, owner : String, key : S
       Err(e) => Err(sql_db::SqlError::{ code: 1, message: e })
     }
   })
-  db.close()
   match res {
-    Err(e) => Err(e.message)
-    Ok(_) => Ok("{\"ok\":true}")
+    Err(e) => { db.close(); return Err(e.message) }
+    Ok(_) => ()
   }
+  // P0-4: Process carried `vault_resets` AFTER the staging tx commits, reusing the exact same
+  // validation, chain-merge, anti-rollback, and zero-leak cleanup path as `PUT /vault/reset`.
+  let mut resets_accepted = 0
+  match base_codec::json_get(body, "resets") {
+    Some(Arr(rs)) if rs.length() > 0 => {
+      if rs.length() > MOVE_VAULT_PAGE {
+        db.close()
+        return Err("too many vault resets in one move.vault.put page")
+      }
+      let fs = match files_opt {
+        Some(f) => f
+        None => {
+          db.close()
+          return Err("cloud files unavailable to verify moved vault resets")
+        }
+      }
+      let owner_sub_hint = field(body, "ownerSub").trim()
+      let owner_sub = if owner_sub_hint != "" {
+        owner_sub_hint
+      } else {
+        field(rs[0], "sub").trim()
+      }
+      if owner_sub == "" {
+        db.close()
+        return Err("move.vault.put resets require ownerSub")
+      }
+      for rr in rs {
+        if field(rr, "sub") != owner_sub {
+          db.close()
+          return Err("move.vault.put resets must belong to ownerSub alone")
+        }
+      }
+      let carried_chains : Map[String, Array[form::Json]] = Map::new()
+      match base_codec::json_get(body, "resetChains") {
+        Some(Obj(cfs)) => {
+          for kv in cfs {
+            match kv.1 {
+              Arr(xs) if xs.length() > 0 => {
+                let cs : Array[form::Json] = []
+                for x in xs { cs.push(station_rules_bridge::base_to_form(x)) }
+                carried_chains.set(kv.0, cs)
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      let st = station_cloud::CloudStore::open(data, fs)
+      let st_id = match st.state { Some(s) => s.station; None => "" }
+      // R3 P1-3 / R4 P2-3: Encrypted vault move items often carry `owner = sub` (not email); resolve `owner_email`
+      // from `seen-devices.json`, active workspace lock, or `vault_requests` (`sub` + `owner`), else keep `""`
+      // (never pass `sub` as an email) so zero-leak cleanup matches by `personal_vault_ids` and `owner_email` when known.
+      let mut resolved_owner_email = if owner.contains("@") { jscase::lower(owner) } else { "" }
+      if resolved_owner_email == "" {
+        let (seen_emails, _) = read_seen_members(data, eff_ws, fs)
+        match seen_emails.get(owner_sub) {
+          Some(em) if em.contains("@") => resolved_owner_email = jscase::lower(em.trim())
+          _ => ()
+        }
+      }
+      if resolved_owner_email == "" {
+        match st.locked(now_ms.to_double() / 1000.0, ws=Some(eff_ws)) {
+          Some(entry) => match entry.state {
+            Some(l) => match l.members.get(owner_sub) {
+              Some(mem) if mem.email.contains("@") => resolved_owner_email = jscase::lower(mem.email.trim())
+              _ => ()
+            }
+            None => ()
+          }
+          None => ()
+        }
+      }
+      if resolved_owner_email == "" {
+        match db.all("SELECT body FROM vault_requests WHERE ws=?", [text(eff_ws)]) {
+          Ok(rrows) => {
+            for rr in rrows {
+              match base_codec::json_parse(row_text(rr, "body")) {
+                Ok(jb) => {
+                  let r_sub = field(jb, "sub")
+                  let r_owner = field(jb, "owner").trim()
+                  if r_sub == owner_sub && r_owner.contains("@") {
+                    resolved_owner_email = jscase::lower(r_owner)
+                    break
+                  }
+                }
+                Err(_) => ()
+              }
+            }
+          }
+          Err(_) => ()
+        }
+      }
+      match apply_reset_entries_for_move(actor_opt, db, data, st_id, fs, eff_ws, owner_sub, resolved_owner_email, rs, carried_chains, now_ms, told=told, grants_told=grants_told) {
+        Ok(n) => resets_accepted = n
+        Err(e) => { db.close(); return Err(e) }
+      }
+    }
+    _ => ()
+  }
+  db.close()
+  Ok(base_codec::json_stringify(base_codec::json_obj([
+    ("ok", base_codec::json_bool(true)),
+    ("serves", strings(["vault-reset"])),
+    ("resetsAccepted", base_codec::json_int(resets_accepted)),
+  ])))
 }
 
 pub fn move_vault_back(_w : World, data : String, auth_ws : String, body : base_codec::Json) -> Result[String, String] {

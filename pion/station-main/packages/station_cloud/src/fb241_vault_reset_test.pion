@@ -1,0 +1,316 @@
+// FB-241 Rule 0 unit tests & deterministic cross-layer parity vectors for `station_cloud::vault_lock`.
+// Covers matrix items:
+//   #1 FB-241 repro (old vault/lock -> reset -> Rule 0 selects new lock, old lock excluded from personal lock)
+//   #5 ?copy=1 / old vault / old cert / future `at` cannot revert Rule 0
+//   #6 Multi-station fork convergence (gen DESC -> hash ASC, ignoring `at`, arrival-order independent)
+//   #9 Shared workspace vault isolation (old root stays separately verifiable; new lock never inherits old key)
+//   #10 Missing / invalid / retired-without-successor `to_root` fails closed (never falls back to Rule 1/2/3)
+
+import "crypto"
+import "form"
+import "lock"
+import "station_rules_bridge"
+
+fn vr_seed(tag : Int) -> Bytes {
+  let b = Bytes::new(32)
+  for i in 0..<32 { b[i] = ((tag + i * 13) % 256) as Byte }
+  b
+}
+
+fn vr_hex(tag : Int) -> String {
+  crypto::bytes_to_hex(vr_seed(tag))
+}
+
+fn vr_pub(tag : Int) -> String {
+  match crypto::ed25519_public_key(vr_seed(tag)) {
+    Ok(b) => crypto::bytes_to_hex(b)
+    Err(_) => panic("ed25519_public_key failed")
+  }
+}
+
+fn vr_concat(a : Bytes, b : Bytes) -> Bytes {
+  let out = Bytes::new(a.length() + b.length())
+  for i in 0..<a.length() { out[i] = a[i] }
+  for j in 0..<b.length() { out[a.length() + j] = b[j] }
+  out
+}
+
+fn vr_sign_reset(
+  ws : String,
+  sub : String,
+  gen : Int64,
+  prev : String,
+  from_r : String,
+  to_r : String,
+  dev : String,
+  at : Int64,
+  seed_tag : Int,
+) -> VaultResetSummary {
+  let seed = vr_seed(seed_tag)
+  let pk = "ed25519:" + vr_pub(seed_tag)
+  let without_sig = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("kind", form::Json::Str("vault.reset")),
+    ("ws", form::Json::Str(ws)),
+    ("sub", form::Json::Str(sub)),
+    ("gen", form::Json::Num(gen.to_double())),
+    ("prev", form::Json::Str(prev)),
+    ("from", form::Json::Str(from_r)),
+    ("to", form::Json::Str(to_r)),
+    ("device", form::Json::Str(dev)),
+    ("at", form::Json::Num(at.to_double())),
+  ])
+  let canon = match form::canonical(without_sig) { Ok(s) => s; Err(e) => panic(e) }
+  let digest = crypto::sha256(canon.to_bytes())
+  let sig_b = match crypto::ed25519_sign(seed, vr_concat("stillfail-vault-reset/1\x00".to_bytes(), digest)) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("kind", form::Json::Str("vault.reset")),
+    ("ws", form::Json::Str(ws)),
+    ("sub", form::Json::Str(sub)),
+    ("gen", form::Json::Num(gen.to_double())),
+    ("prev", form::Json::Str(prev)),
+    ("from", form::Json::Str(from_r)),
+    ("to", form::Json::Str(to_r)),
+    ("device", form::Json::Str(dev)),
+    ("at", form::Json::Num(at.to_double())),
+    ("sig", form::Json::Obj([
+      ("key", form::Json::Str(pk)),
+      ("alg", form::Json::Str("Ed25519")),
+      ("sig", form::Json::Str(crypto::bytes_to_hex(sig_b))),
+    ])),
+  ])
+  let h = match station_rules_bridge::vault_reset_hash(body) { Ok(v) => v; Err(e) => panic(e) }
+  VaultResetSummary::{
+    ws, sub, gen, prev, from_root: from_r, to_root: to_r, device: dev, at, hash: h, sig_key: pk, body,
+  }
+}
+
+// R2: Every test uses DISTINCT seeds for device log `key` and vault `sign_key`!
+fn vr_genesis_distinct(sub : String, log_tag : Int, sign_tag : Int, at : Double) -> (String, String, String, Array[form::Json]) {
+  let log_sh = vr_hex(log_tag)
+  let log_ph = vr_pub(log_tag)
+  let sign_ph = vr_pub(sign_tag)
+  let e = make_signed_entry(log_sh, log_ph, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:" + sub)),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("sub", form::Json::Str(sub)),
+      ("device", form::Json::Obj([
+        ("key", form::Json::Str("ed25519:" + log_ph)),
+        ("id", form::Json::Str(log_ph)),
+        ("label", form::Json::Str("dev")),
+        ("sign_key", form::Json::Str("ed25519:" + sign_ph)),
+      ])),
+    ])),
+  ])
+  (hash_of_entry(e), log_ph, sign_ph, [e])
+}
+
+fn vr_add_device_distinct(sub : String, auth_log_tag : Int, new_log_tag : Int, new_sign_tag : Int, seq : Int, prev : String, at : Double) -> form::Json {
+  let auth_sh = vr_hex(auth_log_tag)
+  let auth_ph = vr_pub(auth_log_tag)
+  let new_log_ph = vr_pub(new_log_tag)
+  let new_sign_ph = vr_pub(new_sign_tag)
+  make_signed_entry(auth_sh, auth_ph, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:" + sub)),
+    ("seq", form::Json::Num(seq.to_double())),
+    ("prev", form::Json::Str(prev)),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([
+      ("key", form::Json::Str("ed25519:" + new_log_ph)),
+      ("id", form::Json::Str(new_log_ph)),
+      ("label", form::Json::Str("D2")),
+      ("sign_key", form::Json::Str("ed25519:" + new_sign_ph)),
+    ])),
+  ])
+}
+
+fn vr_remove_device(sub : String, auth_log_tag : Int, rm_log_tag : Int, seq : Int, prev : String, at : Double) -> form::Json {
+  let auth_sh = vr_hex(auth_log_tag)
+  let auth_ph = vr_pub(auth_log_tag)
+  let rm_log_ph = vr_pub(rm_log_tag)
+  make_signed_entry(auth_sh, auth_ph, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:" + sub)),
+    ("seq", form::Json::Num(seq.to_double())),
+    ("prev", form::Json::Str(prev)),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str("device.remove")),
+    ("body", form::Json::Obj([
+      ("key", form::Json::Str("ed25519:" + rm_log_ph)),
+    ])),
+  ])
+}
+
+fn vr_retire(sub : String, seed_tag : Int, seq : Int, prev : String, at : Double) -> form::Json {
+  let sh = vr_hex(seed_tag)
+  let ph = vr_pub(seed_tag)
+  make_signed_entry(sh, ph, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:" + sub)),
+    ("seq", form::Json::Num(seq.to_double())),
+    ("prev", form::Json::Str(prev)),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str("chain.retire")),
+    ("body", form::Json::Obj([
+      ("reason", form::Json::Str("reset")),
+    ])),
+  ])
+}
+
+test "FB-241 #1/#5/#9/#10: Rule 0 overrides old vault/box/future-at and fails closed when to_root is missing or retired" {
+  let ws = "ws_fb241_vec"
+  let sub = "alice"
+  // Distinct seeds for log keys vs sign_keys!
+  let (r_old, dev_old, sign_old, ch_old) = vr_genesis_distinct(sub, 41, 141, 1000.0)
+  let (r_new, dev_new, sign_new, ch_new) = vr_genesis_distinct(sub, 42, 142, 1010.0)
+  let pk_old = "ed25519:" + sign_old
+  let pk_new = "ed25519:" + sign_new
+
+  let members : Map[String, String] = Map::new()
+  members.set(sub, "alice@example.com")
+  let roles : Map[String, String] = Map::new()
+  roles.set(sub, "owner")
+
+  // Old live personal vault + old cert + huge future timestamp `at` simulating `?copy=1` resurrection.
+  let old_vault = VaultRecordSummary::{ owner: sub, deleted: false, sig_key: pk_old, members: [sub] }
+  let old_box = BoxCertSummary::{ device: dev_old, at: 9999999999L, raw: form::Json::Obj([("sig", form::Json::Obj([("key", form::Json::Str(pk_old))]))]) }
+  let r1 = vr_sign_reset(ws, sub, 1L, "", r_old, r_new, dev_new, 2000L, 142)
+
+  let src = PersonalLockSources::{
+    chains: [(r_old, ch_old), (r_new, ch_new)],
+    member_emails: members,
+    member_roles: roles,
+    vaults: [old_vault],
+    boxes: [old_box],
+    resets: [r1],
+    cert_ok: fn(l : lock::LockState, c : BoxCertSummary) -> Bool { l.devices.contains(c.device) },
+  }
+  let pl = personal_vault_lock(ws, src)
+  debug_assert(pl.persons.get(sub) == Some(r_new), "Rule 0 MUST select r_new over old vault & future-at cert")
+  debug_assert(pl.devices.contains(dev_new) && !pl.devices.contains(dev_old), "Rule 0 MUST keep only dev_new active")
+
+  // P0-3a: Post-reset adding D2 and removing D1 MUST keep Rule 0 pointing to r_new with D2 active!
+  let dev_d2 = vr_pub(43)
+  let e1 = vr_add_device_distinct(sub, 42, 43, 143, 1, r_new, 2100.0)
+  let e2 = vr_remove_device(sub, 43, 42, 2, hash_of_entry(e1), 2200.0)
+  let src_rot = PersonalLockSources::{ ..src, chains: [(r_old, ch_old), (r_new, [ch_new[0], e1, e2])] }
+  let pl_rot = personal_vault_lock(ws, src_rot)
+  debug_assert(pl_rot.persons.get(sub) == Some(r_new), "P0-3: removing original signer D1 after adding D2 MUST NOT lock out Rule 0")
+  debug_assert(pl_rot.devices.contains(dev_d2) && !pl_rot.devices.contains(dev_new), "P0-3: D2 must be active and D1 removed")
+
+  // P0-3b: Using log key (42) instead of sign_key (142) to sign vault.reset MUST fail closed!
+  let r1_wrong_key = vr_sign_reset(ws, sub, 1L, "", r_old, r_new, dev_new, 2000L, 42)
+  let pl_wrong_key = personal_vault_lock(ws, PersonalLockSources::{ ..src, resets: [r1_wrong_key] })
+  debug_assert(pl_wrong_key.persons.get(sub).is_none(), "P0-3: reset signed by log key instead of sign_key MUST fail closed")
+
+  // P0-2: from == to MUST fail closed!
+  let r1_self = vr_sign_reset(ws, sub, 1L, "", r_new, r_new, dev_new, 2000L, 142)
+  let pl_self = personal_vault_lock(ws, PersonalLockSources::{ ..src, resets: [r1_self] })
+  debug_assert(pl_self.persons.get(sub).is_none(), "P0-2: reset with from == to MUST fail closed")
+
+  // Item #9: shared workspace vault signed by pk_old stays outside new lock's signing authority.
+  let shared_v = VaultRecordSummary::{ owner: sub, deleted: false, sig_key: pk_old, members: [sub, "bob"] }
+  let src_shared = PersonalLockSources::{ ..src, vaults: [old_vault, shared_v] }
+  let pl_shared = personal_vault_lock(ws, src_shared)
+  debug_assert(pl_shared.persons.get(sub) == Some(r_new), "shared vault signed by old key must NOT pull Rule 0 back to r_old")
+  debug_assert(!pl_shared.sign_keys.contains(dev_old), "new lock must NOT inherit old signing keys")
+  debug_assert(pk_new != pk_old, "distinct keys")
+
+  // Item #10a: missing `to_root` MUST fail closed (None), never falling back to Rule 1/2/3 (`r_old`).
+  let src_missing = PersonalLockSources::{ ..src, chains: [(r_old, ch_old)] }
+  let pl_missing = personal_vault_lock(ws, src_missing)
+  debug_assert(pl_missing.persons.get(sub).is_none(), "missing to_root must NOT fall back to r_old")
+  debug_assert(!pl_missing.devices.contains(dev_old), "missing to_root must NOT admit dev_old")
+
+  // Item #10b: retired `to_root` without successor MUST fail closed, never falling back to `r_old`.
+  let ret_e = vr_retire(sub, 42, 1, r_new, 2500.0)
+  let src_retired = PersonalLockSources::{ ..src, chains: [(r_old, ch_old), (r_new, [ch_new[0], ret_e])] }
+  let pl_retired = personal_vault_lock(ws, src_retired)
+  debug_assert(pl_retired.persons.get(sub).is_none(), "retired to_root without successor must fail closed")
+
+  // P1-9: Safe mode OFF boundary (`safe_roots`): pre-safe-mode reset NOT pointing to or starting from `safe_root` fails closed!
+  let safe_map_other : Map[String, String] = Map::new()
+  safe_map_other.set(sub, vr_hex(99))
+  let pl_safe_mismatch = personal_vault_lock(ws, src, safe_roots=safe_map_other)
+  debug_assert(pl_safe_mismatch.persons.get(sub).is_none(), "P1-9: pre-safe-mode reset unrelated to safe_root MUST fail closed")
+  let safe_map_match_from : Map[String, String] = Map::new()
+  safe_map_match_from.set(sub, r_old)
+  let pl_safe_from = personal_vault_lock(ws, src, safe_roots=safe_map_match_from)
+  debug_assert(pl_safe_from.persons.get(sub) == Some(r_new), "P1-9: reset starting from safe_root MUST succeed")
+  let safe_map_match_to : Map[String, String] = Map::new()
+  safe_map_match_to.set(sub, r_new)
+  let pl_safe_to = personal_vault_lock(ws, src, safe_roots=safe_map_match_to)
+  debug_assert(pl_safe_to.persons.get(sub) == Some(r_new), "P1-9: reset pointing to safe_root MUST succeed")
+
+  // Item #10c: tampered reset record signature MUST fail closed (never fall back to `r_old`).
+  let bad_body = match r1.body {
+    form::Json::Obj(fs) => {
+      let next : Array[(String, form::Json)] = []
+      for kv in fs {
+        if kv.0 == "sig" {
+          next.push(("sig", form::Json::Obj([
+            ("key", form::Json::Str(pk_old)),
+            ("alg", form::Json::Str("Ed25519")),
+            ("sig", form::Json::Str("00")),
+          ])))
+        } else {
+          next.push(kv)
+        }
+      }
+      form::Json::Obj(next)
+    }
+    other => other
+  }
+  let bad_r1 = VaultResetSummary::{ ..r1, sig_key: pk_old, body: bad_body }
+  let src_bad = PersonalLockSources::{ ..src, resets: [bad_r1] }
+  let pl_bad = personal_vault_lock(ws, src_bad)
+  debug_assert(pl_bad.persons.get(sub).is_none(), "invalid reset signature must fail closed")
+}
+
+test "FB-241 #6: deterministic Rule 0 fork convergence (chain length DESC -> hash ASC, ignoring `at`, order independent)" {
+  let ws = "ws_fb241_vec"
+  let sub = "alice"
+  let (r_a, _, _, _) = vr_genesis_distinct(sub, 51, 151, 1000.0)
+  let (r_b, dev_b, _, _) = vr_genesis_distinct(sub, 52, 152, 1005.0)
+  let (r_c, dev_c, _, _) = vr_genesis_distinct(sub, 53, 153, 1010.0)
+
+  // Branch 1: shorter chain (gen=1) with huge future `at=9999999999`
+  let f_short = vr_sign_reset(ws, sub, 1L, "", r_a, r_b, dev_b, 9999999999L, 152)
+  // Branch 2: equal-length fork (gen=1) with tiny `at=10`
+  let f_tie = vr_sign_reset(ws, sub, 1L, "", r_a, r_c, dev_c, 10L, 153)
+  let expected_tie_hash = if f_short.hash < f_tie.hash { f_short.hash } else { f_tie.hash }
+
+  let (has1, w1) = select_winning_reset(ws, sub, [f_short, f_tie])
+  let (has2, w2) = select_winning_reset(ws, sub, [f_tie, f_short])
+  debug_assert(has1 && has2, "both orders recognize resets")
+  let w1_h = match w1 { Some(x) => x.hash; None => "" }
+  let w2_h = match w2 { Some(x) => x.hash; None => "" }
+  debug_assert(w1_h == expected_tie_hash, "equal gen breaks tie by smallest hash, never `at`")
+  debug_assert(w2_h == expected_tie_hash, "arrival order must not affect tie winner")
+
+  // Extend Branch 2 to gen=2 with tiny `at=20`: longer chain MUST beat gen=1 regardless of `at` or hash!
+  let f_long = vr_sign_reset(ws, sub, 2L, f_tie.hash, r_c, r_b, dev_b, 20L, 152)
+  // Also inject an unlinked orphan gen=99 claiming bogus `prev`: must be ignored!
+  let f_orphan = vr_sign_reset(ws, sub, 99L, "0000000000000000000000000000000000000000000000000000000000000000", r_a, r_b, dev_b, 9999999999L, 152)
+
+  let (_, wa) = select_winning_reset(ws, sub, [f_short, f_tie, f_long, f_orphan])
+  let (_, wb) = select_winning_reset(ws, sub, [f_orphan, f_long, f_short, f_tie])
+  let (_, wc) = select_winning_reset(ws, sub, [f_tie, f_orphan, f_short, f_long])
+  let wa_h = match wa { Some(x) => x.hash; None => "" }
+  let wb_h = match wb { Some(x) => x.hash; None => "" }
+  let wc_h = match wc { Some(x) => x.hash; None => "" }
+  debug_assert(wa_h == f_long.hash, "longer valid chain wins ignoring future `at` and unlinked orphan")
+  debug_assert(wb_h == f_long.hash, "order B converges")
+  debug_assert(wc_h == f_long.hash, "order C converges")
+}

@@ -812,6 +812,12 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
     }
     "vault-joins-changed" => self.vault_read_joins(address, fn() -> Unit { () })
     "vault-grants-changed" => self.vault_grants_read(address)
+    "vault-reset" => {
+      // P0-6: Immediately re-read `/vault/boxes` + `/vault/resets` + `/vault/vaults` on live reset push
+      // so old devices surface the strong alert and `canRevertReset` without waiting for manual refresh.
+      self.vault_read_station(address, true)
+      self.vault_touched(ws)
+    }
     "vault-item" =>
     match (vj_field(d, "vault"), vj_field(d, "id")) {
       (Some(vid), Some(iid)) => {
@@ -944,6 +950,6 @@ fn ClientCore::vault_mark_settled(self : ClientCore, id : String) -> Unit {
 
 /// Whether `name` is a station's event of the vault (`heard`'s names).
 fn is_vault_event(name : String) -> Bool {
-  name == "vault" || name == "vault-gone" || name == "vault-discover" || name == "vault-joins-changed" || name == "vault-grants-changed" || name == "vault-item" ||
+  name == "vault" || name == "vault-gone" || name == "vault-discover" || name == "vault-joins-changed" || name == "vault-grants-changed" || name == "vault-reset" || name == "vault-item" ||
   name == "vault-box" || name == "vault-ask" || name == "vault-plain" || name == "vault-request"
 }

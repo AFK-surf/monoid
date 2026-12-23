@@ -1717,6 +1717,38 @@ pub fn fixture_page(mode : String) -> String {
       fx.vault_own = "non-cas-head"
       fx_adb.v = "lock-outside"
     }
+    "settings-vault-orphaned-recoverable" => {
+      fx.vault_own = "orphaned-recoverable"
+      fx.vault_recover_replaced = true
+      fx_adb.v = "lock-outside"
+    }
+    "settings-vault-orphaned-unrecoverable" => {
+      fx.vault_own = "orphaned-unrecoverable"
+      fx.vault_recover_replaced = false
+      fx_adb.v = "lock-outside"
+    }
+    "settings-vault-reset-dialog" => {
+      fx.vault_own = "orphaned-recoverable"
+      fx.vault_recover_replaced = true
+      fx_adb.v = "lock-outside"
+      fixture_open.desk = "vault-reset-dialog"
+    }
+    "settings-vault-partial" => {
+      fx.vault_own = "partial"
+    }
+    "settings-vault-unlocked-alert" => {
+      fx.vault_own = "unlocked-alert"
+    }
+    "settings-vault-unlocked-archived" => {
+      fx.vault_own = "unlocked-archived"
+    }
+    "settings-vault-tombstone" => {
+      fx.vault_own = "tombstone"
+      fx.vault_off = true
+    }
+    "settings-vault-resetting" => {
+      fx.vault_own = "resetting"
+    }
     "settings-vault-own-finding" => {
       fx.vault_own = "outside"
       fx_adb.v = "lock-finding"
@@ -2002,7 +2034,7 @@ pub fn fixture_page(mode : String) -> String {
     // the page of a connect of another kind, none of its sessions yet
     "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" | "settings-connect-telegram" | "settings-connect-auto" | "settings-connect-auto-on" | "settings-connect-comma-auto" | "settings-connect-comma-auto-worker" | "settings-connect-visibility" | "settings-connect-visibility-auto" | "settings-connect-comma-visibility" => "connect:ws1/st1#k1"
     "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-platform-hub" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" | "settings-new-connect-platform-telegram" | "settings-new-connect-telegram" | "settings-new-connect-telegram-pair" | "settings-new-connect-telegram-pair-expired" | "settings-new-connect-telegram-pair-paired" => "connects"
-    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-mine" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-non-cas-head" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
+    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-mine" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-non-cas-head" | "settings-vault-orphaned-recoverable" | "settings-vault-orphaned-unrecoverable" | "settings-vault-reset-dialog" | "settings-vault-partial" | "settings-vault-unlocked-alert" | "settings-vault-unlocked-archived" | "settings-vault-tombstone" | "settings-vault-resetting" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
     "settings-vault-grants" => "vault-grants"
     "settings-vault-item" | "settings-vault-item-cross" | "settings-vault-item-mine" => "vault-item:v1#it1"
@@ -4456,14 +4488,14 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     }
     "vaults" =>
     Some(obj(collections::arr_concat(({ let out : Array[(String, codec::Json)] = []; out.push(("available", codec::Json::True)); if mode == "settings-vault-trusted" { out.push(("ownDeviceCount", codec::Json::Number(1.0, None))) }; out.push(// (no safe mode: the vault its person's own all the same, `locked` saying only safe mode's off)
-      ("locked", (if (fx.vault_own == "") { codec::Json::True } else { codec::Json::False }))); out.push(("canSign", (if (fx.vault_own != "outside" && fx.vault_own != "non-cas-head" && !["confirm", "syncing", "waiting", "waiting-was", "replaced", "replaced-was"].contains(fx.lock_case)) { codec::Json::True } else { codec::Json::False }))); out.push(("setUp", (if (!fx.vault_off) { codec::Json::True } else { codec::Json::False }))); if fx.vault_own == "non-cas-head" { out.push(("securityNoticeText", str("另一台设备重置并新建了空密钥库（它无法读取你原有的密钥）。如非本人操作，请检查账号安全。"))); out.push(("lockedReason", str("unverified_new_root"))) }; out.push(("canCreateWorkspace", (if (fx.vault_workspace == "create") { codec::Json::True } else { codec::Json::False }))); let given : Array[(String, codec::Json)] = (if fx.vault_recover_replaced { [("canRecoverReplaced", codec::Json::True)] } else { [] }); for x3 in given { out.push(x3) }; out.push(("plainLeft", codec::Json::Number(fx.plain_left.to_double(), Option::None))); out.push(("vaults", // (none where it is on nowhere: settings-vault-off in safe mode too)
-      if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != "" || (fx.vault_off && !fx.vault_elsewhere) {
+      ("locked", (if (fx.vault_own == "") { codec::Json::True } else { codec::Json::False }))); out.push(("canSign", (if (fx.vault_own != "outside" && fx.vault_own != "non-cas-head" && fx.vault_own != "orphaned-recoverable" && fx.vault_own != "orphaned-unrecoverable" && !["confirm", "syncing", "waiting", "waiting-was", "replaced", "replaced-was"].contains(fx.lock_case)) { codec::Json::True } else { codec::Json::False }))); out.push(("setUp", (if (!fx.vault_off) { codec::Json::True } else { codec::Json::False }))); if fx.vault_own == "non-cas-head" { out.push(("securityNoticeText", str("另一台设备重置并新建了空密钥库（它无法读取你原有的密钥）。如非本人操作，请检查账号安全。"))); out.push(("lockedReason", str("unverified_new_root"))) }; if fx.vault_own == "orphaned-recoverable" || fx.vault_own == "orphaned-unrecoverable" { out.push(("state", str("orphaned"))); out.push(("archivedVaultCount", codec::Json::Number(1.0, None))); out.push(("oldDeviceRecent", codec::Json::True)); if fx.vault_own == "orphaned-recoverable" { out.push(("legacyStations", codec::Json::Array([codec::Json::String("Maple")]))) } }; if fx.vault_own == "partial" { out.push(("state", str("partial"))); out.push(("archivedVaultCount", codec::Json::Number(1.0, None))); out.push(("legacyStations", codec::Json::Array([codec::Json::String("Maple")]))); out.push(("latestResetDeviceText", str("林的 MacBook Pro"))); out.push(("latestResetAtText", str("刚刚"))) }; if fx.vault_own == "unlocked-alert" { out.push(("state", str("unlocked"))); out.push(("archivedVaultCount", codec::Json::Number(1.0, None))); out.push(("canRevertReset", codec::Json::True)); out.push(("latestResetGen", codec::Json::Number(1.0, None))); out.push(("latestResetDeviceText", str("林的 MacBook Pro"))); out.push(("latestResetAtText", str("2 小时前"))); out.push(("resetNoticeText", str("2 小时前在 林的 MacBook Pro 重置了密钥库。如非本人操作，可恢复旧密钥库。"))) }; if fx.vault_own == "unlocked-archived" { out.push(("state", str("unlocked"))); out.push(("archivedVaultCount", codec::Json::Number(1.0, None))); out.push(("canRevertReset", codec::Json::False)); out.push(("latestResetDeviceText", str("林的 MacBook Pro"))); out.push(("latestResetAtText", str("2 小时前"))) }; if fx.vault_own == "tombstone" { out.push(("state", str("orphaned"))); out.push(("tombstoneOnly", codec::Json::True)) }; if fx.vault_own == "resetting" { out.push(("state", str("resetting"))); out.push(("resetStep", str("publish_cert"))); out.push(("blockedStations", codec::Json::Array([codec::Json::String("Maple")]))) }; out.push(("canCreateWorkspace", (if (fx.vault_workspace == "create") { codec::Json::True } else { codec::Json::False }))); let given : Array[(String, codec::Json)] = (if fx.vault_recover_replaced { [("canRecoverReplaced", codec::Json::True)] } else { [] }); for x3 in given { out.push(x3) }; out.push(("plainLeft", codec::Json::Number(fx.plain_left.to_double(), Option::None))); out.push(("vaults", // (none where it is on nowhere: settings-vault-off in safe mode too)
+      if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_own == "orphaned-recoverable" || fx.vault_own == "orphaned-unrecoverable" || fx.vault_own == "tombstone" || fx.vault_discover != "" || (fx.vault_off && !fx.vault_elsewhere) {
         codec::Json::Array([])
       } else if fx.vault_workspace == "has" {
         codec::Json::Array([fx_vault_row(), fx_workspace_vault_row()])
       } else {
         codec::Json::Array([fx_vault_row(single=mode == "settings-vault-trusted")])
-    })); out.push(("requests", if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != "" {
+    })); out.push(("requests", if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_own == "orphaned-recoverable" || fx.vault_own == "orphaned-unrecoverable" || fx.vault_own == "tombstone" || fx.vault_own == "resetting" || fx.vault_discover != "" {
       codec::Json::Array([])
     } else {
       let reqs = [
@@ -4474,7 +4506,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       }
       codec::Json::Array(reqs)
     })); out.push(("refused", codec::Json::Array([]))); out.push(// (the core's words of it: its requests wait; none where no vault of theirs is kept)
-      ("statusText", str(if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != "" { "" } else if fx.vault_workspace == "has" { fill("android-settings.vault.waiting", [("n", "2")]) } else { fill("android-settings.vault.waiting", [("n", "1")]) }))); out.push(("statusBad", (if (!(fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != "")) { codec::Json::True } else { codec::Json::False }))); out.push(("thisDeviceText", str("林的 MacBook Pro"))); out }), collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat((if fx.vault_discover != "" {
+      ("statusText", str(if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_own == "orphaned-recoverable" || fx.vault_own == "orphaned-unrecoverable" || fx.vault_own == "tombstone" || fx.vault_own == "resetting" || fx.vault_discover != "" { "" } else if fx.vault_workspace == "has" { fill("android-settings.vault.waiting", [("n", "2")]) } else { fill("android-settings.vault.waiting", [("n", "1")]) }))); out.push(("statusBad", (if (!(fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_own == "orphaned-recoverable" || fx.vault_own == "orphaned-unrecoverable" || fx.vault_own == "tombstone" || fx.vault_own == "resetting" || fx.vault_discover != "")) { codec::Json::True } else { codec::Json::False }))); out.push(("thisDeviceText", str("林的 MacBook Pro"))); out }), collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat((if fx.vault_discover != "" {
       let disc_fields : Array[(String, codec::Json)] = [("id", str("v-ws")), ("name", str("Workspace 密钥库")), ("ownerName", str("林")), ("memberCount", codec::Json::Number(3.0, Option::None)), ("requested", (if (fx.vault_discover == "requested") { codec::Json::True } else { codec::Json::False }))]
       if fx.vault_discover == "requested" {
         disc_fields.push(("requestedAt", codec::Json::Number(1700000100.0, Option::None)))
@@ -4482,7 +4514,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       }
       [("availableWorkspaceVaults", codec::Json::Array([obj(disc_fields)])), ("hasRecovery", codec::Json::False)]
     } else {
-      [("hasRecovery", (if (!fx.vault_off) { codec::Json::True } else { codec::Json::False }))]
+      [("hasRecovery", (if (!fx.vault_off && fx.vault_own != "orphaned-unrecoverable") { codec::Json::True } else { codec::Json::False }))]
     }), (if fx.this_device_code != "" { [("thisDeviceCode", str(fx.this_device_code))] } else { [] })), (if fx.vault_tofu == "setup" { [("thisDeviceTofuCode", str("K7M4-PX2N-9QRT-8VW3"))] } else { [] })), (if fx.vault_tofu == "done" { [("thisLockCode", str("7J3K-M9PQ-2WXR-4TV8"))] } else { [] })), (if fx.vault_tofu == "confirm" || fx.vault_tofu == "confirm-multi" {
       [
         (
@@ -4892,6 +4924,19 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     // recovery words to write down, what was plain from before moved in (views/vault.ts `setup`)
     // 开启 with no safe mode (settings-vault-own-off): lin's own lock begun with this device on it, the vault made, the
     // recovery words to write down, what was plain from before moved in (views/vault.ts `setup`)
+    "vault.reset" => {
+      fx.vault_own = "on"
+      fx.vault_off = false
+      fx.vault_recover_replaced = false
+      fx_changed()
+      Some(Ok(obj([("ok", codec::Json::True), ("state", str("unlocked")), ("gen", codec::Json::Number(1.0, None)), ("words", str(fx_words().join(" "))), ("made", str("v2")), ("recoveryId", str("r-reset"))])))
+    }
+    "vault.revertReset" => {
+      fx.vault_own = "on"
+      fx.vault_off = false
+      fx_changed()
+      Some(Ok(obj([("ok", codec::Json::True), ("state", str("unlocked")), ("gen", codec::Json::Number(2.0, None))])))
+    }
     "vault.setup" if fx.vault_own == "off" => {
       fx.vault_own = "on"
       if fx.vault_tofu == "setup" {
