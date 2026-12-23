@@ -71,7 +71,7 @@ fn wide_budget_open(w : Double, h : Double, platform : Int, a11y? : Bool, local_
       }
     }
   }
-  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=false, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_realsize/wide_switch_budget_test.mbt:64:11-74:4@stillfail")
+  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=true, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_realsize/wide_switch_budget_test.mbt:64:11-74:4@stillfail")
   t.motion_unjudged(true)
   if local_station != "" {
     t.set_app_said("local_station", local_station)
@@ -737,7 +737,7 @@ test "wide switch budget (dim 5b): side panel passive tabs hot-return with 0 bod
       }
     }
   }
-  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=1280.0, h=800.0, platform=0, window_corner=sfapptest::test_window_corner(0), corners_held=false, words_over_held=false, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_realsize/wide_switch_budget_test.mbt:837:11-847:4@stillfail")
+  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=1280.0, h=800.0, platform=0, window_corner=sfapptest::test_window_corner(0), corners_held=false, words_over_held=true, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_realsize/wide_switch_budget_test.mbt:837:11-847:4@stillfail")
   t.motion_unjudged(true)
   t.run_for(sfapptest::squeeze_opening)
   t.run_for(sfapptest::kept_switch_over_ms)

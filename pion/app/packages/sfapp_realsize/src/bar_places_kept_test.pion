@@ -265,7 +265,7 @@ test "bar places kept: on 大屏 rail switch parks Place(profiles) with zero reb
       }
     }
   }
-  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=false, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_realsize/bar_places_kept_test.mbt:268:11-278:4@stillfail")
+  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=true, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_realsize/bar_places_kept_test.mbt:268:11-278:4@stillfail")
   t.motion_unjudged(true)
   t.set_a11y(true)
   t.run_for(sfapptest::squeeze_opening)
@@ -485,7 +485,7 @@ test "bar places kept: Home taken back over a core that answers late shows what 
       }
     }
   }
-  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=home_again_window.1, h=home_again_window.2, platform=home_again_window.3, window_corner=sfapptest::test_window_corner(home_again_window.3), corners_held=false, words_over_held=false, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_realsize/bar_places_kept_test.mbt:477:11-487:4@stillfail")
+  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=home_again_window.1, h=home_again_window.2, platform=home_again_window.3, window_corner=sfapptest::test_window_corner(home_again_window.3), corners_held=false, words_over_held=true, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_realsize/bar_places_kept_test.mbt:477:11-487:4@stillfail")
   // (the core's client keeping what the places open on as it lets it go, as src/stillfail's main has it)
   core::client.keep(sfbase::topic_kept)
   t.motion_unjudged(true)

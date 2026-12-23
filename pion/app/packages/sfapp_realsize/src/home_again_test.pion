@@ -65,7 +65,7 @@ fn home_again_open(tag : String, period : Double, reduced? : Bool, checks? : Boo
       }
     }
   }
-  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=false, env=collections::arr_concat([("STILLFAIL_LOCALE", "zh")], (if reduced { [("INVAR_REDUCE_MOTION", "1")] } else { [] })), loc="src/sfapp_realsize/home_again_test.mbt:56:11-66:4@stillfail")
+  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=true, env=collections::arr_concat([("STILLFAIL_LOCALE", "zh")], (if reduced { [("INVAR_REDUCE_MOTION", "1")] } else { [] })), loc="src/sfapp_realsize/home_again_test.mbt:56:11-66:4@stillfail")
   t.motion_unjudged(true)
   if !checks {
     t.check_looks(false)

@@ -107,7 +107,7 @@ fn p4c2_open_realsize(
     platform=platform,
     window_corner=sfapptest::test_window_corner(platform),
     corners_held=false,
-    words_over_held=false,
+    words_over_held=true,
     keeps_sources=false,
     env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")],
     begun=fn() {

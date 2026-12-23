@@ -75,7 +75,7 @@ fn screen_in(mode : String, win : (String, Double, Double, Int, String), lang : 
   let env = [("STILLFAIL_LOCALE", lang), ("INVAR_REDUCE_MOTION", "1")]
   if dark { env.push(("STILLFAIL_DARK", "1")) }
   if comma { env.push(("STILLFAIL_LOOK", "comma")) }
-  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=test_window_corner(platform), window_inset=window_inset, corners_held=false, words_over_held=moves_held, keeps_sources=comma, env=env, loc=made_at)
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=test_window_corner(platform), window_inset=window_inset, corners_held=false, words_over_held=true, keeps_sources=comma, env=env, loc=made_at)
   // (`moves_held` false: how what moves goes frame to frame not judged at all (words_over, rows_steady, sizes_steady,
   // gaps_steady: Tester::motion_unjudged), not worked out on every frame for no one to read: held to nothing, sizes and
   // gaps steady were a quarter of the real size's wide sweep, 2026-11-16)
