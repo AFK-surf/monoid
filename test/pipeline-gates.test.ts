@@ -3752,7 +3752,7 @@ test("darwin-arm64 station-pion builds capture nm symbol maps before strip and u
   const stripIdx = buildSh.indexOf('strip "$out"');
   assert.ok(symmapIdx >= 0, "build.sh checks STATION_HOST_SYMMAP / STATION_HOST_SYMMAP_DIR for darwin-arm64");
   assert.ok(stripIdx > symmapIdx, "build.sh writes the symbol map before stripping the darwin-arm64 binary");
-  assert.match(buildSh.slice(symmapIdx, stripIdx), /nm -n "\$out" \| gzip -c > "\$symmap\.tmp"/);
+  assert.match(buildSh.slice(symmapIdx, stripIdx), /LC_ALL=C nm -n "\$out" \| gzip -n -c > "\$symmap\.tmp"/);
   assert.match(buildSh.slice(symmapIdx, stripIdx), /mv -f "\$symmap\.tmp" "\$symmap"/);
 
   const checkUploadStep = (

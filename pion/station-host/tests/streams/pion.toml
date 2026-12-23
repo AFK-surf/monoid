@@ -5,10 +5,10 @@ version = "0.1.0"
 [dependencies]
 station_sys = { path = "../../../station-main/packages/station_sys" }
 host_shim = { path = "../../../station/packages/host_shim" }
-json = { git = "https://github.com/AFK-surf/pion.git", rev = "829180ba2568575747748e3b79d7bbdf35df5a8d", subdir = "std/json" }
+json = { git = "https://github.com/AFK-surf/pion.git", rev = "9173ac34eae0909b9768a43cfc7d8aeb6e6a07a8", subdir = "std/json" }
 host_runtime = { path = "../../host_runtime" }
 host_http = { path = "../../host_http" }
-proc = { git = "https://github.com/AFK-surf/pion.git", rev = "829180ba2568575747748e3b79d7bbdf35df5a8d", subdir = "std/proc" }
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "9173ac34eae0909b9768a43cfc7d8aeb6e6a07a8", subdir = "std/proc" }
 
 [link.linux]
 c_sources = ["sockets.c"]

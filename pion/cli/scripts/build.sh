@@ -132,11 +132,10 @@ cat > "$work/cc.sh" <<EOF
 #!/bin/sh
 exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
 EOF
+# The CC wrapper hides Zig from pionc. Use its archiver to index ARM64 COFF before pionc checks the archive.
+if [ "$target" = win32-arm64 ]; then export AR="${cc[0]}"; fi
 sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc "$work/cc.sh" \
   "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$work/libcli.a" "$CLI_DIR/packages/stillfail_cli"
-# pionc writes arm64_win's static library with no archive symbol map (pion/station-main/scripts/build.sh): indexed here,
-# or lld takes MinGW's own main for the program's.
-if [ "$target" = "win32-arm64" ]; then "${cc[0]}" ranlib "$work/libcli.a"; fi
 rt_extra=()
 if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then rt_extra+=('-D__builtin_cpu_supports(x)=0'); fi
 "${cc[@]}" -std=c11 -Os "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"

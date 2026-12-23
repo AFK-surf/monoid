@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2504,14 +2505,14 @@ test("check-base and check-linux take what changed from plan's range, so a queue
   }
 });
 
-test("station-host reuses a private C driver name only for the same compiler command", (t) => {
-  const sh = readFileSync(join(root, "pion/station-host/scripts/build.sh"), "utf8");
+test("CLI reuses a private C driver name only for the same compiler command", (t) => {
+  const sh = readFileSync(join(root, "pion/cli/scripts/build.sh"), "utf8");
   const dir = mkdtempSync(join(tmpdir(), "station-cc-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  // Run the target and wrapper sections without downloading Zig or compiling the host.
-  const targets = sh.slice(sh.indexOf('case "$target" in\n  darwin-arm64)'), sh.indexOf('if [ -n "${SHELL_LIB:-}"'));
+  // Run the target and wrapper sections without downloading Zig or compiling the CLI.
+  const targets = sh.slice(sh.indexOf('case "$target" in\n  darwin-arm64)'), sh.indexOf('# pionc compiles every'));
   const wrapper = sh.slice(sh.indexOf('cat > "$work/cc.sh"'), sh.indexOf('sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc'));
-  function driver(target: string, hash = "sha256sum", flag = "-O2", prefix = "build-", sha = "a".repeat(40)) {
+  function driver(target: string, hash = "sha256sum", flag = "-O2", prefix = "build-") {
     const bin = mkdtempSync(join(dir, "bin-"));
     const work = mkdtempSync(join(dir, prefix));
     const name = execFileSync("bash", ["-euc", `
@@ -2525,7 +2526,7 @@ test("station-host reuses a private C driver name only for the same compiler com
         test -x "$(command -v "$CC")"
         echo "$CC"
       '
-    `], { encoding: "utf8", env: { ...process.env, root, bin, work, target, flag, hash, PION_SHA: sha } }).trim();
+    `], { encoding: "utf8", env: { ...process.env, root, bin, work, target, flag, hash, CLI_HOST_CC: "0" } }).trim();
     return name;
   }
   const mac = driver("darwin-arm64");
@@ -2533,7 +2534,6 @@ test("station-host reuses a private C driver name only for the same compiler com
   assert.equal(driver("darwin-arm64"), mac);
   assert.equal(driver("darwin-arm64", "shasum"), mac);
   assert.notEqual(driver("darwin-arm64", "sha256sum", "-Os"), mac);
-  assert.notEqual(driver("darwin-arm64", "sha256sum", "-O2", "build-", "b".repeat(40)), mac);
   const linux = driver("linux-x64");
   assert.match(linux, /^station-cc-[a-f0-9]{64}$/);
   assert.notEqual(linux, mac);
@@ -2543,6 +2543,46 @@ test("station-host reuses a private C driver name only for the same compiler com
   assert.match(windows, /^station-cc-[a-f0-9]{64}$/);
   assert.equal(windows, driver("win32-arm64"));
   assert.notEqual(windows, driver("win32-x64"));
+});
+
+test("station-host gives pionc the target driver and the pinned revision", () => {
+  const sh = readFileSync(join(root, "pion/station-host/scripts/build.sh"), "utf8");
+  const targets = sh.slice(sh.indexOf('case "$target" in\n  darwin-arm64)'), sh.indexOf('if [ -n "${SHELL_LIB:-}"'));
+  const exportCC = sh.split("\n").find((line) => line.startsWith("export CC="));
+  assert.ok(exportCC);
+  function driver(target: string, sha = "a".repeat(40)) {
+    return execFileSync("bash", ["-euc", `
+      ensure_zig() { echo zig; }
+      ${targets}
+      ${exportCC}
+      echo "$CC"
+    `], { encoding: "utf8", env: { ...process.env, target, PION_SHA: sha } }).trim();
+  }
+  assert.match(driver("linux-x64"), /^zig cc -target x86_64-linux-gnu\.2\.28 /);
+  assert.match(driver("win32-arm64"), /^zig cc -target aarch64-windows-gnu /);
+  assert.match(driver("darwin-arm64"), /^cc -arch arm64 /);
+  assert.notEqual(driver("linux-x64"), driver("linux-x64", "b".repeat(40)));
+});
+
+test("station builds reject a manifest for another runtime, linker or target", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "station-provenance-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pionc = join(dir, "pionc");
+  const rt = join(dir, "pion_rt.o");
+  writeFileSync(pionc, '#!/bin/sh\ntest "$*" = "provenance --json -- out" && echo "$MANIFEST"\n', { mode: 0o755 });
+  writeFileSync(rt, "runtime");
+  const hash = createHash("sha256").update("runtime").digest("hex");
+  function verify(target: string, linker: string) {
+    const manifest = { target, link: { linker_kind: linker, rt_sha256: hash } };
+    return spawnSync("sh", ["pion/station/scripts/ensure-pionc.sh", "--verify-provenance", "out", "amd64_sysv"], {
+      cwd: root, encoding: "utf8", env: { ...process.env, PIONC: pionc, PION_RT_LIB: rt, MANIFEST: JSON.stringify(manifest) },
+    });
+  }
+  assert.equal(verify("amd64_sysv", "lld").status, 0);
+  assert.match(verify("arm64", "lld").stderr, /target or linker/);
+  assert.match(verify("amd64_sysv", "ld64").stderr, /target or linker/);
+  writeFileSync(rt, "other");
+  assert.match(verify("amd64_sysv", "lld").stderr, /linked runtime/);
 });
 
 test("station-host's zig download gives up on a stalled connection instead of hanging to the job's limit", () => {
