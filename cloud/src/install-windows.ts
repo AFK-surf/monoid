@@ -929,12 +929,9 @@ $stoppedPrev = $false
 function CleanupOld {
   & $old
   Remove-Item -LiteralPath (Join-Path $data 'app.before-replace') -Recurse -Force -ErrorAction SilentlyContinue
-  # The Nodes no release here runs on any more: all of them once it runs on none.
-if ($nodeDir) {
-  Get-ChildItem (Join-Path $data 'node') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $nodeDir } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-} else {
-  Remove-Item -LiteralPath (Join-Path $data 'node') -Recurse -Force -ErrorAction SilentlyContinue
-}
+  # Legacy station runtime Nodes (v<ver>) no release runs on any more; preserve station-owned node-v* and global.
+  $keepNode = if ($nodeDir) { Split-Path -Leaf $nodeDir } else { $null }
+  Get-ChildItem -LiteralPath (Join-Path $data 'node') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -cmatch '^v[0-9]' -and (-not $keepNode -or $_.Name -ne $keepNode) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 function RollbackRestart([string]$why) {

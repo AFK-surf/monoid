@@ -689,6 +689,7 @@ fn renewables(
 ) -> Unit {
   cap_thumbs(data, station_jobs::THUMBS_CAP / 4L)
   remove_stale_entries(w, t, data, data + "/node", ".part-", station_jobs::HOUR_MS, now)
+  remove_stale_entries(w, t, data, data + "/node", ".old-", station_jobs::HOUR_MS, now)
   keep_newest_files(w, data, "config.json.bak-", station_jobs::CONFIG_BACKUPS_KEPT)
   clean_orphan_marks(w, data + "/transcript-marks")
   match run_dedicated_caches_if_due(w, t, data, p, lock, dedicated, tier, now, station_jobs::EXTERNAL_CACHES_PRESSURE_MS, hooks=dedicated_hooks) {

@@ -613,6 +613,7 @@ fn upkeep_files(
   let _ = prune_expired_repo_bundles(w, data, now)
   keep_newest_files(w, data, "config.json.bak-", 3)
   remove_stale_entries(w, t, data, data + "/node", ".part-", 86400000L, now)
+  remove_stale_entries(w, t, data, data + "/node", ".old-", 86400000L, now)
   clean_orphan_marks(w, data + "/transcript-marks")
   clean_gone_board_files(w, t, data, data + "/board-files", 86400000L, now)
   let _ = clean_retiring_dir(data)

@@ -632,8 +632,8 @@ test("a Windows release with no NODE_VERSION (the MoonBit station) gets no Node:
     assert.ok(block.includes(what), what);
     assert.ok(!outside.includes(what), `${what} outside the block for a release that names its Node`);
   }
-  // Its cache beside the data: the others' where it runs on one, all of it where it runs on none.
-  assert.match(script, /if \(\$nodeDir\) \{\n  Get-ChildItem \(Join-Path \$data 'node'\) -Directory[^\n]*\n\} else \{\n  Remove-Item -LiteralPath \(Join-Path \$data 'node'\) -Recurse -Force -ErrorAction SilentlyContinue\n\}/);
+  // Its cache beside the data: only legacy v[0-9]* runtime dirs are pruned (preserving station-owned node-v* and global).
+  assert.match(script, /\$keepNode = if \(\$nodeDir\) \{ Split-Path -Leaf \$nodeDir \} else \{ \$null \}\n  Get-ChildItem -LiteralPath \(Join-Path \$data 'node'\) -Directory -ErrorAction SilentlyContinue \| Where-Object \{ \$_\.Name -cmatch '\^v\[0-9\]' -and \(-not \$keepNode -or \$_\.Name -ne \$keepNode\) \} \| Remove-Item -Recurse -Force -ErrorAction SilentlyContinue/);
   // What runs of a release is ended by its programs' names, the MoonBit station's among them.
   assert.match(script, /\$_\.Name -in 'node\.exe', 'stillfail-station\.exe', 'stillfail-station-w\.exe', 'stillfail-reader\.exe'/);
 });
@@ -1066,5 +1066,62 @@ test("Windows RollbackRestart restores the previous app directory, Scheduled Tas
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("Windows CleanupOld only prunes legacy v[0-9]* runtime dirs and preserves node-v*, global, and <data>\\node", async (t) => {
+  for (const script of [windowsInstallScript("https://ember.test", "stable", "en"), bundledWindowsInstallScript("en")]) {
+    const fn = /^function CleanupOld \{[\s\S]*?^\}$/m.exec(script)?.[0];
+    assert.ok(fn, "CleanupOld function found");
+    assert.match(fn, /\$_\.Name -cmatch '\^v\[0-9\]'/, "only legacy v[0-9]* runtime directories are targeted");
+    assert.match(fn, /\$keepNode = if \(\$nodeDir\) \{ Split-Path -Leaf \$nodeDir \} else \{ \$null \}/, "handles both set and empty $nodeDir");
+    assert.doesNotMatch(fn, /Remove-Item\b[^\n]*Join-Path \$data 'node'/, "never removes <data>\\node itself");
+  }
+  await t.test("CleanupOld executes cleanly in PowerShell for set and null $nodeDir", { skip: !powershell && "no PowerShell" }, async () => {
+    const script = windowsInstallScript("https://ember.test", "stable", "en");
+    const fn = /^function CleanupOld \{[\s\S]*?^\}$/m.exec(script)?.[0];
+    assert.ok(fn);
+    const root = mkdtempSync(join(tmpdir(), "win-cleanup-old-"));
+    const decoy = join(root, "decoy-station");
+    mkdirSync(join(decoy, "node", "v20.0.0"), { recursive: true });
+    writeFileSync(join(decoy, "node", "v20.0.0", "keep"), "untouched");
+    try {
+      const modes = ["with-node-dir", "null-node-dir"] as const;
+      const each = modes.map((mode) => {
+        const data = join(root, mode);
+        const nodeRoot = join(data, "node");
+        mkdirSync(join(nodeRoot, "v22.19.0"), { recursive: true });
+        mkdirSync(join(nodeRoot, "v24.21.0"), { recursive: true });
+        mkdirSync(join(nodeRoot, "node-v24.22.1-win-x64"), { recursive: true });
+        mkdirSync(join(nodeRoot, "global"), { recursive: true });
+        writeFileSync(join(nodeRoot, "node-v24.22.1-win-x64", "npm.cmd"), "own-npm");
+        writeFileSync(join(nodeRoot, "global", "codex.cmd"), "global-codex");
+        const nodeDirExpr = mode === "with-node-dir" ? `'${q(join(nodeRoot, "v24.21.0"))}'` : "$null";
+        return `& {\n$data = '${q(data)}'\n$nodeDir = ${nodeDirExpr}\n$old = {}\n${fn}\nCleanupOld\n}`;
+      });
+      const psFile = join(root, "cleanup.ps1");
+      writeFileSync(psFile, "\ufeff$ErrorActionPreference = 'Stop'\n" + each.join("\n") + "\n");
+      const env: Record<string, string> = { STILLFAIL_DATA: decoy };
+      for (const k of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE"]) {
+        if (process.env[k]) env[k] = process.env[k]!;
+      }
+      const ran = await runPs(
+        powershell!,
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", psFile],
+        { env: env as unknown as NodeJS.ProcessEnv, timeout: 60_000 },
+      );
+      assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      for (const mode of modes) {
+        const nodeRoot = join(root, mode, "node");
+        assert.equal(existsSync(nodeRoot), true, `${mode}: <data>\\node preserved`);
+        assert.equal(existsSync(join(nodeRoot, "v22.19.0")), false, `${mode}: old legacy v22 pruned`);
+        assert.equal(existsSync(join(nodeRoot, "v24.21.0")), mode === "with-node-dir", `${mode}: current v24 kept iff $nodeDir set`);
+        assert.equal(readFileSync(join(nodeRoot, "node-v24.22.1-win-x64", "npm.cmd"), "utf8"), "own-npm", `${mode}: station own-Node preserved`);
+        assert.equal(readFileSync(join(nodeRoot, "global", "codex.cmd"), "utf8"), "global-codex", `${mode}: global npm packages preserved`);
+      }
+      assert.equal(readFileSync(join(decoy, "node", "v20.0.0", "keep"), "utf8"), "untouched", "decoy STILLFAIL_DATA untouched");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 });

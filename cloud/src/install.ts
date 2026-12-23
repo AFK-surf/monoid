@@ -827,12 +827,12 @@ if [ -f "$tmp/stillfail/NODE_VERSION" ]; then
   fi
   ln -s "$node_dir" "$tmp/stillfail/node"
 fi
-# The Nodes no release here runs on any more, once it runs on this one (a running old one keeps its binary open): all
-# of them once it runs on none (the MoonBit station's release names no NODE_VERSION).
+# Legacy station runtime Nodes (v[0-9]*) no release runs on any more; preserve station-owned node-v* and global.
 prune_node() {
-  [ -n "$node_dir" ] || { rm -rf "$cur/node"; return 0; }
-  for d in "$(dirname "$node_dir")"/v*; do
-    [ "$d" = "$node_dir" ] || rm -rf "$d"
+  for d in "$cur/node"/v[0-9]*; do
+    [ -e "$d" ] || [ -L "$d" ] || continue
+    [ -n "$node_dir" ] && [ "$d" = "$node_dir" ] && continue
+    rm -rf "$d"
   done
 }
 
