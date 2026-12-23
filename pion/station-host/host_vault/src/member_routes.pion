@@ -67,17 +67,23 @@ pub fn VaultDoor::member(self : VaultDoor, w : World, m : Member, method : Strin
   let files = host_native::cloud_files(w)
   let now_ms = clock_now_ms(w)
   let db = match sql_db::Db::attach(self.actor.path, wait_ms=2000) { Ok(d) => d; Err(_) => return said(503, "vault_unavailable", "vault storage unavailable") }
+  let pairs = query_pairs(query)
+  let personal = [false]
   let answer = self.route_with(
     db,
     m,
     method,
     rest,
-    query_pairs(query),
+    pairs,
     raw,
     now_ms,
     home,
     fn() -> Bool { plain_library(w, self.data, m.workspace) },
-    fn(ws : String) -> Option[lock::LockState] { vault_lock_with(self.data, self.station, ws, files, now_ms, db=Some(db)) },
+    fn(ws : String) -> Option[lock::LockState] {
+      let state = vault_lock_with(self.data, self.station, ws, files, now_ms, db=Some(db))
+      personal[0] = match state { Some(l) => l.genesis == ""; None => false }
+      state
+    },
     told=told,
     chains_fn=Some(fn(ws : String) -> form::Json { personal_chains_for_boxes(self.data, ws, files, Some(db)) }),
     own_chains_fn=Some(fn(ws : String, sub : String) -> Array[form::Json] { personal_own_chains_for_boxes(self.data, ws, sub, files, Some(db)) }),
@@ -87,6 +93,10 @@ pub fn VaultDoor::member(self : VaultDoor, w : World, m : Member, method : Strin
     files=Some(files),
   )
   db.close()
+  match vault_refusal_line(method, rest, pairs, answer, personal[0], m.sub, m.device) {
+    Some(line) => io_eprintln(w, line)
+    None => ()
+  }
   answer
 }
 

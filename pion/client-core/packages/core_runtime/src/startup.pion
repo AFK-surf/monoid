@@ -178,6 +178,7 @@ fn start_runtime_on_shell(
     conn_seq=Some(device_conn_seq),
   )
   if !(comma.is_none() && is_loopback_http_url(origin)) && default_st == "st-local" { core.set_default_placeholder(true) }
+  core.set_vault_warning(log_runtime_warn)
   wire_process_auth_epoch_tx(core)
   core.push_only = push_only
   core.set_maint_web(runtime_web())

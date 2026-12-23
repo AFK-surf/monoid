@@ -17,6 +17,8 @@ import { isDeletedVaultWrite, type VaultStore } from "../../vault/store.ts";
 import type { Route } from "../admin.ts";
 import type { Events, To } from "../events.ts";
 import { type Answer, type Request, json, param, refusalFields } from "../request.ts";
+import { safeReason } from "../../vault/refusal-log.ts";
+import { log } from "../../ops/log.ts";
 import { vaultRefusalCode } from "../../vault/refusal-codes.ts";
 
 export type VaultDeps = {
@@ -140,10 +142,16 @@ function workspaceCheckLock(l: LockState, prev: Vault | null, next: Vault): Lock
 
 export const routes = ({ vaults, lock, chains, ownChains, chainPaths, safeRoots, resets, putReset, events, boxed, beforeWrite, now }: VaultDeps): Route[] => {
   /// The lock of the viewer's workspace, or the refusal.
-  const locked = (r: Request): LockState | Answer => lock(r.viewer.workspace, r.viewer) ?? NEEDS_LOCK();
+  const personal = new WeakSet<Request>();
+  const locked = (r: Request): LockState | Answer => {
+    const l = lock(r.viewer.workspace, r.viewer);
+    if (l?.genesis === "") personal.add(r);
+    else personal.delete(r);
+    return l ?? NEEDS_LOCK();
+  };
   const isAnswer = (v: LockState | Answer): v is Answer => "status" in v;
   const tell = (event: string, data: unknown, of: string, to: To) => events?.tell(event, data, of, to);
-  return [
+  const entries: Route[] = [
     {
       method: "GET",
       pattern: /^\/vault\/vaults$/,
@@ -718,4 +726,28 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, safeRoots,
       },
     },
   ];
+  return entries.map(({ method, pattern, handle }) => ({
+    method, pattern,
+    async handle(r, args) {
+      const answer = await handle(r, args);
+      const { status, body } = answer;
+      // A read can race removal from a vault. A missed write needs attention.
+      if (status >= 400 && status < 500 && !(method === "GET" && status === 404) && Buffer.isBuffer(body)) {
+        let reply: unknown;
+        try { reply = JSON.parse(body.toString()); } catch { return answer; }
+        if (!reply || typeof reply !== "object") return answer;
+        const code = "code" in reply && typeof reply.code === "string" ? reply.code : "";
+        const error = "error" in reply && typeof reply.error === "string" ? reply.error : "";
+        const errorKey = vaultRefusalCode(code, error, { personal: personal.has(r) })?.key ?? "";
+        log.warn("vault", "vault request refused", {
+          method, path: r.path, status, code, errorKey,
+          error: safeReason(error), personal: personal.has(r), copy: param(r, "copy") === "1",
+          sub: prefix(r.viewer.sub), device: prefix(r.viewer.device),
+        });
+      }
+      return answer;
+    },
+  }));
 };
+
+const prefix = (id: string) => id.includes("@") ? "" : id.slice(0, 8); // cap: 8-char log prefix avoids logging full ids
