@@ -89,6 +89,9 @@ LONGER = {
     ("stable.yml", "android"): 10,
     ("stable.yml", "desktop-build"): 10,
     ("stable.yml", "desktop"): 10,
+    # Best-effort darwin-arm64 station-pion symbol map backfill when pipeline_run lacks one (manual release only;
+    # continue-on-error, outside station.needs).
+    ("stable.yml", "station-pion-symmap-mac"): 10,
     # Two serial packWeb q11 runs (still.fail + monoid) on a cache miss plus upload retries (daily/manual release only).
     ("stable.yml", "web"): 8,
     # main's beta station waiting on the natives pipeline.yml and main-natives-linux.yml publish (push to main only; blocks

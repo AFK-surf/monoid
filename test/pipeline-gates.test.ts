@@ -3800,14 +3800,68 @@ test("darwin-arm64 station-pion builds capture nm symbol maps before strip and u
     nativeMacSteps.find((s) => s.name === "Upload darwin-arm64 station-pion symbol map"),
   );
 
-  const stableMacSteps = docs[".github/workflows/stable.yml"]!.jobs!["station-natives-mac"]!.steps!;
+  const stableJobs = docs[".github/workflows/stable.yml"]!.jobs!;
+  const stableMacSteps = stableJobs["station-natives-mac"]!.steps!;
   const stableBuildStep = stableMacSteps.find((s) => s.name === "Build and publish what neither has")!;
   assert.equal(stableBuildStep.env?.STATION_HOST_SYMMAP_DIR, "${{ runner.temp }}/symmaps");
-  assert.equal(stableBuildStep.env?.PIPELINE_RUN, "${{ needs.plan.outputs.pipeline_run }}");
-  assert.ok(String(stableBuildStep.run ?? "").includes("station-pion-symmap-darwin-arm64-"));
-  assert.ok(String(stableBuildStep.run ?? "").includes("station-pion-darwin-arm64-*.tar.gz"));
+  assert.equal(stableBuildStep.env?.PIPELINE_RUN, undefined);
+  assert.doesNotMatch(String(stableBuildStep.run ?? ""), /rm\s+-f.*station-pion-darwin-arm64/);
+  assert.doesNotMatch(String(stableBuildStep.run ?? ""), /station-pion-darwin-arm64-\*\.tar\.gz/);
   checkUploadStep(
     "stable.yml station-natives-mac",
     stableMacSteps.find((s) => s.name === "Upload darwin-arm64 station-pion symbol map"),
   );
+
+  const symmapJob = stableJobs["station-pion-symmap-mac"] as {
+    needs?: unknown;
+    "runs-on"?: unknown;
+    "timeout-minutes"?: unknown;
+    "continue-on-error"?: unknown;
+    permissions?: Record<string, string>;
+    steps?: Array<{
+      id?: string;
+      name?: string;
+      if?: string;
+      uses?: string;
+      run?: string;
+      env?: Record<string, string>;
+      "continue-on-error"?: unknown;
+      with?: Record<string, unknown>;
+    }>;
+  } | undefined;
+  assert.ok(symmapJob, "stable.yml defines station-pion-symmap-mac");
+  assert.deepEqual(symmapJob.needs, ["plan"]);
+  assert.equal(symmapJob["runs-on"], "macos-26");
+  assert.equal(symmapJob["continue-on-error"], true);
+  assert.ok(Number(symmapJob["timeout-minutes"]) >= 10, "station-pion-symmap-mac timeout-minutes >= 10");
+  assert.deepEqual(symmapJob.permissions, { contents: "read", actions: "read" });
+
+  const stableStation = stableJobs["station"] as { needs?: unknown; if?: unknown };
+  const stationNeeds = Array.isArray(stableStation.needs) ? stableStation.needs : [stableStation.needs];
+  assert.ok(!stationNeeds.includes("station-pion-symmap-mac"), "station.needs excludes station-pion-symmap-mac");
+  assert.doesNotMatch(String(stableStation.if ?? ""), /station-pion-symmap-mac/);
+
+  const symmapSteps = symmapJob.steps ?? [];
+  const checkStep = symmapSteps.find((s) => s.id === "symmap");
+  assert.match(String(checkStep?.run ?? ""), /gh api --paginate/);
+  assert.match(String(checkStep?.run ?? ""), /station-pion-symmap-darwin-arm64-/);
+
+  const supportStep = symmapSteps.find((s) => s.id === "support");
+  assert.match(String(supportStep?.run ?? ""), /grep -q 'STATION_HOST_SYMMAP' pion\/station-host\/scripts\/build\.sh/);
+
+  const tcRestore = symmapSteps.find(
+    (s) => s.uses === "actions/cache/restore@v6" && s.with?.path === "~/.cache/pion-station-toolchain",
+  );
+  assert.ok(tcRestore, "station-pion-symmap-mac restores pion-station-toolchain cache");
+
+  const symmapBuild = symmapSteps.find((s) => s.id === "build");
+  assert.equal(symmapBuild?.env?.STATION_HOST_SYMMAP_DIR, "${{ runner.temp }}/symmaps");
+  assert.doesNotMatch(String(symmapBuild?.run ?? ""), /native\.ts ensure|--publish|rm\s+-f/);
+  assert.match(String(symmapBuild?.run ?? ""), /pion\/station-host\/scripts\/build\.sh darwin-arm64/);
+
+  const symmapUpload = symmapSteps.find((s) => s.name === "Upload darwin-arm64 station-pion symbol map");
+  checkUploadStep("stable.yml station-pion-symmap-mac", symmapUpload);
+  assert.equal(symmapUpload?.with?.name, "station-pion-symmap-darwin-arm64-${{ needs.plan.outputs.sha }}");
+  assert.equal(symmapUpload?.with?.["retention-days"], 90);
+  assert.equal(symmapUpload?.with?.["compression-level"], 0);
 });
