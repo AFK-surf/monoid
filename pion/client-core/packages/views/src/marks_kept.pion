@@ -531,6 +531,34 @@ pub fn marks_kept_read_items_with_meta(
   let batch = MarksKeptBatchMeta::{ items: [], any_moved: None, resolved_moves: Map::new(), archive_deps: Map::new() }
   let mut moved : Option[Bool] = None
   if asks.length() == 0 { return sql::SqlResult::Ok(batch) }
+  let mut has_unlisted = false
+  for a in asks {
+    if memo.kept_station_name(ws, a.address).is_none() {
+      has_unlisted = true
+      break
+    }
+  }
+  let asks = if has_unlisted {
+    let any_moved = match store::moved_has_any(db) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(b) => b
+    }
+    moved = Some(any_moved)
+    if any_moved {
+      asks
+    } else {
+      let listed : Array[MarksKeptAsk] = []
+      for a in asks {
+        if memo.kept_station_name(ws, a.address).is_some() { listed.push(a) }
+      }
+      if listed.length() == 0 {
+        return sql::SqlResult::Ok(MarksKeptBatchMeta::{ ..batch, any_moved: Some(false) })
+      }
+      listed
+    }
+  } else {
+    asks
+  }
   let found = match marks_kept_rows(db, memo, asks, lang) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => rows
@@ -544,11 +572,16 @@ pub fn marks_kept_read_items_with_meta(
     }
   }
   if missing.length() > 0 {
-    let any_moved = match store::moved_has_any(db) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(b) => b
+    let any_moved = match moved {
+      Some(b) => b
+      None => match store::moved_has_any(db) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(b) => {
+          moved = Some(b)
+          b
+        }
+      }
     }
-    moved = Some(any_moved)
     if any_moved {
       let destinations = match store::resolve_chats_now(db, missing) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -695,47 +728,45 @@ fn mks_first_rows(db : sql::Sql, stmt : String, pairs : Array[(String, base_code
   }
 }
 
-/// What chat `id` of `station` makes, read beside its kept state (`kept`) or with its record (`json`, `unread`): the
-/// state where it holds; else made of its record, read again by its key where only a state that does not hold came
-/// (`marks_kept_state_read` fails closed), and held to be kept (`MarksKeptPending`); none where it has no record.
-/// `once`: what each chat made of this read already, by `station \u{1} id` (one found by id and by session too).
-fn MarksMemo::marks_kept_resolve(self : MarksMemo, db : sql::Sql, once : Map[String, MarksKeptState], station : String, id : String,
-  kept : Option[String], json : Option[String], unread : Option[Int], lang : String) -> sql::SqlResult[Option[MarksKeptState]] {
-  let at = station + "\u{1}" + id
-  match once.get(at) {
-    Some(st) => return sql::SqlResult::Ok(Some(st))
-    None => ()
-  }
-  let (text, count) = match kept {
-    Some(t) => match marks_kept_state_read(t, lang) {
-      Some(st) => {
-        once.set(at, st)
-        return sql::SqlResult::Ok(Some(st))
-      }
-      None => match store::get_chat_by_key(db, station, 0, id) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
-        sql::SqlResult::Ok(Some(rec)) => (rec.json, rec.unread)
-      }
-    }
-    None => match json {
-      Some(t) => (t, unread)
-      None => return sql::SqlResult::Ok(None)
-    }
-  }
+fn MarksMemo::marks_kept_store_state(self : MarksMemo, db : sql::Sql, once : Map[String, MarksKeptState], station : String, id : String,
+  text : String, count : Option[Int], lang : String) -> MarksKeptState {
   let st = marks_kept_state_of(id, text, count, lang)
   self.kept_pending.hold(db, station, id, lang, st.text(lang), text, count)
-  once.set(at, st)
-  sql::SqlResult::Ok(Some(st))
+  once.set(station + "\u{1}" + id, st)
+  st
+}
+
+fn mks_queue_fallback(station : String, id : String, once : Map[String, MarksKeptState], fallback_seen : Map[String, Bool], fallback_keys : Array[(String, Int, String)]) -> Unit {
+  let mk = station + "\u{1}" + id
+  if !once.contains(mk) && !fallback_seen.contains(mk) {
+    fallback_seen.set(mk, true)
+    fallback_keys.push((station, 0, id))
+  }
+}
+
+fn mks_collect_kept(cand : MarksKeptCand, once : Map[String, MarksKeptState], fallback_seen : Map[String, Bool], fallback_keys : Array[(String, Int, String)], lang : String) -> Unit {
+  let mk = cand.station + "\u{1}" + cand.id
+  if once.contains(mk) { return }
+  match cand.kept {
+    Some(t) => match marks_kept_state_read(t, lang) {
+      Some(st) => once.set(mk, st)
+      None => mks_queue_fallback(cand.station, cand.id, once, fallback_seen, fallback_keys)
+    }
+    None => ()
+  }
 }
 
 /// Use the same precedence for a source and a destination. A destination thread
 /// is authoritative. With no thread, try the id before the session. Where `chat_row` stands, a chat whose state is kept
-/// beside it reads no record (`sql_marks_kept_by_keys`, `_by_threads`, `_by_sessions`).
+/// beside it reads no record (`sql_marks_kept_by_keys`, `_by_threads`, `_by_sessions`). Corrupt or mismatched kept
+/// states across all three lookups are reloaded in one `store::get_chats_by_keys` batch.
 fn marks_kept_rows(db : sql::Sql, memo : MarksMemo, asks : Array[MarksKeptAsk], lang : String) -> sql::SqlResult[Array[Option[MarksKeptFound]]] {
   if !db.verified_tables.contains("chat_row") { return marks_kept_rows_of_records(db, asks, lang) }
   let prefix = marks_kept_prefix(lang)
   let once : Map[String, MarksKeptState] = Map::new()
+  let fallback_seen : Map[String, Bool] = Map::new()
+  let fallback_keys : Array[(String, Int, String)] = []
+  let key_corrupt : Array[(String, String)] = []
   // (by id: each key once, by its place in `?1`)
   let key_arr : Array[base_codec::Json] = []
   let key_ids : Array[(String, String)] = []
@@ -768,16 +799,44 @@ fn marks_kept_rows(db : sql::Sql, memo : MarksMemo, asks : Array[MarksKeptAsk], 
       let (at, kept, json, unread, has) = row
       if at < 0 || at >= key_ids.length() || (kept.is_none() && !has) { continue }
       let (station, id) = key_ids[at]
-      match memo.marks_kept_resolve(db, once, station, id, kept, json, unread, lang) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(Some(st)) => by_key.set(station + "\u{1}" + id, MarksKeptFound::{ address: station, id, state: st })
-        sql::SqlResult::Ok(None) => ()
+      let mk = station + "\u{1}" + id
+      match once.get(mk) {
+        Some(st) => {
+          by_key.set(mk, MarksKeptFound::{ address: station, id, state: st })
+          continue
+        }
+        None => ()
+      }
+      match kept {
+        Some(t) => match marks_kept_state_read(t, lang) {
+          Some(st) => {
+            once.set(mk, st)
+            by_key.set(mk, MarksKeptFound::{ address: station, id, state: st })
+          }
+          None => {
+            key_corrupt.push((station, id))
+            mks_queue_fallback(station, id, once, fallback_seen, fallback_keys)
+          }
+        }
+        None => match json {
+          Some(t) => {
+            let st = memo.marks_kept_store_state(db, once, station, id, t, unread, lang)
+            by_key.set(mk, MarksKeptFound::{ address: station, id, state: st })
+          }
+          None => ()
+        }
       }
     }
   }
   let by_thread = match mks_first_rows(db, sql_marks_kept_by_threads(), thread_pairs, prefix, true) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(m) => m
+  }
+  for tk in by_thread.keys() {
+    match by_thread.get(tk) {
+      Some(c) => mks_collect_kept(c, once, fallback_seen, fallback_keys, lang)
+      None => ()
+    }
   }
   let session_pairs : Array[(String, base_codec::Json)] = []
   for a in asks {
@@ -786,6 +845,36 @@ fn marks_kept_rows(db : sql::Sql, memo : MarksMemo, asks : Array[MarksKeptAsk], 
   let by_session = match mks_first_rows(db, sql_marks_kept_by_sessions(), session_pairs, prefix, false) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(m) => m
+  }
+  for sk in by_session.keys() {
+    match by_session.get(sk) {
+      Some(c) => mks_collect_kept(c, once, fallback_seen, fallback_keys, lang)
+      None => ()
+    }
+  }
+  if fallback_keys.length() > 0 {
+    let recs = match store::get_chats_by_keys(db, fallback_keys) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(m) => m
+    }
+    for fk in fallback_keys {
+      let mk = fk.0 + "\u{1}" + fk.2
+      if once.contains(mk) { continue }
+      match recs.get(fk.0 + "\u{1}0\u{1}" + fk.2) {
+        Some(rec) => {
+          let _ = memo.marks_kept_store_state(db, once, fk.0, fk.2, rec.json, rec.unread, lang)
+        }
+        None => ()
+      }
+    }
+    // Only record `by_key` when an archived=0 row exists; otherwise keep the `by_session` fallback.
+    for kc in key_corrupt {
+      let mk = kc.0 + "\u{1}" + kc.1
+      match once.get(mk) {
+        Some(st) => by_key.set(mk, MarksKeptFound::{ address: kc.0, id: kc.1, state: st })
+        None => ()
+      }
+    }
   }
   // (each first row made once, whichever asks name it)
   let made : Map[String, Option[MarksKeptFound]] = Map::new()
@@ -812,10 +901,22 @@ fn marks_kept_rows(db : sql::Sql, memo : MarksMemo, asks : Array[MarksKeptAsk], 
     }
     let cand = if a.thread_of is Some(_) { by_thread.get(k.slice(1, k.length())) } else { by_session.get(k.slice(1, k.length())) }
     let f = match cand {
-      Some(c) => match memo.marks_kept_resolve(db, once, c.station, c.id, c.kept, c.json, c.unread, lang) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(Some(st)) => Some(MarksKeptFound::{ address: a.address, id: c.id, state: st })
-        sql::SqlResult::Ok(None) => None
+      Some(c) => {
+        let mk = c.station + "\u{1}" + c.id
+        let st_opt = match once.get(mk) {
+          Some(st) => Some(st)
+          None => match c.kept {
+            Some(_) => None
+            None => match c.json {
+              Some(t) => Some(memo.marks_kept_store_state(db, once, c.station, c.id, t, c.unread, lang))
+              None => None
+            }
+          }
+        }
+        match st_opt {
+          Some(st) => Some(MarksKeptFound::{ address: a.address, id: c.id, state: st })
+          None => None
+        }
       }
       None => None
     }

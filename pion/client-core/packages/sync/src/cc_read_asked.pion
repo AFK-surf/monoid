@@ -353,6 +353,11 @@ fn ClientCore::opened_over_undo_unread(
   self.job_chats_memo.advance_over_chat_writes(self.db, "", keys, first, last, agent, agent, drop_station_all=false)
   self.opened_meta.advance_over_chat_writes(self.db, "", keys, first, last, drop_station_all=false)
   self.opened_pack.advance_over_chat_writes(self.db, "", keys, first, last, drop_station_all=false)
-  self.workspace_marks.advance_over_chat_writes(self.db, "", keys, first, last, drop_station_all=true, extra_stations=stations)
+  if stations.length() == 1 {
+    let only = stations[0]
+    self.workspace_marks.advance_over_chat_writes(self.db, only, restored.get(only).unwrap_or(Map::new()), first, last, drop_station_all=false)
+  } else {
+    self.workspace_marks.advance_over_chat_writes(self.db, "", keys, first, last, drop_station_all=true, extra_stations=stations)
+  }
   self.advance_opened_lists("", keys, false, (first, last), (observed, self.chat_gen_now()), writes, drop_raw_station=false)
 }

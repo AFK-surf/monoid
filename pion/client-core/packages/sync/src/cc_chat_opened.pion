@@ -326,7 +326,8 @@ fn ClientCore::advance_untracked_chat_memos(
   self.job_chats_memo.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, agent, agent, rows=named.unwrap_or([]), drop_station_all=named.is_none())
   self.opened_meta.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, drop_station_all=named.is_none(), named_gen_before=opened.0, named_gen_after=opened.1, rewritten=if named.is_some() { opened.2 } else { [] })
   self.opened_pack.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, drop_station_all=named.is_none())
-  self.workspace_marks.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, drop_station_all=true)
+  let marks_drop_all = named.is_none() || match unread { Some(u) => u.threads.is_some(); None => false }
+  self.workspace_marks.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, drop_station_all=marks_drop_all)
   if observed is Some(gens) {
     let arch_bad = fn(a : ArchivedTold) -> Bool { a.touched && (a.all || a.keys.length() == 0) }
     let (src, del_arch) = match (unread, kept_told) {

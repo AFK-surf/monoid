@@ -378,7 +378,7 @@ test "chat_row.state: one that does not hold is read again of its record, never 
   }
   let from = s.ran.length()
   mkst_must(ikb_many(core, entries).join("\n") == want, "the same items of their records")
-  mkst_must(ikb_count(s, from, store::sql_chat_by_key()) == spoilt.length(), "each read again by its key: " + ikb_count(s, from, store::sql_chat_by_key()).to_string())
+  mkst_must(ikb_count(s, from, store::sql_chat_by_key()) == 0 && ikb_count(s, from, store::sql_chats_by_keys()) == 1, "batched read again by keys: single=" + ikb_count(s, from, store::sql_chat_by_key()).to_string() + " batch=" + ikb_count(s, from, store::sql_chats_by_keys()).to_string())
   mkst_must(core.workspace_marks.has_pending_marks_rows(), "held to be kept again")
   let _ = mkst_flush(core, "mended")
   for sp in spoilt {
