@@ -103,7 +103,9 @@ fn ws_bokeh_shader_src() -> String {
 ///|
 /// The snow on one control's top edge, worked out for each pixel in points of its own (`p`, from the control's top left
 /// corner), so its grain is as fine on a wide control as on a narrow one: soft mounds over the height field, a lip of
-/// it hanging over the edge, lit from above and the left, its underside in cold shade, and its shadow on the control.
+/// it hanging over the edge, lit from above and the left, its underside in plain grey shade (never blue: it read as a
+/// reflection), crystals catching the light all over it (`ws_glint`, still ones: nothing is drawn while nothing moves; the
+/// snow is kept under white for them to show), and its shadow on the control.
 /// `invar_tex0` = its height field (`cells` x 1, red, of `u1.w` pt). `u0 = (strip_w, strip_h, left, top)`, the strip in
 /// points and where the control's corner is in it; `u1 = (control_w, radius, snow_from, height_full)`;
 /// `u2 = (seed, dark, px_per_pt, cells)`. Premultiplied.
@@ -115,6 +117,19 @@ fn ws_crest_shader_src() -> String {
   "float ws_arc(float x, float w, float r) {\n" +
   "  float d = max(max(r - x, x - (w - r)), 0.0);\n" +
   "  return r - sqrt(max(r * r - d * d, 0.0));\n" +
+  "}\n" +
+  "float ws_glint(vec2 g, float cell, float share, float r, float star) {\n" +
+  "  vec2 c = floor(g / cell);\n" +
+  "  float has = noel_hash12(c + vec2(3.0, 11.0 + cell));\n" +
+  "  float much = noel_hash12(c + vec2(17.0, 5.0 + cell));\n" +
+  "  vec2 at = vec2(noel_hash12(c + vec2(29.0, cell)), noel_hash12(c + vec2(cell, 43.0)));\n" +
+  "  vec2 d = g - (c + vec2(0.5, 0.5) + (at - vec2(0.5, 0.5)) * 0.44) * cell;\n" +
+  "  float on = step(1.0 - share, has);\n" +
+  "  float amt = on * (0.40 + 0.60 * much);\n" +
+  "  float dd = dot(d, d) / (r * r);\n" +
+  "  vec2 e = abs(d) / r;\n" +
+  "  float arms = star * smoothstep(0.35, 0.8, much) * (exp(-e.x * 0.75 - e.y * 5.0) + exp(-e.y * 0.75 - e.x * 5.0));\n" +
+  "  return amt * min(exp(-dd) + arms, 1.0);\n" +
   "}\n" +
   "vec4 invar_frag(vec2 uv) {\n" +
   "  vec4 u0 = invar_u(0);\n" +
@@ -177,24 +192,213 @@ fn ws_crest_shader_src() -> String {
   "  lit += clamp(-mt, -0.7, 0.7) * 0.34 * exp(-inner / 7.0);\n" +
   "  lit += clamp(ml, -0.7, 0.7) * 0.16 * exp(-under / 4.0);\n" +
   "  lit += bump * 0.44 + fine * 0.07;\n" +
-  "  vec3 white = mix(vec3(1.0, 1.0, 1.0), vec3(0.975, 0.985, 1.0), dark);\n" +
-  "  vec3 body = mix(vec3(0.905, 0.935, 0.975), vec3(0.850, 0.892, 0.950), dark);\n" +
-  "  vec3 shade = mix(vec3(0.700, 0.775, 0.885), vec3(0.500, 0.580, 0.720), dark);\n" +
+  "  vec3 white = mix(vec3(0.968, 0.969, 0.973), vec3(0.930, 0.932, 0.938), dark);\n" +
+  "  vec3 body = mix(vec3(0.898, 0.901, 0.910), vec3(0.815, 0.820, 0.832), dark);\n" +
+  "  vec3 shade = mix(vec3(0.715, 0.722, 0.742), vec3(0.490, 0.502, 0.530), dark);\n" +
   "  vec3 col = mix(shade, body, smoothstep(0.10, 0.60, lit));\n" +
   "  col = mix(col, white, smoothstep(0.58, 0.95, lit));\n" +
   "  col += (noel_hash12(floor(g * q)) - 0.5) * 0.022;\n" +
-  "  vec2 gc = floor(g / 2.4);\n" +
-  "  vec2 gf = fract(g / 2.4) - vec2(0.5, 0.5);\n" +
-  "  float gl = step(0.972, noel_hash12(gc + vec2(3.0, 11.0))) * exp(-dot(gf, gf) * 26.0);\n" +
-  "  col += vec3(1.0, 1.0, 1.0) * gl * mix(0.10, 0.22, dark);\n" +
+  "  float gl = ws_glint(g, 1.5, 0.30, 0.26, 0.0) * 0.75 + ws_glint(g + vec2(5.3, 2.9), 3.1, 0.50, 0.42, 0.0) + ws_glint(g + vec2(1.7, 8.1), 8.0, 0.65, 0.58, 1.0);\n" +
+  "  col = mix(col, vec3(1.0, 1.0, 1.0), min(gl, 1.0));\n" +
   "  col = clamp(col, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));\n" +
   "  float base_here = ws_arc(p.x, w, r);\n" +
   "  float in_box = clamp((p.y - base_here) * q, 0.0, 1.0) * step(0.0, p.x) * step(p.x, w);\n" +
   "  float dusk = exp(-max(p.y - lows.y, 0.0) / 2.4) * smoothstep(1.0, 6.0, deep) * in_box * mix(0.17, 0.50, dark);\n" +
   "  float rim = exp(-max(-from_top, 0.0) / 0.7) * step(p.y, tops.y + 1.0) * there * mix(0.34, 0.0, dark);\n" +
-  "  vec4 back = vec4(mix(vec3(0.20, 0.28, 0.44), vec3(0.01, 0.015, 0.03), dark) * dusk, dusk);\n" +
-  "  back = back * (1.0 - rim) + vec4(vec3(0.56, 0.65, 0.79) * rim, rim);\n" +
+  "  vec4 back = vec4(mix(vec3(0.24, 0.25, 0.28), vec3(0.01, 0.012, 0.016), dark) * dusk, dusk);\n" +
+  "  back = back * (1.0 - rim) + vec4(vec3(0.60, 0.61, 0.64) * rim, rim);\n" +
   "  return vec4(col * cov, cov) + back * (1.0 - cov);\n" +
+  "}\n"
+}
+
+///|
+/// What stands in the snow at the right end of a new chat's composer: a snowman, or one pine. `u0 = (w, h, left, top)`,
+/// the box in points and where the point its parts are placed from is in it. The snowman: `u1 = (0, 0, dark, px_per_pt)`.
+/// A pine, from its foot: `u1 = (height, seed, dark, px_per_pt)`, `u2 = (shaken, had, grown, root)`: how long since it was
+/// shaken (s), how much snow it had then, how much has settled on it since (0..1), and how far below its foot its trunk
+/// goes on, down to the control its snow is brushed off. Its sway, the snow leaving its boughs and the clumps falling into
+/// the snow under it are all worked out of `shaken`. Premultiplied.
+fn ws_decor_shader_src() -> String {
+  noel_common_glsl() +
+  "float wd_cv(float sd, float q) {\n" +
+  "  return clamp(0.5 - sd * q, 0.0, 1.0);\n" +
+  "}\n" +
+  "vec4 wd_over(vec4 back, vec3 c, float a) {\n" +
+  "  return vec4(c * a, a) + back * (1.0 - a);\n" +
+  "}\n" +
+  "float wd_seg(vec2 p, vec2 a, vec2 b, float ra, float rb) {\n" +
+  "  vec2 e = b - a;\n" +
+  "  float t = clamp(dot(p - a, e) / dot(e, e), 0.0, 1.0);\n" +
+  "  return length(p - a - e * t) - mix(ra, rb, t);\n" +
+  "}\n" +
+  "float wd_box(vec2 p, vec2 b, float r) {\n" +
+  "  vec2 d = abs(p) - b + vec2(r, r);\n" +
+  "  return length(max(d, vec2(0.0, 0.0))) + min(max(d.x, d.y), 0.0) - r;\n" +
+  "}\n" +
+  "vec2 wd_turn(vec2 p, float a) {\n" +
+  "  return vec2(p.x * cos(a) + p.y * sin(a), p.y * cos(a) - p.x * sin(a));\n" +
+  "}\n" +
+  "vec3 wd_snow(float lit, float dark) {\n" +
+  "  vec3 white = mix(vec3(1.0, 1.0, 1.0), vec3(0.985, 0.985, 0.985), dark);\n" +
+  "  vec3 body = mix(vec3(0.930, 0.932, 0.938), vec3(0.872, 0.876, 0.886), dark);\n" +
+  "  vec3 shade = mix(vec3(0.735, 0.742, 0.760), vec3(0.520, 0.532, 0.560), dark);\n" +
+  "  vec3 col = mix(shade, body, smoothstep(0.10, 0.60, lit));\n" +
+  "  return mix(col, white, smoothstep(0.58, 0.95, lit));\n" +
+  "}\n" +
+  "vec4 wd_patch(vec4 back, float lit, float sd, float there, float dark, float q) {\n" +
+  "  vec4 o = wd_over(back, vec3(0.58, 0.59, 0.62), exp(-max(sd, 0.0) / 0.6) * mix(0.42, 0.10, dark) * there);\n" +
+  "  return wd_over(o, wd_snow(lit, dark), wd_cv(sd, q) * there);\n" +
+  "}\n" +
+  "vec4 wd_ball(vec4 back, vec2 p, vec2 c, vec2 r, float dark, float q) {\n" +
+  "  vec2 d = (p - c) / r;\n" +
+  "  float rough = (noel_vnoise(p * 0.9 + c) - 0.5) * 0.5 + (noel_vnoise(p * 2.1) - 0.5) * 0.2;\n" +
+  "  float l = length(d);\n" +
+  "  float sd = (l - 1.0) * min(r.x, r.y) + rough;\n" +
+  "  float z = sqrt(max(1.0 - min(l * l, 1.0), 0.0));\n" +
+  "  float dif = d.x * -0.42 + d.y * -0.70 + z * 0.58;\n" +
+  "  float bump = noel_fbm3(p * 0.30) - noel_fbm3(p * 0.30 + vec2(0.35, 0.45));\n" +
+  "  float lit = 0.44 + 0.56 * dif + bump * 0.55 + (noel_vnoise(p * 1.7) - 0.5) * 0.10;\n" +
+  "  lit += 0.16 * smoothstep(0.75, 1.0, l) * smoothstep(0.0, 0.8, d.x);\n" +
+  "  vec3 col = wd_snow(lit, dark) + (noel_hash12(floor(p * q)) - 0.5) * 0.02;\n" +
+  "  float halo = exp(-max(sd, 0.0) / 0.75) * mix(0.30, 0.0, dark);\n" +
+  "  vec4 o = wd_over(back, vec3(0.60, 0.61, 0.64), halo);\n" +
+  "  return wd_over(o, clamp(col, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), wd_cv(sd, q));\n" +
+  "}\n" +
+  "vec4 wd_scarf(vec4 back, vec2 d, vec3 ca, vec3 cb, float q) {\n" +
+  "  vec4 o = back;\n" +
+  "  vec2 t = wd_turn(d - vec2(4.6, 2.2), -0.20);\n" +
+  "  float tail = wd_box(t - vec2(0.0, 5.2), vec2(2.1, 5.4), 0.7);\n" +
+  "  float fringe = step(9.2, t.y) * smoothstep(0.25, 0.45, abs(fract(t.x * 0.95) - 0.5));\n" +
+  "  float knit = 0.93 + 0.10 * sin(t.y * 4.2) * sin(t.x * 4.5);\n" +
+  "  vec3 c = mix(ca, cb, step(0.62, fract(t.y / 4.6))) * knit * (0.92 - 0.14 * t.x / 2.1);\n" +
+  "  o = wd_over(o, vec3(0.10, 0.08, 0.10), 0.22 * exp(-max(tail - 0.0, 0.0) / 0.9));\n" +
+  "  o = wd_over(o, c, wd_cv(tail, q) * (1.0 - fringe));\n" +
+  "  float y = 0.2 + 2.6 * (1.0 - (d.x * d.x) / 72.0);\n" +
+  "  float band = max(abs(d.y - y) - 2.1, abs(d.x) - 8.0 + 0.10 * (d.y - y) * (d.y - y));\n" +
+  "  float kn = 0.94 + 0.09 * sin(d.x * 4.4) * sin((d.y - y) * 4.0);\n" +
+  "  vec3 b = mix(ca, cb, step(0.66, fract(d.x / 5.2 + 0.25))) * kn;\n" +
+  "  b *= 1.04 - 0.16 * smoothstep(-2.0, 2.2, d.y - y) - 0.16 * smoothstep(2.0, 8.0, d.x);\n" +
+  "  o = wd_over(o, vec3(0.10, 0.08, 0.10), 0.20 * exp(-max(band, 0.0) / 1.0) * step(y, d.y));\n" +
+  "  return wd_over(o, b, wd_cv(band, q));\n" +
+  "}\n" +
+  "vec4 wd_beanie(vec4 back, vec2 h, vec3 ca, vec3 cb, float dark, float q) {\n" +
+  "  vec4 o = back;\n" +
+  "  float dome = max(length(h * vec2(1.0, 0.92) - vec2(0.0, 0.6)) - 7.9, h.y - 0.2);\n" +
+  "  float rib = 0.93 + 0.10 * sin(h.x * 3.4);\n" +
+  "  vec3 c = mix(ca, cb, step(0.55, fract(h.y / 5.2 + 0.05))) * rib * (0.98 - 0.022 * h.x);\n" +
+  "  o = wd_over(o, c, wd_cv(dome, q));\n" +
+  "  float cuff = wd_box(h - vec2(0.0, 0.2), vec2(8.6, 1.9), 1.6);\n" +
+  "  o = wd_over(o, cb * (0.92 + 0.10 * sin(h.x * 4.4)) * (1.0 - 0.016 * h.x), wd_cv(cuff, q));\n" +
+  "  return wd_ball(o, h, vec2(0.0, -9.6), vec2(2.9, 2.7), dark, q);\n" +
+  "}\n" +
+  "vec4 wd_man(vec4 back, vec2 d, vec3 ca, vec3 cb, float dark, float q) {\n" +
+  "  vec4 o = back;\n" +
+  "  vec3 twig = mix(vec3(0.38, 0.26, 0.18), vec3(0.50, 0.36, 0.26), dark);\n" +
+  "  float arms = min(wd_seg(d, vec2(-10.0, -17.0), vec2(-18.0, -23.5), 0.75, 0.5), wd_seg(d, vec2(-15.0, -21.0), vec2(-18.6, -20.2), 0.5, 0.35));\n" +
+  "  arms = min(arms, wd_seg(d, vec2(-15.8, -21.8), vec2(-16.2, -25.4), 0.5, 0.35));\n" +
+  "  arms = min(arms, wd_seg(d, vec2(10.5, -17.0), vec2(18.0, -21.0), 0.75, 0.5));\n" +
+  "  arms = min(arms, wd_seg(d, vec2(14.8, -19.2), vec2(16.6, -23.0), 0.5, 0.35));\n" +
+  "  o = wd_over(o, twig, wd_cv(arms, q));\n" +
+  "  o = wd_ball(o, d, vec2(0.0, -12.0), vec2(13.2, 12.2), dark, q);\n" +
+  "  for (int i = 0; i < 2; i++) {\n" +
+  "    vec2 b = d - vec2(-1.6, -13.2 + 5.2 * float(i));\n" +
+  "    o = wd_over(o, vec3(0.17, 0.16, 0.17), wd_cv(length(b) - 1.05, q));\n" +
+  "    o = wd_over(o, vec3(1.0, 1.0, 1.0), 0.45 * wd_cv(length(b + vec2(0.35, 0.4)) - 0.3, q));\n" +
+  "  }\n" +
+  "  o = wd_ball(o, d, vec2(0.0, -29.0), vec2(9.4, 8.8), dark, q);\n" +
+  "  vec2 f = d - vec2(-0.9, -29.0);\n" +
+  "  o = wd_over(o, vec3(0.96, 0.52, 0.48), 0.34 * exp(-dot(f - vec2(-5.0, 2.2), f - vec2(-5.0, 2.2)) / 2.6));\n" +
+  "  o = wd_over(o, vec3(0.96, 0.52, 0.48), 0.34 * exp(-dot(f - vec2(5.6, 2.2), f - vec2(5.6, 2.2)) / 2.6));\n" +
+  "  for (int i = 0; i < 2; i++) {\n" +
+  "    vec2 e = f - vec2(-3.2 + 6.6 * float(i), -1.0);\n" +
+  "    o = wd_over(o, vec3(0.13, 0.12, 0.14), wd_cv(length(e * vec2(1.0, 0.86)) - 1.12, q));\n" +
+  "    o = wd_over(o, vec3(1.0, 1.0, 1.0), 0.9 * wd_cv(length(e + vec2(0.35, 0.45)) - 0.36, q));\n" +
+  "  }\n" +
+  "  float smile = max(abs(length(f - vec2(0.4, 1.4)) - 3.1) - 0.34, 2.6 - (f.y - 0.4));\n" +
+  "  o = wd_over(o, vec3(0.24, 0.20, 0.21), 0.85 * wd_cv(smile, q));\n" +
+  "  float nose = wd_seg(f, vec2(0.4, 1.2), vec2(-5.6, 2.3), 1.35, 0.25);\n" +
+  "  o = wd_over(o, vec3(0.40, 0.22, 0.12), 0.20 * exp(-max(wd_seg(f - vec2(0.3, 0.9), vec2(0.4, 1.2), vec2(-5.0, 2.3), 1.2, 0.2), 0.0) / 0.5));\n" +
+  "  o = wd_over(o, mix(vec3(0.98, 0.58, 0.20), vec3(0.88, 0.38, 0.10), smoothstep(-0.6, 1.4, f.y - 1.4 + 0.18 * f.x)), wd_cv(nose, q));\n" +
+  "  o = wd_scarf(o, d - vec2(0.0, -22.6), ca, cb, q);\n" +
+  "  return wd_beanie(o, wd_turn(d - vec2(0.5, -33.6), 0.06), ca, cb, dark, q);\n" +
+  "}\n" +
+  "vec4 wd_pine(vec4 back, vec2 d0, float h, float sd0, float t, float had, float grown, float root, float dark, float q) {\n" +
+  "  float up = clamp(-d0.y / h, 0.0, 1.4);\n" +
+  "  float sway = 0.23 * exp(-3.0 * t) * sin(17.0 * t) * (1.0 - smoothstep(1.1, 1.4, t));\n" +
+  "  vec2 d = d0 - vec2(sway * h * pow(up, 1.4), 0.0);\n" +
+  "  vec4 o = back;\n" +
+  "  float s = h / 34.0;\n" +
+  "  vec2 p = d / s;\n" +
+  "  o = wd_over(o, vec3(0.36, 0.25, 0.18), wd_cv(wd_box(p - vec2(0.0, 0.5 * root / s - 3.5), vec2(1.5, 0.5 * root / s + 3.5), 0.4) * s, q));\n" +
+  "  float tree = 0.0;\n" +
+  "  for (int i = 0; i < 4; i++) {\n" +
+  "    float k = float(i);\n" +
+  "    float foot = -4.5 - 6.6 * k;\n" +
+  "    float tall = 13.0 - 0.8 * k;\n" +
+  "    float half_w = 11.4 - 2.3 * k;\n" +
+  "    float v = clamp((p.y - foot + tall) / tall, 0.0, 1.2);\n" +
+  "    float tips = abs(fract(p.x * 0.27 + sd0 * 0.37 + 0.5 * k) - 0.5) * 2.0;\n" +
+  "    float hang = 1.5 * tips * tips - 0.030 * p.x * p.x / (1.0 + 0.25 * k) + 1.1;\n" +
+  "    float hw = half_w * (0.015 + 0.445 * v + 0.54 * v * v);\n" +
+  "    float side = (abs(p.x) - hw) * 0.80;\n" +
+  "    float sd = max(max(side, p.y - foot - hang + 1.6), foot - tall - p.y);\n" +
+  "    float n = noel_vnoise(vec2(p.x * 1.9 + p.y * 0.4, p.y * 0.8) + vec2(sd0, k));\n" +
+  "    vec3 g = mix(vec3(0.09, 0.27, 0.19), vec3(0.26, 0.52, 0.35), 0.50 * n + 0.50 * clamp(0.5 - p.x / (1.7 * half_w), 0.0, 1.0));\n" +
+  "    g *= 0.66 + 0.34 * smoothstep(0.0, 0.5, v);\n" +
+  "    g = mix(g, g * 1.14, dark);\n" +
+  "    o = wd_over(o, vec3(0.03, 0.10, 0.07), 0.42 * exp(-max(sd * s, 0.0) / 1.2) * tree);\n" +
+  "    float in_tree = wd_cv(sd * s, q);\n" +
+  "    o = wd_over(o, g, in_tree);\n" +
+  "    tree = max(tree, in_tree);\n" +
+  "    float left = max(had * (1.0 - smoothstep(0.17 - 0.035 * k, 0.40 - 0.035 * k, t)), grown);\n" +
+  "    float lay = -0.40 + 0.90 * left + 0.22 * sin(p.x * (1.0 + 0.15 * k) + sd0 * 2.0 + k * 1.9) - 0.030 * p.x;\n" +
+  "    float snow = max(sd - 0.35, (v - lay) * 7.0);\n" +
+  "    o = wd_patch(o, 0.96 - 0.60 * smoothstep(-2.0, 0.2, (v - lay) * 7.0) - 0.022 * p.x, snow * s, smoothstep(0.0, 0.25, left), dark, q);\n" +
+  "  }\n" +
+  "  if (t > 0.0 && t < 1.45 && had > 0.05) {\n" +
+  "    for (int i = 0; i < 26; i++) {\n" +
+  "      float n = float(i);\n" +
+  "      float a = noel_hash12(vec2(n * 3.1 + sd0, 1.7));\n" +
+  "      float b = noel_hash12(vec2(n * 5.3 + sd0, 8.9));\n" +
+  "      float c = noel_hash12(vec2(n * 7.7 + sd0, 4.3));\n" +
+  "      if (c > had) { continue; }\n" +
+  "      float ft = t - 0.07 - 0.26 * b;\n" +
+  "      if (ft < 0.0) { continue; }\n" +
+  "      float y0 = -h * (0.16 + 0.76 * b);\n" +
+  "      float reach = h * 0.30 * (1.05 - b);\n" +
+  "      float fine = step(16.0, n);\n" +
+  "      vec2 at = vec2((a * 2.0 - 1.0) * reach, y0);\n" +
+  "      at += vec2((a * 2.0 - 1.0) * 15.0 + (c - 0.5) * 16.0, -10.0 * c) * ft * mix(1.0, 0.7, fine);\n" +
+  "      at.y += mix(105.0, 42.0, fine) * ft * ft;\n" +
+  "      if (at.y > 4.0) { continue; }\n" +
+  "      float r0 = mix(0.8 + 1.25 * c, 0.45 + 0.35 * c, fine) * clamp(h / 34.0, 0.85, 1.1);\n" +
+  "      vec2 e = d0 - at;\n" +
+  "      float lump = length(e * vec2(1.0 + 0.3 * (a - 0.5), 1.0)) - r0 + (noel_vnoise(e * 1.6 + vec2(n, n)) - 0.5) * 0.6;\n" +
+  "      float seen = smoothstep(0.0, 0.05, ft) * mix(1.0, 0.75 * (1.0 - smoothstep(0.55, 1.0, ft)), fine);\n" +
+  "      o = wd_patch(o, 0.80 - 0.18 * (e.x + e.y), lump, seen, dark, q);\n" +
+  "    }\n" +
+  "  }\n" +
+  "  return o;\n" +
+  "}\n" +
+  "vec4 wd_mound(vec4 back, vec2 d, vec2 r, float dark, float q) {\n" +
+  "  float n = (noel_vnoise(vec2(d.x * 0.22, 7.0)) - 0.5) * 2.2;\n" +
+  "  float t = clamp(d.x / r.x, -1.0, 1.0);\n" +
+  "  float top = -r.y * (1.0 - t * t) * (1.0 - t * t) + n * (1.0 - t * t);\n" +
+  "  float sd = max(max(top - d.y, abs(d.x) - r.x), d.y);\n" +
+  "  float lit = 0.94 - 0.040 * (d.y - top) - 0.14 * t + (noel_fbm3(d * 0.2) - 0.45) * 0.5;\n" +
+  "  return wd_over(back, wd_snow(lit, dark), wd_cv(sd, q));\n" +
+  "}\n" +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec4 u0 = invar_u(0);\n" +
+  "  vec4 u1 = invar_u(1);\n" +
+  "  vec4 u2 = invar_u(2);\n" +
+  "  vec2 p = uv * u0.xy - u0.zw;\n" +
+  "  vec4 o = vec4(0.0, 0.0, 0.0, 0.0);\n" +
+  "  if (u1.x > 0.5) {\n" +
+  "    return wd_pine(o, p, u1.x, u1.y, u2.x, u2.y, u2.z, u2.w, u1.z, u1.w);\n" +
+  "  }\n" +
+  "  o = wd_man(o, p - vec2(102.0, -4.0), vec3(0.17, 0.45, 0.31), vec3(0.97, 0.93, 0.86), u1.z, u1.w);\n" +
+  "  return wd_mound(o, p - vec2(102.0, -1.5), vec2(29.0, 7.5), u1.z, u1.w);\n" +
   "}\n"
 }
 
@@ -363,6 +567,7 @@ fn ws_all_shader_srcs() -> Array[(String, String)] {
     ("atlas", ws_atlas_shader_src()),
     ("bokeh", ws_bokeh_shader_src()),
     ("crest", ws_crest_shader_src()),
+    ("decor", ws_decor_shader_src()),
     ("pointer", ws_pointer_shader_src()),
     ("blur", ws_blur_shader_src()),
     ("frost", ws_frost_shader_src()),
