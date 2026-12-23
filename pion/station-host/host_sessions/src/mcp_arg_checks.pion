@@ -41,7 +41,7 @@ fn mcp_val_str_arr_opt(v : Option[base_codec::Json], key : String) -> Result[Uni
 }
 
 fn is_known_chat_post_key(k : String) -> Bool {
-  k == "to" || k == "send" || k == "reply_to" || k == "withdraw" || k == "text" || k == "kind" || k == "need" || k == "for" || k == "seconds" || k == "watch" || k == "about" || k == "done" || k == "files" || k == "title" || k == "card" || k == "edit"
+  k == "to" || k == "send" || k == "reply_to" || k == "withdraw" || k == "text" || k == "kind" || k == "need" || k == "for" || k == "seconds" || k == "watch" || k == "about" || k == "done" || k == "files" || k == "title" || k == "card" || k == "edit" || k == "options"
 }
 
 fn validate_chat_post_args(args : base_codec::Json) -> Result[Unit, String] {

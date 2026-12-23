@@ -612,7 +612,7 @@ export function sessionUsageOf(hub: Hub, key: string): string {
   return JSON.stringify({ session: key, total: sessionUsage(hub.store.usageOfSession(key)), byPerson: people, note: USAGE_ESTIMATE });
 }
 
-const CHAT_POST_KEYS = new Set([...Object.keys(CHAT_POST.inputSchema.properties), "edit"]);
+const CHAT_POST_KEYS = new Set([...Object.keys(CHAT_POST.inputSchema.properties), "edit", "options"]);
 
 export function chatTools(hub: Hub): Tool[] {
   return [
