@@ -10,7 +10,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { idToken } from "../../../../station/test/accounts-fakes.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
@@ -18,7 +18,48 @@ import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHa
 
 setupRetireHarness();
 
-test("blackbox HTTP: POST /profiles/:id/check probes custom provider /v1/models, filters :batch, handles 401/404 & jev", { skip, timeout: 60000 }, async () => {
+// Overlap independent station startups (bounded to 2 cases) while preserving unindented top-level test() names for
+// run-node-http-blackbox.mjs and blackbox-suites.json.
+const hasTestFilter = process.execArgv.some(
+  (a) => a === "--test-name-pattern" || a.startsWith("--test-name-pattern=") || a === "--test-skip-pattern" || a.startsWith("--test-skip-pattern="),
+);
+const checkCases = new Map<string, () => Promise<void>>();
+const checkRuns = new Map<string, Promise<void>>();
+let checkPoolStarted = false;
+const startCheckPool = () => {
+  if (checkPoolStarted) return;
+  checkPoolStarted = true;
+  const order = ["subscription", "custom-and-providers", "key-words", "decision-models"];
+  let next = 0;
+  const resolvers = new Map<string, { resolve: () => void; reject: (e: unknown) => void }>();
+  for (const id of order) {
+    const p = new Promise<void>((resolve, reject) => { resolvers.set(id, { resolve, reject }); });
+    p.catch(() => {});
+    checkRuns.set(id, p);
+  }
+  const worker = async () => {
+    for (;;) {
+      const id = order[next++];
+      if (!id) return;
+      try {
+        await checkCases.get(id)!();
+        resolvers.get(id)!.resolve();
+      } catch (e) {
+        resolvers.get(id)!.reject(e);
+      }
+    }
+  };
+  for (let i = 0; i < 2; i++) void worker();
+};
+const runCheckCase = (id: string): Promise<void> => {
+  if (hasTestFilter) return checkCases.get(id)!();
+  startCheckPool();
+  return checkRuns.get(id)!;
+};
+after(async () => { await Promise.allSettled([...checkRuns.values()]); });
+
+checkCases.set("custom-and-providers", async () => {
+  const runCustomAndJev = async () => {
   let mode: "ok" | "unauth" | "notfound" = "ok";
   const asked: { url: string; auth: string }[] = [];
   const providerServer = createServer((req, res) => {
@@ -129,8 +170,10 @@ test("blackbox HTTP: POST /profiles/:id/check probes custom provider /v1/models,
     await new Promise<void>((r) => providerServer.close(() => r()));
   }
 
+  };
+
   // blackbox HTTP: POST /profiles/:id/check covers anthropic-api, openrouter /key, command-code credential refusal & google-vertex local check
-  {
+  const runProvidersAndVertex = async () => {
     const seen: string[] = [];
     const mockApi = createServer((req, res) => {
       const url = req.url ?? "";
@@ -243,7 +286,13 @@ test("blackbox HTTP: POST /profiles/:id/check probes custom provider /v1/models,
       mockApi.closeAllConnections();
       await new Promise<void>((r) => mockApi.close(() => r()));
     }
-  }
+  };
+
+  await Promise.all([runCustomAndJev(), runProvidersAndVertex()]);
+});
+
+test("blackbox HTTP: POST /profiles/:id/check probes custom provider /v1/models, filters :batch, handles 401/404 & jev", { skip, timeout: 60000 }, async () => {
+  await runCheckCase("custom-and-providers");
 });
 
 // One zh station, one stand-in provider (each provider under its own path) and stand-in `claude`/`codex` CLIs, for
@@ -343,7 +392,7 @@ async function zhStation(profiles: unknown[], extraEnv: Record<string, string>, 
 }
 
 
-test("blackbox HTTP: POST /profiles/:id/check asks each key where its provider says whether it works, in its words", { skip, timeout: 60000 }, async () => {
+checkCases.set("key-words", async () => {
   let ccProbe = 400;
   const p = await standIn((a) => {
     const auth = a.headers.authorization;
@@ -453,7 +502,7 @@ test("blackbox HTTP: POST /profiles/:id/check asks each key where its provider s
   }
 });
 
-test("blackbox HTTP: POST /profiles/:id/check reads a subscription by its runtime's status command in its home, its login renewed and its plan read live", { skip, timeout: 90000 }, async () => {
+checkCases.set("subscription", async () => {
   // What Anthropic answers, set by each step (`/anth` its API, `/token` its OAuth token endpoint).
   let answer: (a: Asked) => Reply = () => ({ status: 404, body: {} });
   const p = await standIn((a) => answer(a));
@@ -685,7 +734,7 @@ test("blackbox HTTP: POST /profiles/:id/check reads a subscription by its runtim
 });
 
 
-test("blackbox HTTP: a profile's check probes its decision models with its own credentials, small ones first, real logprobs alone", { skip, timeout: 60000 }, async () => {
+checkCases.set("decision-models", async () => {
   const logprobs = (best: string) => ({
     choices: [{ logprobs: { content: [{ top_logprobs: ["A", "B", "C", "D"].map((token) => ({ token, logprob: Math.log(token === best ? 0.97 : 0.01) })) }] } }],
   });
@@ -754,4 +803,16 @@ test("blackbox HTTP: a profile's check probes its decision models with its own c
     await s.stop();
     await p.close();
   }
+});
+
+test("blackbox HTTP: POST /profiles/:id/check asks each key where its provider says whether it works, in its words", { skip, timeout: 60000 }, async () => {
+  await runCheckCase("key-words");
+});
+
+test("blackbox HTTP: POST /profiles/:id/check reads a subscription by its runtime's status command in its home, its login renewed and its plan read live", { skip, timeout: 90000 }, async () => {
+  await runCheckCase("subscription");
+});
+
+test("blackbox HTTP: a profile's check probes its decision models with its own credentials, small ones first, real logprobs alone", { skip, timeout: 60000 }, async () => {
+  await runCheckCase("decision-models");
 });

@@ -19,12 +19,18 @@ const hasTestFilter = process.execArgv.some(
   (a) => a === "--test-name-pattern" || a.startsWith("--test-name-pattern=") || a === "--test-skip-pattern" || a.startsWith("--test-skip-pattern="),
 );
 let gpuBeatRun: Promise<void> | null = null;
-after(async () => { await gpuBeatRun?.catch(() => {}); });
+let noSmiRun: Promise<void> | null = null;
+let stationListRun: Promise<void> | null = null;
+after(async () => { await Promise.allSettled([gpuBeatRun, noSmiRun, stationListRun].filter(Boolean)); });
 
 setupRetireHarness();
 
 test("blackbox HTTP: GET /host & GET /usage/workload return live machine telemetry, cache host sample & allow viewer", { skip, timeout: 60000 }, async () => {
-  if (!hasTestFilter && !gpuBeatSkip) startGpuBeatCase();
+  if (!hasTestFilter) {
+    if (!gpuBeatSkip) startGpuBeatCase();
+    startNoSmiCase();
+    startStationListCase();
+  }
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
     language: "en",
@@ -213,86 +219,104 @@ test("blackbox HTTP: GPUs as nvidia-smi says them (unknown fields left out), kep
   await startGpuBeatCase();
 });
 
+const startNoSmiCase = (): Promise<void> =>
+  (noSmiRun ??= (() => {
+    const run = (async () => {
+      const cards = existsSync("/sys/class/drm") ? readdirSync("/sys/class/drm").filter((n) => /^card\d+$/.test(n)) : [];
+      const s = await gpuStation(null);
+      try {
+        for (let i = 0; i < 3; i++) {
+          const gpus = (await s.host()).gpus;
+          if (process.platform === "linux" && cards.length === 0) assert.equal(gpus, null);
+          else assert.deepEqual(nvidiaOf(gpus), [], JSON.stringify(gpus));
+        }
+      } finally {
+        await s.stop();
+      }
+    })();
+    run.catch(() => {});
+    return run;
+  })());
+
+const startStationListCase = (): Promise<void> =>
+  (stationListRun ??= (() => {
+    const run = (async () => {
+      const s = await gpuStation(`echo "NVIDIA RTX 4090, 24576, 4096, 5"`);
+      try {
+        const created = await s.ask("POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "Load" });
+        assert.equal(created.status, 200, created.text);
+        const mcp = await given("mcp.json written", () => readJson(join(s.a.data, "run", "mcp.json")), s.station.err);
+        const db = new DatabaseSync(join(s.a.data, "stillfail.db"), { timeout: 5000 });
+        const token = (db.prepare("SELECT token FROM sessions WHERE key = ?").get(created.json.key) as { token: string }).token;
+        db.close();
+        const list = async (args: Record<string, unknown>) => {
+          const res = await fetch(`http://127.0.0.1:${mcp.port}/mcp`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "station_list", arguments: args } }),
+          });
+          assert.equal(res.status, 200);
+          const json: any = await res.json();
+          assert.ok(!json.error && !json.result?.isError, JSON.stringify(json));
+          return JSON.parse(String(json.result.content[0].text));
+        };
+        const one = await given("this station's load with its GPU", async () => {
+          const row = await list({ station: "a" });
+          return nvidiaOf(row?.load?.gpus).length > 0 ? row : null;
+        }, s.station.err);
+        const host = await s.host();
+        const load = one.load;
+        assert.equal(one.self, true);
+        // Said in one line too (load.ts `detailed`), as the Node station's `summary` says the same load.
+        assert.equal(typeof one.summary, "string", JSON.stringify(one).slice(0, 400));
+        assert.equal(one.summary, nodeSummary(load));
+        assert.match(one.summary, /GPU NVIDIA RTX 4090 \(20 GiB of 24 GiB free, 5% busy\)/);
+        assert.match(one.summary, /load [\d.]+ \/ [\d.]+ \/ [\d.]+ \(1 \/ 5 \/ 15 min\)/);
+        assert.match(one.summary, /running 0 remote tasks, 0 jobs, 0 services, 0 agent turns/);
+        // Before the CPUs were followed a while: the host page's own look, said with no span (never nothing).
+        assert.ok(load.cpuBusy !== null && typeof load.cpuBusy.share === "number" && load.cpuBusy.share >= 0 && load.cpuBusy.share <= 1, JSON.stringify(load.cpuBusy));
+        assert.ok(load.cpuBusy.seconds === null || Number.isInteger(load.cpuBusy.seconds), JSON.stringify(load.cpuBusy));
+        assert.equal(load.os, host.os);
+        assert.equal(load.arch, host.arch);
+        assert.equal(load.cpus, host.cpus);
+        assert.equal(load.cpuModel, host.cpuModel);
+        assert.ok(Array.isArray(load.loadAvg) && load.loadAvg.length === 3, JSON.stringify(load));
+        assert.equal(load.memory.totalBytes, host.memory.totalBytes);
+        assert.ok(typeof load.memory.availableBytes === "number" && load.memory.availableBytes > 0 && load.memory.availableBytes <= load.memory.totalBytes, JSON.stringify(load.memory));
+        assert.deepEqual(load.disk, { path: host.disk.path, totalBytes: host.disk.totalBytes, freeBytes: load.disk.freeBytes });
+        assert.ok(load.disk.freeBytes > 0 && load.disk.freeBytes <= load.disk.totalBytes);
+        assert.deepEqual(nvidiaOf(load.gpus), [{ name: "NVIDIA RTX 4090", memoryTotalBytes: 24 * 1024 ** 3, memoryUsedBytes: 4 * 1024 ** 3, busy: 0.05 }]);
+        assert.deepEqual(load.running, { remoteTasks: 0, jobs: 0, services: 0, turns: 0 });
+        assert.deepEqual(load.relay, { home: null, ping: null }, "on mesh with no relays: home and ping are null");
+        assert.equal(typeof load.checkedAt, "number");
+        // The CPUs followed a while: busy over the window, said with its span, in the line too.
+        const later = await given("the CPUs' business over a window", async () => {
+          const row = await list({ station: "a" });
+          return row.load.cpuBusy && typeof row.load.cpuBusy.seconds === "number" ? row : null;
+        }, s.station.err, 30_000);
+        assert.deepEqual(later.load.relay, { home: null, ping: null }, "on mesh with no relays: home and ping are null");
+        const busy = later.load.cpuBusy;
+        assert.ok(busy.share >= 0 && busy.share <= 1 && Number.isInteger(busy.seconds) && busy.seconds > 0 && busy.seconds <= 90, JSON.stringify(busy));
+        assert.equal(later.summary, nodeSummary(later.load));
+        assert.match(later.summary, new RegExp(`CPU \\d+% busy over the last ${busy.seconds} s`));
+        // The whole list says the same station with the same load fields.
+        const all = await list({});
+        const mine = all.stations.find((r: any) => r.self === true);
+        assert.equal(mine.name, "a");
+        assert.deepEqual(Object.keys(mine.load).sort(), Object.keys(load).sort());
+        assert.equal(mine.summary, undefined, "the whole list says no line (load.ts `detailed` is for one station)");
+      } finally {
+        await s.stop();
+      }
+    })();
+    run.catch(() => {});
+    return run;
+  })());
+
 test("blackbox HTTP: a station without nvidia-smi says no NVIDIA GPU, and none at all on a Linux machine without a DRM card", { skip, timeout: 60000 }, async () => {
-  const cards = existsSync("/sys/class/drm") ? readdirSync("/sys/class/drm").filter((n) => /^card\d+$/.test(n)) : [];
-  const s = await gpuStation(null);
-  try {
-    for (let i = 0; i < 3; i++) {
-      const gpus = (await s.host()).gpus;
-      if (process.platform === "linux" && cards.length === 0) assert.equal(gpus, null);
-      else assert.deepEqual(nvidiaOf(gpus), [], JSON.stringify(gpus));
-    }
-  } finally {
-    await s.stop();
-  }
+  await startNoSmiCase();
 });
 
 test("blackbox HTTP: the load a station tells the others is measured from its host sample (station_list)", { skip, timeout: 60000 }, async () => {
-  const s = await gpuStation(`echo "NVIDIA RTX 4090, 24576, 4096, 5"`);
-  try {
-    const created = await s.ask("POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "Load" });
-    assert.equal(created.status, 200, created.text);
-    const mcp = await given("mcp.json written", () => readJson(join(s.a.data, "run", "mcp.json")), s.station.err);
-    const db = new DatabaseSync(join(s.a.data, "stillfail.db"), { timeout: 5000 });
-    const token = (db.prepare("SELECT token FROM sessions WHERE key = ?").get(created.json.key) as { token: string }).token;
-    db.close();
-    const list = async (args: Record<string, unknown>) => {
-      const res = await fetch(`http://127.0.0.1:${mcp.port}/mcp`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "station_list", arguments: args } }),
-      });
-      assert.equal(res.status, 200);
-      const json: any = await res.json();
-      assert.ok(!json.error && !json.result?.isError, JSON.stringify(json));
-      return JSON.parse(String(json.result.content[0].text));
-    };
-    const one = await given("this station's load with its GPU", async () => {
-      const row = await list({ station: "a" });
-      return nvidiaOf(row?.load?.gpus).length > 0 ? row : null;
-    }, s.station.err);
-    const host = await s.host();
-    const load = one.load;
-    assert.equal(one.self, true);
-    // Said in one line too (load.ts `detailed`), as the Node station's `summary` says the same load.
-    assert.equal(typeof one.summary, "string", JSON.stringify(one).slice(0, 400));
-    assert.equal(one.summary, nodeSummary(load));
-    assert.match(one.summary, /GPU NVIDIA RTX 4090 \(20 GiB of 24 GiB free, 5% busy\)/);
-    assert.match(one.summary, /load [\d.]+ \/ [\d.]+ \/ [\d.]+ \(1 \/ 5 \/ 15 min\)/);
-    assert.match(one.summary, /running 0 remote tasks, 0 jobs, 0 services, 0 agent turns/);
-    // Before the CPUs were followed a while: the host page's own look, said with no span (never nothing).
-    assert.ok(load.cpuBusy !== null && typeof load.cpuBusy.share === "number" && load.cpuBusy.share >= 0 && load.cpuBusy.share <= 1, JSON.stringify(load.cpuBusy));
-    assert.ok(load.cpuBusy.seconds === null || Number.isInteger(load.cpuBusy.seconds), JSON.stringify(load.cpuBusy));
-    assert.equal(load.os, host.os);
-    assert.equal(load.arch, host.arch);
-    assert.equal(load.cpus, host.cpus);
-    assert.equal(load.cpuModel, host.cpuModel);
-    assert.ok(Array.isArray(load.loadAvg) && load.loadAvg.length === 3, JSON.stringify(load));
-    assert.equal(load.memory.totalBytes, host.memory.totalBytes);
-    assert.ok(typeof load.memory.availableBytes === "number" && load.memory.availableBytes > 0 && load.memory.availableBytes <= load.memory.totalBytes, JSON.stringify(load.memory));
-    assert.deepEqual(load.disk, { path: host.disk.path, totalBytes: host.disk.totalBytes, freeBytes: load.disk.freeBytes });
-    assert.ok(load.disk.freeBytes > 0 && load.disk.freeBytes <= load.disk.totalBytes);
-    assert.deepEqual(nvidiaOf(load.gpus), [{ name: "NVIDIA RTX 4090", memoryTotalBytes: 24 * 1024 ** 3, memoryUsedBytes: 4 * 1024 ** 3, busy: 0.05 }]);
-    assert.deepEqual(load.running, { remoteTasks: 0, jobs: 0, services: 0, turns: 0 });
-    assert.deepEqual(load.relay, { home: null, ping: null }, "on mesh with no relays: home and ping are null");
-    assert.equal(typeof load.checkedAt, "number");
-    // The CPUs followed a while: busy over the window, said with its span, in the line too.
-    const later = await given("the CPUs' business over a window", async () => {
-      const row = await list({ station: "a" });
-      return row.load.cpuBusy && typeof row.load.cpuBusy.seconds === "number" ? row : null;
-    }, s.station.err, 30_000);
-    assert.deepEqual(later.load.relay, { home: null, ping: null }, "on mesh with no relays: home and ping are null");
-    const busy = later.load.cpuBusy;
-    assert.ok(busy.share >= 0 && busy.share <= 1 && Number.isInteger(busy.seconds) && busy.seconds > 0 && busy.seconds <= 90, JSON.stringify(busy));
-    assert.equal(later.summary, nodeSummary(later.load));
-    assert.match(later.summary, new RegExp(`CPU \\d+% busy over the last ${busy.seconds} s`));
-    // The whole list says the same station with the same load fields.
-    const all = await list({});
-    const mine = all.stations.find((r: any) => r.self === true);
-    assert.equal(mine.name, "a");
-    assert.deepEqual(Object.keys(mine.load).sort(), Object.keys(load).sort());
-    assert.equal(mine.summary, undefined, "the whole list says no line (load.ts `detailed` is for one station)");
-  } finally {
-    await s.stop();
-  }
+  await startStationListCase();
 });
