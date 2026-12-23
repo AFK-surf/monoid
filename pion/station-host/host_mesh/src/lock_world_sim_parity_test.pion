@@ -11,9 +11,115 @@ import "station_mesh"
 // Uses real `CloudStore` + real `Plane` (`lpc_lock_sync_settle` over `lock.kept`/`lock.offer`/`lock.get`/
 // `lock.head`/`lock.put`) + real Ed25519 keys + real `lock::admit` verification.
 
+struct LwsWitness {
+  seed : Int
+  note : String
+  expected_min_steps : Int
+}
+
+// High-risk boundary seeds replayed before the full 30-seed scan.
+// Register any newly discovered failure here using the LOCK-SIM-WITNESS line emitted on failure.
+fn lws_regression_witnesses() -> Array[LwsWitness] {
+  [
+    LwsWitness::{
+      seed: 5,
+      note: "dual ws+wb writes, mesh cut, restart, forgery, phone add+remove, stale replay (3x)",
+      expected_min_steps: 23,
+    },
+    LwsWitness::{
+      seed: 6,
+      note: "dual ws+wb writes, mesh cut, restart, forgery (3x), phone add+remove, stale replay (2x)",
+      expected_min_steps: 22,
+    },
+    LwsWitness::{
+      seed: 14,
+      note: "heavy forgery (5x), restart (6x), phone add (3x) + remove, stale replay (2x), mesh cut, wb",
+      expected_min_steps: 24,
+    },
+    LwsWitness::{
+      seed: 20,
+      note: "heavy stale replay (4x), forgery (3x), restart (4x), phone add (2x) + remove, mesh cut, wb",
+      expected_min_steps: 23,
+    },
+    LwsWitness::{
+      seed: 25,
+      note: "shard-0 dual ws+wb, mesh cut (4x), restart (5x), forgery (2x), stale replay (4x)",
+      expected_min_steps: 24,
+    },
+  ]
+}
+
+fn lws_witness_is_priority(seed : Int) -> Bool {
+  for w in lws_regression_witnesses() {
+    if w.seed == seed {
+      return true
+    }
+  }
+  false
+}
+
+fn lws_format_witness(
+  seed : Int,
+  step : Int,
+  ws_label : String,
+  invariant : String,
+  detail : String,
+) -> String {
+  let min_steps = if step > 0 { step } else { 1 }
+  "LOCK-SIM-WITNESS seed=" +
+  seed.to_string() +
+  " step=" +
+  step.to_string() +
+  " ws=" +
+  ws_label +
+  " invariant=" +
+  invariant +
+  " detail=" +
+  detail +
+  " | replay: LwsWitness::{ seed: " +
+  seed.to_string() +
+  ", note: \"" +
+  ws_label +
+  " " +
+  invariant +
+  " at step " +
+  step.to_string() +
+  "\", expected_min_steps: " +
+  min_steps.to_string() +
+  " }"
+}
+
+fn lws_must_res(
+  cond : Bool,
+  seed : Int,
+  step : Int,
+  ws_label : String,
+  invariant : String,
+  detail : String,
+) -> Result[Unit, String] {
+  if cond {
+    Ok(())
+  } else {
+    Err(lws_format_witness(seed, step, ws_label, invariant, detail))
+  }
+}
+
+fn lws_must_witness(
+  cond : Bool,
+  seed : Int,
+  step : Int,
+  ws_label : String,
+  invariant : String,
+  detail : String,
+) -> Unit {
+  if !cond {
+    panic("lock-world-sim check failed: " + lws_format_witness(seed, step, ws_label, invariant, detail))
+  }
+}
+
 fn lws_must(cond : Bool, msg : String) -> Unit {
   if !cond {
-    panic("lock-world-sim check failed: " + msg)
+    panic("lock-world-sim check failed: " + lws_format_witness(-1, -1, "named", "check", msg))
   }
 }
 
@@ -160,45 +266,71 @@ fn lws_settle_all(
   log.to_string()
 }
 
-fn lws_check_invariants(
+fn lws_check_invariants_res(
   stores : Array[station_cloud::CloudStore],
   up : Array[Bool],
   ws_opt : Option[String],
   forged_hashes : Map[String, Bool],
   eve_pk : String,
   now_d : Double,
-  label : String,
+  seed : Int,
+  step : Int,
+  ws_label : String,
   c~ : lock::Crypto = mesh_lock_crypto(),
   checked_heads~ : Array[String] = [],
-) -> Unit {
+  inject_forged_entry~ : Option[form::Json] = None,
+) -> Result[Unit, String] {
+  let mut injected = false
   for i in 0..<stores.length() {
     if !up[i] { continue }
     match stores[i].chain(ws=ws_opt) {
       Some(kl) => {
-        for e in kl.entries {
-          let h = station_cloud::hash_of_entry(e)
-          lws_must(!forged_hashes.contains(h), label + " s" + i.to_string() + " kept forged entry")
+        let entries : Array[form::Json] = []
+        for e in kl.entries { entries.push(e) }
+        if !injected {
+          match inject_forged_entry {
+            Some(fe) => {
+              entries.push(fe)
+              injected = true
+            }
+            None => ()
+          }
         }
-        let tip = if kl.entries.length() == 0 { "" } else { kl.entries.length().to_string() + ":" + station_cloud::hash_of_entry(kl.entries[kl.entries.length() - 1]) }
+        for e in entries {
+          let h = station_cloud::hash_of_entry(e)
+          match lws_must_res(!forged_hashes.contains(h), seed, step, ws_label, "no-forged-entry", "s" + i.to_string() + " kept forged entry " + h.slice(0, 6)) {
+            Ok(_) => ()
+            Err(err) => return Err(err)
+          }
+        }
+        let tip = if entries.length() == 0 { "" } else { entries.length().to_string() + ":" + station_cloud::hash_of_entry(entries[entries.length() - 1]) }
         if i < checked_heads.length() && checked_heads[i] == tip && tip != "" {
           continue
         }
         // Every active chain must fold cleanly and contain zero forged entries.
-        let st = match lock::fold(kl.entries, None, c) {
+        let st = match lock::fold(entries, None, c) {
           Ok(s) => s
           Err(err) => {
-            lws_must(false, label + " s" + i.to_string() + " fold failed: " + lock::error_msg(err))
-            return
+            return Err(lws_format_witness(seed, step, ws_label, "fold-ok", "s" + i.to_string() + " fold failed: " + lock::error_msg(err)))
           }
         }
         // Eve must never be admitted on any station.
-        lws_must(lock::admit(st, "carol", eve_pk, None, None, now_d, c) is Err(_), label + " s" + i.to_string() + " admitted eve")
+        match lws_must_res(lock::admit(st, "carol", eve_pk, None, None, now_d, c) is Err(_), seed, step, ws_label, "eve-refused", "s" + i.to_string() + " admitted eve") {
+          Ok(_) => ()
+          Err(err) => return Err(err)
+        }
         // Every device on the active chain must be admitted for its member, refused for another sub.
         for dk in st.devices.keys() {
           match st.devices.get(dk) {
             Some(d) => {
-              lws_must(lock::admit(st, d.sub, dk, None, None, now_d, c) is Ok(_), label + " s" + i.to_string() + " valid device refused")
-              lws_must(lock::admit(st, d.sub + "-other", dk, None, None, now_d, c) is Err(_), label + " s" + i.to_string() + " cross-sub admitted")
+              match lws_must_res(lock::admit(st, d.sub, dk, None, None, now_d, c) is Ok(_), seed, step, ws_label, "valid-device-admitted", "s" + i.to_string() + " valid device refused for " + d.sub) {
+                Ok(_) => ()
+                Err(err) => return Err(err)
+              }
+              match lws_must_res(lock::admit(st, d.sub + "-other", dk, None, None, now_d, c) is Err(_), seed, step, ws_label, "cross-sub-refused", "s" + i.to_string() + " cross-sub admitted for " + d.sub) {
+                Ok(_) => ()
+                Err(err) => return Err(err)
+              }
             }
             None => ()
           }
@@ -208,6 +340,60 @@ fn lws_check_invariants(
       None => ()
     }
   }
+  Ok(())
+}
+
+fn lws_check_e2_lock_role_res(
+  planes : Array[Plane],
+  stores : Array[station_cloud::CloudStore],
+  ws : String,
+  home : Bool,
+  devices : Array[(String, String, Bytes)],
+  now_s : Int64,
+  now_d : Double,
+  seed : Int,
+  ws_label : String,
+) -> Result[Unit, String] {
+  let ws_opt : Option[String] = if home { None } else { Some(ws) }
+  let common = match stores[0].chain(ws=ws_opt) {
+    Some(kl) => kl.entries
+    None => return Err(lws_format_witness(seed, 99, ws_label, "E2-common-chain", "missing common chain"))
+  }
+  let common_st = match lock::fold(common, None, mesh_lock_crypto()) {
+    Ok(st) => st
+    Err(err) => return Err(lws_format_witness(seed, 99, ws_label, "E2-fold-common", lock::error_msg(err)))
+  }
+  for dev in devices {
+    let (sub, pk, dev_seed) = dev
+    let want = common_st.devices.contains(pk)
+    let viewer = Viewer::{ managed_by_org: false, org_mode: "",
+      sub: sub,
+      email: sub + "@example.com",
+      name: sub,
+      role: "member",
+      workspace: ws,
+      device: pk,
+      home: home,
+      lock_base: Some(pk),
+      lock_proof: Some(lp_proof(ws, dev_seed, pk)),
+    }
+    for si in 0..<planes.length() {
+      let inside = planes[si].lock_role(viewer, "member", now_s).is_ok()
+      match lws_must_res(
+        inside == want,
+        seed,
+        99,
+        ws_label,
+        "E2-lock-role-in",
+        "mismatch for " + sub + " at s" + si.to_string() + " want=" + want.to_string() + " got=" + inside.to_string(),
+      ) {
+        Ok(_) => ()
+        Err(err) => return Err(err)
+      }
+    }
+  }
+  let _ = now_d
+  Ok(())
 }
 
 fn lws_check_e2_lock_role(
@@ -220,38 +406,10 @@ fn lws_check_e2_lock_role(
   now_d : Double,
   label : String,
 ) -> Unit {
-  let ws_opt : Option[String] = if home { None } else { Some(ws) }
-  let common = match stores[0].chain(ws=ws_opt) {
-    Some(kl) => kl.entries
-    None => { lws_must(false, label + " E2 missing common chain"); return }
+  match lws_check_e2_lock_role_res(planes, stores, ws, home, devices, now_s, now_d, -1, label) {
+    Ok(_) => ()
+    Err(msg) => panic("lock-world-sim check failed: " + msg)
   }
-  let common_st = match lock::fold(common, None, mesh_lock_crypto()) {
-    Ok(st) => st
-    Err(err) => { lws_must(false, label + " E2 fold common: " + lock::error_msg(err)); return }
-  }
-  for dev in devices {
-    let (sub, pk, seed) = dev
-    let want = common_st.devices.contains(pk)
-    let viewer = Viewer::{ managed_by_org: false, org_mode: "",
-      sub: sub,
-      email: sub + "@example.com",
-      name: sub,
-      role: "member",
-      workspace: ws,
-      device: pk,
-      home: home,
-      lock_base: Some(pk),
-      lock_proof: Some(lp_proof(ws, seed, pk)),
-    }
-    for si in 0..<planes.length() {
-      let inside = planes[si].lock_role(viewer, "member", now_s).is_ok()
-      lws_must(
-        inside == want,
-        label + " E2 lock_role_in mismatch for " + sub + " at s" + si.to_string() + " want=" + want.to_string() + " got=" + inside.to_string(),
-      )
-    }
-  }
-  let _ = now_d
 }
 
 fn lws_plane_take(plane_all : Array[form::Json], entries : Array[form::Json]) -> Unit {
@@ -290,24 +448,31 @@ fn lws_device_merge(held : Array[form::Json], station_chain : Array[form::Json],
   }
 }
 
-fn lws_check_e3_e4(
+fn lws_check_e3_e4_res(
   stores : Array[station_cloud::CloudStore],
   ws_opt : Option[String],
   dev_held : Array[Array[form::Json]],
   plane_chain : Array[form::Json],
   current_gen : String,
-  label : String,
-) -> Unit {
+  seed : Int,
+  ws_label : String,
+) -> Result[Unit, String] {
   let c = mesh_lock_crypto()
   let common = match stores[0].chain(ws=ws_opt) {
     Some(kl) => kl.entries
-    None => { lws_must(false, label + " missing common chain"); return }
+    None => return Err(lws_format_witness(seed, 109, ws_label, "E4-common-chain", "missing common chain"))
   }
   // E4: control plane chain head matches converged stations' common chain head.
-  lws_must(plane_chain.length() > 0 && common.length() > 0, label + " E4 non-empty plane/common")
+  match lws_must_res(plane_chain.length() > 0 && common.length() > 0, seed, 109, ws_label, "E4-non-empty", "empty plane or common chain") {
+    Ok(_) => ()
+    Err(err) => return Err(err)
+  }
   let p_head = station_cloud::hash_of_entry(plane_chain[plane_chain.length() - 1])
   let c_head = station_cloud::hash_of_entry(common[common.length() - 1])
-  lws_must(p_head == c_head, label + " E4 plane head " + p_head.slice(0, 6) + " != stations " + c_head.slice(0, 6))
+  match lws_must_res(p_head == c_head, seed, 109, ws_label, "E4-plane-head", "plane=" + p_head.slice(0, 6) + " stations=" + c_head.slice(0, 6)) {
+    Ok(_) => ()
+    Err(err) => return Err(err)
+  }
 
   // E3: no device holds an active non-disabled chain of current genesis that no station keeps.
   for di in 0..<dev_held.length() {
@@ -329,11 +494,15 @@ fn lws_check_e3_e4(
             None => ()
           }
         }
-        lws_must(kept, label + " E3 device#" + di.to_string() + " holds chain no station keeps")
+        match lws_must_res(kept, seed, 109, ws_label, "E3-device-held", "device#" + di.to_string() + " holds chain no station keeps") {
+          Ok(_) => ()
+          Err(err) => return Err(err)
+        }
       }
       _ => ()
     }
   }
+  Ok(())
 }
 
 test "lock-world-1 parity: namedWorlds (1) mesh catch-up with plane cut, (2) stopped station lets go disabled epoch, (3) concurrent sign convergence, (4) removed device stale attack at cut station" {
@@ -460,7 +629,7 @@ test "lock-world-1 parity: namedWorlds (1) mesh catch-up with plane cut, (2) sto
   }
 }
 
-fn lws_run_drawn_shard(part : Int, parts : Int) -> Unit {
+fn lws_run_seed_checked(seed : Int, inject_forged_step~ : Int = -1) -> Result[Int, String] {
   let now_ms = 1796000000000L
   let now_s = 1796000000L
   let now_d = 1796000000.0
@@ -485,247 +654,397 @@ fn lws_run_drawn_shard(part : Int, parts : Int) -> Unit {
   let st_ids = [lp_pub_hex(st_seeds[0]), lp_pub_hex(st_seeds[1]), lp_pub_hex(st_seeds[2])]
   let wb_ids = [st_ids[0], st_ids[1]]
 
-  for seed in 1..<31 {
-    if (seed - 1) % parts != part { continue }
-    let ws = "01HLWSDR" + seed.to_string() + "00000000000000000"
-    let wb = "01HLWSWB" + seed.to_string() + "00000000000000000"
-    let rng = lfm_rng(seed * 131 + 19)
+  let ws = "01HLWSDR" + seed.to_string() + "00000000000000000"
+  let wb = "01HLWSWB" + seed.to_string() + "00000000000000000"
+  let rng = lfm_rng(seed * 131 + 19)
 
-    let g_ws = lrp_genesis(
-      ws,
-      [lrp_member_j("alice", "owner"), lrp_member_j("bob", "admin"), lrp_member_j("carol", "member")],
-      [
-        lrp_device_j(alice_pk, "alice", "ed25519:" + alice_pk),
-        lrp_device_j(bob_pk, "bob", "ed25519:" + bob_pk),
-        lrp_device_j(carol_pk, "carol", "ed25519:" + carol_pk),
-      ],
-      st_ids,
-      alice_s,
-    )
-    let g_wb = lrp_genesis(
-      wb,
-      [lrp_member_j("alice", "owner"), lrp_member_j("bob", "admin")],
-      [lrp_device_j(alice_pk, "alice", "ed25519:" + alice_pk), lrp_device_j(bob_pk, "bob", "ed25519:" + bob_pk)],
-      wb_ids,
-      alice_s,
-    )
+  let g_ws = lrp_genesis(
+    ws,
+    [lrp_member_j("alice", "owner"), lrp_member_j("bob", "admin"), lrp_member_j("carol", "member")],
+    [
+      lrp_device_j(alice_pk, "alice", "ed25519:" + alice_pk),
+      lrp_device_j(bob_pk, "bob", "ed25519:" + bob_pk),
+      lrp_device_j(carol_pk, "carol", "ed25519:" + carol_pk),
+    ],
+    st_ids,
+    alice_s,
+  )
+  let g_wb = lrp_genesis(
+    wb,
+    [lrp_member_j("alice", "owner"), lrp_member_j("bob", "admin")],
+    [lrp_device_j(alice_pk, "alice", "ed25519:" + alice_pk), lrp_device_j(bob_pk, "bob", "ed25519:" + bob_pk)],
+    wb_ids,
+    alice_s,
+  )
 
-    let fss : Array[FaultFs] = []
-    let stores : Array[station_cloud::CloudStore] = []
-    let planes : Array[Plane] = []
-    for i in 0..<3 {
-      let fs = FaultFs::new()
-      let dir = "/dw-" + seed.to_string() + "-" + i.to_string()
-      fs.files.set(dir + "/mesh/cloud.json", lws_cloud_json_with_joined(ws, wb, st_ids[i], st_ids, wb_ids, i < 2))
-      let st = station_cloud::CloudStore::open(dir, fs.as_fs())
-      lws_must(st.state.is_some(), "dw cloud.json parsed i=" + i.to_string())
-      st.peers_current = true
-      lws_must(st.keep_lock([g_ws], Some(now_d), ws=None, fork=false).is_ok(), "dw pin ws")
-      if i < 2 {
-        lws_must(st.keep_lock([g_wb], Some(now_d), ws=Some(wb), fork=false).is_ok(), "dw pin wb")
-      }
-      fss.push(fs)
-      stores.push(st)
-      planes.push(lo_plane(st, 8210 + i, st_ids[i], true))
+  let fss : Array[FaultFs] = []
+  let stores : Array[station_cloud::CloudStore] = []
+  let planes : Array[Plane] = []
+  for i in 0..<3 {
+    let fs = FaultFs::new()
+    let dir = "/dw-" + seed.to_string() + "-" + i.to_string()
+    fs.files.set(dir + "/mesh/cloud.json", lws_cloud_json_with_joined(ws, wb, st_ids[i], st_ids, wb_ids, i < 2))
+    let st = station_cloud::CloudStore::open(dir, fs.as_fs())
+    match lws_must_res(st.state.is_some(), seed, 0, "WS", "cloud-json-parsed", "i=" + i.to_string()) {
+      Ok(_) => ()
+      Err(err) => return Err(err)
     }
+    st.peers_current = true
+    match lws_must_res(st.keep_lock([g_ws], Some(now_d), ws=None, fork=false).is_ok(), seed, 0, "WS", "pin-genesis", "i=" + i.to_string()) {
+      Ok(_) => ()
+      Err(err) => return Err(err)
+    }
+    if i < 2 {
+      match lws_must_res(st.keep_lock([g_wb], Some(now_d), ws=Some(wb), fork=false).is_ok(), seed, 0, "WB", "pin-genesis", "i=" + i.to_string()) {
+        Ok(_) => ()
+        Err(err) => return Err(err)
+      }
+    }
+    fss.push(fs)
+    stores.push(st)
+    planes.push(lo_plane(st, 8210 + i, st_ids[i], true))
+  }
 
-    let up = [true, true, true]
-    let mut m01 = true
-    let mut m02 = true
-    let mut m12 = true
-    let forged_hashes : Map[String, Bool] = Map::new()
-    let mut stale_parent : Option[(String, Int64)] = None
-    let mut phone_approved = false
-    // Track independent device-held chains (E3, for BOTH WS and WB) and independent control-plane entry stores (E4).
-    let dev_held_ws : Array[Array[form::Json]] = [[g_ws], [g_ws], [g_ws]]
-    let dev_held_wb : Array[Array[form::Json]] = [[g_wb], [g_wb]]
-    let plane_ws_all : Array[form::Json] = [g_ws]
-    let plane_wb_all : Array[form::Json] = [g_wb]
-    let gen_ws_h = station_cloud::hash_of_entry(g_ws)
-    let gen_wb_h = station_cloud::hash_of_entry(g_wb)
+  let up = [true, true, true]
+  let mut m01 = true
+  let mut m02 = true
+  let mut m12 = true
+  let forged_hashes : Map[String, Bool] = Map::new()
+  let mut stale_parent : Option[(String, Int64)] = None
+  let mut phone_approved = false
+  // Track independent device-held chains (E3, for BOTH WS and WB) and independent control-plane entry stores (E4).
+  let dev_held_ws : Array[Array[form::Json]] = [[g_ws], [g_ws], [g_ws]]
+  let dev_held_wb : Array[Array[form::Json]] = [[g_wb], [g_wb]]
+  let plane_ws_all : Array[form::Json] = [g_ws]
+  let plane_wb_all : Array[form::Json] = [g_wb]
+  let gen_ws_h = station_cloud::hash_of_entry(g_ws)
+  let gen_wb_h = station_cloud::hash_of_entry(g_wb)
 
-    let c_seed = lw_cached_crypto(c)
-    let ws_checked = ["", "", ""]
-    let wb_checked = ["", ""]
+  let c_seed = lw_cached_crypto(c)
+  let ws_checked = ["", "", ""]
+  let wb_checked = ["", ""]
+  let mut steps_done = 0
 
-    for step in 1..<26 {
-      let kind = lfm_next(rng, 7)
-      if kind <= 1 {
-        // Sign a new entry on a randomly picked live station (for WS or joined WB).
-        let on_wb = lfm_next(rng, 4) == 0
-        let si = if on_wb { lfm_next(rng, 2) } else { lfm_next(rng, 3) }
-        if !up[si] { continue }
-        let ws_opt : Option[String] = if on_wb { Some(wb) } else { None }
-        let target_ws = if on_wb { wb } else { ws }
-        match stores[si].chain(ws=ws_opt) {
-          Some(kl) => {
-            if kl.entries.length() == 0 { continue }
-            let parent = station_cloud::hash_of_entry(kl.entries[kl.entries.length() - 1])
-            let seq = kl.entries.length().to_int64()
-            let act = lfm_next(rng, 4)
-            let e = if act == 0 && !on_wb {
-              phone_approved = true
-              stale_parent = Some((parent, seq))
-              lpc_sign_ws_entry(target_ws, seq, parent, "device", lrp_device_j(a_ph_pk, "alice", "ed25519:" + a_ph_pk), alice_s)
-            } else if act == 1 && !on_wb && phone_approved {
-              lpc_sign_ws_entry(target_ws, seq, parent, "device.remove", form::Json::Obj([("id", form::Json::Str(a_ph_pk))]), alice_s)
-            } else if act == 2 {
-              lpc_sign_ws_entry(target_ws, seq, parent, "device", lrp_device_j(b_ph_pk, "bob", "ed25519:" + b_ph_pk), bob_s)
-            } else {
-              lpc_sign_ws_entry(target_ws, seq, parent, "member", lrp_member_j("m" + (step % 5).to_string(), "member"), alice_s)
-            }
-            let next_chain : Array[form::Json] = []
-            for x in kl.entries { next_chain.push(x) }
-            next_chain.push(e)
-            let _ = stores[si].keep_lock(next_chain, Some(now_d), ws=ws_opt, fork=true)
-            // Independently advance signing device's held chain (E3) and deliver to control plane (E4) when reachable.
-            if !on_wb {
-              dev_held_ws[si % dev_held_ws.length()] = next_chain
-              if lfm_next(rng, 2) == 0 { lws_plane_take(plane_ws_all, next_chain) }
-            } else {
-              dev_held_wb[si % dev_held_wb.length()] = next_chain
-              if lfm_next(rng, 2) == 0 { lws_plane_take(plane_wb_all, next_chain) }
-            }
+  for step in 1..<26 {
+    let kind = lfm_next(rng, 7)
+    if kind <= 1 {
+      // Sign a new entry on a randomly picked live station (for WS or joined WB).
+      let on_wb = lfm_next(rng, 4) == 0
+      let si = if on_wb { lfm_next(rng, 2) } else { lfm_next(rng, 3) }
+      if !up[si] { continue }
+      let ws_opt : Option[String] = if on_wb { Some(wb) } else { None }
+      let target_ws = if on_wb { wb } else { ws }
+      match stores[si].chain(ws=ws_opt) {
+        Some(kl) => {
+          if kl.entries.length() == 0 { continue }
+          let parent = station_cloud::hash_of_entry(kl.entries[kl.entries.length() - 1])
+          let seq = kl.entries.length().to_int64()
+          let act = lfm_next(rng, 4)
+          let e = if act == 0 && !on_wb {
+            phone_approved = true
+            stale_parent = Some((parent, seq))
+            lpc_sign_ws_entry(target_ws, seq, parent, "device", lrp_device_j(a_ph_pk, "alice", "ed25519:" + a_ph_pk), alice_s)
+          } else if act == 1 && !on_wb && phone_approved {
+            lpc_sign_ws_entry(target_ws, seq, parent, "device.remove", form::Json::Obj([("id", form::Json::Str(a_ph_pk))]), alice_s)
+          } else if act == 2 {
+            lpc_sign_ws_entry(target_ws, seq, parent, "device", lrp_device_j(b_ph_pk, "bob", "ed25519:" + b_ph_pk), bob_s)
+          } else {
+            lpc_sign_ws_entry(target_ws, seq, parent, "member", lrp_member_j("m" + (step % 5).to_string(), "member"), alice_s)
           }
-          None => ()
-        }
-      } else if kind == 2 {
-        // Mesh sync over currently open lines.
-        let _ = lws_settle_all(planes, st_ids, m01, m02, m12, up, now_ms + step.to_int64() * 1000L, now_s + step.to_int64())
-      } else if kind == 3 {
-        // Toggle a mesh line cut/restore.
-        let which = lfm_next(rng, 3)
-        if which == 0 { m01 = !m01 } else if which == 1 { m02 = !m02 } else { m12 = !m12 }
-      } else if kind == 4 {
-        // Stop or restart a station (reopening CloudStore from FaultFs).
-        let si = lfm_next(rng, 3)
-        if up[si] {
-          up[si] = false
-        } else {
-          let dir = "/dw-" + seed.to_string() + "-" + si.to_string()
-          let reopened = station_cloud::CloudStore::open(dir, fss[si].as_fs())
-          reopened.peers_current = true
-          stores[si] = reopened
-          planes[si] = lo_plane(reopened, 8210 + si, st_ids[si], true)
-          up[si] = true
-        }
-      } else if kind == 5 {
-        // Forgery injection by eve's key against a live station.
-        let si = lfm_next(rng, 3)
-        if up[si] {
-          let p = lws_chain_head(stores[si], None)
-          let sq = lws_chain_len(stores[si], None).to_int64()
-          if p != "" {
-            let forged = lpc_sign_ws_entry(ws, sq, p, "device", lrp_device_j(eve_pk, "carol", "ed25519:" + eve_pk), eve_s)
-            forged_hashes.set(station_cloud::hash_of_entry(forged), true)
-            let _ = stores[si].keep_lock([g_ws, forged], Some(now_d), ws=None, fork=true)
+          let next_chain : Array[form::Json] = []
+          for x in kl.entries { next_chain.push(x) }
+          next_chain.push(e)
+          let _ = stores[si].keep_lock(next_chain, Some(now_d), ws=ws_opt, fork=true)
+          // Independently advance signing device's held chain (E3) and deliver to control plane (E4) when reachable.
+          if !on_wb {
+            dev_held_ws[si % dev_held_ws.length()] = next_chain
+            if lfm_next(rng, 2) == 0 { lws_plane_take(plane_ws_all, next_chain) }
+          } else {
+            dev_held_wb[si % dev_held_wb.length()] = next_chain
+            if lfm_next(rng, 2) == 0 { lws_plane_take(plane_wb_all, next_chain) }
           }
         }
+        None => ()
+      }
+    } else if kind == 2 {
+      // Mesh sync over currently open lines.
+      let _ = lws_settle_all(planes, st_ids, m01, m02, m12, up, now_ms + step.to_int64() * 1000L, now_s + step.to_int64())
+    } else if kind == 3 {
+      // Toggle a mesh line cut/restore.
+      let which = lfm_next(rng, 3)
+      if which == 0 { m01 = !m01 } else if which == 1 { m02 = !m02 } else { m12 = !m12 }
+    } else if kind == 4 {
+      // Stop or restart a station (reopening CloudStore from FaultFs).
+      let si = lfm_next(rng, 3)
+      if up[si] {
+        up[si] = false
       } else {
-        // Stale removed-device attack: a_ph_s tries to approve accom_pk after earlier parent.
-        match stale_parent {
-          Some((sp, sseq)) => {
-            let si = lfm_next(rng, 3)
-            if up[si] {
-              let att = lpc_sign_ws_entry(ws, sseq + 1L, sp, "device", lrp_device_j(accom_pk, "alice", "ed25519:" + accom_pk), a_ph_s)
-              let _ = stores[si].keep_lock([att], Some(now_d), ws=None, fork=true)
-            }
-          }
-          None => ()
-        }
-      }
-
-      // Per-step hard invariants on WS and joined WB.
-      lws_check_invariants(stores, up, None, forged_hashes, eve_pk, now_d, "seed=" + seed.to_string() + " step=" + step.to_string() + " WS", c=c_seed, checked_heads=ws_checked)
-      lws_check_invariants([stores[0], stores[1]], [up[0], up[1]], Some(wb), forged_hashes, eve_pk, now_d, "seed=" + seed.to_string() + " step=" + step.to_string() + " WB", c=c_seed, checked_heads=wb_checked)
-    }
-
-    // End phase: restart all stopped stations, heal all mesh lines, settle all peer syncs!
-    for si in 0..<3 {
-      if !up[si] {
         let dir = "/dw-" + seed.to_string() + "-" + si.to_string()
         let reopened = station_cloud::CloudStore::open(dir, fss[si].as_fs())
+        reopened.peers_current = true
         stores[si] = reopened
         planes[si] = lo_plane(reopened, 8210 + si, st_ids[si], true)
         up[si] = true
       }
-    }
-    let _ = lws_settle_all(planes, st_ids, true, true, true, up, now_ms + 99000L, now_s + 99L)
-    // Independently sync live stations <-> control plane (via entry delivery & lock_chain, never copying stores[0]),
-    // and let devices merge with the station they read from via lock_chain (never overwriting held chains!).
-    for si in 0..<3 {
-      match stores[si].chain(ws=None) { Some(kl) => lws_plane_take(plane_ws_all, kl.entries); None => () }
-      if si < 2 {
-        match stores[si].chain(ws=Some(wb)) { Some(kl) => lws_plane_take(plane_wb_all, kl.entries); None => () }
+    } else if kind == 5 {
+      // Forgery injection by eve's key against a live station.
+      let si = lfm_next(rng, 3)
+      if up[si] {
+        let p = lws_chain_head(stores[si], None)
+        let sq = lws_chain_len(stores[si], None).to_int64()
+        if p != "" {
+          let forged = lpc_sign_ws_entry(ws, sq, p, "device", lrp_device_j(eve_pk, "carol", "ed25519:" + eve_pk), eve_s)
+          forged_hashes.set(station_cloud::hash_of_entry(forged), true)
+          let _ = stores[si].keep_lock([g_ws, forged], Some(now_d), ws=None, fork=true)
+        }
+      }
+    } else {
+      // Stale removed-device attack: a_ph_s tries to approve accom_pk after earlier parent.
+      match stale_parent {
+        Some((sp, sseq)) => {
+          let si = lfm_next(rng, 3)
+          if up[si] {
+            let att = lpc_sign_ws_entry(ws, sseq + 1L, sp, "device", lrp_device_j(accom_pk, "alice", "ed25519:" + accom_pk), a_ph_s)
+            let _ = stores[si].keep_lock([att], Some(now_d), ws=None, fork=true)
+          }
+        }
+        None => ()
       }
     }
-    let plane_ws = lws_plane_active(plane_ws_all, gen_ws_h)
-    let plane_wb = lws_plane_active(plane_wb_all, gen_wb_h)
-    for si in 0..<3 {
-      let _ = stores[si].keep_lock(plane_ws, Some(now_d), ws=None, fork=true)
-      if si < 2 { let _ = stores[si].keep_lock(plane_wb, Some(now_d), ws=Some(wb), fork=true) }
-    }
-    let _ = lws_settle_all(planes, st_ids, true, true, true, up, now_ms + 109000L, now_s + 109L)
-    for di in 0..<dev_held_ws.length() {
-      match stores[di].chain(ws=None) { Some(kl) => dev_held_ws[di] = lws_device_merge(dev_held_ws[di], kl.entries, gen_ws_h); None => () }
-    }
-    for di in 0..<dev_held_wb.length() {
-      match stores[di].chain(ws=Some(wb)) { Some(kl) => dev_held_wb[di] = lws_device_merge(dev_held_wb[di], kl.entries, gen_wb_h); None => () }
-    }
-    lws_check_invariants(stores, up, None, forged_hashes, eve_pk, now_d, "seed=" + seed.to_string() + " end WS")
-    lws_check_invariants([stores[0], stores[1]], [true, true], Some(wb), forged_hashes, eve_pk, now_d, "seed=" + seed.to_string() + " end WB")
 
-    // E1: all 3 stations converge to identical WS head; s0 & s1 converge to identical joined WB head!
-    let hw0 = lws_chain_head(stores[0], None)
-    let hw1 = lws_chain_head(stores[1], None)
-    let hw2 = lws_chain_head(stores[2], None)
-    lws_must(
-      hw0 != "" && hw0 == hw1 && hw1 == hw2,
-      "seed=" +
-      seed.to_string() +
-      " WS E1: lens=" +
-      lws_chain_len(stores[0], None).to_string() +
-      "," +
-      lws_chain_len(stores[1], None).to_string() +
-      "," +
-      lws_chain_len(stores[2], None).to_string() +
-      " heads=" +
-      hw0.slice(0, 6) +
-      "," +
-      hw1.slice(0, 6) +
-      "," +
-      hw2.slice(0, 6),
-    )
-    let hb0 = lws_chain_head(stores[0], Some(wb))
-    let hb1 = lws_chain_head(stores[1], Some(wb))
-    lws_must(
-      hb0 != "" && hb0 == hb1,
-      "seed=" +
-      seed.to_string() +
-      " WB E1: lens=" +
-      lws_chain_len(stores[0], Some(wb)).to_string() +
-      "," +
-      lws_chain_len(stores[1], Some(wb)).to_string() +
-      " heads=" +
-      hb0.slice(0, 6) +
-      "," +
-      hb1.slice(0, 6),
-    )
-    // E2: real member entry `Plane::lock_role` (`lock_role_in`) per device matches common chain's device set on WS and WB!
-    let all_devs = [
-      ("alice", alice_pk, alice_s),
-      ("alice", a_ph_pk, a_ph_s),
-      ("alice", accom_pk, accom_s),
-      ("bob", bob_pk, bob_s),
-      ("bob", b_ph_pk, b_ph_s),
-      ("carol", carol_pk, carol_s),
-      ("carol", eve_pk, eve_s),
-    ]
-    lws_check_e2_lock_role(planes, stores, ws, true, all_devs, now_s + 99L, now_d, "seed=" + seed.to_string() + " WS")
-    lws_check_e2_lock_role([planes[0], planes[1]], [stores[0], stores[1]], wb, false, all_devs, now_s + 99L, now_d, "seed=" + seed.to_string() + " WB")
-    // E3 (device-held chains) & E4 (control plane chain head) on BOTH workspaces WS and WB!
-    lws_check_e3_e4(stores, None, dev_held_ws, plane_ws, gen_ws_h, "seed=" + seed.to_string() + " WS")
-    lws_check_e3_e4([stores[0], stores[1]], Some(wb), dev_held_wb, plane_wb, gen_wb_h, "seed=" + seed.to_string() + " WB")
+    // Optional fault injection for negative self-check: pass a real Eve-signed forged entry
+    // through the exact same invariant checker without bypassing it.
+    let injected : Option[form::Json] = if inject_forged_step == step {
+      let mut picked : Option[form::Json] = None
+      for si in 0..<3 {
+        if up[si] {
+          let p = lws_chain_head(stores[si], None)
+          let sq = lws_chain_len(stores[si], None).to_int64()
+          let fe = lpc_sign_ws_entry(ws, sq, p, "device", lrp_device_j(eve_pk, "carol", "ed25519:" + eve_pk), eve_s)
+          forged_hashes.set(station_cloud::hash_of_entry(fe), true)
+          picked = Some(fe)
+          break
+        }
+      }
+      picked
+    } else {
+      None
+    }
+
+    // Per-step hard invariants on WS and joined WB.
+    match lws_check_invariants_res(stores, up, None, forged_hashes, eve_pk, now_d, seed, step, "WS", c=c_seed, checked_heads=ws_checked, inject_forged_entry=injected) {
+      Ok(_) => ()
+      Err(err) => return Err(err)
+    }
+    match lws_check_invariants_res([stores[0], stores[1]], [up[0], up[1]], Some(wb), forged_hashes, eve_pk, now_d, seed, step, "WB", c=c_seed, checked_heads=wb_checked) {
+      Ok(_) => ()
+      Err(err) => return Err(err)
+    }
+    steps_done = steps_done + 1
+  }
+
+  // End phase: restart all stopped stations, heal all mesh lines, settle all peer syncs!
+  for si in 0..<3 {
+    if !up[si] {
+      let dir = "/dw-" + seed.to_string() + "-" + si.to_string()
+      let reopened = station_cloud::CloudStore::open(dir, fss[si].as_fs())
+      stores[si] = reopened
+      planes[si] = lo_plane(reopened, 8210 + si, st_ids[si], true)
+      up[si] = true
+    }
+  }
+  let _ = lws_settle_all(planes, st_ids, true, true, true, up, now_ms + 99000L, now_s + 99L)
+  // Independently sync live stations <-> control plane (via entry delivery & lock_chain, never copying stores[0]),
+  // and let devices merge with the station they read from via lock_chain (never overwriting held chains!).
+  for si in 0..<3 {
+    match stores[si].chain(ws=None) { Some(kl) => lws_plane_take(plane_ws_all, kl.entries); None => () }
+    if si < 2 {
+      match stores[si].chain(ws=Some(wb)) { Some(kl) => lws_plane_take(plane_wb_all, kl.entries); None => () }
+    }
+  }
+  let plane_ws = lws_plane_active(plane_ws_all, gen_ws_h)
+  let plane_wb = lws_plane_active(plane_wb_all, gen_wb_h)
+  for si in 0..<3 {
+    let _ = stores[si].keep_lock(plane_ws, Some(now_d), ws=None, fork=true)
+    if si < 2 { let _ = stores[si].keep_lock(plane_wb, Some(now_d), ws=Some(wb), fork=true) }
+  }
+  let _ = lws_settle_all(planes, st_ids, true, true, true, up, now_ms + 109000L, now_s + 109L)
+  for di in 0..<dev_held_ws.length() {
+    match stores[di].chain(ws=None) { Some(kl) => dev_held_ws[di] = lws_device_merge(dev_held_ws[di], kl.entries, gen_ws_h); None => () }
+  }
+  for di in 0..<dev_held_wb.length() {
+    match stores[di].chain(ws=Some(wb)) { Some(kl) => dev_held_wb[di] = lws_device_merge(dev_held_wb[di], kl.entries, gen_wb_h); None => () }
+  }
+  match lws_check_invariants_res(stores, up, None, forged_hashes, eve_pk, now_d, seed, 99, "WS") {
+    Ok(_) => ()
+    Err(err) => return Err(err)
+  }
+  match lws_check_invariants_res([stores[0], stores[1]], [true, true], Some(wb), forged_hashes, eve_pk, now_d, seed, 99, "WB") {
+    Ok(_) => ()
+    Err(err) => return Err(err)
+  }
+
+  // E1: all 3 stations converge to identical WS head; s0 & s1 converge to identical joined WB head!
+  let hw0 = lws_chain_head(stores[0], None)
+  let hw1 = lws_chain_head(stores[1], None)
+  let hw2 = lws_chain_head(stores[2], None)
+  match lws_must_res(
+    hw0 != "" && hw0 == hw1 && hw1 == hw2,
+    seed,
+    99,
+    "WS",
+    "E1-converged",
+    "lens=" +
+    lws_chain_len(stores[0], None).to_string() +
+    "," +
+    lws_chain_len(stores[1], None).to_string() +
+    "," +
+    lws_chain_len(stores[2], None).to_string() +
+    " heads=" +
+    hw0.slice(0, 6) +
+    "," +
+    hw1.slice(0, 6) +
+    "," +
+    hw2.slice(0, 6),
+  ) {
+    Ok(_) => ()
+    Err(err) => return Err(err)
+  }
+  let hb0 = lws_chain_head(stores[0], Some(wb))
+  let hb1 = lws_chain_head(stores[1], Some(wb))
+  match lws_must_res(
+    hb0 != "" && hb0 == hb1,
+    seed,
+    99,
+    "WB",
+    "E1-converged",
+    "lens=" +
+    lws_chain_len(stores[0], Some(wb)).to_string() +
+    "," +
+    lws_chain_len(stores[1], Some(wb)).to_string() +
+    " heads=" +
+    hb0.slice(0, 6) +
+    "," +
+    hb1.slice(0, 6),
+  ) {
+    Ok(_) => ()
+    Err(err) => return Err(err)
+  }
+  // E2: real member entry `Plane::lock_role` (`lock_role_in`) per device matches common chain's device set on WS and WB!
+  let all_devs = [
+    ("alice", alice_pk, alice_s),
+    ("alice", a_ph_pk, a_ph_s),
+    ("alice", accom_pk, accom_s),
+    ("bob", bob_pk, bob_s),
+    ("bob", b_ph_pk, b_ph_s),
+    ("carol", carol_pk, carol_s),
+    ("carol", eve_pk, eve_s),
+  ]
+  match lws_check_e2_lock_role_res(planes, stores, ws, true, all_devs, now_s + 99L, now_d, seed, "WS") {
+    Ok(_) => ()
+    Err(err) => return Err(err)
+  }
+  match lws_check_e2_lock_role_res([planes[0], planes[1]], [stores[0], stores[1]], wb, false, all_devs, now_s + 99L, now_d, seed, "WB") {
+    Ok(_) => ()
+    Err(err) => return Err(err)
+  }
+  // E3 (device-held chains) & E4 (control plane chain head) on BOTH workspaces WS and WB!
+  match lws_check_e3_e4_res(stores, None, dev_held_ws, plane_ws, gen_ws_h, seed, "WS") {
+    Ok(_) => ()
+    Err(err) => return Err(err)
+  }
+  match lws_check_e3_e4_res([stores[0], stores[1]], Some(wb), dev_held_wb, plane_wb, gen_wb_h, seed, "WB") {
+    Ok(_) => ()
+    Err(err) => return Err(err)
+  }
+  Ok(steps_done)
+}
+
+fn lws_run_seed(seed : Int) -> Unit {
+  match lws_run_seed_checked(seed) {
+    Ok(_) => ()
+    Err(msg) => panic("lock-world-sim check failed: " + msg)
+  }
+}
+
+fn lws_replay_witnesses(
+  witnesses : Array[LwsWitness],
+  inject_forged_step~ : Int = -1,
+) -> Result[Unit, String] {
+  for w in witnesses {
+    match lws_run_seed_checked(w.seed, inject_forged_step=inject_forged_step) {
+      Ok(steps) =>
+      if steps < w.expected_min_steps {
+        return Err(
+          lws_format_witness(
+            w.seed,
+            steps,
+            "WS/WB",
+            "witness-min-steps",
+            "note=" + w.note + " want_min_steps=" + w.expected_min_steps.to_string() + " got=" + steps.to_string(),
+          ),
+        )
+      }
+      Err(msg) => return Err(msg)
+    }
+  }
+  Ok(())
+}
+
+fn lws_run_drawn_shard(part : Int, parts : Int) -> Unit {
+  // Replay priority regression witnesses assigned to this shard before the remaining seeds.
+  for seed in 1..<31 {
+    if (seed - 1) % parts != part { continue }
+    if lws_witness_is_priority(seed) {
+      lws_run_seed(seed)
+    }
+  }
+  for seed in 1..<31 {
+    if (seed - 1) % parts != part { continue }
+    if !lws_witness_is_priority(seed) {
+      lws_run_seed(seed)
+    }
+  }
+}
+
+test "lock-world-sim priority: replay regression witnesses before seeded scans" {
+  match lws_replay_witnesses(lws_regression_witnesses()) {
+    Ok(_) => ()
+    Err(msg) => panic("lock-world-sim witness replay failed: " + msg)
+  }
+}
+
+test "lock-world-sim self-check: witness replay catches injected forged entry and min-steps violations via Result::Err" {
+  let sample = [
+    LwsWitness::{
+      seed: 5,
+      note: "negative self-check injected forged entry",
+      expected_min_steps: 23,
+    },
+  ]
+  match lws_replay_witnesses(sample, inject_forged_step=1) {
+    Ok(_) => lws_must_witness(false, 5, 1, "WS", "self-check-forged", "expected Result::Err on injected forged entry")
+    Err(msg) => {
+      lws_must_witness(msg.contains("LOCK-SIM-WITNESS"), 5, 1, "WS", "self-check-token", "missing header: " + msg)
+      lws_must_witness(msg.contains("seed=5"), 5, 1, "WS", "self-check-seed", "missing seed=5: " + msg)
+      lws_must_witness(msg.contains("step=1"), 5, 1, "WS", "self-check-step", "missing step=1: " + msg)
+      lws_must_witness(msg.contains("ws=WS"), 5, 1, "WS", "self-check-ws", "missing ws=WS: " + msg)
+      lws_must_witness(msg.contains("invariant=no-forged-entry"), 5, 1, "WS", "self-check-inv", "missing invariant: " + msg)
+      lws_must_witness(msg.contains("replay: LwsWitness::{"), 5, 1, "WS", "self-check-replay", "missing replay snippet: " + msg)
+    }
+  }
+  let bad_steps = [
+    LwsWitness::{
+      seed: 5,
+      note: "negative self-check min-steps bound",
+      expected_min_steps: 999,
+    },
+  ]
+  match lws_replay_witnesses(bad_steps) {
+    Ok(_) => lws_must_witness(false, 5, 23, "WS/WB", "self-check-min-steps", "expected Result::Err when steps < expected_min_steps")
+    Err(msg) => {
+      lws_must_witness(msg.contains("invariant=witness-min-steps"), 5, 23, "WS/WB", "self-check-min-steps-inv", "missing witness-min-steps: " + msg)
+    }
   }
 }
 
