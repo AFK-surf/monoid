@@ -314,11 +314,14 @@ fn ClientCore::vault_me_as(self : ClientCore, ws : String, lock : vault::LockVie
     Some(k) => k
     None => return None
   }
+  if self.device_id.length() == 0 {
+    return None
+  }
   let own = self.membership.effective_sub()
   let mut first : Option[(String, String)] = None
   for e in vault_entries(lock) {
     let (id, d, _) = e
-    if d.kind == "app" && d.own && d.sign_key == Some(key) && lock.members.contains(d.sub) {
+    if id == self.device_id && d.kind == "app" && d.own && d.sign_key == Some(key) && lock.members.contains(d.sub) {
       if d.sub == own {
         return Some((id, d.sub))
       }
@@ -336,8 +339,11 @@ fn ClientCore::vault_put_in_by_other(self : ClientCore, lock : vault::LockView) 
     Some(k) => k
     None => return false
   }
+  if self.device_id.length() == 0 {
+    return false
+  }
   for e in vault_entries(lock) {
-    if e.1.kind == "app" && e.1.sign_key == Some(key) {
+    if e.0 == self.device_id && e.1.kind == "app" && e.1.sign_key == Some(key) {
       return true
     }
   }

@@ -404,7 +404,7 @@ test "workspace vault: a signer named only on a teammate's chain cannot create a
     Some(sig)
   }))
   let refused = vt_call(core, 2, "vault.create", "{" + vt_ws() + ",\"name\":\"Personal\",\"scope\":\"personal\"}")
-  vt_must(vt_code(refused) == "vault_not_own", "the station's teammate signer does not authorize this account: " + base_codec::json_stringify(refused))
+  vt_must(vt_code(refused) == "vault_signer_unsaid", "the station's teammate signer does not authorize this account: " + base_codec::json_stringify(refused))
   vt_must(st.vaults.length() == 0, "no vault is created under the teammate's identity")
 }
 
