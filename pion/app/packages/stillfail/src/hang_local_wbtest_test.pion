@@ -964,6 +964,56 @@ test "worst frame run delay includes zero and reports the change in the host cou
 }
 
 ///|
+test "worst frame minor faults includes zero, reports 4-slot deltas, and omits 3-slot mocks" {
+  let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_worst_minor_faults_params(attrs, 0)
+  attr_is(attrs, "worst_minor_faults", 0.0)
+  hang_summary_worst_minor_faults_params(attrs, -1)
+  if attrs.length() != 1 { panic("negative minor faults must be omitted") }
+  for mode in 0..<2 {
+    let summaries : Array[ui::HangSummary] = []
+    let prev_ru = signals::ref_new(fn(_ : FixedArray[Double]) -> Bool { false })
+    let call_n = signals::ref_new(0)
+    let t = ui::Tester::tree(
+      fn(root) {
+        root.box(fn(b) { b.words(view::Live::By(fn() { "tick" })) |> ignore }) |> ignore
+      },
+      begun=fn() {
+        let h = hostapi::host()
+        prev_ru.v = h.thread_rusage
+        h.thread_rusage = fn(out) {
+          let n = call_n.v
+          call_n.v = n + 1
+          let is_before = n % 2 == 0
+          out[0] = if is_before { 1.0 } else { 3.0 }
+          out[1] = 0.0
+          out[2] = 0.0
+          if mode == 0 && out.length() >= 4 {
+            out[3] = if is_before { 200.0 } else { 213.0 }
+          }
+          true
+        }
+        ui::hang_summary_told(Some(fn(s) { summaries.push(s) }))
+      },
+    )
+    t.frame(ms=16.0)
+    t.app_state(false, false)
+    let h = hostapi::host()
+    h.thread_rusage = prev_ru.v
+    ui::hang_summary_told(Option::None)
+    t.dispose()
+    if summaries.length() != 1 { panic("expected one summary for mode \{mode}") }
+    let reported = attrs_of(hang_summary_metric_params(summaries[0], 10.0))
+    attr_is(reported, "worst_vol_switches", 2.0)
+    if mode == 0 {
+      attr_is(reported, "worst_minor_faults", 13.0)
+    } else if collections::ordered_map_contains_mapkey(reported, "worst_minor_faults") {
+      panic("3-slot mock must omit worst_minor_faults")
+    }
+  }
+}
+
+///|
 test "hang summary rounds memory and omits missing or invalid readings" {
   let s = sealed_summary(0, 0.0, [])
   for bad in [-1.0, 0.0, 0.0 / 0.0, 1.0 / 0.0, 1048577.0] {
@@ -1609,7 +1659,7 @@ test "a summary's window says what the bus's reads grew by in it, never the runn
 test "hang summary keeps the slow drag effects together and omits missing counters and outliers" {
   let s = sealed_summary(0, 0.0, [])
   let all_keys = [
-    "drag_fx_ms", "drag_fx_cpu_ms", "drag_fx_vcsw", "drag_fx_icsw", "drag_fx_majf", "drag_fx_kind", "drag_fx_subs",
+    "drag_fx_ms", "drag_fx_cpu_ms", "drag_fx_vcsw", "drag_fx_icsw", "drag_fx_majf", "drag_fx_minf", "drag_fx_kind", "drag_fx_subs",
     "drag_fx_items", "drag_fx_topic", "drag_fx_wd_ms", "drag_fx_wb_ms", "drag_fx_ed_ms", "drag_fx_eb_ms",
     "drag_fx_af_ms", "drag_fx_ts_ms", "drag_fx_max_ms", "drag_fx_wn", "drag_fx_wcn", "drag_fx_en", "drag_fx_an",
     "drag_fx_ts_n", "drag_fx_max_kind",
@@ -1619,7 +1669,7 @@ test "hang summary keeps the slow drag effects together and omits missing counte
     "drag_fx_max_ms", "drag_fx_wn", "drag_fx_wcn", "drag_fx_en", "drag_fx_an", "drag_fx_ts_n", "drag_fx_max_kind",
   ]
   let w = core::DragFxWorst::{
-    wall_ms: 8.256, cpu_ms: 4.124, vcsw: 0, icsw: 2, majf: 3, kind: "cap", subs: 4, items: 5, topic: "chats",
+    wall_ms: 8.256, cpu_ms: 4.124, vcsw: 0, icsw: 2, majf: 3, minf: 7, kind: "cap", subs: 4, items: 5, topic: "chats",
     wd_ms: 1.236, wb_ms: 2.344, ed_ms: 0.125, eb_ms: 3.456, af_ms: 0.504, ts_ms: 2.505, max_ms: 3.456,
     wn: 2, wcn: 1, en: 3, an: 4, ts_n: 5, max_kind: "effect_body",
   }
@@ -1629,6 +1679,7 @@ test "hang summary keeps the slow drag effects together and omits missing counte
   attr_is(attrs, "drag_fx_vcsw", 0.0)
   attr_is(attrs, "drag_fx_icsw", 2.0)
   attr_is(attrs, "drag_fx_majf", 3.0)
+  attr_is(attrs, "drag_fx_minf", 7.0)
   attr_is(attrs, "drag_fx_subs", 4.0)
   attr_is(attrs, "drag_fx_items", 5.0)
   attr_is(attrs, "drag_fx_wd_ms", 1.24)
@@ -1653,16 +1704,18 @@ test "hang summary keeps the slow drag effects together and omits missing counte
     }
   }
   let missing = core::DragFxWorst::{
-    ..w, wall_ms: 4.0, cpu_ms: -1.0, vcsw: -1, icsw: -1, majf: -1,
+    ..w, wall_ms: 4.0, cpu_ms: -1.0, vcsw: -1, icsw: -1, majf: -1, minf: -1,
     wd_ms: 0.0, wb_ms: -0.5, ed_ms: 0.004, eb_ms: hang_outlier_ms + 1.0,
     af_ms: 0.0, ts_ms: -1.0, max_ms: 0.004,
     wn: 0, wcn: -1, en: 0, an: -2, ts_n: 0, max_kind: "none",
   }
   let partial = attrs_of(hang_summary_metric_params(s, 0.0, drag_fx=Some(missing)))
   attr_is(partial, "drag_fx_ms", 4.0)
-  for k in ["drag_fx_cpu_ms", "drag_fx_vcsw", "drag_fx_icsw", "drag_fx_majf"] {
+  for k in ["drag_fx_cpu_ms", "drag_fx_vcsw", "drag_fx_icsw", "drag_fx_majf", "drag_fx_minf"] {
     if collections::ordered_map_contains_mapkey(partial, k) { panic(k) }
   }
+  let zero_minf = attrs_of(hang_summary_metric_params(s, 0.0, drag_fx=Some(core::DragFxWorst::{ ..missing, minf: 0 })))
+  attr_is(zero_minf, "drag_fx_minf", 0.0)
   for k in new_keys {
     if collections::ordered_map_contains_mapkey(partial, k) { panic("expected omitted " + k) }
   }

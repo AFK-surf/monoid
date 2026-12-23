@@ -87,3 +87,14 @@ test "all 22 drag effect attributes pass through client metrics" {
   ])
   uft_must(base_codec::json_stringify(client_metric_attrs(attrs)) == base_codec::json_stringify(attrs), "lost drag effects")
 }
+
+///|
+test "minor page fault attributes pass through client metrics" {
+  let attrs = base_codec::json_obj([
+    ("worst_minor_faults", base_codec::json_int(0)),
+    ("drag_fx_minf", base_codec::json_int(17)),
+    ("worst_minor_faults_secret", base_codec::json_int(9)),
+  ])
+  let got = base_codec::json_stringify(client_metric_attrs(attrs))
+  uft_must(got == "{\"worst_minor_faults\":0,\"drag_fx_minf\":17}", "minor fault allowlist mismatch: " + got)
+}
