@@ -15,12 +15,35 @@ import "station_sys"
 struct OverviewBatch {
   cfg : base_codec::Json
   cloud : base_codec::Json
+  home_ws : Option[String]
   machines : Array[base_codec::Json]
   processes : base_codec::Json
   profiles : Map[String, Array[base_codec::Json]]
   state : base_codec::Json
   statuses : Map[String, (base_codec::Json, base_codec::Json)]
   emails : ProfileEmails
+  session_ws : Map[String, Option[String]]
+  session_counts : Map[String, (Int, Map[String, Int])]
+  mut connect_by_id : Option[Map[String, base_codec::Json]]
+  auto_models : Map[String, Array[base_codec::Json]]
+  connect_bindings : Map[String, base_codec::Json]
+  connects_by_scope : Map[String, Array[base_codec::Json]]
+  // Unfiltered (session_keys, item_json) candidates per workspace; live `moving` filtering and 20-item cap run per viewer.
+  failed_chats : Map[String, Array[(Array[String], base_codec::Json)]]
+  sched_enforced : Map[String, Bool]
+  // Baseline interrupted_in swallows SQL errors; a single publish caches the degraded result and the next publish recovers.
+  interrupted : Map[String, Option[base_codec::Json]]
+  slack_users : Map[String, Array[base_codec::Json]]
+  mut presence_online : Option[Bool]
+  mut disk : Option[base_codec::Json]
+  mut updates : Option[(Array[base_codec::Json], Option[base_codec::Json])]
+  directory : Map[String, base_codec::Json]
+  mut features : Option[base_codec::Json]
+  mut mcp_servers : Option[Array[base_codec::Json]]
+  mut console_managed : Option[Bool]
+  mut feedback : Option[Bool]
+  mut cold_catalog_models : Option[Option[base_codec::Json]]
+  mut catalog_models : Option[Option[base_codec::Json]]
 }
 
 fn profile_share_state(w : World, data : String) -> base_codec::Json {
@@ -49,7 +72,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   let out : Array[base_codec::Json] = []
   let cfg = match batch { Some(b) => b.cfg; None => base_codec::json_obj(read_config_obj(w,data)) }
   let ps = match prop(cfg,"profiles") { Arr(ps) => ps; _ => return out }
-  let home = home_workspace(w,data)
+  let home = match batch { Some(b) => b.home_ws; None => home_workspace(w,data) }
   // (a member of a workspace the station joined; of the home workspace, none: accounts/index.ts `profilesView`)
   let joined = match viewer { Some(v) if !v.home => Some(v.workspace); _ => None }
   // (the stations a share names, shown to a member only of their own workspace, home or joined: share/index.ts)

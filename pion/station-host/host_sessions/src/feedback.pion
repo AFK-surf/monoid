@@ -17,12 +17,22 @@ let FEEDBACK_AREAS : ImmArray[String] = ["station","web","android","desktop","sl
 // Whether this station takes the tools (feedback/module.ts: `updates.channel() === "stable" && plane.spec().feedback`):
 // its channel as config.json, else its release's CHANNEL, says it (updates/versions.ts `channelFrom`), and its cloud
 // still.fail's, not Comma's.
+fn feedback_channel_stable(cfg : base_codec::Json, app : String) -> Bool {
+  let given = field(cfg,"updateChannel")
+  if given == "beta" { return false }
+  if given == "stable" { return true }
+  let release = if app == "" { "" } else { match station_sys::read_file_strict(app + "/CHANNEL") { Ok(b) => b.to_string().trim(); Err(_) => "" } }
+  let channel = if release == "beta" || release == "stable" { release } else { "stable" }
+  channel == "stable"
+}
+
+fn feedback_offered_from(cfg : base_codec::Json, cloud : base_codec::Json, app : String) -> Bool {
+  feedback_channel_stable(cfg, app) && field(cloud,"provider") != "comma"
+}
+
 fn feedback_offered(w : World, data : String, app : String) -> Bool {
   let cfg = match disk_json(w,data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
-  let given = field(cfg,"updateChannel")
-  let release = if app == "" { "" } else { match station_sys::read_file_strict(app + "/CHANNEL") { Ok(b) => b.to_string().trim(); Err(_) => "" } }
-  let channel = if given == "beta" || given == "stable" { given } else if release == "beta" || release == "stable" { release } else { "stable" }
-  if channel != "stable" { return false }
+  if !feedback_channel_stable(cfg, app) { return false }
   match disk_json(w,data + "/mesh/cloud.json") { Ok(c) => field(c,"provider") != "comma"; Err(_) => true }
 }
 

@@ -160,7 +160,13 @@ fn tell_presets(events : MemberEvents) -> Unit { events.tell("presets",base_code
 // What api/overview.ts says of every connect beside its kind's part (`createdBy`, a single-session connect's `session`)
 // and Slack's part says of a Slack one (slack/index.ts `slackShown`: its workspace's name, its bot's picture), where
 // the connect's own part said none.
-fn connect_shown_more(db : sql_db::Db, fs : Array[(String, base_codec::Json)], entry : base_codec::Json) -> Unit {
+// Returns `false` if the single-session `bindings` SQL query errored so callers avoid caching partial connect views.
+fn connect_shown_more(
+  db : sql_db::Db,
+  fs : Array[(String, base_codec::Json)],
+  entry : base_codec::Json,
+  batch~ : Option[OverviewBatch] = None,
+) -> Bool {
   let has = fn(k : String) -> Bool { base_codec::json_get(base_codec::json_obj(fs), k).is_some() }
   let kind = if field(entry, "kind") == "" { "slack" } else { field(entry, "kind") }
   let slack = prop(entry, "slack")
@@ -212,11 +218,29 @@ fn connect_shown_more(db : sql_db::Db, fs : Array[(String, base_codec::Json)], e
   let by = prop(entry, "createdBy")
   base_codec::json_obj_set(fs, "createdBy", if field(by, "id") != "" { by } else { base_codec::json_null() })
   let single = field(entry, "mode") == "single-session"
+  let mut ok = true
   let bound = if !single { base_codec::json_null() } else {
-    match db.first("SELECT session_key FROM bindings WHERE connect = ?1", [base_codec::json_str(field(entry, "id"))]) {
-      Ok(Some(r)) => base_codec::json_str(text_column(r, "session_key"))
-      _ => base_codec::json_null()
+    let cid = field(entry, "id")
+    match match batch { Some(b) => b.connect_bindings.get(cid); None => None } {
+      Some(v) => v
+      None => match db.first("SELECT session_key FROM bindings WHERE connect = ?1", [base_codec::json_str(cid)]) {
+        Ok(Some(r)) => {
+          let v = base_codec::json_str(text_column(r, "session_key"))
+          match batch { Some(b) => b.connect_bindings.set(cid, v); None => () }
+          v
+        }
+        Ok(None) => {
+          let v = base_codec::json_null()
+          match batch { Some(b) => b.connect_bindings.set(cid, v); None => () }
+          v
+        }
+        Err(_) => {
+          ok = false
+          base_codec::json_null()
+        }
+      }
     }
   }
   base_codec::json_obj_set(fs, "session", bound)
+  ok
 }
