@@ -6,28 +6,6 @@ import "station_sys"
 // Every thread is made through station_store's `open_thread` / `open_thread_of` (open_thread.pion, store.ts
 // `openThread` / `openThreadOf`): a platform's thread then cannot be given a home or a title where it is made.
 
-fn tw_writers(root : String, dir : String, out : Array[String]) -> Unit {
-  let names = match station_sys::read_dir(root + dir) { Some(ns) => ns; None => return }
-  for name in names {
-    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
-    let text = match station_sys::read_file_strict(root + dir + "/" + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + dir + "/" + name) }
-    if text.replace(" ", "").contains("INTOthreads(") { out.push(dir + "/" + name) }
-  }
-}
-
-test "no thread is made but through station_store's open_thread and open_thread_of" (w : World) {
-  station_sys::set_world(w)
-  let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
-  let out : Array[String] = []
-  let host = "/pion/station-host"
-  for name in station_sys::read_dir(root + host).unwrap_or([]) {
-    if name.starts_with("host_") { tw_writers(root, host + "/" + name + "/src", out) }
-  }
-  let main = "/pion/station-main/packages"
-  for name in station_sys::read_dir(root + main).unwrap_or([]) { tw_writers(root, main + "/" + name + "/src", out) }
-  debug_assert(out.length() == 1 && out[0] == main + "/station_store/src/open_thread.pion", "threads made elsewhere: " + out.join(", "))
-}
-
 // station_store open_thread.pion beside store.ts `openThread` / `openThreadOf`.
 
 fn ot_db() -> sql_db::Db {

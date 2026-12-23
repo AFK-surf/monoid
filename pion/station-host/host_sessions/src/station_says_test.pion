@@ -104,47 +104,6 @@ test "a thread's notice with no session named goes out through the thread's firs
   }
 }
 
-// Every `NewMessage` of the station's own (`author_kind` "station") built in this package's sources (and
-// host_plugins'), by file: `station_says_in_tx` alone, and those listed with why they are not said there.
-fn ss_station_entries() -> Array[(String, Int)] {
-  let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
-  let out : Array[(String, Int)] = []
-  for dir in ["/pion/station-host/host_sessions/src", "/pion/station-host/host_plugins/src"] {
-    let src = root + dir
-    let names = match station_sys::read_dir(src) { Some(ns) => ns; None => panic("read_dir " + src) }
-    for name in names {
-      if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
-      let text = match station_sys::read_file_strict(src + "/" + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + name) }
-      let flat = text.replace(" ", "")
-      let n = flat.split("author_kind:\"station\"").length() - 1
-      if n > 0 { out.push((name, n)) }
-    }
-  }
-  out
-}
-
-test "the station's own entries are written through station_says_in_tx, but for those listed" (w : World) {
-  station_sys::set_world(w)
-  // Each listed with why it is not said through the entry point:
-  // - lead_notice.pion, machine_sessions.pion: in a still.fail chat alone (`lead_here`; a chat continued on the machine).
-  // - relay.pion: the opening and the word back are posted first and kept with their platform `ts` (relay.ts).
-  // - cc.pion: copies posted first and kept with their `ts`; a failed copy's note noted by `note_station_said_in_tx`.
-  // - asks_store.pion (host_plugins): a plugin ask's outcome for its asking session, whose card is in a still.fail chat.
-  let allowed : Map[String, Int] = Map::new()
-  allowed.set("station_says.pion", 1)
-  allowed.set("lead_notice.pion", 1)
-  allowed.set("machine_sessions.pion", 1)
-  allowed.set("relay.pion", 2)
-  allowed.set("cc.pion", 1)
-  allowed.set("asks_store.pion", 1)
-  for e in ss_station_entries() {
-    match allowed.get(e.0) {
-      Some(k) => debug_assert(e.1 == k, e.0 + " writes " + e.1.to_string() + " station entries, listed for " + k.to_string())
-      None => panic(e.0 + " writes a station entry outside station_says_in_tx: write it through it, or list it here with why")
-    }
-  }
-}
-
 test "a session failure is said in no thread of a durable-cursor transport: WeChat's and Telegram's offset is held for the message to come again" {
   debug_assert(session_failed_unsaid("weixin", "weixin:b1", "c1"), "weixin: not said")
   debug_assert(session_failed_unsaid("telegram", "telegram:c1", "tg_1"), "telegram: not said")

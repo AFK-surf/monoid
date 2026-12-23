@@ -4185,12 +4185,10 @@ jobs:
           )
           [ "${#ext_now}" -eq 64 ] || { echo "::error::invalid host_sessions ext_now '$ext_now'"; exit 1; }
           reach_args=()
-          use_aff=0
           if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
             if [ -s "$reach_in" ] && [ -s "$ext_in" ] && [ "$(cat "$ext_in")" = "$ext_now" ]; then
               echo "Using host_sessions reach baseline: $reach_in"
               reach_args+=(--affected-from "$reach_in")
-              use_aff=1
             elif [ -s "$reach_in" ]; then
               echo "host_sessions external fixtures missing or changed; running full suite"
             else
@@ -4210,97 +4208,23 @@ jobs:
           hs_out="$RUNNER_TEMP/host-sessions-test.out"
           rm -f "$hs_out"
           env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out"
-          # Static source-scanning tests in host_sessions read .pion files via read_dir/read_file_strict; always run them
-          # on affected PR / merge_group runs that skipped any test, so cross-package and self-package invariant
-          # violations are never skipped. When affected-v1 already ran every candidate (skipped == 0), skip the
-          # duplicate pass.
-          run_guards=0
-          if [ "$use_aff" -eq 1 ]; then
-            if python3 - "$hs_out" <<'PY'
-          import json, sys
-          path = sys.argv[1]
-          try:
-              lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
-          except OSError:
-              sys.exit(1)
-          for line in reversed(lines):
-              if not line.startswith('{"ok":'):
-                  continue
-              try:
-                  d = json.loads(line)
-              except ValueError:
-                  sys.exit(1)
-              sel = d.get("selection")
-              pkgs = sel.get("packages") if isinstance(sel, dict) else None
-              if d.get("ok") is not True or not isinstance(sel, dict) or sel.get("mode") != "affected":
-                  sys.exit(1)
-              if not isinstance(pkgs, list) or not pkgs:
-                  sys.exit(1)
-              if not any(isinstance(p, dict) and p.get("package") == "host_sessions" for p in pkgs):
-                  sys.exit(1)
-              cand_sum = 0
-              for p in pkgs:
-                  if not isinstance(p, dict):
-                      sys.exit(1)
-                  c = p.get("candidates")
-                  s = p.get("selected")
-                  k = p.get("skipped")
-                  if not (isinstance(c, int) and c > 0 and s == c and k == 0):
-                      sys.exit(1)
-                  cand_sum += c
-              if d.get("total") != cand_sum:
-                  sys.exit(1)
-              print(f"[host-sessions-guards] skipped (affected-v1 ran {cand_sum}/{cand_sum} tests, skipped=0)")
-              sys.exit(0)
-          sys.exit(1)
-          PY
-            then
-              run_guards=0
-            else
-              run_guards=1
-            fi
-          fi
-          if [ "$run_guards" -eq 1 ]; then
-            env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_sessions pion/station-host --jobs 8 \
-              --filter "no host source writes a session's account or runtime" \
-              --filter "every check of a profile goes through submit_check_any" \
-              --filter "parity(builders-tx-guard):" \
-              --filter "claude login: waiting for a local login is said only" \
-              --filter "claude login: no ParkedStart is kept" \
-              --filter "a machine profile is made through adopt_machine_profile alone" \
-              --filter "no production source of host_sessions removes, renames or writes a Codex auth.json" \
-              --filter "no route reads stillfail-lang itself" \
-              --filter "fresh schema: nothing but tests turn the kept schemas on" \
-              --filter "sched faults: a task sent and a connect's chat begun" \
-              --filter "plugin hooks: every place this station makes a chat" \
-              --filter "static audit: every host_sessions file calling apply_pool_egress_to_env_map" \
-              --filter "the scheduler's clock: placements and explanations read the sessions actor's" \
-              --filter "soft: every decision of this package goes through sched_decide_with_plugins" \
-              --filter "a session's row is made only by station_store's insert_session_in" \
-              --filter "shell guard: every station host test gives back the process shell" \
-              --filter "sse omissions: no write nudges the Comma index alone" \
-              --filter "every turn of this package begins through SessionEngine::start_turn_for" \
-              --filter "the station's own entries are written through station_says_in_tx" \
-              --filter "no thread is made but through station_store's open_thread" \
-              --filter "told_decided wakes the card outcome worker before anything" \
-              --filter "every sentence the vault table takes as main's own" \
-              --filter "the password sentence the table takes as main's own" \
-              --filter "every sign-in sentence the code table takes as main's own" \
-              > "$RUNNER_TEMP/host-sessions-guards.out" 2>&1 || { tail -n 40 "$RUNNER_TEMP/host-sessions-guards.out"; exit 1; }
-            python3 - "$RUNNER_TEMP/host-sessions-guards.out" <<'PY'
+          # Static source-scanning invariants live in zero-dependency test-only package host_static_guards so they run in ~1s
+          # without rebuilding host_sessions; always run them here (PR, merge_group, main, and workflow_dispatch).
+          env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_static_guards pion/station-host --jobs 8 \
+            > "$RUNNER_TEMP/host-sessions-guards.out" 2>&1 || { tail -n 40 "$RUNNER_TEMP/host-sessions-guards.out"; exit 1; }
+          python3 - "$RUNNER_TEMP/host-sessions-guards.out" <<'PY'
           import json, sys
           found = False
           for line in reversed(open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()):
               if line.startswith('{"ok":'):
                   d = json.loads(line)
-                  assert d.get("ok") is True and d.get("total", 0) >= 24, f"bad guard result: ok={d.get('ok')!r} total={d.get('total')!r}"
+                  assert d.get("ok") is True and d.get("total", 0) >= 26, f"bad guard result: ok={d.get('ok')!r} total={d.get('total')!r}"
                   t = d.get("timings") or {}
                   print(f"[host-sessions-guards] ok={d.get('ok')} passed={d.get('passed')}/{d.get('total')} build_ms={t.get('build_ms')} run_ms={t.get('run_ms')}")
                   found = True
                   break
           assert found, "missing JSON summary line"
           PY
-          fi
       - name: Stop prefetched Linux host tools
         if: always()
         run: |
@@ -5124,9 +5048,10 @@ jobs:
           wait "$test_pid" || rc=$?
           test_pid=
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          # Static source-scanning tests plus audited Darwin OS/runtime/symlink/socket/PTY/perm guards always run
-          # on affected PR / merge_group runs that skipped any test, so cross-package invariants and macOS behavior
-          # are never skipped. When affected-v1 already ran every candidate (skipped == 0), skip the duplicate pass.
+          # Audited Darwin OS/runtime/symlink/socket/PTY/perm guards always run on affected PR / merge_group runs that
+          # skipped any test (the 24 cross-package/static source-scanning tests live in host_static_guards, run by Linux
+          # station-host-sessions and macOS station-host-macos). When affected-v1 already ran every candidate (skipped == 0),
+          # skip the duplicate pass.
           run_guards=0
           if [ "$use_aff" -eq 1 ]; then
             if python3 - "$hs_out" <<'PY'
@@ -5175,30 +5100,6 @@ jobs:
           fi
           if [ "$run_guards" -eq 1 ]; then
             pionc test --json --timings --package host_sessions pion/station-host --jobs 8 \
-              --filter "no host source writes a session's account or runtime" \
-              --filter "every check of a profile goes through submit_check_any" \
-              --filter "parity(builders-tx-guard):" \
-              --filter "claude login: waiting for a local login is said only" \
-              --filter "claude login: no ParkedStart is kept" \
-              --filter "a machine profile is made through adopt_machine_profile alone" \
-              --filter "no production source of host_sessions removes, renames or writes a Codex auth.json" \
-              --filter "no route reads stillfail-lang itself" \
-              --filter "fresh schema: nothing but tests turn the kept schemas on" \
-              --filter "sched faults: a task sent and a connect's chat begun" \
-              --filter "plugin hooks: every place this station makes a chat" \
-              --filter "static audit: every host_sessions file calling apply_pool_egress_to_env_map" \
-              --filter "the scheduler's clock: placements and explanations read the sessions actor's" \
-              --filter "soft: every decision of this package goes through sched_decide_with_plugins" \
-              --filter "a session's row is made only by station_store's insert_session_in" \
-              --filter "shell guard: every station host test gives back the process shell" \
-              --filter "sse omissions: no write nudges the Comma index alone" \
-              --filter "every turn of this package begins through SessionEngine::start_turn_for" \
-              --filter "the station's own entries are written through station_says_in_tx" \
-              --filter "no thread is made but through station_store's open_thread" \
-              --filter "told_decided wakes the card outcome worker before anything" \
-              --filter "every sentence the vault table takes as main's own" \
-              --filter "the password sentence the table takes as main's own" \
-              --filter "every sign-in sentence the code table takes as main's own" \
               --filter "parity(skills-list): every built-in station skill has valid YAML frontmatter" \
               --filter "pty_descendant_pids finds grandchild process on linux and darwin and leaves no orphans" \
               --filter "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows" \
@@ -5231,7 +5132,7 @@ jobs:
           for line in reversed(open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()):
               if line.startswith('{"ok":'):
                   d = json.loads(line)
-                  assert d.get("ok") is True and d.get("total", 0) >= 42, f"bad guard result: ok={d.get('ok')!r} total={d.get('total')!r}"
+                  assert d.get("ok") is True and d.get("total", 0) >= 18, f"bad guard result: ok={d.get('ok')!r} total={d.get('total')!r}"
                   t = d.get("timings") or {}
                   print(f"[host-sessions-guards] ok={d.get('ok')} passed={d.get('passed')}/{d.get('total')} build_ms={t.get('build_ms')} run_ms={t.get('run_ms')}")
                   found = True

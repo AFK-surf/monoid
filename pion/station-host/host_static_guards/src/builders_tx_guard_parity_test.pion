@@ -7,8 +7,6 @@
 // - station/test/builders-stateful.test.ts:1371-1414
 // - station/test/builders-vault.test.ts:884-929
 
-import "station_sys"
-
 fn txg_is_word_ch(c : Int) -> Bool {
   (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 36
 }
@@ -274,22 +272,7 @@ fn txg_find_violations(file : String, content : String) -> Array[String] {
   out
 }
 
-fn txg_repo_root() -> Option[String] {
-  let cwd = match station_sys::getcwd() {
-    Some(c) => c
-    None => return None
-  }
-  let candidates = [cwd, cwd + "/..", cwd + "/../..", cwd + "/../../.."]
-  for cand in candidates {
-    if station_sys::stat_raw(cand + "/pion/station/packages/builders_core/src").is_some() {
-      return Some(cand)
-    }
-  }
-  None
-}
-
 test "parity(builders-tx-guard): static SQLite transaction guard rejects raw tx SQL, catches mutations, and passes all 8 real packages" (w : World) {
-  station_sys::set_world(w)
   // Positive cases (all must be caught)
   let positives : Array[(String, String)] = [
     ("bare BEGIN", "let _ = db.exec(\"BEGIN\")"),
@@ -334,7 +317,7 @@ test "parity(builders-tx-guard): static SQLite transaction guard rejects raw tx 
   }
 
   // Scan ALL real business .pion files across all 8 builder/reader packages AND verify real mutation detection.
-  let root = match txg_repo_root() {
+  let root = match guard_repo_root(w) {
     Some(r) => r
     None => panic("could not locate monoid repo root for static tx guard")
   }
@@ -351,7 +334,7 @@ test "parity(builders-tx-guard): static SQLite transaction guard rejects raw tx 
   let mut scanned_files = 0
   for pkg in pkgs {
     let src_dir = root + "/pion/station/packages/" + pkg + "/src"
-    let names = match station_sys::read_dir(src_dir) {
+    let names = match guard_read_dir(w, src_dir) {
       Some(ns) => ns
       None => panic("read_dir failed for " + src_dir)
     }
@@ -361,8 +344,8 @@ test "parity(builders-tx-guard): static SQLite transaction guard rejects raw tx 
         continue
       }
       let full = src_dir + "/" + name
-      let raw = match station_sys::read_file_strict(full) {
-        Ok(b) => b.to_string()
+      let raw = match guard_read_text(w, full) {
+        Ok(s) => s
         Err(_) => panic("read_file_strict failed for " + full)
       }
       let vs = txg_find_violations(name, raw)
@@ -394,8 +377,8 @@ test "parity(builders-tx-guard): static SQLite transaction guard rejects raw tx 
   // inject COMMIT, BEGIN IMMEDIATE, and "ROLL" + "BACK" directly inside real `db.tx_err(fn(tx_db : sql_db::Db) -> Result[...])` closures (lines 108/115).
   for sf in ["archive_last.pion", "page_letters.pion"] {
     let full = root + "/pion/station/packages/builders_stateful/src/" + sf
-    let raw = match station_sys::read_file_strict(full) {
-      Ok(b) => b.to_string()
+    let raw = match guard_read_text(w, full) {
+      Ok(s) => s
       Err(_) => panic("read_file_strict failed for " + full)
     }
     let anchor = "fn(tx_db : sql_db::Db) -> Result["

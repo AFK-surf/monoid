@@ -1,0 +1,57 @@
+import "fs"
+import "os"
+
+fn guard_getcwd(w : World) -> Option[String] {
+  match os::cwd(w) { Ok(c) => Some(c); Err(_) => None }
+}
+
+fn guard_exists(w : World, path : String) -> Bool {
+  fs::stat(w, path).is_ok()
+}
+
+fn guard_read_dir(w : World, dir : String) -> Option[Array[String]] {
+  match fs::read_dir_names_unsorted(w, dir) { Ok(ns) => Some(ns); Err(_) => None }
+}
+
+fn guard_read_text(w : World, path : String) -> Result[String, String] {
+  match fs::read_to_string(w, path) { Ok(s) => Ok(s); Err(_) => Err("read failed") }
+}
+
+fn guard_read_text_or_empty(w : World, path : String) -> String {
+  match fs::read_to_string(w, path) { Ok(s) => s; Err(_) => "" }
+}
+
+fn guard_env_get(w : World, key : String) -> Option[String] {
+  for pair in os::environ(w) {
+    if pair.0 == key { return Some(pair.1) }
+  }
+  None
+}
+
+fn guard_repo_root(w : World) -> Option[String] {
+  let cwd = match guard_getcwd(w) { Some(c) => c; None => return None }
+  for cand in [cwd, cwd + "/..", cwd + "/../..", cwd + "/../../.."] {
+    if guard_exists(w, cand + "/pion/station/packages/builders_core/src") {
+      return Some(cand)
+    }
+  }
+  None
+}
+
+fn guard_hs_source(w : World, name : String) -> String {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  match guard_read_text(w, root + "/pion/station-host/host_sessions/src/" + name) {
+    Ok(s) => s
+    Err(_) => panic("read " + name)
+  }
+}
+
+fn guard_ascii_lower(s : String) -> String {
+  let b = s.to_bytes()
+  let out = Bytes::new(b.length())
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    out[i] = if c >= 65 && c <= 90 { (c + 32) as Byte } else { b[i] }
+  }
+  out.to_string()
+}

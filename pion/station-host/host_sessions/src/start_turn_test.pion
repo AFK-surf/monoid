@@ -50,31 +50,3 @@ test "a compact turn started after another is the latest, whatever the clock was
   st_must(st_latest(db, key) == "t-compact", "compact the latest, not " + st_latest(db, key))
   db.close()
 }
-
-// This package's own sources (not its tests) asking the store to start a turn other than through the one entry.
-fn st_bare_starts() -> Array[String] {
-  let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
-  let src = root + "/pion/station-host/host_sessions/src"
-  let names = match station_sys::read_dir(src) { Some(ns) => ns; None => panic("read_dir " + src) }
-  let out : Array[String] = []
-  for name in names {
-    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
-    let text = match station_sys::read_file_strict(src + "/" + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + name) }
-    let n = text.split("\"startTurnFor\"").length() - 1
-    // (turns.pion: the entry itself; plugin_hooks_door.pion: the hooks reading a write by its name, no call)
-    let allowed = if name == "turns.pion" || name == "plugin_hooks_door.pion" { 1 } else { 0 }
-    if n != allowed { out.push(name + ": " + n.to_string()) }
-  }
-  out
-}
-
-test "every turn of this package begins through SessionEngine::start_turn_for" (w : World) {
-  station_sys::set_world(w)
-  let bare = st_bare_starts()
-  st_must(bare.length() == 0, "startTurnFor asked of the store elsewhere: " + bare.join(", "))
-  let root = match txg_repo_root() { Some(r) => r; None => panic("root") }
-  let turns = match station_sys::read_file_strict(root + "/pion/station-host/host_sessions/src/turns.pion") { Ok(b) => b.to_string(); Err(_) => panic("turns") }
-  let at = turns.index_of("fn SessionEngine::start_turn_for(")
-  let call = turns.index_of("\"startTurnFor\"")
-  st_must(at >= 0 && call > at, "turns.pion's startTurnFor inside the entry")
-}

@@ -1,0 +1,15 @@
+import "station_sys"
+
+fn txg_repo_root() -> Option[String] {
+  let cwd = match station_sys::getcwd() {
+    Some(c) => c
+    None => return None
+  }
+  let candidates = [cwd, cwd + "/..", cwd + "/../..", cwd + "/../../.."]
+  for cand in candidates {
+    if station_sys::stat_raw(cand + "/pion/station/packages/builders_core/src").is_some() {
+      return Some(cand)
+    }
+  }
+  None
+}

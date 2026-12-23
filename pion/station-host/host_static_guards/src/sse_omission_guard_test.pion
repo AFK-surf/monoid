@@ -2,7 +2,6 @@
 // comma_changes.pion), which tells members' streams and nudges the Comma index once, never the index alone: a change
 // told only to the index never reached a device, which showed the chat as it was until it was read again. Only the
 // lines below nudge the index directly, each with why.
-import "station_sys"
 
 // (file, the line's own words, why it may)
 let SSE_GUARD_ALLOWED : Array[(String, String, String)] = [
@@ -18,19 +17,18 @@ let SSE_GUARD_ALLOWED : Array[(String, String, String)] = [
 
 let SSE_GUARD_PATTERNS : Array[String] = [".nudge_rows(", "comma_sink(", ".events.on_rows"]
 
-fn sse_guard_src() -> String {
-  match txg_repo_root() { Some(r) => r + "/pion/station-host/host_sessions/src"; None => panic("the repository's root") }
+fn sse_guard_src(w : World) -> String {
+  match guard_repo_root(w) { Some(r) => r + "/pion/station-host/host_sessions/src"; None => panic("the repository's root") }
 }
 
 test "sse omissions: no write nudges the Comma index alone, but the lines kept with why" (w : World) {
-  station_sys::set_world(w)
-  let dir = sse_guard_src()
-  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => panic("read_dir " + dir) }
+  let dir = sse_guard_src(w)
+  let names = match guard_read_dir(w, dir) { Some(ns) => ns; None => panic("read_dir " + dir) }
   let used : Map[Int, Int] = Map::new()
   let found : Array[String] = []
   for name in names {
     if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
-    let text = match station_sys::read_file_strict(dir + "/" + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + name) }
+    let text = match guard_read_text(w, dir + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
     for line in text.split("\n") {
       let mut hits = false
       for p in SSE_GUARD_PATTERNS { if line.contains(p) { hits = true } }

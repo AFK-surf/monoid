@@ -82,41 +82,6 @@ test "a runtime session is recorded as it opens, and before it does, so none lea
   debug_assert(afresh, "afresh by the account it was last opened on")
 }
 
-// Every write of a session's account or runtime is station_store's (session_switch.pion), and every record of a runtime
-// session it ran in (`ran_in`): no source of the host writes them another way.
-test "no host source writes a session's account or runtime, or a runtime session, but through station_store" (w : World) {
-  station_sys::set_world(w)
-  let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
-  let host = root + "/pion/station-host"
-  let found : Array[String] = []
-  let mut read = 0
-  for pkg in match station_sys::read_dir(host) { Some(ns) => ns; None => panic("read_dir") } {
-    if !pkg.starts_with("host_") { continue }
-    let src = host + "/" + pkg + "/src"
-    let names = match station_sys::read_dir(src) { Some(ns) => ns; None => continue }
-    for name in names {
-      if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
-      read += 1
-      let text = match station_sys::read_file_strict(src + "/" + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + name) }
-      let lines = text.split("\n")
-      for i in 0..<lines.length() {
-        let line = lines[i]
-        let at = pkg + "/" + name + ":" + (i + 1).to_string()
-        if line.contains("INTO runtime_sessions") { found.push(at + " runtime_sessions") }
-        if !line.contains("UPDATE sessions SET") { continue }
-        let set = line.slice(line.index_of("UPDATE sessions SET") + 19, line.length())
-        let cols = if set.index_of(" WHERE ") >= 0 { set.slice(0, set.index_of(" WHERE ")) } else { set }
-        for part in cols.split(",") {
-          let name = (if part.index_of("=") >= 0 { part.slice(0, part.index_of("=")) } else { part }).trim()
-          if name == "profile" || name == "runtime" { found.push(at + " " + name) }
-        }
-      }
-    }
-  }
-  debug_assert(read > 100, "the host's sources read: " + read.to_string())
-  debug_assert(found.length() == 0, "written another way at: " + found.join(", "))
-}
-
 // cap_queue.pion's own way (one of the three that put a session on another account before its turn): a session whose
 // account is full goes on another, its runtime session kept, its next start afresh by what is on disk, after a restart
 // too.

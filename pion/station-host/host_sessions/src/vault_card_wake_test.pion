@@ -54,14 +54,3 @@ test "a vault decision told wakes an idle card outcome worker at once, whatever 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
-
-test "told_decided wakes the card outcome worker before anything that may return early" (w : World) {
-  station_sys::set_world(w)
-  let root = match txg_repo_root() { Some(r) => r; None => panic("no checkout") }
-  let path = root + "/pion/station-host/host_sessions/src/vault_cards.pion"
-  let text = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => panic("read " + path) }
-  let after = text.split("fn VaultRuns::told_decided(")
-  if after.length() != 2 { panic("told_decided once") }
-  // (a decision whose request is read as none still queued its outcome)
-  if !after[1].split("self.door.decided(")[0].contains("wake_card_outbox()") { panic("told_decided wakes the worker first") }
-}
