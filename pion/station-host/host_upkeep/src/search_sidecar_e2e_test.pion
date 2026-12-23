@@ -787,3 +787,62 @@ test "search sidecar e2e: P2 drift rescans the next window" (w : World) {
   db.close()
   sse_cleanup(dir)
 }
+
+test "search sidecar e2e: delta_rows == 127 stays idle and 128 wakes background build while hitting" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("delta-wake")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  sse_add_thread(db, 1L, "s1", "General")
+  sse_add_entry(db, 1L, 1L, "message", None, "seedalpha", "[]", 1L)
+  let _ = sse_build_sidecar(db, path)
+  let fid = sql_db::file_id_of(path)
+  let rc = SearchReadConn::new()
+  let sc_db = rc.acquire_sidecar(dir)
+  debug_assert(sc_db.is_some(), "sidecar acquired")
+
+  for i in 2..<129 {
+    sse_add_entry(db, 1L, i.to_int64(), "message", None, "deltabeta", "[]", i.to_int64())
+  }
+  let (_, t127) = sse_run_active(db, dir, ["message"], "deltabeta", 20, 0, None, sc_db, fid)
+  debug_assert(t127.0 == "hit", "delta 127 hits sidecar")
+  debug_assert(t127.3 == 127, "expected delta_rows=127, got " + t127.3.to_string())
+  debug_assert(!t127.4, "delta 127 must not set idx_needs_build")
+
+  sse_add_entry(db, 1L, 129L, "message", None, "deltabeta", "[]", 129L)
+  let (_, t128) = sse_run_active(db, dir, ["message"], "deltabeta", 20, 0, None, sc_db, fid)
+  debug_assert(t128.0 == "hit", "delta 128 still hits sidecar")
+  debug_assert(t128.3 == 128, "expected delta_rows=128, got " + t128.3.to_string())
+  debug_assert(t128.4, "delta 128 must set idx_needs_build")
+
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar e2e: stale schema_version with unchanged sig hits and sets idx_needs_build" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("schema-sv-stale")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  sse_add_thread(db, 1L, "s1", "General")
+  sse_add_entry(db, 1L, 1L, "message", None, "staleseedword", "[]", 1L)
+  let _ = sse_build_sidecar(db, path)
+  let fid = sql_db::file_id_of(path)
+  let rc = SearchReadConn::new()
+  let sc_db = rc.acquire_sidecar(dir)
+  debug_assert(sc_db.is_some(), "sidecar acquired")
+
+  let (_, t0) = sse_run_active(db, dir, ["message"], "staleseedword", 20, 0, None, sc_db, fid)
+  debug_assert(t0.0 == "hit" && !t0.4, "fresh schema_version stays hit with idx_needs_build=false")
+
+  debug_assert(db.exec("CREATE TABLE unrelated_wake(id INTEGER PRIMARY KEY);").is_ok(), "unrelated DDL")
+  let (_, t1) = sse_run_active(db, dir, ["message"], "staleseedword", 20, 0, None, sc_db, fid)
+  debug_assert(t1.0 == "hit" && t1.4, "stale schema_version hits while setting idx_needs_build=true")
+
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}

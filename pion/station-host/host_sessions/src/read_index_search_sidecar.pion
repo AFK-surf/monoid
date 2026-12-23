@@ -28,6 +28,8 @@ struct SearchSidecarWorkerState {
   mut next_gen_hint : Int64
   mut skip_main_file_id : Option[String]
   mut logged_legacy_fid : Option[String]
+  mut logged_empty_fid : Option[String]
+  mut logged_backoff_until : Int64
   mut rebuild_fid : String
   mut consecutive_rebuilds : Int
   mut backoff_until_ms : Int64
@@ -47,6 +49,8 @@ fn SearchSidecarWorkerState::new() -> SearchSidecarWorkerState {
     next_gen_hint: 0L,
     skip_main_file_id: None,
     logged_legacy_fid: None,
+    logged_empty_fid: None,
+    logged_backoff_until: 0L,
     rebuild_fid: "",
     consecutive_rebuilds: 0,
     backoff_until_ms: 0L,
@@ -237,6 +241,7 @@ fn SearchSidecarWorkerState::rebuild(self : SearchSidecarWorkerState, dir : Stri
   self.force_new_gen = true
   self.build_start_us = 0L
   self.build_verify_ms = 0L
+  self.builder.verify_ms = 0L
   let max_g = list_sidecar_max_gen(dir)
   self.next_gen_hint = if max_g > gen { max_g + 1L } else { gen + 1L }
   if !was_new { return false }
@@ -256,15 +261,30 @@ fn sidecar_corruption(msg : String) -> Bool {
   msg.contains("not a database") || msg.contains("corrupt")
 }
 
+fn elapsed_ms_since(start_us : Int64, now_us : () -> Int64) -> Int64 {
+  if start_us <= 0L {
+    return 0L
+  }
+  let d = (now_us() - start_us) / 1000L
+  if d > 0L { d } else { 0L }
+}
+
 fn ReadIndexBuilder::step_search_sidecar(
   self : ReadIndexBuilder,
   main_db : sql_db::Db,
   state : SearchSidecarWorkerState,
   now_ms~ : () -> Int64 = host_shim::now_ms,
+  now_us~ : Option[() -> Int64] = None,
   disk_free_fn~ : (String) -> Option[Int64] = station_ops::disk_free,
   w_opt~ : Option[World] = None,
   log_fn~ : Option[(String) -> Unit] = None,
 ) -> Result[Bool, builders_core::StepError] {
+  let read_now_us = fn() -> Int64 {
+    match now_us {
+      Some(f) => f()
+      None => clock_monotonic_us()
+    }
+  }
   let db_path = self.db_path
   if db_path == "" || db_path == ":memory:" {
     state.flush_and_close_db()
@@ -292,19 +312,29 @@ fn ReadIndexBuilder::step_search_sidecar(
   if state.rebuild_fid != cur_fid.unwrap_or("") {
     state.rebuild_fid = cur_fid.unwrap_or("")
     state.logged_legacy_fid = None
+    state.logged_empty_fid = None
+    state.logged_backoff_until = 0L
     state.consecutive_rebuilds = 0
     state.backoff_until_ms = 0L
   }
   let now = now_ms()
   if state.backoff_until_ms > now {
     state.close_db_discard()
+    if state.logged_backoff_until != state.backoff_until_ms {
+      state.logged_backoff_until = state.backoff_until_ms
+      emit_sidecar_build_log(w_opt, log_fn, "skipped", "backoff", 0L, 0, 0, 0L, 0L)
+    }
     return Ok(true)
+  }
+  if state.backoff_until_ms > 0L {
+    state.logged_backoff_until = 0L
   }
   match disk_free_fn(db_path) {
     Some(free) if free < SIDECAR_MIN_FREE_BYTES => {
       state.close_db_discard()
       emit_sidecar_build_log(w_opt, log_fn, "skipped", "low_disk", 0L, 0, 0, 0L, 0L)
       state.backoff_until_ms = now + SIDECAR_RETRY_BASE_MS
+      state.logged_backoff_until = state.backoff_until_ms
       return Ok(true)
     }
     _ => ()
@@ -313,14 +343,27 @@ fn ReadIndexBuilder::step_search_sidecar(
   // Startup also schedules this key on empty stations. Wait for the first
   // message before installing triggers or creating the index directory.
   if state.db.is_none() {
+    let empty_fid = cur_fid.unwrap_or("")
     match main_db.has_schema("table", "entries") {
-      Ok(false) => return Ok(true)
+      Ok(false) => {
+        if state.logged_empty_fid != Some(empty_fid) {
+          state.logged_empty_fid = Some(empty_fid)
+          emit_sidecar_build_log(w_opt, log_fn, "skipped", "empty_entries", 0L, 0, 0, 0L, 0L)
+        }
+        return Ok(true)
+      }
       Err(e) => return Err(builders_core::StepError::Sql(e))
       Ok(true) => ()
     }
     match main_db.first("SELECT 1 FROM entries LIMIT 1", []) {
       Ok(None) => {
-        if read_sidecar_current_gen(dir).is_none() { return Ok(true) }
+        if read_sidecar_current_gen(dir).is_none() {
+          if state.logged_empty_fid != Some(empty_fid) {
+            state.logged_empty_fid = Some(empty_fid)
+            emit_sidecar_build_log(w_opt, log_fn, "skipped", "empty_entries", 0L, 0, 0, 0L, 0L)
+          }
+          return Ok(true)
+        }
         match main_db.has_schema("table", builders_search::SIDECAR_EPOCH_TABLE) {
           Ok(false) => return Ok(true)
           Err(e) => return Err(builders_core::StepError::Sql(e))
@@ -328,7 +371,9 @@ fn ReadIndexBuilder::step_search_sidecar(
         }
       }
       Err(e) => return Err(builders_core::StepError::Sql(e))
-      Ok(Some(_)) => ()
+      Ok(Some(_)) => {
+        state.logged_empty_fid = None
+      }
     }
   }
   match builders_search::ensure_sidecar_epoch_installed(main_db) {
@@ -341,6 +386,7 @@ fn ReadIndexBuilder::step_search_sidecar(
       state.close_db()
       emit_sidecar_build_log(w_opt, log_fn, "skipped", "epoch_error", 0L, 0, 0, 0L, 0L)
       state.backoff_until_ms = now + SIDECAR_RETRY_BASE_MS
+      state.logged_backoff_until = state.backoff_until_ms
       return Ok(true)
     }
   }
@@ -348,6 +394,7 @@ fn ReadIndexBuilder::step_search_sidecar(
     state.close_db()
     emit_sidecar_build_log(w_opt, log_fn, "skipped", "mkdir_failed", 0L, 0, 0, 0L, 0L)
     state.backoff_until_ms = now + SIDECAR_RETRY_BASE_MS
+    state.logged_backoff_until = state.backoff_until_ms
     return Ok(true)
   }
   let sc_db = match state.db {
@@ -377,7 +424,7 @@ fn ReadIndexBuilder::step_search_sidecar(
         Ok(d) => {
           state.db = Some(d)
           state.builder = builders_search::SidecarIndexBuilder::new()
-          state.build_start_us = clock_monotonic_us()
+          state.build_start_us = read_now_us()
           state.build_verify_ms = 0L
           if state.active_is_new {
             if d.set_synchronous_off().is_ok() {
@@ -401,8 +448,12 @@ fn ReadIndexBuilder::step_search_sidecar(
     builders_search::SIDECAR_DEFAULT_BATCH_ROWS,
     builders_search::read_sidecar_epoch,
     expected_main_file_id=cur_fid,
+    clock_us=now_us,
   )
   state.build_verify_count = state.builder.verify_count
+  let total_verify_ms = fn() -> Int64 {
+    state.build_verify_ms + state.builder.verify_ms
+  }
   match step_res {
     builders_search::SidecarStepResult::Progress(_, _) => Ok(false)
     builders_search::SidecarStepResult::Done(_, _) => {
@@ -421,23 +472,26 @@ fn ReadIndexBuilder::step_search_sidecar(
               gen,
               state.builder.total_rows_flushed,
               state.builder.flush_count,
-              (clock_monotonic_us() - state.build_start_us) / 1000L,
-              state.build_verify_ms,
+              elapsed_ms_since(state.build_start_us, read_now_us),
+              total_verify_ms(),
             )
             return Ok(state.rebuild(dir, now, true))
           }
         }
       }
-      let mut verify_ms = state.build_verify_ms
+      let mut verify_ms = total_verify_ms()
       let pre_fid = sc_db.opened_file_id().unwrap_or("")
       let need_verify = was_new || builders_search::is_sidecar_suspect(path, pre_fid)
       if need_verify {
-        let vt0 = clock_monotonic_us()
+        let vt0 = read_now_us()
         state.builder.verify_count = state.builder.verify_count + 1
         state.build_verify_count = state.builder.verify_count
         let v_ok = builders_search::verify_sidecar_integrity(sc_db)
-        verify_ms = (clock_monotonic_us() - vt0) / 1000L
-        state.build_verify_ms = verify_ms
+        let v_dt = (read_now_us() - vt0) / 1000L
+        if v_dt > 0L {
+          state.build_verify_ms = state.build_verify_ms + v_dt
+        }
+        verify_ms = total_verify_ms()
         match v_ok {
           Ok(true) => builders_search::clear_sidecar_suspect(path)
           _ => {
@@ -449,7 +503,7 @@ fn ReadIndexBuilder::step_search_sidecar(
               gen,
               state.builder.total_rows_flushed,
               state.builder.flush_count,
-              (clock_monotonic_us() - state.build_start_us) / 1000L,
+              elapsed_ms_since(state.build_start_us, read_now_us),
               verify_ms,
             )
             return Ok(state.rebuild(dir, now, true))
@@ -476,7 +530,7 @@ fn ReadIndexBuilder::step_search_sidecar(
           gen,
           state.builder.total_rows_flushed,
           state.builder.flush_count,
-          (clock_monotonic_us() - state.build_start_us) / 1000L,
+          elapsed_ms_since(state.build_start_us, read_now_us),
           verify_ms,
         )
         return Ok(state.rebuild(dir, now, true))
@@ -490,7 +544,7 @@ fn ReadIndexBuilder::step_search_sidecar(
           gen,
           state.builder.total_rows_flushed,
           state.builder.flush_count,
-          (clock_monotonic_us() - state.build_start_us) / 1000L,
+          elapsed_ms_since(state.build_start_us, read_now_us),
           verify_ms,
         )
         return Ok(state.rebuild(dir, now, true))
@@ -505,7 +559,7 @@ fn ReadIndexBuilder::step_search_sidecar(
             gen,
             state.builder.total_rows_flushed,
             state.builder.flush_count,
-            (clock_monotonic_us() - state.build_start_us) / 1000L,
+            elapsed_ms_since(state.build_start_us, read_now_us),
             verify_ms,
           )
           return Ok(state.rebuild(dir, now, true))
@@ -536,12 +590,7 @@ fn ReadIndexBuilder::step_search_sidecar(
         }
         builders_search::mark_sidecar_verified(path, fid)
       }
-      let elapsed_ms = if state.build_start_us > 0L {
-        let d = (clock_monotonic_us() - state.build_start_us) / 1000L
-        if d > 0L { d } else { 0L }
-      } else {
-        0L
-      }
+      let elapsed_ms = elapsed_ms_since(state.build_start_us, read_now_us)
       emit_sidecar_build_log(
         w_opt,
         log_fn,
@@ -557,6 +606,7 @@ fn ReadIndexBuilder::step_search_sidecar(
       state.clear_active_gen()
       state.build_start_us = 0L
       state.build_verify_ms = 0L
+      state.builder.verify_ms = 0L
       state.consecutive_rebuilds = 0
       state.backoff_until_ms = 0L
       Ok(true)
@@ -570,8 +620,8 @@ fn ReadIndexBuilder::step_search_sidecar(
         state.active_gen,
         state.builder.total_rows_flushed,
         state.builder.flush_count,
-        if state.build_start_us > 0L { (clock_monotonic_us() - state.build_start_us) / 1000L } else { 0L },
-        state.build_verify_ms,
+        elapsed_ms_since(state.build_start_us, read_now_us),
+        total_verify_ms(),
       )
       Ok(state.rebuild(dir, now, sidecar_corruption(reason)))
     }
@@ -588,6 +638,7 @@ fn ReadIndexBuilder::step_search_sidecar(
       state.clear_active_gen()
       state.build_start_us = 0L
       state.build_verify_ms = 0L
+      state.builder.verify_ms = 0L
       state.skip_main_file_id = cur_fid
       let legacy_key = cur_fid.unwrap_or("")
       if state.logged_legacy_fid != Some(legacy_key) {
@@ -603,6 +654,7 @@ fn ReadIndexBuilder::step_search_sidecar(
       Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: "sidecar conflict: " + reason }))
     }
     builders_search::SidecarStepResult::Error(msg) => {
+      let err_verify_ms = total_verify_ms()
       state.close_db_discard()
       if is_busy_msg(msg) {
         return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: msg }))
@@ -615,13 +667,15 @@ fn ReadIndexBuilder::step_search_sidecar(
         state.active_gen,
         state.builder.total_rows_flushed,
         state.builder.flush_count,
-        if state.build_start_us > 0L { (clock_monotonic_us() - state.build_start_us) / 1000L } else { 0L },
-        state.build_verify_ms,
+        elapsed_ms_since(state.build_start_us, read_now_us),
+        err_verify_ms,
       )
       if state.active_is_new || sidecar_corruption(msg) {
         return Ok(state.rebuild(dir, now, true))
       }
       state.clear_active_gen()
+      state.build_verify_ms = 0L
+      state.builder.verify_ms = 0L
       state.backoff_until_ms = now + SIDECAR_RETRY_BASE_MS
       Err(builders_core::StepError::App(msg))
     }
