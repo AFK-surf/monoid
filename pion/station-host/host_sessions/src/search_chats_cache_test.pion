@@ -1018,3 +1018,78 @@ test "search_chats_cache: non-shared sidecar and usage_counter DDLs keep shared 
   }
   db.close()
 }
+
+test "search_chats_cache: hub inbox tx and writes to the 9 excluded tables preserve single-thread incremental refresh" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "scc-hub-inbox")
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  match station_store::hub_inbox_ensure(db) { Ok(_) => (); Err(e) => panic("hub_inbox_ensure: " + e.message) }
+  match ensure_enroll_schema(db) { Ok(_) => (); Err(e) => panic("ensure_enroll_schema: " + e) }
+  match ensure_folder_proposals_schema(db) { Ok(_) => (); Err(e) => panic("ensure_folder_proposals_schema: " + e) }
+  match db.exec("CREATE TABLE IF NOT EXISTS vault_card_repair(id INTEGER PRIMARY KEY CHECK(id=1), through_id INTEGER NOT NULL)") {
+    Ok(_) => ()
+    Err(e) => panic("vault_card_repair: " + e.message)
+  }
+  let args = scc_args([("query", base_codec::json_str("deploy"))])
+  let (cold_full, _, _) = scc_oracle_check(db, args, SCC_NOW, "hub cold")
+  ot_check(cold_full == 1, "cold fill")
+  let fills = readops_chats::search_chats_cache_counts().1
+  let g0 = sql_db::outflow_chats_write_gen()
+  for sql in [
+    "INSERT OR IGNORE INTO hub_inbox_receipts(hub_id,station_id,workspace_id,is_named,dedup_id,seq,outcome,detail,at) VALUES('hub-1','st-1','ws-a',1,'m-0',1,'applied','',100)",
+    "INSERT OR REPLACE INTO hub_inbox_pending(hub_id,station_id,workspace_id,seq,msg_id,reason,attempts,updated_at) VALUES('hub-1','st-1','ws-a',9,'m-9','retry',1,100)",
+    "DELETE FROM hub_inbox_pending WHERE seq = 9",
+    "INSERT OR REPLACE INTO hub_inbox_cursor(hub_id,station_id,epoch,last_inbox_seq,updated_at) VALUES('hub-1','st-1',1,10,100)",
+    "INSERT OR REPLACE INTO hub_relay_dedup(source_peer,workspace_id,method,target,relay_key,at) VALUES('p1','ws-a','m','', 'rk-1',100)",
+    "INSERT OR REPLACE INTO hub_inbox_actions(hub_id,station_id,workspace_id,is_named,dedup_id,seq_idx,action,session_key,about_thread,about_n,target_id,status,result_turn_id,fail_reason,created_at,updated_at) VALUES('hub-1','st-1','ws-a',1,'m-act',0,'retry','s-1',101,1,'','pending','','',100,100)",
+    "INSERT OR REPLACE INTO hub_handover_peers(session_key,peer_station,at) VALUES('s-1','st-2',100)",
+    "INSERT OR REPLACE INTO enroll_requests(id,ws,session,name,mode,reason,person,status,by,thread,card_ts,at,decided_at) VALUES('en_1','ws-a','s-1','box','full','r','','pending','',101,'101.1',100,NULL)",
+    "INSERT OR REPLACE INTO folder_organize_proposals(id,ws,session,person,reason,plan_json,status,by,thread,card_ts,at,decided_at) VALUES('fo_1','ws-a','s-1','lin@example.com','r','{}','pending','',101,'101.1',100,NULL)",
+    "INSERT OR REPLACE INTO vault_card_repair(id,through_id) VALUES(1,101)",
+  ] {
+    scc_ok(db.run(sql, []), sql)
+    ot_check(sql_db::outflow_chats_write_gen() == g0, "standalone write must not bump outflow gen: " + sql)
+  }
+  match station_store::hub_inbox_ensure(db) { Ok(_) => (); Err(e) => panic("repeat hub_inbox_ensure: " + e.message) }
+  ot_check(sql_db::outflow_chats_write_gen() == g0, "repeat hub_inbox_ensure must not bump outflow gen")
+
+  // Pre-seed pending row so hub_inbox_apply_tx inserts hub_inbox_receipts and deletes hub_inbox_pending in the same tx.
+  let key = station_store::HubInboxScope::{
+    hub_id: "hub-1",
+    station_id: "st-1",
+    workspace_id: "ws-a",
+    seq: 42L,
+    msg_id: "m-42",
+  }
+  scc_ok(
+    db.run(
+      "INSERT INTO hub_inbox_pending(hub_id,station_id,workspace_id,seq,msg_id,reason,attempts,updated_at) VALUES('hub-1','st-1','ws-a',42,'m-42','transient',1,100)",
+      [],
+    ),
+    "seed pending",
+  )
+  let (_, seq0) = match db.outflow_chats_cache_gen() { Some(g) => g; None => panic("no outflow gen") }
+  let res = station_store::hub_inbox_apply_tx(db, key, SCC_NOW, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run_thread_entry(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(101,3,'message','101.3','person','lin@example.com','deploy hub inbox',1800)",
+      [],
+      101L,
+    )?
+    Ok(())
+  })
+  match res {
+    Ok(station_store::HubInboxTxResult::Applied) => ()
+    Ok(station_store::HubInboxTxResult::Duplicate(_)) => panic("unexpected duplicate")
+    Err(e) => panic("hub_inbox_apply_tx: " + e.message)
+  }
+  ot_check(db.first("SELECT 1 FROM hub_inbox_pending WHERE seq = 42", []) is Ok(None), "pending cleared")
+  ot_check(db.first("SELECT 1 FROM hub_inbox_receipts WHERE dedup_id = 'm-42'", []) is Ok(Some(_)), "receipt inserted")
+  match sql_db::outflow_chats_touched_since(seq0) {
+    Some((_, ts, ss)) => ot_check(ts.length() == 1 && ts[0] == 101L && ss.length() == 0, "expected single Thread(101L) touch")
+    None => panic("hub_inbox_apply_tx degraded to OutflowTouch::All")
+  }
+  let (full, refresh, _) = scc_oracle_check(db, args, SCC_NOW, "hub inbox tx")
+  ot_check(full == 0 && refresh == 1 && readops_chats::search_chats_cache_counts().1 == fills, "hub inbox tx incremental refresh: full=" + full.to_string() + " refresh=" + refresh.to_string())
+  db.close()
+  lw_rm(dir)
+}

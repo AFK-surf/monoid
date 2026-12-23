@@ -24,6 +24,16 @@ let PASSWORD_REQUESTS_SCHEMA : String = "CREATE TABLE IF NOT EXISTS password_req
 "CREATE INDEX IF NOT EXISTS password_requests_by_session ON password_requests (session, status);"
 
 pub fn ensure_passwords_schema(db : sql_db::Db) -> Result[Unit, String] {
+  match db.has_schemas([
+    ("table", "password_requests"),
+    ("index", "password_requests_by_ws_owner"),
+    ("index", "password_requests_by_ws_owner_at"),
+    ("index", "password_requests_by_session"),
+  ]) {
+    Ok(has) if has[0] && has[1] && has[2] && has[3] => return Ok(())
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
   match db.exec(PASSWORD_REQUESTS_SCHEMA) {
     Ok(_) => Ok(())
     Err(e) => Err(e.message)

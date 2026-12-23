@@ -3,7 +3,9 @@ import "builders_core"
 import "builders_index"
 import "builders_legacy"
 import "builders_recent"
+import "host_mesh"
 import "host_native"
+import "host_passwords"
 import "host_shim"
 import "host_upkeep"
 import "jscase"
@@ -55,6 +57,11 @@ fn oga_full_store(dir : String) -> sql_db::Db {
   ddl("remote queue", station_store::install_remote_queue_index(db))
   ddl("job ended time", station_store::install_job_ended_time(db))
   ddl("plugin identity", station_store::ensure_plugin_identity_schema(db))
+  ddl("hub inbox", station_store::hub_inbox_ensure(db))
+  match ensure_enroll_schema(db) { Ok(_) => (); Err(e) => panic("enroll: " + e) }
+  match ensure_folder_proposals_schema(db) { Ok(_) => (); Err(e) => panic("folder proposals: " + e) }
+  ddl("vault card repair", db.exec("CREATE TABLE IF NOT EXISTS vault_card_repair(id INTEGER PRIMARY KEY CHECK(id=1), through_id INTEGER NOT NULL)"))
+  match host_passwords::ensure_passwords_schema(db) { Ok(_) => (); Err(e) => panic("passwords: " + e) }
   ddl("vault lookups", host_vault::ensure_vault_use_index_schema(db))
   match read_indexes(db) { Ok(_) => (); Err(e) => panic("read indexes: " + e) }
   let step = fn(what : String, r : Result[Unit, builders_core::StepError]) -> Unit { if r.is_err() { panic(what) } }
@@ -379,4 +386,120 @@ test "outflow-chats-gen-audit: kept answers stand through a station's busiest un
   reads.close()
   writer.close()
   occ_rm(dir)
+}
+
+fn oga_shared_gens() -> Array[Int] {
+  [
+    sql_db::outflow_chats_write_gen(),
+    sql_db::mesh_announcements_write_gen(),
+    sql_db::thread_ws_write_gen(),
+    sql_db::job_ws_write_gen(),
+    sql_db::jobs_schedule_write_gen(),
+    sql_db::projects_live_write_gen(),
+    sql_db::thread_project_write_gen(),
+    sql_db::rig_adds_write_gen(),
+    sql_db::session_paths_write_gen(),
+    sql_db::sessions_conv_write_gen(),
+    sql_db::profile_status_write_gen(),
+    sql_db::pending_cards_write_gen(),
+    sql_db::search_threads_write_gen(),
+    sql_db::search_jobs_write_gen(),
+    sql_db::jobs_added_gen(),
+    sql_db::opened_view_write_gen(),
+    sql_db::usage_15m_hist_gen(),
+    sql_db::usage_15m_sess_gen(),
+    sql_db::usage_range_gen(),
+    sql_db::answers_write_gen(),
+  ]
+}
+
+fn oga_run_all_ensure(db : sql_db::Db) -> Unit {
+  match station_store::hub_inbox_ensure(db) { Ok(_) => (); Err(e) => panic("hub_inbox_ensure: " + e.message) }
+  match station_store::hub_handover_peers_ensure(db) { Ok(_) => (); Err(e) => panic("hub_handover_peers_ensure: " + e.message) }
+  match host_mesh::kept_sends_ensure(db) { Ok(_) => (); Err(e) => panic("kept_sends_ensure: " + e) }
+  match ensure_enroll_schema(db) { Ok(_) => (); Err(e) => panic("ensure_enroll_schema: " + e) }
+  match ensure_folder_proposals_schema(db) { Ok(_) => (); Err(e) => panic("ensure_folder_proposals_schema: " + e) }
+  match host_passwords::ensure_passwords_schema(db) { Ok(_) => (); Err(e) => panic("ensure_passwords_schema: " + e) }
+}
+
+test "outflow-chats-gen-audit: hot-path ensure helpers cause zero shared-gen churn and rebuild after external drop" (w : World) {
+  station_sys::set_world(w)
+  let dir = oga_dir("oga-ensure")
+  let db = oga_full_store(dir)
+  oga_run_all_ensure(db)
+  let g0 = oga_shared_gens()
+  for _ in 0..<3 { oga_run_all_ensure(db) }
+  oga_check(oga_shared_gens() == g0, "repeated ensure calls must not bump any shared generation")
+
+  let ext = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let must_drop = fn(sql : String) -> Unit {
+    match ext.exec(sql) { Ok(_) => (); Err(e) => panic(sql + ": " + e.message) }
+  }
+  must_drop("DROP TABLE hub_inbox_actions")
+  oga_check(db.has_schema("table", "hub_inbox_actions") is Ok(false), "saw dropped hub_inbox_actions")
+  match station_store::hub_inbox_ensure(db) { Ok(_) => (); Err(e) => panic(e.message) }
+  oga_check(db.has_schema("table", "hub_inbox_actions") is Ok(true), "rebuilt hub_inbox_actions")
+
+  must_drop("DROP TABLE hub_handover_peers")
+  oga_check(db.has_schema("table", "hub_handover_peers") is Ok(false), "saw dropped hub_handover_peers")
+  match station_store::hub_handover_peers_ensure(db) { Ok(_) => (); Err(e) => panic(e.message) }
+  oga_check(db.has_schema("table", "hub_handover_peers") is Ok(true), "rebuilt hub_handover_peers")
+
+  must_drop("DROP INDEX kept_sends_at")
+  oga_check(db.has_schema("index", "kept_sends_at") is Ok(false), "saw dropped kept_sends_at")
+  match host_mesh::kept_sends_ensure(db) { Ok(_) => (); Err(e) => panic(e) }
+  oga_check(db.has_schema("index", "kept_sends_at") is Ok(true), "rebuilt kept_sends_at")
+
+  must_drop("DROP INDEX enroll_requests_by_status_at")
+  oga_check(db.has_schema("index", "enroll_requests_by_status_at") is Ok(false), "saw dropped enroll_requests_by_status_at")
+  match ensure_enroll_schema(db) { Ok(_) => (); Err(e) => panic(e) }
+  oga_check(db.has_schema("index", "enroll_requests_by_status_at") is Ok(true), "rebuilt enroll_requests_by_status_at")
+
+  must_drop("DROP INDEX folder_organize_proposals_by_status_at")
+  oga_check(db.has_schema("index", "folder_organize_proposals_by_status_at") is Ok(false), "saw dropped folder_organize_proposals_by_status_at")
+  match ensure_folder_proposals_schema(db) { Ok(_) => (); Err(e) => panic(e) }
+  oga_check(db.has_schema("index", "folder_organize_proposals_by_status_at") is Ok(true), "rebuilt folder_organize_proposals_by_status_at")
+
+  must_drop("DROP INDEX password_requests_by_session")
+  oga_check(db.has_schema("index", "password_requests_by_session") is Ok(false), "saw dropped password_requests_by_session")
+  match host_passwords::ensure_passwords_schema(db) { Ok(_) => (); Err(e) => panic(e) }
+  oga_check(db.has_schema("index", "password_requests_by_session") is Ok(true), "rebuilt password_requests_by_session")
+
+  let g1 = oga_shared_gens()
+  oga_run_all_ensure(db)
+  oga_check(oga_shared_gens() == g1, "repeated ensure calls after rebuild stay silent")
+  ext.close()
+  db.close()
+  occ_rm(dir)
+}
+
+test "outflow-chats-gen-audit: real SQLite writes to the 9 excluded tables leave outflow_chats_write_gen unchanged" {
+  let tables = [
+    "hub_inbox_receipts",
+    "hub_inbox_pending",
+    "hub_inbox_cursor",
+    "hub_relay_dedup",
+    "hub_inbox_actions",
+    "hub_handover_peers",
+    "enroll_requests",
+    "folder_organize_proposals",
+    "vault_card_repair",
+  ]
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  for t in tables {
+    oga_check(sql_db::outflow_chats_excludes(t), "excluded: " + t)
+    match db.exec("CREATE TABLE " + t + " (id INTEGER PRIMARY KEY, v TEXT)") { Ok(_) => (); Err(e) => panic(e.message) }
+  }
+  let g0 = sql_db::outflow_chats_write_gen()
+  for t in tables {
+    for sql in [
+      "INSERT INTO " + t + "(id, v) VALUES(1, 'a')",
+      "UPDATE " + t + " SET v = 'b' WHERE id = 1",
+      "DELETE FROM " + t + " WHERE id = 1",
+    ] {
+      match db.run(sql, []) { Ok(_) => (); Err(e) => panic(sql + ": " + e.message) }
+      oga_check(sql_db::outflow_chats_write_gen() == g0, "no outflow bump: " + sql)
+    }
+  }
+  db.close()
 }

@@ -105,6 +105,15 @@ let ENROLL_SCHEMA_SQL : String =
 "CREATE INDEX IF NOT EXISTS enroll_requests_by_status_at ON enroll_requests (status, at);"
 
 fn ensure_enroll_schema(db : sql_db::Db) -> Result[Unit, String] {
+  match db.has_schemas([
+    ("table", "enroll_requests"),
+    ("index", "enroll_requests_by_session"),
+    ("index", "enroll_requests_by_status_at"),
+  ]) {
+    Ok(has) if has[0] && has[1] && has[2] => return Ok(())
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
   match db.exec(ENROLL_SCHEMA_SQL) {
     Ok(_) => Ok(())
     Err(e) => Err(e.message)

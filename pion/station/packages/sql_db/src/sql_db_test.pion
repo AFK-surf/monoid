@@ -2760,3 +2760,33 @@ test "opened_file_id, handle exposure, and iter_depth defaults on Db" {
   let _ = db.handle_id()
   expect(db.is_handle_exposed(), "handle_id marks exposed")
 }
+
+test "is_non_outflow_chats_table excludes the 9 hub, enroll, folder, and vault repair tables" {
+  let tables = [
+    "hub_inbox_receipts",
+    "hub_inbox_pending",
+    "hub_inbox_cursor",
+    "hub_relay_dedup",
+    "hub_inbox_actions",
+    "hub_handover_peers",
+    "enroll_requests",
+    "folder_organize_proposals",
+    "vault_card_repair",
+  ]
+  let db = Db::mock_for_test(99L)
+  let g0 = outflow_chats_write_gen()
+  for t in tables {
+    expect(outflow_chats_excludes(t), "excluded: " + t)
+    for sql in [
+      "INSERT INTO " + t + "(id, v) VALUES(1, 'a')",
+      "INSERT OR REPLACE INTO " + t + "(id, v) VALUES(1, 'a')",
+      "UPDATE " + t + " SET v = 'b' WHERE id = 1",
+      "DELETE FROM " + t + " WHERE id = 1",
+    ] {
+      db.note_table_write(sql, false)
+      expect(!db.pending_outflow_chats_write && outflow_chats_write_gen() == g0, "no outflow bump: " + sql)
+    }
+  }
+  db.publish_shared_writes()
+  expect(!db.pending_outflow_chats_write && outflow_chats_write_gen() == g0, "publish stays silent")
+}
