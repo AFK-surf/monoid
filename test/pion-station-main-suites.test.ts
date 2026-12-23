@@ -230,7 +230,9 @@ exec "$REAL_NODE" "$@"
   const body = e2e.slice(e2e.indexOf('            rescue_bin=""'), e2e.indexOf('      - name: Keep the shard'));
   assert.ok(body.includes('monitor=(python3 "$progress.py" "$((JOB_END - 10))")'));
   assert.match(body, /bash scripts\/with-timeout\.sh "@\$\(\(JOB_END - 10\)\)"/);
-  assert.match(body, /--test-reporter=tap --test-concurrency=4/);
+  assert.match(body, /--test-reporter=tap --test-concurrency="\$conc"/);
+  assert.match(body, /run_e2e_batch "\$unit_tmp\/\$i" 4 "\$tap"/);
+  assert.match(body, /run_e2e_batch "\$unit_tmp\/\$i-s" 1 "\$serial_tap"/);
   const result = runShell(dir, dir, `
     unset NODE_TEST_CONTEXT
     export PATH="$RUNNER_TEMP:$PATH" REAL_NODE="$1" FIXTURE="$2"
@@ -324,6 +326,63 @@ test("station e2e keeps a failed command's status and prints its TAP", linux, t 
   const failed = runShard(t, "fail");
   assert.equal(failed.status, 37, failed.stderr);
   assert.match(failed.stdout, /not ok 1 - fixture failure/);
+});
+
+test("station e2e isolates budget benchmarks at concurrency 1 and sums TAP counts", linux, t => {
+  const dir = scratch(t);
+  const progress = "pion/station-host/tests/e2e/ci-progress";
+  for (const path of [progress + ".mjs", progress + ".py", "station/test",
+    "scripts/with-timeout.sh", "pion/client-core/test/ci-node-tmp.sh"]) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    symlinkSync(resolve(path), join(dir, path));
+  }
+  writeFileSync(join(dir, helper), readFileSync(helper));
+  const files = ["regular.test.mjs", "pion/station-host/tests/e2e/steady-mesh-budget.test.ts", "pion/station-host/tests/e2e/extreme-env-budget.test.ts"];
+  for (const f of files) {
+    mkdirSync(dirname(join(dir, f)), { recursive: true });
+    writeFileSync(join(dir, f), `import test from "node:test"; test(${JSON.stringify(f)}, () => true);`);
+  }
+  const manifest = join(dir, dirname(helper), "ci-tap-suites.json");
+  const writeManifest = (pass: number) => writeFileSync(manifest, JSON.stringify({
+    "e2e:mixed": { skipPattern: "Comma.s socket refused", files, pass },
+  }));
+  writeFileSync(join(dir, "scripts/native.ts"), 'console.log(".")');
+  writeFileSync(join(dir, "node"), `#!/bin/bash
+if [[ "$1" == scripts/native.ts ]]; then echo .; exit 0; fi
+if [[ "$1" == --import ]]; then printf '%s\\n' "$*" >> "$RUNNER_TEMP/invocations"; fi
+exec "$REAL_NODE" "$@"
+`, { mode: 0o755 });
+  const prepare = e2e.slice(e2e.indexOf("          NEED_RESCUE=false"), e2e.indexOf("          NEED_CLI=false"));
+  const trap = e2e.match(/^ +trap .*ci-node-tmp\.sh --leave .* EXIT$/m)![0];
+  const body = e2e.slice(e2e.indexOf('            rescue_bin=""'), e2e.indexOf('      - name: Keep the shard'));
+  const exec = () => {
+    rmSync(join(dir, "invocations"), { force: true });
+    rmSync(join(dir, "unit"), { recursive: true, force: true });
+    mkdirSync(join(dir, "unit"));
+    return runShell(dir, dir, `
+      unset NODE_TEST_CONTEXT
+      export PATH="$RUNNER_TEMP:$PATH" REAL_NODE="$1"
+      SHARD=mixed SUITES="" NEED_RESCUE=false MODE=mixed host_bin='' reader_bin='' rc=0
+      unit_env=() unit_tmp="$RUNNER_TEMP/unit"
+      ${trap}
+      at() { :; }
+      ${prepare}
+      JOB_END=$(( $(date +%s) + 40 ))
+      if false; then :; else
+      ${body}`, process.execPath);
+  };
+  writeManifest(3);
+  const ok = exec();
+  assert.equal(ok.status, 0, ok.stderr + ok.stdout);
+  const calls = readFileSync(join(dir, "invocations"), "utf8").trim().split("\n");
+  assert.equal(calls.length, 2, calls.join("\n"));
+  assert.match(calls[0]!, /--test-concurrency=4 --test-skip-pattern=Comma\.s socket refused \S*regular\.test\.mjs$/);
+  assert.match(calls[1]!, /--test-concurrency=1 --test-skip-pattern=Comma\.s socket refused \S*steady-mesh-budget\.test\.ts \S*extreme-env-budget\.test\.ts$/);
+  assert.match(readFileSync(join(dir, "mixed.tap"), "utf8"), /# tests 3\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n$/);
+  writeManifest(4);
+  const bad = exec();
+  assert.equal(bad.status, 1, bad.stderr);
+  assert.match(bad.stderr, /expected 4 passed/);
 });
 
 test("station e2e names a hung case and stops it even with empty TAP", linux, t => {
