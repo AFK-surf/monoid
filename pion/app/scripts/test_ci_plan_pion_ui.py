@@ -4803,6 +4803,105 @@ class PlanLaneGatesTest(unittest.TestCase):
                         self._run_py_matcher(step_id, code, out_name, changed_z, ["README.md", p], "true", f"mix {p}")
                     self._run_py_matcher(step_id, code, out_name, changed_z, negatives, "false", "negatives")
 
+    def test_client_core_main_push_reach_and_pack_ci_contract(self) -> None:
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            text = fh.read()
+        blocks = _job_blocks(text)
+        job = blocks["pion-client-core-test"]
+        # Restore reach snapshot on PR, merge_group, and main push (never dispatch/schedule).
+        m_restore = re.search(
+            r"^\s*- name: Restore client-core reach snapshot.*\n\s*id: reach-cache\n\s*if: ([^\n]+)$",
+            job,
+            re.MULTILINE,
+        )
+        self.assertIsNotNone(m_restore, "missing reach-cache restore step")
+        restore_if = m_restore.group(1).strip()
+        self.assertIn("github.event_name == 'pull_request'", restore_if)
+        self.assertIn("github.event_name == 'merge_group'", restore_if)
+        self.assertIn("(github.event_name == 'push' && github.ref == 'refs/heads/main')", restore_if)
+        self.assertNotIn("workflow_dispatch", restore_if)
+        self.assertNotIn("schedule", restore_if)
+
+        # Clear the marker outside the CORE_TEST_DEADLINE re-entry so inner runs keep what they write.
+        self.assertIn(
+            '[ -n "${CORE_TEST_DEADLINE:-}" ] || rm -f "$RUNNER_TEMP/cas-affected-used"',
+            job,
+        )
+
+        # Extract the exact test_args selection block and verify every event combination under bash.
+        m_args = re.search(
+            r'            (reach_in="\$HOME/\.cache/pion-reach/client-core-linux-x64/reach\.json"\n.*?^            fi)\n',
+            job,
+            re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(m_args, "missing test_args reach selection block")
+        args_block = m_args.group(1)
+        harness = (
+            "set -euo pipefail\n"
+            + 'rm -f "$RUNNER_TEMP/cas-affected-used"\n'
+            + args_block
+            + '\nprintf "ARGS=%s\\n" "${test_args[*]}"\n'
+            + 'if [ -f "$RUNNER_TEMP/cas-affected-used" ]; then echo "MARKER=1"; else echo "MARKER=0"; fi\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            reach_dir = os.path.join(tmp, "home", ".cache", "pion-reach", "client-core-linux-x64")
+            os.makedirs(reach_dir, exist_ok=True)
+            reach_file = os.path.join(reach_dir, "reach.json")
+            cases = [
+                ("pull_request", "refs/pull/1/merge", True, True, False, False),
+                ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", True, True, False, False),
+                ("push", "refs/heads/main", True, True, True, True),
+                ("push", "refs/heads/main", False, False, True, False),
+                ("workflow_dispatch", "refs/heads/main", True, False, True, False),
+                ("schedule", "refs/heads/main", True, False, True, False),
+            ]
+            for ev, ref, has_reach, want_aff, want_write, want_marker in cases:
+                with self.subTest(event=ev, ref=ref, has_reach=has_reach):
+                    if has_reach:
+                        with open(reach_file, "w", encoding="utf-8") as rf:
+                            rf.write("{}")
+                    elif os.path.exists(reach_file):
+                        os.remove(reach_file)
+                    env = {
+                        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                        "HOME": os.path.join(tmp, "home"),
+                        "RUNNER_TEMP": os.path.join(tmp, "rtmp"),
+                        "GITHUB_EVENT_NAME": ev,
+                        "GITHUB_REF": ref,
+                    }
+                    os.makedirs(env["RUNNER_TEMP"], exist_ok=True)
+                    p = subprocess.run(["bash", "-c", harness], env=env, text=True, capture_output=True, check=True)
+                    self.assertEqual("--affected-from" in p.stdout, want_aff, p.stdout)
+                    self.assertEqual("--write-reach" in p.stdout, want_write, p.stdout)
+                    self.assertIn(f"MARKER={'1' if want_marker else '0'}", p.stdout, p.stdout)
+
+        # pack-ci skips --used-since when an incremental main push ran.
+        m_used = re.search(
+            r'            (used_since=\(\)\n            if \[ "\$\{\{ steps\.test\.outcome \}\}" = success \] && \[ ! -f "\$RUNNER_TEMP/cas-affected-used" \]; then\n              used_since=\(--used-since "\$JOB_START_EPOCH"\)\n            fi)',
+            job,
+        )
+        self.assertIsNotNone(m_used, "missing guarded used_since block in save-budget")
+        used_block = m_used.group(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            for outcome, marker, want_used in [
+                ("success", False, True),
+                ("success", True, False),
+                ("failure", False, False),
+                ("failure", True, False),
+            ]:
+                with self.subTest(outcome=outcome, marker=marker):
+                    rtmp = os.path.join(tmp, f"rtmp-{outcome}-{marker}")
+                    os.makedirs(rtmp, exist_ok=True)
+                    if marker:
+                        open(os.path.join(rtmp, "cas-affected-used"), "w").close()
+                    rendered = used_block.replace("${{ steps.test.outcome }}", outcome)
+                    p = subprocess.run(
+                        ["bash", "-c", f'set -euo pipefail\n{rendered}\nprintf "USED=%s\\n" "${{used_since[*]}}"'],
+                        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": rtmp, "JOB_START_EPOCH": "123"},
+                        text=True, capture_output=True, check=True,
+                    )
+                    self.assertEqual("--used-since 123" in p.stdout, want_used, p.stdout)
+
 
 _SHARD_RESULT = "TEST_CI_PLAN_PION_UI_SHARD"
 

@@ -6150,9 +6150,9 @@ jobs:
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Restore client-core reach snapshot (PR / merge_group)
+      - name: Restore client-core reach snapshot (PR / merge_group / main push)
         id: reach-cache
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-reach/client-core-linux-x64
@@ -6203,6 +6203,7 @@ jobs:
           set -euo pipefail
           # (a run that fails saves its CAS only when it wrote entries newer than this mark)
           [ -n "${CORE_TEST_DEADLINE:-}" ] || : > "$RUNNER_TEMP/cas-test-start"
+          [ -n "${CORE_TEST_DEADLINE:-}" ] || rm -f "$RUNNER_TEMP/cas-affected-used"
           # Keep the native suites' temporary databases on tmpfs when it has room and can
           # execute the alloc gate. Only the shell that made the directory removes it.
           node_tmp_made=""
@@ -6348,8 +6349,18 @@ jobs:
               else
                 echo "No client-core reach baseline restored; running full suite"
               fi
-            elif [ "${GITHUB_REF:-}" = refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || [ "${GITHUB_EVENT_NAME:-}" = schedule ]; }; then
-              # Run full suite on main/dispatch/schedule so all 18 packages refresh `testbin` mtimes before
+            elif [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; then
+              if [ -s "$reach_in" ]; then
+                echo "Using client-core reach baseline on main push: $reach_in"
+                test_args+=(--affected-from "$reach_in")
+                : > "$RUNNER_TEMP/cas-affected-used"
+              else
+                echo "No client-core reach baseline restored on main push; running full suite"
+              fi
+              rm -f "$reach_out"
+              test_args+=(--write-reach "$reach_out")
+            elif [ "${GITHUB_REF:-}" = refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || [ "${GITHUB_EVENT_NAME:-}" = schedule ]; }; then
+              # Run full suite on dispatch/schedule so all packages refresh `testbin` mtimes before
               # `pack-ci --used-since "$JOB_START_EPOCH"` and publish a verified reach snapshot.
               rm -f "$reach_out"
               test_args+=(--write-reach "$reach_out")
@@ -6393,11 +6404,13 @@ jobs:
             # `pionc cache pack-ci`: keeps test binaries and their metadata, and ssa/'s .syms sidecars (about 5 MB, which
             # alloc_gate here and core_gate in the contract job need to reuse cached objects with --profile); drops the
             # rest of ssa/ and killed runs' temporaries (pins/, ssa_tmp/, ws_stage/, `*.tmp.*`: about 190 MB a cut run),
-            # adopting finished unindexed objects; never ~/.cache/pion/git (--git-dir names no directory). A run that
-            # passed keeps only the rows it used, so older commits' objects stop piling up; a failed or cut one keeps
-            # older rows too, which its next round still needs. Fails closed: no unpacked save.
+            # adopting finished unindexed objects; never ~/.cache/pion/git (--git-dir names no directory). A full run that
+            # passed keeps only the rows it used, so older commits' objects stop piling up; an incremental main push,
+            # failed or cut run keeps older rows too (bounded by --max-mb), which later runs still need. Fails closed: no unpacked save.
             used_since=()
-            [ "${{ steps.test.outcome }}" != success ] || used_since=(--used-since "$JOB_START_EPOCH")
+            if [ "${{ steps.test.outcome }}" = success ] && [ ! -f "$RUNNER_TEMP/cas-affected-used" ]; then
+              used_since=(--used-since "$JOB_START_EPOCH")
+            fi
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
             if ! "$PIONC" cache pack-ci --drop-ssa "${used_since[@]}" --max-mb "$PION_CACHE_MAX_MB" \
