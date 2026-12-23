@@ -544,15 +544,17 @@ fn local_connect_identity_of(data : String, local : String) -> (String, String) 
   for kv in read_config_fields_local(data) {
     if kv.0 != "connects" { continue }
     match kv.1 {
-      Arr(xs) => for entry in xs {
-        if field(entry, "id") != local { continue }
-        let kind = field(entry, "kind")
-        let own = prop(entry, kind)
-        let team = {
-          let t = field(prop(own, "team"), "id")
-          if t != "" { t } else { field(prop(own, "tenant"), "id") }
+      Arr(xs) => {
+        for entry in xs {
+          if field(entry, "id") != local { continue }
+          let kind = field(entry, "kind")
+          let own = prop(entry, kind)
+          let team = {
+            let t = field(prop(own, "team"), "id")
+            if t != "" { t } else { field(prop(own, "tenant"), "id") }
+          }
+          return (team, field(own, "botUserId"))
         }
-        return (team, field(own, "botUserId"))
       }
       _ => ()
     }
@@ -760,6 +762,7 @@ fn reconcile_remote_connects_impl(
         let removed = prop(c, "removed") is Bool(true)
         let fp = field(c, "fingerprint")
         let claim_kind = field(c, "kind")
+        let claim_team = field(c, "team")
         if cid == "" || origin == "" || origin == PLUGIN_ORIGIN { continue }
         let local = connect_local_of(cid, origin, here)
         match base_codec::json_get(kept, local) {
@@ -839,6 +842,11 @@ fn reconcile_remote_connects_impl(
           let prefix = local + "@"
           let ghosts : Array[(String, base_codec::Json)] = []
           let mut ghost_desc : Option[base_codec::Json] = None
+          let mut ghost_conflict = false
+          let mut g_ws = ""
+          let mut g_kind = ""
+          let mut g_team = ""
+          let mut g_bot = ""
           for kv in fs {
             let st = field(kv.1, "station")
             if st == "" || st == station_mesh::HUB_PEER { continue }
@@ -847,8 +855,31 @@ fn reconcile_remote_connects_impl(
             let rws = field(rdesc, "workspace")
             if ws != "" && rws != "" && rws != ws { continue }
             if !hub_kind_matches(field(rdesc, "kind"), claim_kind) { continue }
+            let rteam = desc_team_of(rdesc)
+            if claim_team != "" && rteam != "" && rteam != claim_team { continue }
             ghosts.push(kv)
-            if ghost_desc.is_none() && is_obj(rdesc) { ghost_desc = Some(rdesc) }
+            if is_obj(rdesc) {
+              let rkind = hub_kind_norm(field(rdesc, "kind"))
+              let rbot = desc_bot_user_of(rdesc)
+              if g_ws != "" && rws != "" && rws != g_ws { ghost_conflict = true }
+              if g_kind != "" && rkind != "" && rkind != g_kind { ghost_conflict = true }
+              if g_team != "" && rteam != "" && rteam != g_team { ghost_conflict = true }
+              if g_bot != "" && rbot != "" && rbot != g_bot { ghost_conflict = true }
+              if g_ws == "" && rws != "" { g_ws = rws }
+              if g_kind == "" && rkind != "" { g_kind = rkind }
+              if g_team == "" && rteam != "" { g_team = rteam }
+              if g_bot == "" && rbot != "" { g_bot = rbot }
+              if ghost_desc.is_none() {
+                ghost_desc = Some(rdesc)
+              } else {
+                match ghost_desc {
+                  Some(cur) if (desc_team_of(cur) == "" && rteam != "") || (desc_bot_user_of(cur) == "" && rbot != "") => {
+                    ghost_desc = Some(rdesc)
+                  }
+                  _ => ()
+                }
+              }
+            }
           }
           if ghosts.length() > 0 {
             let has_local_route = base_codec::json_get(kept, local).is_some()
@@ -858,7 +889,7 @@ fn reconcile_remote_connects_impl(
               true
             } else if has_local_route || (holder == here && is_local_active) {
               true
-            } else if holder == here || holder == station_mesh::HUB_PEER {
+            } else if holder == here || holder == station_mesh::HUB_PEER || ghost_conflict {
               false
             } else {
               match ghost_desc {

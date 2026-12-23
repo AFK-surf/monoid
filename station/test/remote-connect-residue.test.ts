@@ -450,3 +450,88 @@ test("bus connect.moved repoints sessions with change event, checks compatibilit
   assert.equal(saved["cr@st-orig@st-old"], undefined);
   assert.equal((store.db.prepare("SELECT connect FROM sessions WHERE key = 's-crash'").get() as { connect: string }).connect, "cr@st-orig");
 });
+
+test("v6: loaded missing Hub connectId refuses calls, interleaved moves converge, claim filters and ambiguous ghosts fail closed, and Hub alias reuses hashed key", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "residue-v6-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = Store.open(join(dir, "store.db"), null);
+  t.after(() => store.close());
+  store.db.exec(`
+    INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws)
+    VALUES
+      ('s-seq','seq@st-orig@st-old','s','claude','cc','m','/tmp','t-seq',0,1,1,'ws_a'),
+      ('s-fk','fk@st-orig@st-old','s','claude','cc','m','/tmp','t-fk',0,1,1,'ws_a'),
+      ('s-tm','tm@st-orig@st-old','s','claude','cc','m','/tmp','t-tm',0,1,1,'ws_a'),
+      ('s-amb','amb@st-orig@st-old1','s','claude','cc','m','/tmp','t-amb',0,1,1,'ws_a'),
+      ('s-hb','hb@st-orig@st-old','s','claude','cc','m','/tmp','t-hb',0,1,1,'ws_a');
+  `);
+  const hbWire = hubConnectIdFor("hb@st-orig");
+  writeFileSync(
+    join(dir, "remote-connects.json"),
+    JSON.stringify({
+      "nocid@st-orig": { station: HUB_PEER, described: desc("ws_a") },
+      "seq@st-orig@st-old": { station: "st-old", described: desc("ws_a") },
+      "fk@st-orig@st-old": { station: "st-old", described: { ...desc("ws_a"), kind: "feishu", platform: "feishu" } },
+      "tm@st-orig@st-old": { station: "st-old", described: { ...desc("ws_a"), team: "T2" } },
+      "amb@st-orig@st-old1": { station: "st-old1", described: { ...desc("ws_a"), team: "T1", botUserId: "U1" } },
+      "amb@st-orig@st-old2": { station: "st-old2", described: { ...desc("ws_a"), team: "T1", botUserId: "U2" } },
+      "hb@st-orig": { station: "st-old", described: desc("ws_a") },
+      "hb@st-orig@st-old": { station: "st-old", described: desc("ws_a") },
+      "hb-9999@hub.ws_a": { station: HUB_PEER, connectId: hbWire, described: desc("ws_a") },
+    }) + "\n",
+  );
+  let hubCalls = 0;
+  const wc = new WorkspaceConnects({
+    data: dir,
+    here: () => "st-here",
+    home: () => "ws_a",
+    config: { raw: () => ({ connects: [] }), updateSoon: async () => {}, listen: () => () => {} },
+    store,
+    bus: { on: () => {}, ask: async () => ({}) },
+    stations: () => [],
+    names: () => null,
+    connectorHub: () => {
+      hubCalls += 1;
+      throw new Error("connectorHub must not be called when connectId is missing");
+    },
+  } as never);
+  await wc.remote.ready();
+
+  // P1-3: loaded Hub record without connectId refuses all operations with zero connectorHub calls.
+  const noCidSurface = wc.remote.surface("nocid@st-orig");
+  assert.ok(noCidSurface !== undefined);
+  await assert.rejects(() => noCidSurface!.api("auth.test", {}), /Hub connector id is missing/);
+  await assert.rejects(() => noCidSurface!.begin("C1", "hi"), /Hub connector id is missing/);
+  await assert.rejects(() => noCidSurface!.moveRoute("C1", "1.1", "st-next"), /Hub connector id is missing/);
+  assert.equal(hubCalls, 0);
+
+  // P1-1: interleaved moves from ghost-only state converge to the later target (st-q).
+  wc.remote.moved("seq@st-orig", "st-p", undefined, "ws_a", { kind: "slack" });
+  wc.remote.moved("seq@st-orig", "st-q", undefined, "ws_a", { kind: "slack" });
+
+  // P1-2: kind mismatch, team mismatch, and disagreeing ghosts refuse promotion and keep residue intact.
+  wc.remote.moved("fk@st-orig", "st-q", undefined, "ws_a", { kind: "slack" });
+  wc.remote.moved("tm@st-orig", "st-q", undefined, "ws_a", { kind: "slack", team: "T1" });
+  wc.remote.moved("amb@st-orig", "st-q", undefined, "ws_a", { kind: "slack", team: "T1" });
+
+  // P2: explicit move to Hub when single-@ peer, double-@ ghost, and hashed Hub alias coexist migrates ghost to alias.
+  wc.remote.moved("hb@st-orig", HUB_PEER, hbWire, "ws_a", { kind: "slack" });
+
+  await wc.remote.written();
+  const saved = JSON.parse(readFileSync(join(dir, "remote-connects.json"), "utf8")) as Record<string, { station: string }>;
+  assert.equal(saved["seq@st-orig"]?.station, "st-q");
+  assert.equal(saved["seq@st-orig@st-old"], undefined);
+  assert.equal((store.db.prepare("SELECT connect FROM sessions WHERE key = 's-seq'").get() as { connect: string }).connect, "seq@st-orig");
+
+  assert.equal(saved["fk@st-orig"], undefined);
+  assert.equal(saved["fk@st-orig@st-old"]?.station, "st-old");
+  assert.equal(saved["tm@st-orig"], undefined);
+  assert.equal(saved["tm@st-orig@st-old"]?.station, "st-old");
+  assert.equal(saved["amb@st-orig"], undefined);
+  assert.equal(saved["amb@st-orig@st-old1"]?.station, "st-old1");
+  assert.equal(saved["amb@st-orig@st-old2"]?.station, "st-old2");
+
+  assert.equal(saved["hb@st-orig"]?.station, "st-old", "single-@ peer record kept intact");
+  assert.equal(saved["hb@st-orig@st-old"], undefined, "double-@ ghost deleted after repointing to Hub alias");
+  assert.equal((store.db.prepare("SELECT connect FROM sessions WHERE key = 's-hb'").get() as { connect: string }).connect, "hb-9999@hub.ws_a");
+});

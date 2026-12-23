@@ -278,7 +278,7 @@ export class WorkspaceConnects {
       },
       localEntry: (id) => {
         const entry = this.entryOf(id);
-        if (entry === undefined || entry.enabled === false || entry.hubTransfer === true) return undefined;
+        if (entry === undefined || entry.enabled === false || entry.hubTransfer != null) return undefined;
         const ws = this.workspaceOf(entry);
         if (ws === null) return undefined;
         const described = describeFromEntry(entry, ws);
@@ -1989,8 +1989,8 @@ export class WorkspaceConnects {
       for (const c of this.directory.of(w)) {
         const id = localOf(c.known, here);
         if (this.entryOf(id) !== undefined) continue;
-        if (c.removed) this.remote.pruneRemoved(id, c.workspace);
-        else if (c.holder !== here) this.remote.moved(id, c.holder, undefined, c.workspace, { keepHub: !wonHashes?.has(c.claimHash) });
+        if (c.removed) this.remote.pruneRemoved(id, c.workspace, { kind: c.kind, team: c.team });
+        else if (c.holder !== here) this.remote.moved(id, c.holder, undefined, c.workspace, { keepHub: !wonHashes?.has(c.claimHash), kind: c.kind, team: c.team });
       }
     }
   }

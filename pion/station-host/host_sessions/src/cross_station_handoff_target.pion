@@ -394,10 +394,7 @@ fn handoff_handle_prepare(
       // Resolve authoritative directory holder first so stale peers never override `dir_holder`,
       // Hub-held connects without a cached Hub route fail explicitly, and confirmed reverts leave Hub.
       let existing = remote_connect_of(data, target)
-      let has_hub_route = match existing {
-        Some((st, d)) => st == station_mesh::HUB_PEER && (field(d, "workspace") == "" || field(d, "workspace") == ws)
-        None => false
-      }
+      let has_hub_route = ws != "" && remote_hub_connect_id(data, ws, target).is_some()
       if dir_holder == station_mesh::HUB_PEER {
         if !has_hub_route {
           return Err("connect is held by Hub but no Hub route is cached yet; retry handoff after directory refresh")
