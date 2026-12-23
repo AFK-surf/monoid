@@ -1208,12 +1208,21 @@ test "小屏 360: Home's bar crowded: the stations' releases leave first, then �
 /// it on 大屏).
 fn board_menu_said(t : ui::Tester) -> Array[String] {
   let out = []
-  for n in t.semantics() {
+  let nodes = t.semantics()
+  for i, n in nodes {
     if (match n.role { .MenuItem | .MenuItemCheckbox | .MenuItemRadio => true, _ => false }) {
       out.push(n.label)
     } else if n.role is view::Role::Dialog {
-      for w in n.label.split(" ") {
-        out.push(w)
+      // invar#2480 no longer concatenates child labels into Dialog.label; collect descendant labels directly.
+      if n.label != "" {
+        out.push(n.label)
+      }
+      let mut j = i + 1
+      while j < nodes.length() && nodes[j].depth > n.depth {
+        if nodes[j].label != "" {
+          out.push(nodes[j].label)
+        }
+        j = j + 1
       }
     }
   }

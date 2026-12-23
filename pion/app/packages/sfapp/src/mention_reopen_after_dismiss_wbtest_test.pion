@@ -66,13 +66,27 @@ test "w91 refs_edited: @ and # reopen on same-text and shared-prefix replacement
     let field = ui::Field::new()
     sfbase::refs_follow(src, key, field)
 
-    // Same-text Typed edit is blocked while upstream invar reports Right-collapse as Typed.
+    // Same-text Typed edit reopens now that upstream invar emits FieldEditBy::Moved for selection navigation.
     field.set(prefix, caret=1)
     sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit("", (0, 0), prefix, (1, 1), ui::FieldEditBy::Typed), stations=true)
     sfbase::refs_close(key)
     if !sfbase::refs_closed(key, 0) { panic("expected closed=0 for " + prefix) }
     sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(prefix, (0, 1), prefix, (1, 1), ui::FieldEditBy::Typed), stations=true)
-    if !sfbase::refs_closed(key, 0) { panic("expected same-text Typed edit not to reopen " + prefix) }
+    if sfbase::refs_closed(key, 0) { panic("expected same-text forward Typed edit to reopen " + prefix) }
+    if !(sfbase::refs_at(key) is Some((0, "", _))) { panic("expected refs_at open after same-text forward Typed edit " + prefix) }
+
+    // Backward selection same-text Typed edit (1, 0) -> (1, 1) reopens.
+    sfbase::refs_close(key)
+    sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(prefix, (1, 0), prefix, (1, 1), ui::FieldEditBy::Typed), stations=true)
+    if sfbase::refs_closed(key, 0) { panic("expected same-text backward Typed edit to reopen " + prefix) }
+    if !(sfbase::refs_at(key) is Some((0, "", _))) { panic("expected refs_at open after same-text backward Typed edit " + prefix) }
+
+    // Same-text Moved edits (forward and backward) keep the menu closed.
+    sfbase::refs_close(key)
+    sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(prefix, (0, 1), prefix, (1, 1), ui::FieldEditBy::Moved), stations=true)
+    if !sfbase::refs_closed(key, 0) { panic("expected forward Moved not to reopen " + prefix) }
+    sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(prefix, (1, 0), prefix, (1, 1), ui::FieldEditBy::Moved), stations=true)
+    if !sfbase::refs_closed(key, 0) { panic("expected backward Moved not to reopen " + prefix) }
 
     // Same-text pasted replacement reopens.
     sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(prefix, (0, 1), prefix, (1, 1), ui::FieldEditBy::Pasted), stations=true)
@@ -141,11 +155,23 @@ test "w91 skills_edited: / reopens on same-text and shared-prefix replacements, 
   if !sfbase::skills_closed(key, 0) { panic("expected Left collapse inside token not to reopen /") }
   field.set("/", caret=1)
 
-  // Same-text Typed edit is blocked while upstream invar reports Right-collapse as Typed.
+  // Same-text Moved edits (forward and backward) keep the menu closed.
+  sfbase::skills_edited(src, key, field, w91_edit("/", (0, 1), "/", (1, 1), ui::FieldEditBy::Moved))
+  if !sfbase::skills_closed(key, 0) { panic("expected forward Moved not to reopen /") }
+  sfbase::skills_edited(src, key, field, w91_edit("/", (1, 0), "/", (1, 1), ui::FieldEditBy::Moved))
+  if !sfbase::skills_closed(key, 0) { panic("expected backward Moved not to reopen /") }
+
+  // Same-text Typed edits (forward and backward) reopen now that invar emits FieldEditBy::Moved for cursor moves.
   sfbase::skills_edited(src, key, field, w91_edit("/", (0, 1), "/", (1, 1), ui::FieldEditBy::Typed))
-  if !sfbase::skills_closed(key, 0) { panic("expected same-text Typed edit not to reopen /") }
+  if sfbase::skills_closed(key, 0) { panic("expected same-text forward Typed edit to reopen /") }
+  if !(sfbase::skills_at(key) is Some((0, ""))) { panic("expected skills_at open after same-text forward Typed edit") }
+  sfbase::skills_close(key)
+  sfbase::skills_edited(src, key, field, w91_edit("/", (1, 0), "/", (1, 1), ui::FieldEditBy::Typed))
+  if sfbase::skills_closed(key, 0) { panic("expected same-text backward Typed edit to reopen /") }
+  if !(sfbase::skills_at(key) is Some((0, ""))) { panic("expected skills_at open after same-text backward Typed edit") }
 
   // Same-text pasted replacement reopens.
+  sfbase::skills_close(key)
   sfbase::skills_edited(src, key, field, w91_edit("/", (0, 1), "/", (1, 1), ui::FieldEditBy::Pasted))
   if sfbase::skills_closed(key, 0) { panic("expected same-text pasted replace to reopen /") }
   if !(sfbase::skills_at(key) is Some((0, ""))) { panic("expected skills_at open after same-text pasted replace") }
@@ -393,7 +419,7 @@ test "w91 e2e composer offers_node: @ and / reopen after Escape and selection re
   t.draw()
   t.tap_text("发消息")
 
-  // @ flow: dismiss then Cmd+A -> Right must not reopen; Cmd+A -> paste("@") must reopen.
+  // @ flow: dismiss then Cmd+A -> Right and Shift+Left -> Right must not reopen; type_text, paste, and IME commit "@" reopen.
   t.type_text("@")
   t.run_for(motion::pop_ms)
   if !(t.find("引用对话") is Some(_)) { panic("expected @ menu open initially") }
@@ -404,10 +430,36 @@ test "w91 e2e composer offers_node: @ and / reopen after Escape and selection re
   t.key(ui::key_code_right)
   t.run_for(motion::pop_ms)
   if !(t.find("引用对话") is Option::None) { panic("expected @ menu still closed after Cmd+A then Right") }
+  t.key(ui::key_code_left, mods=ui::mod_shift_key)
+  t.key(ui::key_code_right)
+  t.run_for(motion::pop_ms)
+  if !(t.find("引用对话") is Option::None) { panic("expected @ menu still closed after Shift+Left then Right") }
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.type_text("@")
+  t.run_for(motion::pop_ms)
+  if !(t.find("引用对话") is Some(_)) { panic("expected @ menu reopened after Cmd+A then type_text @") }
+  t.key(ui::key_escape)
+  t.run_for(motion::pop_out_ms)
+  if !(t.find("引用对话") is Option::None) { panic("expected @ menu dismissed before paste check") }
   t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
   t.paste("@")
   t.run_for(motion::pop_ms)
   if !(t.find("引用对话") is Some(_)) { panic("expected @ menu reopened after Cmd+A then paste @") }
+  t.key(ui::key_escape)
+  t.run_for(motion::pop_out_ms)
+  if !(t.find("引用对话") is Option::None) { panic("expected @ menu dismissed before ime_state_op check") }
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.ime_state_op("@", 1, 1, 0, 1, "@")
+  t.run_for(motion::pop_ms)
+  if !(t.find("引用对话") is Some(_)) { panic("expected @ menu reopened after Cmd+A then IME edit_op commit @") }
+  t.key(ui::key_escape)
+  t.run_for(motion::pop_out_ms)
+  if !(t.find("引用对话") is Option::None) { panic("expected @ menu dismissed before IME compose/commit check") }
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.compose("@")
+  t.ime_state("@", 1, 1)
+  t.run_for(motion::pop_ms)
+  if !(t.find("引用对话") is Some(_)) { panic("expected @ menu reopened after IME compose and commit @") }
   // Shared-prefix replace: @foo dismissed; Left collapse, Shift+Right expansion, and Cmd+A -> Right stay closed.
   t.type_text("foo")
   t.run_for(motion::pop_ms)
@@ -428,7 +480,7 @@ test "w91 e2e composer offers_node: @ and / reopen after Escape and selection re
   t.run_for(motion::pop_ms)
   if !(t.find("引用对话") is Some(_)) { panic("expected @ menu reopened after replacing @foo with @") }
 
-  // / flow: dismiss then Cmd+A -> Right must not reopen; Cmd+A -> paste("/") and /sw -> / must reopen.
+  // / flow: dismiss then Cmd+A -> Right must not reopen; Cmd+A -> type_text("/"), paste("/"), and /sw -> / must reopen.
   t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
   t.type_text("/")
   t.run_for(motion::pop_ms)
@@ -440,6 +492,13 @@ test "w91 e2e composer offers_node: @ and / reopen after Escape and selection re
   t.key(ui::key_code_right)
   t.run_for(motion::pop_ms)
   if !(t.find("调用 Skill · Antigravity") is Option::None) { panic("expected / menu still closed after Cmd+A then Right") }
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.type_text("/")
+  t.run_for(motion::pop_ms)
+  if !(t.find("调用 Skill · Antigravity") is Some(_)) { panic("expected / menu reopened after Cmd+A then type_text /") }
+  t.key(ui::key_escape)
+  t.run_for(motion::pop_out_ms)
+  if !(t.find("调用 Skill · Antigravity") is Option::None) { panic("expected / menu dismissed before paste check") }
   t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
   t.paste("/")
   t.run_for(motion::pop_ms)

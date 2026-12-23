@@ -195,19 +195,20 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // workspace's mark; its groups go by how often each is gone to; a page's head is its account's, large; a section's note stands nearer its title; a row's end button ends where the rows' values do.
   // The settings' list has one more row, Skydive (macOS/Windows desktop; QCC rail button defaults off, all 6 narrow draw lists match origin/main byte for byte).
   // invar 13c62d7c: wide (web_lines=true) rounds half-leading to device pixels; light/dark deltas match symmetrically and all 6 narrow draw lists are unchanged.
+  // invar 657185b7 (in pin ff4bcf4e): ShapeContentKey normalization repacks A8 atlas tiles on wide draw lists; all 6 narrow draw lists match origin/main byte for byte, and all 6 wide draw lists differ strictly in kind 11 UV slots 12 and 13 (0 geometry/color/alpha/clip/order/line-count changes).
   inspect_eq((out.to_string()).to_string(), (
     #|settings narrow 34447:e73207bd
     #|station narrow 76759:400375d1
     #|me-reading narrow 34162:a647adc3
-    #|settings wide 92029:fab00462
-    #|station wide 114171:a994deb6
-    #|me-reading wide 82740:3c59a600
+    #|settings wide 92033:d6e2b0a7
+    #|station wide 114172:a943f2ba
+    #|me-reading wide 82743:9831dc0e
     #|settings-dark narrow 34471:c8d1c7ac
     #|station-dark narrow 76461:f28949dd
     #|me-reading-dark narrow 34201:e715f4be
-    #|settings-dark wide 91654:d91421de
-    #|station-dark wide 113623:3fed175b
-    #|me-reading-dark wide 82497:49ade32f
+    #|settings-dark wide 91658:f7c48d6d
+    #|station-dark wide 113621:c7e47922
+    #|me-reading-dark wide 82502:c1c5a0ab
     #|
 
   ), "style_ref_wbtest.mbt:186")

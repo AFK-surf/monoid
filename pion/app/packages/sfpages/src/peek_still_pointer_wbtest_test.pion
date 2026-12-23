@@ -41,7 +41,16 @@ test "a link's card, its row carried from under a still pointer on a way: open a
   let (x, y, w, h) = t.get(view::Role::Button, label="PR #4466").rect
   t.move_to(x + w / 2.0, y + h / 2.0)
   t.run_for(hover_open_ms * 2.0)
-  let card = fn() { collections::arr_filter(t.semantics(), fn(s) { s.role == .Group && s.label.starts_with("PR #4466") }).length() }
+  // invar#2480 no longer concatenates child text into Group.label; match the hover card Group enclosing drawn "PR #4466".
+  let card = fn() {
+    let words = collections::arr_filter(t.words(), fn(w) { w.0.starts_with("PR #4466") })
+    collections::arr_filter(t.semantics(), fn(s) {
+      s.role == .Group &&
+      collections::arr_iter(words).any(fn(w) {
+        w.1 >= s.rect.0 && w.1 < s.rect.0 + s.rect.2 && w.2 >= s.rect.1 && w.2 < s.rect.1 + s.rect.3
+      })
+    }).length()
+  }
   let opened = card()
   let tree = collections::opt_unwrap(ui::view_tree())
   let at = t.time()
