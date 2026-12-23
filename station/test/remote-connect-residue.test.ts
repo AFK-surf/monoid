@@ -279,7 +279,7 @@ test("HubConnectSurface refuses an empty connectId across api, uploadFiles, begi
       null,
     );
     await assert.rejects(() => surface.api("auth.test", {}), /Hub connector id is missing/);
-    await assert.rejects(() => surface.post({ channel: "C1", threadTs: "1.1" }, "hi", [{ path: f, name: "a.txt" }]), /Hub connector id is missing/);
+    await assert.rejects(() => surface.post({ channel: "C1", threadTs: "1.1" }, "hi", [{ path: f, name: "a.txt", size: 0 }]), /Hub connector id is missing/);
     await assert.rejects(() => surface.begin("C1", "hi"), /Hub connector id is missing/);
     await assert.rejects(() => surface.moveRoute("C1", "1.1", "st-next"), /Hub connector id is missing/);
     assert.equal(called, 0, "link() must never be called when connectId is empty");
