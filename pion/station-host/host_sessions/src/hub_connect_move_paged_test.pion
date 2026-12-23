@@ -321,6 +321,72 @@ test "hub_move_prepare paged preflight rejects corrupt feishu-threads.json witho
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
+test "hub_move_routes_page handles production indexes, duplicates, NULL/empty rows, and cursor edge cases" (w : World) {
+  station_sys::set_world(w)
+  let data = rc_test_dir("hub-routes-paged-prod-idx")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    db.exec(
+      "CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE (surface, channel, thread_ts));" +
+      "CREATE INDEX threads_at ON threads(channel, thread_ts);" +
+      "CREATE TABLE thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL, joined_at INTEGER NOT NULL, PRIMARY KEY (thread, session));" +
+      "CREATE TABLE connect_threads (connect TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, station TEXT, PRIMARY KEY (connect, channel, thread_ts));",
+    ).is_ok(),
+    "prod ddl",
+  )
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES" +
+      "(1,'slack:T1','C01','1.0',1),(2,'slack:T2','C01','1.0',2)," +
+      "(3,'slack:T1','C01','2.0',3),(4,'slack:T1','C02','1.0',4)," +
+      "(5,'slack:T1','','1.0',5),(6,'slack:T1','C03','',6);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(1,'s1','c1',1),(1,'s2','c1',2),(2,'s3','c1',3)," +
+      "(3,'s1','c1',4),(4,'s1','c1',5),(5,'s1','c1',6),(6,'s1','c1',7);" +
+      "INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES" +
+      "('c1','C01','1.0','invalid station!')," +
+      "('c1','C01','2.0','ws1/peer_b')," +
+      "('c1','C02','0.5','peer_a')," +
+      "('c1','C03','','peer_x')," +
+      "('c1','','9.9','peer_y')," +
+      "('c1','C04','1.0',NULL);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES (7,'slack:T1','C04','1.0',8);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES (7,'s1','c1',8);",
+    ).is_ok(),
+    "seed prod edge cases",
+  )
+  db.close()
+
+  // Empty after_channel with non-empty after_thread_ts must still start from the first page.
+  let (p1, n1) = match hub_move_routes_page(data, "c1", "ws1/st_here", "multi-session", "", "9999.9", 2) {
+    Ok(p) => p
+    Err(r) => panic(r.words)
+  }
+  debug_assert(p1.length() == 2, "p1 length: " + p1.length().to_string())
+  debug_assert(field(p1[0], "channel") == "C01" && field(p1[0], "threadTs") == "1.0" && field(p1[0], "station") == "st_here", "p1[0] dedups duplicate thread_sessions/surfaces and keeps local over invalid peer")
+  debug_assert(field(p1[1], "channel") == "C01" && field(p1[1], "threadTs") == "2.0" && field(p1[1], "station") == "peer_b", "p1[1] valid peer wins over local")
+  debug_assert(field(n1, "channel") == "C01" && field(n1, "threadTs") == "2.0", "n1 cursor")
+
+  // Non-empty after_channel with empty after_thread_ts starts strictly after ('C02', '').
+  let (p2, n2) = match hub_move_routes_page(data, "c1", "ws1/st_here", "multi-session", "C02", "", 2) {
+    Ok(p) => p
+    Err(r) => panic(r.words)
+  }
+  debug_assert(p2.length() == 2, "p2 length: " + p2.length().to_string())
+  debug_assert(field(p2[0], "channel") == "C02" && field(p2[0], "threadTs") == "0.5" && field(p2[0], "station") == "peer_a", "p2[0] peer_a after ('C02', '')")
+  debug_assert(field(p2[1], "channel") == "C02" && field(p2[1], "threadTs") == "1.0" && field(p2[1], "station") == "st_here", "p2[1] local C02/1.0")
+  debug_assert(field(n2, "channel") == "C02" && field(n2, "threadTs") == "1.0", "n2 cursor")
+
+  // Final page: NULL station on connect_threads must not shadow local C04/1.0, and empty channel/thread_ts rows stay excluded.
+  let (p3, n3) = match hub_move_routes_page(data, "c1", "ws1/st_here", "multi-session", "C02", "1.0", 5) {
+    Ok(p) => p
+    Err(r) => panic(r.words)
+  }
+  debug_assert(p3.length() == 1 && field(p3[0], "channel") == "C04" && field(p3[0], "threadTs") == "1.0" && field(p3[0], "station") == "st_here" && n3 is Null, "p3 keeps C04/1.0 local over NULL peer and skips empty keys")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
 test "hub_move_prepare paged rolls back config, remote alias, and resumes on post-pause failure" (w : World) {
   station_sys::set_world(w)
   let data = rc_test_dir("hub-prepare-paged-rollback")

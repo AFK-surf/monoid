@@ -111,34 +111,84 @@ fn hub_move_routes_page(
     Ok(d) => d
     Err(e) => return Err(refusal(503, e.message))
   }
-  let sql =
-  "SELECT channel, thread_ts, "
-  + "MAX(peer_station) AS peer_station, "
-  + "MAX(has_local) AS has_local "
-  + "FROM ("
-  + "SELECT t.channel AS channel, t.thread_ts AS thread_ts, '' AS peer_station, 1 AS has_local "
-  + "FROM thread_sessions s JOIN threads t ON t.id = s.thread "
-  + "WHERE s.connect = ?1 "
-  + "AND t.channel IS NOT NULL AND t.channel != '' "
-  + "AND t.thread_ts IS NOT NULL AND t.thread_ts != '' "
-  + "AND (?2 = '' OR t.channel > ?2 OR (t.channel = ?2 AND t.thread_ts > ?3)) "
-  + "UNION ALL "
-  + "SELECT c.channel AS channel, c.thread_ts AS thread_ts, COALESCE(c.station, '') AS peer_station, 0 AS has_local "
-  + "FROM connect_threads c "
-  + "WHERE c.connect = ?1 "
-  + "AND c.channel IS NOT NULL AND c.channel != '' "
-  + "AND c.thread_ts IS NOT NULL AND c.thread_ts != '' "
-  + "AND (?2 = '' OR c.channel > ?2 OR (c.channel = ?2 AND c.thread_ts > ?3))"
-  + ") "
-  + "GROUP BY channel, thread_ts "
-  + "ORDER BY channel ASC, thread_ts ASC "
-  + "LIMIT ?4"
-  let rows = db.all(sql, [
-    base_codec::json_str(id),
-    base_codec::json_str(after_channel),
-    base_codec::json_str(after_thread_ts),
-    base_codec::json_int(clamped + 1),
-  ])
+  let first_page = after_channel == ""
+  let (sql, params) = if first_page {
+    let q =
+    "SELECT channel, thread_ts, "
+    + "MAX(peer_station) AS peer_station, "
+    + "MAX(has_local) AS has_local "
+    + "FROM ("
+    + "SELECT channel, thread_ts, '' AS peer_station, 1 AS has_local "
+    + "FROM ("
+    + "SELECT t.channel AS channel, t.thread_ts AS thread_ts "
+    + "FROM thread_sessions s CROSS JOIN threads t ON t.id = s.thread "
+    + "WHERE s.connect = ?1 "
+    + "AND t.channel IS NOT NULL AND t.channel != '' "
+    + "AND t.thread_ts IS NOT NULL AND t.thread_ts != '' "
+    + "GROUP BY t.channel, t.thread_ts "
+    + "ORDER BY t.channel ASC, t.thread_ts ASC "
+    + "LIMIT ?2"
+    + ") "
+    + "UNION ALL "
+    + "SELECT channel, thread_ts, peer_station, 0 AS has_local "
+    + "FROM ("
+    + "SELECT c.channel AS channel, c.thread_ts AS thread_ts, MAX(COALESCE(c.station, '')) AS peer_station "
+    + "FROM connect_threads c "
+    + "WHERE c.connect = ?1 "
+    + "AND c.channel IS NOT NULL AND c.channel != '' "
+    + "AND c.thread_ts IS NOT NULL AND c.thread_ts != '' "
+    + "GROUP BY c.channel, c.thread_ts "
+    + "ORDER BY c.channel ASC, c.thread_ts ASC "
+    + "LIMIT ?2"
+    + ")"
+    + ") "
+    + "GROUP BY channel, thread_ts "
+    + "ORDER BY channel ASC, thread_ts ASC "
+    + "LIMIT ?2"
+    (q, [base_codec::json_str(id), base_codec::json_int(clamped + 1)])
+  } else {
+    let q =
+    "SELECT channel, thread_ts, "
+    + "MAX(peer_station) AS peer_station, "
+    + "MAX(has_local) AS has_local "
+    + "FROM ("
+    + "SELECT channel, thread_ts, '' AS peer_station, 1 AS has_local "
+    + "FROM ("
+    + "SELECT t.channel AS channel, t.thread_ts AS thread_ts "
+    + "FROM thread_sessions s CROSS JOIN threads t ON t.id = s.thread "
+    + "WHERE s.connect = ?1 "
+    + "AND t.channel IS NOT NULL AND t.channel != '' "
+    + "AND t.thread_ts IS NOT NULL AND t.thread_ts != '' "
+    + "AND (t.channel, t.thread_ts) > (?2, ?3) "
+    + "GROUP BY t.channel, t.thread_ts "
+    + "ORDER BY t.channel ASC, t.thread_ts ASC "
+    + "LIMIT ?4"
+    + ") "
+    + "UNION ALL "
+    + "SELECT channel, thread_ts, peer_station, 0 AS has_local "
+    + "FROM ("
+    + "SELECT c.channel AS channel, c.thread_ts AS thread_ts, MAX(COALESCE(c.station, '')) AS peer_station "
+    + "FROM connect_threads c "
+    + "WHERE c.connect = ?1 "
+    + "AND c.channel IS NOT NULL AND c.channel != '' "
+    + "AND c.thread_ts IS NOT NULL AND c.thread_ts != '' "
+    + "AND (c.channel, c.thread_ts) > (?2, ?3) "
+    + "GROUP BY c.channel, c.thread_ts "
+    + "ORDER BY c.channel ASC, c.thread_ts ASC "
+    + "LIMIT ?4"
+    + ")"
+    + ") "
+    + "GROUP BY channel, thread_ts "
+    + "ORDER BY channel ASC, thread_ts ASC "
+    + "LIMIT ?4"
+    (q, [
+      base_codec::json_str(id),
+      base_codec::json_str(after_channel),
+      base_codec::json_str(after_thread_ts),
+      base_codec::json_int(clamped + 1),
+    ])
+  }
+  let rows = db.all(sql, params)
   db.close()
   match rows {
     Ok(rs) => {
