@@ -956,7 +956,7 @@ async function primeCoreWorkspaces(dataDir, wsList, stationListForWs) {
     tmp.proc.stdin.end();
     await tmp.exited;
   }
-  const db = new DatabaseSync(dbPath);
+  const db = new DatabaseSync(dbPath, { timeout: 5000 });
   try {
     const stmt = db.prepare("INSERT OR REPLACE INTO workspace(id, json) VALUES (?, ?)");
     for (const w of wsList) {
@@ -1030,7 +1030,7 @@ function readHeld(dataDir, ws = WS) {
   for (let attempt = 0; attempt < 20; attempt++) {
     let db;
     try {
-      db = new DatabaseSync(dbPath, { readOnly: true, timeout: 500 });
+      db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 });
       const row = db.prepare("SELECT json FROM workspace_pref WHERE workspace = ? AND key = 'vault'").get(ws);
       return row ? JSON.parse(row.json) : null;
     } catch (e) {
@@ -1279,7 +1279,7 @@ test("FB-241 R4 Core<->Pion E2E (3): A->B reset -> 24-word recovery B->B2 -> rea
       args: { name: "API Token", about: "Token for E2E verification", kind: "token", reason: "FB-241 R4 Pion E2E check", value: "tok-pion-e2e-123", cwd: st1.dir },
     });
     assert.ok(saved.ok?.requestId, `VaultDoor::save failed after A->B->B2: ${JSON.stringify(saved)}`);
-    const db = new DatabaseSync(path.join(st1.dir, "stillfail.db"), { readOnly: true });
+    const db = new DatabaseSync(path.join(st1.dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
     try {
       const row = db.prepare("SELECT body FROM vault_requests WHERE ws=? AND id=?").get(WS, saved.ok.requestId);
       const body = JSON.parse(row.body);
@@ -1335,7 +1335,7 @@ test("FB-241 R4 Core<->Pion E2E (4): 2-station offline replay clears resetPendin
     assert.ok(readHeld(dirB)?.resetPending?.[SUB], "resetPending recorded while st-2 offline");
 
     proxyB2.setDevice(proxyB1.getDevice());
-    const accDb = new DatabaseSync(path.join(dirB, "databases", `account-${SUB}.db`));
+    const accDb = new DatabaseSync(path.join(dirB, "databases", `account-${SUB}.db`), { timeout: 5000 });
     try {
       accDb.prepare("UPDATE workspace SET json = ? WHERE id = ?").run(JSON.stringify({ id: WS, name: `WS ${WS}`, role: "owner", stations: stList2First() }), WS);
     } finally {
@@ -1393,7 +1393,7 @@ test("FB-241 R4 Core<->Pion E2E (5)+(6): cold-start finish_handover, Sync retire
     const { rec: rHo, hash: rHoHash } = signReset(WS, SUB, 1, "", gA.root, gB.root, gB.dev, 2000, gB.signK);
     const b2Box = boxPublic(seed32(194));
     const b2Cert = signBoxCert(WS, gB2.dev, b2Box, 200, gB2.signK);
-    const db = new DatabaseSync(path.join(stHo.dir, "stillfail.db"));
+    const db = new DatabaseSync(path.join(stHo.dir, "stillfail.db"), { timeout: 5000 });
     try {
       db.prepare("INSERT INTO vault_resets (ws, sub, gen, hash, prev, from_root, to_root, device, at, body) VALUES (?, ?, 1, ?, '', ?, ?, ?, 2000, ?)").run(WS, SUB, rHoHash, gA.root, gB.root, gB.dev, JSON.stringify(rHo));
       db.prepare("INSERT INTO vault_box_signers(ws, device, signer, body) VALUES (?, ?, json_extract(?3, '$.sig.key'), ?3)").run(WS, gB2.dev, JSON.stringify(b2Cert));
@@ -1408,7 +1408,7 @@ test("FB-241 R4 Core<->Pion E2E (5)+(6): cold-start finish_handover, Sync retire
       carried: { unsaved: [["req_ho_save", { token: "ho-secret" }, [{ ws: WS, owner: EMAIL }]]] },
     });
     assert.equal(hoRes.ok, true, JSON.stringify(hoRes));
-    const db2 = new DatabaseSync(path.join(stHo.dir, "stillfail.db"), { readOnly: true });
+    const db2 = new DatabaseSync(path.join(stHo.dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
     try {
       const sealedBody = db2.prepare("SELECT body FROM vault_requests WHERE ws=? AND id='req_ho_save'").get(WS).body;
       assert.ok(sealedBody.includes(gB2.dev) && sealedBody.includes('"secret"'), `expected cold-start handover save sealed to B2: ${sealedBody}`);

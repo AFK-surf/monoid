@@ -666,7 +666,7 @@ async function primeCoreWorkspaces(dataDir, wsList, stationListForWs) {
     tmp.proc.stdin.end();
     await tmp.exited;
   }
-  const db = new DatabaseSync(dbPath);
+  const db = new DatabaseSync(dbPath, { timeout: 5000 });
   try {
     const stmt = db.prepare("INSERT OR REPLACE INTO workspace(id, json) VALUES (?, ?)");
     for (const w of wsList) {
@@ -718,7 +718,7 @@ function readHeld(dataDir, ws = WS) {
   for (let attempt = 0; attempt < 20; attempt++) {
     let db;
     try {
-      db = new DatabaseSync(dbPath, { readOnly: true, timeout: 500 });
+      db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 });
       const row = db.prepare("SELECT json FROM workspace_pref WHERE workspace = ? AND key = 'vault'").get(ws);
       return row ? JSON.parse(row.json) : null;
     } catch (e) {
@@ -1129,7 +1129,7 @@ test("FB-241 R4 Core<->Node E2E (5): 2-station offline replay clears resetPendin
     // Point B at Station 2 (independent SQLite DB2) with st-2 listed first so Core replays `mode: "sync"`.
     proxyB2.setDevice(proxyB1.getDevice());
     const accDbPath = path.join(dirB, "databases", `account-${SUB}.db`);
-    const accDb = new DatabaseSync(accDbPath);
+    const accDb = new DatabaseSync(accDbPath, { timeout: 5000 });
     try {
       accDb.prepare("UPDATE workspace SET json = ? WHERE id = ?").run(JSON.stringify({ id: WS, name: `WS ${WS}`, role: "owner", stations: stList2First() }), WS);
     } finally {
@@ -1705,7 +1705,7 @@ test("FB-241 R10 Core<->Node E2E (9): dual-station safe mode pause -> full Core 
     // Core5 reopens same SQLite pointed at real S2 -> mode:"sync" replay confirms S2 with same resetHash -> unlocked.
     proxyB2.setDevice(proxyB1.getDevice());
     const accDbPath = path.join(dirB, "databases", `account-${SUB}.db`);
-    const accDb = new DatabaseSync(accDbPath);
+    const accDb = new DatabaseSync(accDbPath, { timeout: 5000 });
     try {
       accDb.prepare("UPDATE workspace SET json = ? WHERE id = ?").run(JSON.stringify({ id: WS, name: `WS ${WS}`, role: "owner", stations: stList2First() }), WS);
     } finally {
