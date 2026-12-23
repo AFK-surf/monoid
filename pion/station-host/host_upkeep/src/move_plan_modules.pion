@@ -265,9 +265,8 @@ fn vault_items(data : String, db : sql_db::Db, ws : String) -> Result[Array[base
   let out : Array[base_codec::Json] = []
   let moved = move_vault_moved_load(data)
   let mut after = ""
-  let has_resets_table = match db.first("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='vault_resets' LIMIT 1", []) {
-    Ok(Some(_)) => true
-    Ok(None) => false
+  let has_resets_table = match db.has_schema("table", "vault_resets") {
+    Ok(b) => b
     Err(e) => return Err(e.message)
   }
   while true {

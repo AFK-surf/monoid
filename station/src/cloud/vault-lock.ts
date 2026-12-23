@@ -10,9 +10,15 @@
 // certificate checks against, then the newest: so a log brought later takes neither their vaults nor the secrets kept
 // for them.
 import { createHash } from "node:crypto";
-import { type Device, type Entry, type ExtraDevice, type LockState, type Member, type PersonSucceed, fold as foldLock, personFold, recoveryWsTag } from "../../../shared/lock.ts";
-import { vault_reset_text_of } from "../../../shared/rules-runtime.ts";
-import { type BoxCert, type Vault, type VaultReset, vaultResetHistoryOk } from "../vault/crypto.ts";
+import { type Device, type Entry, type ExtraDevice, type LockState, type Member, type PersonSucceed, fold as foldLock, lockRulesCrypto, personFold, recoveryWsTag } from "../../../shared/lock.ts";
+import { vault_reset_history_ok_js, vault_reset_text_of } from "../../../shared/rules-runtime.ts";
+import { type Sig, sigOver } from "../secret-run/seal.ts";
+import type { BoxCert, Vault, VaultReset } from "../vault/crypto.ts";
+
+const resetRulesCrypto = {
+  ...lockRulesCrypto,
+  recordSigValid: (sig: Sig, tag: string, text: string) => sigOver(sig, Buffer.concat([Buffer.from(`${tag}\0`), createHash("sha256").update(text).digest()])),
+};
 
 /// What the vault keeps of a workspace that this lock is made of: its vaults (whose owners and members it names, and
 /// whose signatures say which of a person's logs is theirs), its box certificates, and append-only `vault_resets`
@@ -552,7 +558,7 @@ function chosen(
     if (base === undefined) return null;
     // P0-3: verify signer appeared as `(device, sign_key)` in verified `to` chain history (NOT `signedLogKeys`,
     // and without requiring the signing device to remain active after subsequent device rotations or chain retirement).
-    if (vaultResetHistoryOk(ws, sub, base.chain, winner) !== null) return null;
+    if (vault_reset_history_ok_js(ws, sub, base.chain, winner, resetRulesCrypto) !== null) return null;
     const selected = advanceBySuccession(ws, sub, logs, base);
     if (selected === null) return null;
     // P1-9 / R3 P1-1: Safe-mode-off boundary (clock-independent).
