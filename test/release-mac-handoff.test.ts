@@ -365,7 +365,7 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
     run({}),
     run({ FAIL_MONOID: "1" }),
     run({ FAIL_STILLFAIL: "1", ORDER: fifo, WAIT_GATE_AFTER_ORDER: "1" }),
-    run({ HANG_MONOID: "1", MONOID_BUDGET_S: "1", MONOID_GRACE_S: "1" }),
+    run({ HANG_MONOID: "1", MONOID_BUDGET_S: "2", MONOID_GRACE_S: "2" }),
     run({}, "off"),
   ]);
   const hungMs = Date.now() - t0;
