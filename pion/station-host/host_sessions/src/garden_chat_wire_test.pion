@@ -166,3 +166,27 @@ test "garden chat wire: joined workspace home promotion pins old NULL sessions t
   st.close()
   ds_rm_rf(root)
 }
+
+test "garden chat wire: job_committed emits session row for job-only updates" (w : World) {
+  station_sys::set_world(w)
+  while host_shim::wait(0L).is_some() {}
+  let root = ds_tmp("garden-job-committed")
+  let clock : Array[Int64] = [host_shim::wall_ms()]
+  let st = ds_open_station("station-J", root + "/j", clock, 0L, 1L)
+  debug_assert(
+    st.db.run(
+      "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log, watch) VALUES('j-watch-1', 's-watch', 'CI', 'true', '/tmp', 'tok-jw1', 'running', 1000, '/tmp/j.log', 1)",
+      [],
+    ).is_ok(),
+    "insert watch job",
+  )
+  let seen_sessions : Array[String] = []
+  st.remoting.events.on_rows = Some(fn(rows : Array[base_codec::Json]) -> Unit {
+    let batch = host_upkeep::garden_extract_dirty_rows(rows)
+    for s in batch.sessions { seen_sessions.push(s) }
+  })
+  st.remoting.events.job_committed("j-watch-1", prev_running=Some(false))
+  st.close()
+  ds_rm_rf(root)
+  debug_assert(seen_sessions == ["s-watch"], "job_committed must emit session row for GardenChatSync dirty tracking, got " + seen_sessions.length().to_string())
+}

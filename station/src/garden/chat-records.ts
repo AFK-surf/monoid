@@ -67,6 +67,22 @@ export interface ThreadMetaLike {
   home?: string | null;
 }
 
+export interface WatchLike {
+  id: string;
+  participant_id: string;
+  name?: string | null;
+  kind?: string | null;
+  started_at?: number | null;
+}
+
+export interface WatchRecord {
+  id: string;
+  participant_id: string;
+  name: string;
+  kind: "process" | "schedule";
+  started_at: string;
+}
+
 export type SessionRef = readonly [runtime: string, id: string] | null;
 
 export interface RawPage {
@@ -81,6 +97,7 @@ export interface AdoptAccumulator {
   letter_n: number;
   turn_at: number;
   meta_hash: string;
+  last_watches: unknown[] | null;
   last_seq: number;
   turn_sigs: Map<string, number>;
 }
@@ -411,8 +428,24 @@ export function monoidTurn(row: TurnLike, session: SessionRef): string {
   return JSON.stringify(rec);
 }
 
-/** Encodes thread attributes (`title`, `labels`, `key`, `parent`) as a `garden.chat.v1` meta line. */
-export function monoidMeta(thread: ThreadMetaLike, parent: string): string {
+/** Encodes active watch jobs in `garden.chat.v1` field order (input is already unique and ordered by `jobs.id`). */
+export function encodeWatches(watches: readonly WatchLike[]): WatchRecord[] {
+  const out: WatchRecord[] = [];
+  for (const w of watches) {
+    const id = clean(w.id);
+    if (id === "") continue;
+    out.push({
+      id,
+      participant_id: clean(w.participant_id),
+      name: cleanOr(w.name, id),
+      kind: w.kind === "schedule" ? "schedule" : "process",
+      started_at: rfc3339Ms(safeNum(w.started_at)),
+    });
+  }
+  return out;
+}
+
+function buildMetaLine(thread: ThreadMetaLike, parent: string, encodedWatches?: readonly WatchRecord[]): string {
   const manualTitle = clean(thread.title);
   const title = manualTitle !== "" ? manualTitle : clean(thread.auto_title);
   const labels: string[] = [];
@@ -441,7 +474,31 @@ export function monoidMeta(thread: ThreadMetaLike, parent: string): string {
   if (home !== "") rec.key = home;
   const cleanParent = clean(parent);
   if (cleanParent !== "") rec.parent = { source: "monoid", external_chat_id: cleanParent };
+  if (encodedWatches !== undefined) rec.watches = encodedWatches;
   return JSON.stringify(rec);
+}
+
+/** Encodes thread attributes (`title`, `labels`, `key`, `parent`, optional `watches`) as a `garden.chat.v1` meta line. */
+export function monoidMeta(thread: ThreadMetaLike, parent: string, watches?: readonly WatchLike[]): string {
+  return buildMetaLine(thread, parent, watches !== undefined ? encodeWatches(watches) : undefined);
+}
+
+/**
+ * Builds the wire `meta` line (always carrying `watches` at the end, including `[]` when empty)
+ * and its canonical semantic hash (identical to pre-watches `monoidMeta(thread, parent)` when
+ * `watches` is empty so existing watch-free chats are never re-uploaded).
+ */
+export function monoidMetaWireAndHash(
+  thread: ThreadMetaLike,
+  parent: string,
+  watches: readonly WatchLike[],
+  maxRecordBytes = MAX_RECORD_BYTES,
+): { line: string; hash: string } {
+  const encoded = encodeWatches(watches);
+  const wireLine = boundRecordSize(buildMetaLine(thread, parent, encoded), maxRecordBytes);
+  const semanticLine =
+    encoded.length > 0 ? wireLine : boundRecordSize(buildMetaLine(thread, parent), maxRecordBytes);
+  return { line: wireLine, hash: sha256Hex(semanticLine) };
 }
 
 /** Encodes one `(agent, runtime, id)` runtime session link as a `garden.chat.v1` link line. */
@@ -621,7 +678,11 @@ export function parseRawPageJson(body: string): RawPage | null {
 
 /** Creates a streaming adopt accumulator that folds NDJSON pages without retaining raw history. */
 export function createAdoptState(): AdoptAccumulator {
-  return { entry_n: 0, letter_n: 0, turn_at: 0, meta_hash: "", last_seq: 0, turn_sigs: new Map() };
+  return { entry_n: 0, letter_n: 0, turn_at: 0, meta_hash: "", last_watches: null, last_seq: 0, turn_sigs: new Map() };
+}
+
+function isThreadMetaObj(rec: Record<string, unknown>): boolean {
+  return "title" in rec || "labels" in rec || "key" in rec || "parent" in rec;
 }
 
 /** Folds one NDJSON page into the streaming adopt accumulator (1:1 with Pion `garden_adopt_fold_lines`). */
@@ -670,8 +731,25 @@ export function foldAdoptNdjson(acc: AdoptAccumulator, ndjson: string, pageLastS
           }
         }
       }
-      if (Array.isArray(rec.labels)) {
-        acc.meta_hash = sha256Hex(JSON.stringify(rec));
+      const hasWatches = Object.prototype.hasOwnProperty.call(rec, "watches");
+      if (hasWatches) {
+        const w = rec.watches;
+        acc.last_watches = Array.isArray(w) && w.length > 0 ? w : null;
+      }
+      if (isThreadMetaObj(rec)) {
+        if (hasWatches && acc.last_watches === null) {
+          const copy: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(rec)) {
+            if (k !== "watches") copy[k] = v;
+          }
+          acc.meta_hash = sha256Hex(JSON.stringify(copy));
+        } else if (!hasWatches && acc.last_watches !== null) {
+          acc.meta_hash = sha256Hex(JSON.stringify({ ...rec, watches: acc.last_watches }));
+        } else {
+          acc.meta_hash = sha256Hex(JSON.stringify(rec));
+        }
+      } else if (hasWatches) {
+        acc.meta_hash = "";
       }
     }
   }

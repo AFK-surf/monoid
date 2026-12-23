@@ -1,0 +1,171 @@
+// Parity tests for `garden.chat.v1` `meta.watches` encoding, semantic hash compatibility,
+// adopt folding, unified participant query (home UNION thread_sessions with left_at IS NULL),
+// watch-only chats, old schema fallback without active_watch_jobs, and fail-closed on DB errors.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_cloud"
+import "station_store"
+import "station_sys"
+
+fn gcw_install_jobs_schema(db : sql_db::Db, with_active : Bool, with_kind : Bool, with_left_at : Bool) -> Unit {
+  if with_left_at {
+    gct_must_exec(db, "ALTER TABLE thread_sessions ADD COLUMN left_at INTEGER")
+  }
+  let kind_col = if with_kind { ", kind TEXT, paused INTEGER NOT NULL DEFAULT 0" } else { "" }
+  gct_must_exec(
+    db,
+    "CREATE TABLE jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, name TEXT NOT NULL, command TEXT NOT NULL DEFAULT '', cwd TEXT NOT NULL DEFAULT '', token TEXT NOT NULL UNIQUE, state TEXT NOT NULL, started_at INTEGER NOT NULL, log TEXT NOT NULL DEFAULT '', watch INTEGER NOT NULL DEFAULT 0" +
+    kind_col +
+    ")",
+  )
+  gct_must_exec(db, "CREATE INDEX jobs_by_session ON jobs (session_key)")
+  gct_must_exec(db, "CREATE INDEX jobs_state ON jobs (state)")
+  if with_active {
+    match station_store::install_active_watches(db) {
+      Ok(_) => ()
+      Err(e) => panic("install_active_watches: " + e.message)
+    }
+  }
+}
+
+test "garden chat watches: pure record encoding, semantic hash, and adopt folding parity" {
+  let thread = gct_must_json("{\"title\":\"Ops\",\"home\":\"chat:c-1\"}")
+  let watches = [
+    GcWatchRow::{ id: "job-1", participant_id: "chat:c-1", name: "CI", kind: "process", started_at: 1000L },
+    GcWatchRow::{ id: "job-2", participant_id: "chat:c-1", name: "", kind: "schedule", started_at: 2000L },
+  ]
+  let encoded = gc_monoid_meta(thread, "chat:parent", watches=Some(watches))
+  let expected = "{\"type\":\"meta\",\"labels\":[],\"title\":\"Ops\",\"key\":\"chat:c-1\",\"parent\":{\"source\":\"monoid\",\"external_chat_id\":\"chat:parent\"},\"watches\":[{\"id\":\"job-1\",\"participant_id\":\"chat:c-1\",\"name\":\"CI\",\"kind\":\"process\",\"started_at\":\"1970-01-01T00:00:01.000Z\"},{\"id\":\"job-2\",\"participant_id\":\"chat:c-1\",\"name\":\"job-2\",\"kind\":\"schedule\",\"started_at\":\"1970-01-01T00:00:02.000Z\"}]}"
+  debug_assert(encoded == expected, "watches meta json mismatch: " + encoded)
+
+  let base_meta = gc_monoid_meta(thread, "")
+  let (empty_wire, empty_hash) = gc_monoid_meta_wire_and_hash(thread, "", [])
+  debug_assert(empty_hash == gc_sha256_str(base_meta), "empty watches must preserve pre-watches semantic hash")
+  debug_assert(empty_wire == "{\"type\":\"meta\",\"labels\":[],\"title\":\"Ops\",\"key\":\"chat:c-1\",\"watches\":[]}", "empty wire must carry watches:[]")
+
+  let one = [GcWatchRow::{ id: "job-1", participant_id: "chat:c-1", name: "CI", kind: "process", started_at: 1000L }]
+  let (one_wire, one_hash) = gc_monoid_meta_wire_and_hash(thread, "", one)
+  debug_assert(
+    one_wire == "{\"type\":\"meta\",\"labels\":[],\"title\":\"Ops\",\"key\":\"chat:c-1\",\"watches\":[{\"id\":\"job-1\",\"participant_id\":\"chat:c-1\",\"name\":\"CI\",\"kind\":\"process\",\"started_at\":\"1970-01-01T00:00:01.000Z\"}]}",
+    "non-empty wire mismatch: " + one_wire,
+  )
+  debug_assert(one_hash == gc_sha256_str(one_wire), "non-empty hash mismatch")
+
+  // Adopt folding parity: old watch-free, explicit watches:[], and preserved watches on subsequent omitted meta
+  let acc_old = garden_adopt_fold_lines(GardenAdoptAcc::from_state(GardenCursorState::empty()), base_meta + "\n", 1L)
+  debug_assert(acc_old.meta_hash == empty_hash, "adopt old watch-free meta hash mismatch")
+
+  let acc_cleared = garden_adopt_fold_lines(GardenAdoptAcc::from_state(GardenCursorState::empty()), one_wire + "\n" + empty_wire + "\n", 2L)
+  debug_assert(acc_cleared.meta_hash == empty_hash, "adopt cleared watches:[] hash mismatch")
+
+  let acc_preserved = garden_adopt_fold_lines(GardenAdoptAcc::from_state(GardenCursorState::empty()), one_wire + "\n" + base_meta + "\n", 2L)
+  debug_assert(acc_preserved.meta_hash == one_hash, "adopt preserved watches hash mismatch")
+}
+
+test "garden chat watches: delta planner covers watch-only chat, left_at, multi-chat, old schema fallback, and fail-closed" (w : World) {
+  let dir = gct_tmp(w, "watches-delta")
+  let stdb = gct_init_station_db(dir)
+  gcw_install_jobs_schema(stdb, true, true, true)
+  let sdb = match gc_open_sync_db(dir, None) { Ok(d) => d; Err(e) => panic(e) }
+
+  gct_must_exec(
+    stdb,
+    "INSERT INTO sessions(key, ws) VALUES ('s-old','ws-a'),('s-wonly','ws-a'),('s-empty','ws-a'),('s-shared','ws-a'),('s-left','ws-a'),('s-handed','handed:ws-a'),('s-evict','ws-a');" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES " +
+    "(1,'chat','CHAT','t-old','Old',100,'s-old')," +
+    "(2,'chat','CHAT','t-wonly','WOnly',100,'s-wonly')," +
+    "(3,'chat','CHAT','t-empty','Empty',100,'s-empty')," +
+    "(4,'chat','CHAT','t-m1','M1',100,'s-shared')," +
+    "(5,'chat','CHAT','t-m2','M2',100,'s-shared')," +
+    "(6,'chat','CHAT','t-hand','Hand',100,'s-handed');" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home, cloud_evicted_at) VALUES (7,'chat','CHAT','t-evict','Evict',100,'s-evict',500);" +
+    "INSERT INTO thread_sessions(thread, session, left_at) VALUES (1,'s-old',NULL),(2,'s-wonly',NULL),(3,'s-empty',NULL),(4,'s-shared',NULL),(4,'s-left',99),(5,'s-shared',NULL),(6,'s-handed',NULL),(7,'s-evict',NULL);" +
+    "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES (1,1,'message','person','lin@example.com','hi',100);" +
+    "INSERT INTO jobs(id, session_key, name, token, state, started_at, watch, kind) VALUES " +
+    "('w-1','s-wonly','Build','tok-1','running',1000,1,NULL)," +
+    "('w-left','s-left','Left','tok-left','running',1000,1,NULL)," +
+    "('w-shared','s-shared','Cron','tok-sh','running',2000,1,'schedule')," +
+    "('w-hand','s-handed','Hand','tok-h','running',1000,1,NULL)," +
+    "('w-evict','s-evict','Evict','tok-e','running',1000,1,NULL);",
+  )
+
+  let caps = match gc_probe_station_caps(stdb) { Ok(c) => c; Err(e) => panic(e) }
+  debug_assert(caps.has_jobs && caps.has_active_watch_jobs && caps.has_jobs_kind && caps.has_thread_sessions_left_at, "caps detected")
+
+  let b = GcBinding::{
+    ws: "ws-a",
+    target_key: "tk-a",
+    garden: station_cloud::CloudGarden::{ origin: "http://127.0.0.1:1", tenant_slug: "t", handle: "h", token: "tok" },
+    cancel: host_runtime::CancelToken::new(),
+    gen: 1L,
+  }
+
+  // 1. Old watch-free chat with pre-watches meta_hash -> Ok(None) (no re-upload!)
+  let t1 = match gc_load_thread(stdb, true, "ws-a", 1L) { Ok(Some(j)) => j; _ => panic("t1") }
+  let old_hash = gc_sha256_str(gc_monoid_meta(t1, ""))
+  let cur1 = GcThreadCursorRow::{
+    ..gc_empty_cursor_row("tk-a", 1L, "ws-a/chat/CHAT/t-old"),
+    garden_chat_id: "g-1",
+    visibility: "tenant",
+    state: GardenCursorState::{ ..GardenCursorState::empty(), entry_n: 1L, meta_hash: old_hash, links_hash: gc_sha256_str("") },
+  }
+  match gc_build_delta(stdb, sdb, caps, b, "ws-a", 1L, cur1, "ws-a/chat/CHAT/t-old") {
+    Ok(None) => ()
+    _ => panic("old watch-free chat must not re-upload")
+  }
+
+  // 2. Watch-only chat (0 entries/letters/turns) -> produces delta with watch!
+  let cur2 = gc_empty_cursor_row("tk-a", 2L, "ws-a/chat/CHAT/t-wonly")
+  let plan2 = match gc_build_delta(stdb, sdb, caps, b, "ws-a", 2L, cur2, "ws-a/chat/CHAT/t-wonly") {
+    Ok(Some(p)) => p
+    _ => panic("watch-only chat must produce delta")
+  }
+  debug_assert(plan2.payload.contains("\"watches\":[{\"id\":\"w-1\",\"participant_id\":\"s-wonly\",\"name\":\"Build\",\"kind\":\"process\",\"started_at\":\"1970-01-01T00:00:01.000Z\"}]"), "watch-only payload: " + plan2.payload)
+
+  // Stopping last watch -> produces delta with explicit "watches":[]!
+  gct_must_exec(stdb, "UPDATE jobs SET state = 'stopped' WHERE id = 'w-1'")
+  let cur2_after = GcThreadCursorRow::{ ..cur2, garden_chat_id: "g-2", visibility: "tenant", state: plan2.next_state }
+  let plan2_clear = match gc_build_delta(stdb, sdb, caps, b, "ws-a", 2L, cur2_after, "ws-a/chat/CHAT/t-wonly") {
+    Ok(Some(p)) => p
+    _ => panic("stopping last watch must produce clear delta")
+  }
+  debug_assert(plan2_clear.payload.contains("\"watches\":[]"), "clear payload must contain watches:[]: " + plan2_clear.payload)
+
+  // 3. Truly empty, handed, evicted chats -> Ok(None)
+  debug_assert(gc_build_delta(stdb, sdb, caps, b, "ws-a", 3L, gc_empty_cursor_row("tk-a", 3L, "ws-a/chat/CHAT/t-empty"), "ws-a/chat/CHAT/t-empty") is Ok(None), "truly empty skipped")
+  debug_assert(gc_build_delta(stdb, sdb, caps, b, "ws-a", 6L, gc_empty_cursor_row("tk-a", 6L, "ws-a/chat/CHAT/t-hand"), "ws-a/chat/CHAT/t-hand") is Ok(None), "handed skipped")
+  debug_assert(gc_build_delta(stdb, sdb, caps, b, "ws-a", 7L, gc_empty_cursor_row("tk-a", 7L, "ws-a/chat/CHAT/t-evict"), "ws-a/chat/CHAT/t-evict") is Ok(None), "evicted skipped")
+
+  // 4. Multi-chat & left_at exclusion
+  let ws4 = match gc_thread_watches(stdb, caps, 4L) { Ok(xs) => xs; Err(e) => panic(e) }
+  let ws5 = match gc_thread_watches(stdb, caps, 5L) { Ok(xs) => xs; Err(e) => panic(e) }
+  debug_assert(ws4.length() == 1 && ws4[0].id == "w-shared" && ws4[0].kind == "schedule", "thread 4 excludes left_at session")
+  debug_assert(ws5.length() == 1 && ws5[0].id == "w-shared", "thread 5 sees shared watch")
+
+  // 5. Fail-closed: dropping active_watch_jobs while caps says it exists returns Err (never Ok([]))
+  gct_must_exec(stdb, "DROP TABLE active_watch_jobs")
+  debug_assert(gc_thread_watches(stdb, caps, 4L).is_err(), "read failure must return Err, never empty")
+
+  // 6. Old schema fallback (without active_watch_jobs, without jobs.kind, without thread_sessions.left_at)
+  let dir_old = gct_tmp(w, "watches-old-schema")
+  let stdb_old = gct_init_station_db(dir_old)
+  gcw_install_jobs_schema(stdb_old, false, false, false)
+  gct_must_exec(
+    stdb_old,
+    "INSERT INTO sessions(key, ws) VALUES ('s-leg','ws-a');" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES (1,'chat','CHAT','t-leg','Leg',100,'s-leg');" +
+    "INSERT INTO jobs(id, session_key, name, token, state, started_at, watch) VALUES ('j-leg','s-leg','','tok-leg','running',5000,1);",
+  )
+  let caps_old = match gc_probe_station_caps(stdb_old) { Ok(c) => c; Err(e) => panic(e) }
+  debug_assert(caps_old.has_jobs && !caps_old.has_active_watch_jobs && !caps_old.has_jobs_kind && !caps_old.has_thread_sessions_left_at, "old schema caps")
+  let ws_old = match gc_thread_watches(stdb_old, caps_old, 1L) { Ok(xs) => xs; Err(e) => panic(e) }
+  debug_assert(ws_old.length() == 1 && ws_old[0].id == "j-leg" && ws_old[0].kind == "", "old schema fallback reads active watch")
+
+  stdb_old.close()
+  stdb.close()
+  sdb.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir_old)
+}

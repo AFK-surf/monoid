@@ -20,6 +20,7 @@ import {
   monoidLetter,
   monoidLink,
   monoidMeta,
+  monoidMetaWireAndHash,
   monoidTurn,
   parseRawPageJson,
   parseRfc3339Ms,
@@ -30,6 +31,7 @@ import {
 import { GardenChatSync } from "../src/garden/chat-sync.ts";
 import { GardenSync, activeGardenBindings } from "../src/garden/index.ts";
 import { TURN_SYNC_SEQ_DDL } from "../src/store/schema.ts";
+import { installActiveWatches } from "../src/store/watch-jobs.ts";
 import { Store } from "../src/store/store.ts";
 import { cloudRestoreInTx } from "../src/store/cloud-archive.ts";
 import { dropImport } from "../src/store/handover.ts";
@@ -1468,6 +1470,246 @@ test("14. R6 regressions: cloud-archive eviction/restore stability, content-veri
     await sync.stop();
     await mockA.close();
     await mockB.close();
+    fx.cleanup();
+  }
+});
+
+test("garden chat watches: encoding, semantic hash, silent lifecycle, watch-only chat, adopt, multi-chat, fallback and fail-closed", async () => {
+  // 1. Pure encoding: field order, empty name fallback, process/schedule kinds, RFC3339 ms UTC, watches at end of meta
+  const metaWithWatches = monoidMeta(
+    { title: "Ops", home: "chat:c-1" },
+    "chat:parent",
+    [
+      { id: "job-1", participant_id: "chat:c-1", name: "CI", kind: "process", started_at: 1000 },
+      { id: "job-2", participant_id: "chat:c-1", name: "", kind: "schedule", started_at: 2000 },
+    ],
+  );
+  assert.equal(
+    metaWithWatches,
+    '{"type":"meta","labels":[],"title":"Ops","key":"chat:c-1","parent":{"source":"monoid","external_chat_id":"chat:parent"},"watches":[{"id":"job-1","participant_id":"chat:c-1","name":"CI","kind":"process","started_at":"1970-01-01T00:00:01.000Z"},{"id":"job-2","participant_id":"chat:c-1","name":"job-2","kind":"schedule","started_at":"1970-01-01T00:00:02.000Z"}]}',
+  );
+
+  // 2. Semantic hash compatibility: empty watches keeps old meta hash, while wire line explicitly emits "watches":[]
+  const baseMeta = monoidMeta({ title: "Ops", home: "chat:c-1" }, "");
+  const emptyWireAndHash = monoidMetaWireAndHash({ title: "Ops", home: "chat:c-1" }, "", []);
+  assert.equal(emptyWireAndHash.hash, sha256Hex(baseMeta), "empty watches preserves pre-watches semantic hash");
+  assert.equal(emptyWireAndHash.line, '{"type":"meta","labels":[],"title":"Ops","key":"chat:c-1","watches":[]}');
+
+  // Non-empty watches must not double-encode started_at!
+  const nonEmptyWireAndHash = monoidMetaWireAndHash({ title: "Ops", home: "chat:c-1" }, "", [
+    { id: "job-1", participant_id: "chat:c-1", name: "CI", kind: "process", started_at: 1000 },
+  ]);
+  assert.equal(
+    nonEmptyWireAndHash.line,
+    '{"type":"meta","labels":[],"title":"Ops","key":"chat:c-1","watches":[{"id":"job-1","participant_id":"chat:c-1","name":"CI","kind":"process","started_at":"1970-01-01T00:00:01.000Z"}]}',
+  );
+  assert.equal(nonEmptyWireAndHash.hash, sha256Hex(nonEmptyWireAndHash.line));
+
+  // 3. Adopt fold semantics: old watch-free meta, explicit "watches":[], non-empty watches, and omitted watches after non-empty
+  const accOld = createAdoptState();
+  foldAdoptNdjson(accOld, `${baseMeta}\n`, 1);
+  assert.equal(accOld.meta_hash, emptyWireAndHash.hash, "adopt old watch-free meta matches empty semantic hash");
+
+  const accCleared = createAdoptState();
+  foldAdoptNdjson(accCleared, `${nonEmptyWireAndHash.line}\n${emptyWireAndHash.line}\n`, 2);
+  assert.equal(accCleared.meta_hash, emptyWireAndHash.hash, "adopt explicit watches:[] matches empty semantic hash");
+
+  const accPreserved = createAdoptState();
+  foldAdoptNdjson(accPreserved, `${nonEmptyWireAndHash.line}\n${baseMeta}\n`, 2);
+  assert.equal(accPreserved.meta_hash, nonEmptyWireAndHash.hash, "adopt preserves prior non-empty watches when subsequent meta omits watches");
+
+  // 4. End-to-end sync with jobs + active_watch_jobs + left_at
+  const fx = makeFixture();
+  const mock = await startMockGarden();
+  const fake = makeClock(1_700_000_000_000);
+  const g = garden(mock.origin);
+  let sync = new GardenChatSync(fx.data, { storePath: fx.storePath, clock: fake.clock, schedule: fake.schedule });
+  try {
+    fx.store.exec(`
+      CREATE TABLE jobs (
+        id TEXT PRIMARY KEY,
+        session_key TEXT NOT NULL,
+        name TEXT NOT NULL,
+        command TEXT NOT NULL DEFAULT '',
+        cwd TEXT NOT NULL DEFAULT '',
+        token TEXT NOT NULL UNIQUE,
+        state TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        log TEXT NOT NULL DEFAULT '',
+        watch INTEGER NOT NULL DEFAULT 0,
+        kind TEXT,
+        paused INTEGER NOT NULL DEFAULT 0,
+        run_count INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX jobs_by_session ON jobs (session_key);
+      CREATE INDEX jobs_state ON jobs (state);
+    `);
+    installActiveWatches(fx.store);
+    fx.store.exec(`
+
+      INSERT INTO sessions (key, ws) VALUES
+        ('s-old', 'ws-alpha'),
+        ('s-watch-only', 'ws-alpha'),
+        ('s-empty', 'ws-alpha'),
+        ('s-shared', 'ws-alpha'),
+        ('s-left', 'ws-alpha'),
+        ('s-handed', 'handed:ws-alpha'),
+        ('s-evicted', 'ws-alpha');
+
+      INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, home)
+        VALUES (1, 'chat', 'CHAT', 'old-free', 'Old Free', 100, 's-old');
+      INSERT INTO thread_sessions (thread, session, joined_at) VALUES (1, 's-old', 100);
+      INSERT INTO entries (thread, n, kind, author_kind, author, text, at)
+        VALUES (1, 1, 'message', 'person', 'lin@example.com', 'hello', 100);
+
+      INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, home)
+        VALUES (2, 'chat', 'CHAT', 'watch-only', 'Watch Only', 100, 's-watch-only');
+      INSERT INTO thread_sessions (thread, session, joined_at) VALUES (2, 's-watch-only', 100);
+      INSERT INTO jobs (id, session_key, name, token, state, started_at, watch, kind)
+        VALUES ('w-only-1', 's-watch-only', 'Deploy Watch', 'tok-w1', 'running', 1000, 1, NULL);
+
+      INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, home)
+        VALUES (3, 'chat', 'CHAT', 'truly-empty', 'Empty', 100, 's-empty');
+      INSERT INTO thread_sessions (thread, session, joined_at) VALUES (3, 's-empty', 100);
+
+      INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, home)
+        VALUES (4, 'chat', 'CHAT', 'multi-1', 'Multi 1', 100, 's-shared');
+      INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, home)
+        VALUES (5, 'chat', 'CHAT', 'multi-2', 'Multi 2', 100, 's-shared');
+      INSERT INTO thread_sessions (thread, session, joined_at, left_at) VALUES (4, 's-shared', 100, NULL), (4, 's-left', 100, 500), (5, 's-shared', 100, NULL);
+      INSERT INTO jobs (id, session_key, name, token, state, started_at, watch, kind)
+        VALUES ('w-left', 's-left', 'Left Watch', 'tok-left', 'running', 1000, 1, NULL);
+      INSERT INTO jobs (id, session_key, name, token, state, started_at, watch, kind)
+        VALUES ('w-shared', 's-shared', 'Shared Watch', 'tok-shared', 'running', 2000, 1, 'schedule');
+
+      INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, home)
+        VALUES (6, 'chat', 'CHAT', 'handed-w', 'Handed', 100, 's-handed');
+      INSERT INTO thread_sessions (thread, session, joined_at) VALUES (6, 's-handed', 100);
+      INSERT INTO jobs (id, session_key, name, token, state, started_at, watch, kind)
+        VALUES ('w-handed', 's-handed', 'Handed', 'tok-handed', 'running', 1000, 1, NULL);
+
+      INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, home, cloud_evicted_at)
+        VALUES (7, 'chat', 'CHAT', 'evicted-w', 'Evicted', 100, 's-evicted', 999);
+      INSERT INTO thread_sessions (thread, session, joined_at) VALUES (7, 's-evicted', 100);
+      INSERT INTO jobs (id, session_key, name, token, state, started_at, watch, kind)
+        VALUES ('w-evicted', 's-evicted', 'Evicted', 'tok-evicted', 'running', 1000, 1, NULL);
+    `);
+
+    const oldMeta = monoidMeta({ title: "Old Free", home: "s-old" }, "");
+    const oldSeg = [oldMeta, ...monoidEntry({ n: 1, kind: "message", author_kind: "person", author: "lin@example.com", text: "hello", at: 100 }, null)].join("\n") + "\n";
+    mock.chats.set("ws-alpha/chat/CHAT/old-free", { id: "g-old-free", externalChatId: "ws-alpha/chat/CHAT/old-free", visibility: "tenant", segments: [{ key: "old-k1", body: oldSeg }] });
+
+    sync.syncBindings("ws-alpha", new Map([["ws-alpha", g]]));
+    await sync.flushNow();
+
+    assert.equal(mock.chats.get("ws-alpha/chat/CHAT/old-free")?.segments.length, 1, "old watch-free chat must NOT be re-uploaded");
+    const wOnlyRecs = allRecords(mock.chats.get("ws-alpha/chat/CHAT/watch-only"));
+    assert.equal(wOnlyRecs.length, 1);
+    assert.deepEqual(wOnlyRecs[0]?.watches, [
+      { id: "w-only-1", participant_id: "s-watch-only", name: "Deploy Watch", kind: "process", started_at: "1970-01-01T00:00:01.000Z" },
+    ]);
+    assert.equal(mock.chats.has("ws-alpha/chat/CHAT/truly-empty"), false, "truly empty chat must not export");
+    assert.equal(mock.chats.has("ws-alpha/chat/CHAT/handed-w"), false, "handed chat must not export");
+    assert.equal(mock.chats.has("ws-alpha/chat/CHAT/evicted-w"), false, "evicted chat must not export");
+    const m1Recs = allRecords(mock.chats.get("ws-alpha/chat/CHAT/multi-1"));
+    const m2Recs = allRecords(mock.chats.get("ws-alpha/chat/CHAT/multi-2"));
+    assert.deepEqual(m1Recs[0]?.watches, [
+      { id: "w-shared", participant_id: "s-shared", name: "Shared Watch", kind: "schedule", started_at: "1970-01-01T00:00:02.000Z" },
+    ]);
+    assert.deepEqual(m2Recs[0]?.watches, m1Recs[0]?.watches);
+
+    // Silent lifecycle: non-watch & run_count no-ops emit nothing
+    const segsBeforeNoop = mock.chats.get("ws-alpha/chat/CHAT/watch-only")!.segments.length;
+    fx.store.exec(`
+      INSERT INTO jobs (id, session_key, name, token, state, started_at, watch) VALUES ('bg-1', 's-watch-only', 'BG', 'tok-bg', 'running', 3000, 0);
+      UPDATE jobs SET run_count = 5 WHERE id = 'w-only-1';
+    `);
+    sync.markChange({ type: "session", key: "s-watch-only" });
+    await sync.flushNow();
+    assert.equal(mock.chats.get("ws-alpha/chat/CHAT/watch-only")!.segments.length, segsBeforeNoop, "no-op / non-watch updates must not emit segments");
+
+    // Same-name second watch with different id -> both present, sorted by id
+    fx.store.exec(`
+      INSERT INTO jobs (id, session_key, name, token, state, started_at, watch, kind)
+        VALUES ('w-only-0', 's-watch-only', 'Deploy Watch', 'tok-w0', 'running', 4000, 1, 'schedule');
+    `);
+    sync.markChange({ type: "session", key: "s-watch-only" });
+    await sync.flushNow();
+    const afterAdd = allRecords(mock.chats.get("ws-alpha/chat/CHAT/watch-only"));
+    assert.deepEqual(afterAdd[afterAdd.length - 1]?.watches, [
+      { id: "w-only-0", participant_id: "s-watch-only", name: "Deploy Watch", kind: "schedule", started_at: "1970-01-01T00:00:04.000Z" },
+      { id: "w-only-1", participant_id: "s-watch-only", name: "Deploy Watch", kind: "process", started_at: "1970-01-01T00:00:01.000Z" },
+    ]);
+
+    // Pause schedule watch & stop last process watch -> emits explicit "watches":[]
+    fx.store.exec(`
+      UPDATE jobs SET state = 'paused', watch = 0, paused = 1 WHERE id = 'w-only-0';
+      UPDATE jobs SET state = 'stopped' WHERE id = 'w-only-1';
+    `);
+    sync.markChange({ type: "session", key: "s-watch-only" });
+    await sync.flushNow();
+    const afterClear = allRecords(mock.chats.get("ws-alpha/chat/CHAT/watch-only"));
+    assert.deepEqual(afterClear[afterClear.length - 1]?.watches, [], "stopping last watch must emit explicit empty array []");
+
+    // Restart reconciliation: watch dies while station is down -> fresh GardenChatSync backfills and clears it
+    await sync.stop();
+    fx.store.exec(`UPDATE jobs SET state = 'stopped' WHERE id = 'w-shared';`);
+    sync = new GardenChatSync(fx.data, { storePath: fx.storePath, clock: fake.clock, schedule: fake.schedule });
+    sync.syncBindings("ws-alpha", new Map([["ws-alpha", g]]));
+    await sync.flushNow();
+    const m1AfterRestart = allRecords(mock.chats.get("ws-alpha/chat/CHAT/multi-1"));
+    const m2AfterRestart = allRecords(mock.chats.get("ws-alpha/chat/CHAT/multi-2"));
+    assert.deepEqual(m1AfterRestart[m1AfterRestart.length - 1]?.watches, [], "restart clears dead watch on multi-1");
+    assert.deepEqual(m2AfterRestart[m2AfterRestart.length - 1]?.watches, [], "restart clears dead watch on multi-2");
+    assert.equal(mock.chats.get("ws-alpha/chat/CHAT/old-free")?.segments.length, 1);
+
+    // 5. Old schema fallback (no active_watch_jobs table, no jobs.kind, no thread_sessions.left_at) + fail-closed on DB read error
+    const fxOld = makeFixture();
+    const syncOld = new GardenChatSync(fxOld.data, { storePath: fxOld.storePath, clock: fake.clock, schedule: fake.schedule });
+    try {
+      fxOld.store.exec(`
+        DROP TABLE thread_sessions;
+        CREATE TABLE thread_sessions (
+          thread INTEGER NOT NULL,
+          session TEXT NOT NULL,
+          connect TEXT NOT NULL DEFAULT '',
+          joined_at INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (thread, session)
+        );
+        CREATE TABLE jobs (
+          id TEXT PRIMARY KEY,
+          session_key TEXT NOT NULL,
+          name TEXT NOT NULL,
+          token TEXT NOT NULL UNIQUE,
+          state TEXT NOT NULL,
+          started_at INTEGER NOT NULL,
+          watch INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX jobs_by_session ON jobs (session_key);
+        INSERT INTO sessions (key, ws) VALUES ('s-legacy', 'ws-alpha');
+        INSERT INTO threads (id, surface, channel, thread_ts, title, created_at, home)
+          VALUES (1, 'chat', 'CHAT', 'legacy-w', 'Legacy', 100, 's-legacy');
+        INSERT INTO jobs (id, session_key, name, token, state, started_at, watch)
+          VALUES ('j-leg-1', 's-legacy', '', 'tok-leg', 'running', 5000, 1);
+      `);
+      syncOld.syncBindings("ws-alpha", new Map([["ws-alpha", g]]));
+      await syncOld.flushNow();
+      const legRecs = allRecords(mock.chats.get("ws-alpha/chat/CHAT/legacy-w"));
+      assert.deepEqual(legRecs[0]?.watches, [
+        { id: "j-leg-1", participant_id: "s-legacy", name: "j-leg-1", kind: "process", started_at: "1970-01-01T00:00:05.000Z" },
+      ]);
+      const segsBeforeDrop = mock.chats.get("ws-alpha/chat/CHAT/legacy-w")!.segments.length;
+      fxOld.store.exec("DROP TABLE jobs;");
+      syncOld.markThreadDirty(1);
+      await syncOld.flushNow();
+      assert.equal(mock.chats.get("ws-alpha/chat/CHAT/legacy-w")!.segments.length, segsBeforeDrop, "DB read error must not be treated as empty watches");
+    } finally {
+      await syncOld.stop();
+      fxOld.cleanup();
+    }
+  } finally {
+    await sync.stop();
+    await mock.close();
     fx.cleanup();
   }
 });
