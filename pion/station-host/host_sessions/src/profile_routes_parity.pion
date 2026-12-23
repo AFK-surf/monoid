@@ -18,6 +18,15 @@ fn tier_of_plan(plan : String) -> String {
   station_common::ascii_lower(plan.trim())
 }
 
+fn has_plan_filtered_models(p : base_codec::Json) -> Bool {
+  let acc = prop(p, "access")
+  let kind = field(acc, "kind")
+  if kind == "subscription" || kind == "opencode-go" { return true }
+  if kind != "api-provider" { return false }
+  let provider = field(acc, "provider")
+  provider == "command-code" || provider == "opencode-go"
+}
+
 // Whether subscription `prev_check`'s models were read under a different plan tier than `quota_plan`
 // (`station/src/accounts/index.ts` `tierStale`).
 fn tier_stale(prev_check : Option[base_codec::Json], quota_plan : String) -> Bool {
@@ -43,16 +52,24 @@ fn stamp_check_models_plan(
   prof_opt~ : Option[base_codec::Json] = None,
   fresh_models~ : Bool = true,
 ) -> base_codec::Json {
-  match prof_opt {
-    Some(p) if field(prop(p, "access"), "kind") != "subscription" => return check
-    _ => ()
+  let is_sub = match prof_opt {
+    Some(p) => {
+      if !has_plan_filtered_models(p) { return check }
+      field(prop(p, "access"), "kind") == "subscription"
+    }
+    None => true
   }
   let fs : Array[(String, base_codec::Json)] = match check { Obj(xs) => xs.copy(); _ => return check }
   let state = field(check, "state")
   let models = string_items(prop(check, "models"))
   let plan = {
     let qp = match stored_quota { Some(q) => tier_of_plan(field(q, "plan")); None => "" }
-    if qp != "" { qp } else { tier_of_plan(field(check, "plan")) }
+    let cp = tier_of_plan(field(check, "plan"))
+    if is_sub {
+      if qp != "" { qp } else { cp }
+    } else {
+      if cp != "" { cp } else { qp }
+    }
   }
   if state == "ok" && fresh_models && models.length() > 0 && plan != "" {
     base_codec::json_obj_set(fs, "modelsPlan", base_codec::json_str(plan))
@@ -127,7 +144,7 @@ fn ProfileDoor::on_quota_checked_followups(
   let q_plan = field(clean_quota, "plan")
   let prev_state = match prev_check { Some(c) => field(c, "state"); None => "" }
   let codex_revoked = match prev_check { Some(c) => prop(c, "codexRevoked") is Bool(true); None => false }
-  let plan_changed = is_sub && q_state == "ok" && tier_stale(prev_check, q_plan)
+  let plan_changed = has_plan_filtered_models(prof) && q_state == "ok" && tier_stale(prev_check, q_plan)
   let want_check = if rt == "codex" && is_sub {
     !signed_out && q_state == "ok" && (plan_changed || codex_revoked)
   } else {

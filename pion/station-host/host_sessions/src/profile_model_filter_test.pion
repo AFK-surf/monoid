@@ -1,0 +1,120 @@
+import "base_codec"
+import "host_upkeep"
+import "station_drivers"
+import "station_ops"
+
+// Parity tests for `station/test/accounts-model-filter.test.ts`:
+// Command Code subscription/credits model filtering and OpenCode modality/plan filtering.
+
+fn mf_zh() -> host_upkeep::Words {
+  host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
+}
+
+fn mf_source(id : String) -> station_drivers::Source {
+  match station_drivers::find_source(id) { Some(s) => s; None => panic("missing source: " + id) }
+}
+
+let MF_CC_CATALOG : String =
+"{\"object\":\"list\",\"data\":[" +
+"{\"id\":\"deepseek/deepseek-v4.1-flash\",\"category\":\"opensource\",\"minimumPlan\":\"individual-go\"}," +
+"{\"id\":\"claude-sonnet-5-6\",\"category\":\"opensource\",\"minimumPlan\":\"individual-goat\"}," +
+"{\"id\":\"gpt-6.2-sol\",\"category\":\"premium\",\"minimumPlan\":\"individual-pro\"}," +
+"{\"id\":\"claude-opus-5-6\",\"category\":\"premium\",\"minimumPlan\":\"individual-provider\"}," +
+"{\"id\":\"gpt-6.1-sol\",\"category\":\"premium\",\"minimumPlan\":\"individual-max\"}," +
+"{\"id\":\"ultra-only\",\"category\":\"premium\",\"minimumPlan\":null}," +
+"{\"id\":\"internal-hidden\",\"category\":\"opensource\",\"minimumPlan\":\"individual-go\",\"hidden\":true}," +
+"{\"id\":\"cat-only-open\",\"category\":\"opensource\"}," +
+"{\"id\":\"cat-only-prem\",\"category\":\"premium\"}," +
+"{\"id\":\"legacy:batch\",\"category\":\"opensource\",\"minimumPlan\":\"individual-go\"}" +
+"]}"
+
+test "parity(accounts-model-filter): Command Code plan hierarchy, extra credits, hidden, fail-open, and check integration" {
+  let words = mf_zh()
+  let now = 1700000000000L
+
+  let goat_b = parse_command_code_billing(
+    ac_json("{\"credits\":{\"purchasedCredits\":0,\"freeCredits\":0}}"),
+    ac_json("{\"data\":{\"planId\":\"individual-goat\",\"status\":\"active\"}}"),
+  )
+  debug_assert(goat_b.plan_name == Some("GOAT") && !goat_b.has_extra_credits, "goat billing")
+  debug_assert(
+    filter_command_code_models(MF_CC_CATALOG, Some(goat_b)) == ["cat-only-open", "claude-sonnet-5-6", "deepseek/deepseek-v4.1-flash"],
+    "goat hides pro/provider/max/null/hidden",
+  )
+
+  let pro_b = parse_command_code_billing(
+    ac_json("{\"credits\":{\"purchasedCredits\":0,\"freeCredits\":0}}"),
+    ac_json("{\"data\":{\"planId\":\"individual-pro\",\"status\":\"active\"}}"),
+  )
+  debug_assert(
+    filter_command_code_models(MF_CC_CATALOG, Some(pro_b)) == ["cat-only-open", "cat-only-prem", "claude-sonnet-5-6", "deepseek/deepseek-v4.1-flash", "gpt-6.2-sol"],
+    "pro unlocks pro and premium category",
+  )
+
+  let credited_b = parse_command_code_billing(
+    ac_json("{\"credits\":{\"purchasedCredits\":5,\"freeCredits\":0}}"),
+    ac_json("{\"data\":{\"planId\":\"individual-goat\",\"status\":\"active\"}}"),
+  )
+  debug_assert(credited_b.has_extra_credits, "extra credits detected")
+  let credited_models = filter_command_code_models(MF_CC_CATALOG, Some(credited_b))
+  debug_assert(credited_models.length() == 8 && credited_models.contains("claude-opus-5-6") && !credited_models.contains("internal-hidden"), "extra credits unlock non-hidden")
+
+  let fail_open = filter_command_code_models(MF_CC_CATALOG, None)
+  debug_assert(fail_open.length() == 8 && !fail_open.contains("internal-hidden"), "fail-open keeps non-hidden")
+
+  // Integration through check_api_provider_core.
+  let mut cur_plan = "individual-goat"
+  let mock_cc = fn(_m : String, u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] {
+    if u.ends_with("/chat/completions") { return Ok((400, "{\"error\":\"messages required\"}")) }
+    if u.ends_with("/models?view=client") { return Ok((200, MF_CC_CATALOG)) }
+    if u.ends_with("/v1/whoami?limits=1") { return Ok((200, "{\"org\":{\"id\":\"org_1\"}}")) }
+    if u.ends_with("/v1/billing/credits?orgId=org_1") { return Ok((200, "{\"credits\":{\"purchasedCredits\":0,\"freeCredits\":0}}")) }
+    if u.ends_with("/v1/billing/subscriptions?orgId=org_1") { return Ok((200, "{\"data\":{\"planId\":\"" + cur_plan + "\",\"status\":\"active\"}}")) }
+    Ok((404, "{}"))
+  }
+  let r_goat = check_api_provider_core(now, mf_source("command-code"), None, None, "good", false, words, Some("http://mock/provider/v1"), None, mock_cc)
+  debug_assert(field(r_goat, "state") == "ok" && field(r_goat, "plan") == "GOAT", "cc check stamps plan GOAT")
+  debug_assert(string_items(prop(r_goat, "models")) == ["cat-only-open", "claude-sonnet-5-6", "deepseek/deepseek-v4.1-flash"], "cc check filters goat models")
+
+  cur_plan = "individual-pro"
+  let r_pro = check_api_provider_core(now, mf_source("command-code"), None, None, "good", false, words, Some("http://mock/provider/v1"), None, mock_cc)
+  debug_assert(field(r_pro, "plan") == "Pro", "cc check stamps plan Pro")
+  debug_assert(string_items(prop(r_pro, "models")) == ["cat-only-open", "cat-only-prem", "claude-sonnet-5-6", "deepseek/deepseek-v4.1-flash", "gpt-6.2-sol"], "cc check filters pro models")
+}
+
+test "parity(accounts-model-filter): OpenCode drops non-chat, deprecated, and plan-ineligible models" {
+  let words = mf_zh()
+  let now = 1700000000000L
+  let catalog =
+  "{\"object\":\"list\",\"data\":[" +
+  "{\"id\":\"deepseek-v4.1-flash\",\"type\":\"chat\",\"go\":{\"monthly_usage\":{\"go\":100,\"go-plus\":200}}}," +
+  "{\"id\":\"plus-only-model\",\"type\":\"chat\",\"go\":{\"monthly_usage\":{\"go-plus\":60}}}," +
+  "{\"id\":\"free-chat\",\"type\":\"chat\",\"go\":{\"monthly_usage\":null}}," +
+  "{\"id\":\"old-chat\",\"type\":\"chat\",\"status\":\"deprecated\",\"go\":{\"monthly_usage\":{\"go\":100,\"go-plus\":200}}}," +
+  "{\"id\":\"jev-1.16\",\"type\":\"decision\",\"go\":{\"monthly_usage\":{\"go\":10,\"go-plus\":40}}}," +
+  "{\"id\":\"text-embedding-3-small\",\"type\":\"embedding\",\"go\":{\"monthly_usage\":{\"go\":10,\"go-plus\":40}}}," +
+  "{\"id\":\"veo-3.1\",\"type\":\"video\"}," +
+  "{\"id\":\"gpt-image-2.5\",\"type\":\"image\"}" +
+  "]}"
+
+  debug_assert(filter_opencode_models(catalog, Some("go")) == ["deepseek-v4.1-flash", "free-chat"], "go hides plus-only and non-chat")
+  debug_assert(filter_opencode_models(catalog, Some("go-plus")) == ["deepseek-v4.1-flash", "free-chat", "plus-only-model"], "go-plus includes plus-only")
+  debug_assert(filter_opencode_models(catalog, None) == ["deepseek-v4.1-flash", "free-chat", "plus-only-model"], "no plan keeps all chat")
+
+  let mock_oc = fn(_m : String, u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] {
+    if u.ends_with("/v1/usage") { return Ok((200, "{\"plan\":\"go\",\"usage\":{\"rolling\":{\"percent\":10,\"resetsAt\":\"2026-12-24T00:00:00Z\"}}}")) }
+    if u.ends_with("/v1/models") { return Ok((200, catalog)) }
+    Ok((404, "{}"))
+  }
+  let r_go = check_opencode_go_core(now, "http://mock/zen/go", "good", false, words, mock_oc)
+  debug_assert(field(r_go, "state") == "ok" && field(r_go, "plan") == "go", "opencode-go stamps plan")
+  debug_assert(string_items(prop(r_go, "models")) == ["deepseek-v4.1-flash", "free-chat"], "opencode-go filters models")
+
+  let q = opencode_quota_of(ac_json("{\"plan\":\"go\",\"usage\":{\"rolling\":{\"percent\":10,\"resetsAt\":\"2026-12-24T00:00:00Z\"}}}"), now)
+  debug_assert(field(q, "plan") == "go", "opencode quota stamps plan")
+
+  // Command Code & OpenCode Go profiles participate in modelsPlan stamping.
+  let cc_prof = ac_json("{\"id\":\"cc\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"command-code\"}}")
+  let stamped = stamp_check_models_plan(r_go, None, None, prof_opt=Some(cc_prof), fresh_models=true)
+  debug_assert(field(stamped, "modelsPlan") == "go", "command-code stamps modelsPlan")
+}

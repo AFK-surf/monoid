@@ -10,6 +10,7 @@ import { linkCodexAuthSoon, parseClaudeCredentials } from "../agents/machine-log
 import { fileCredentialsSoon, takeBack } from "../agents/no-keychain.ts";
 import { applyClaudePrivacyEnv } from "../agents/claude-privacy-env.ts";
 import { type AccessKind, isKimiCode, OPENCODE, profileRuntimes, type Runtime, vertexAccount, type Via } from "../agents/profiles.ts";
+import { commandCodeApiBase, type CommandCodeBilling, filterCommandCodeModels, filterOpenCodeModels, opencodeUsagePlan, parseCommandCodeBilling } from "./model-filter.ts";
 import { type Endpoints, endpoints, find, type Source } from "../agents/providers.ts";
 import type { Capability } from "../sessions/decision.ts";
 import { claudeUserAgent, type QuotaReset } from "./claude-reset.ts";
@@ -369,11 +370,17 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     // A sign-in refused is one to sign in again (the account's own key would not be).
     if (o.login === true && (usage.status === 401 || usage.status === 403)) return check("login", t("station.profile.consoleSignedOut"), null);
     if (!usage.ok) return check("failed", t("station.profile.keyRefused", { provider: "OpenCode Go", status: usage.status }), null, httpFailure(usage.status));
+    let plan: string | null = null;
+    try {
+      plan = opencodeUsagePlan(await usage.json());
+    } catch {}
     const response = await get(`${urls.opencode}/v1/models`, { authorization: `Bearer ${o.key}` });
     if (o.login === true && httpFailure(response.status) === "auth") return check("login", t("station.profile.consoleSignedOut"), null);
     if (!response.ok) return check("failed", t("station.profile.modelsUnreadable", { provider: "OpenCode Go", status: response.status }), null, httpFailure(response.status));
-    const models = sorted(await modelIds(response));
-    return check("ok", t("station.profile.works", { n: models.length }), models);
+    const models = filterOpenCodeModels(await response.json(), plan);
+    const result = check("ok", t("station.profile.works", { n: models.length }), models);
+    if (plan !== null) result.plan = plan;
+    return result;
   }
   if (o.kind === "anthropic-api") {
     const response = await get(`${urls.anthropic}/v1/models?limit=100`, { "x-api-key": o.key, "anthropic-version": "2023-06-01" });
@@ -941,6 +948,20 @@ async function checkApi(source: Source, at: Endpoints, key: string, lang: Lang, 
     });
     if (probe.status === 401 || probe.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: probe.status }), null, "auth");
     if (probe.status >= 500) return check("unknown", t("station.profile.noModelList", { provider: source.name }), null);
+    // `?view=client` carries `hidden`, `category`, and `minimumPlan` so unavailable tier-locked models can be hidden.
+    // Fall back to plain `/models` if a proxy or mock does not serve the client view.
+    let response = await get(`${listAt}/models?view=client`, headers);
+    if (!response.ok && response.status !== 401 && response.status !== 403) {
+      response = await get(`${listAt}/models`, headers);
+    }
+    if (response.status === 401 || response.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: response.status }), null, "auth");
+    if (!response.ok) return check("unknown", t("station.profile.noModelList", { provider: source.name }), null);
+    const body: Json = await response.json();
+    const billing = await fetchCommandCodeBilling(commandCodeApiBase(listAt), key);
+    const models = filterCommandCodeModels(body, billing);
+    const result = check("ok", t("station.profile.works", { n: models.length }), models);
+    if (billing?.planName) result.plan = billing.planName;
+    return result;
   }
   // OpenRouter lists its models to anyone too: its key is read at `/key` (401 "User not found" for one revoked), or a
   // dead key passed every check and the pool sent chats to it again and again (checked 2026-12-02).
@@ -952,8 +973,58 @@ async function checkApi(source: Source, at: Endpoints, key: string, lang: Lang, 
   const response = await get(`${listAt}/models`, headers);
   if (response.status === 401 || response.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: response.status }), null, "auth");
   if (!response.ok) return check("unknown", t("station.profile.noModelList", { provider: source.name }), null);
+  if (source.id === "opencode" || source.id === "opencode-go") {
+    let plan: string | null = null;
+    if (source.id === "opencode-go" && key !== "") {
+      try {
+        const usage = await get(`${listAt}/usage`, { authorization: `Bearer ${key}` });
+        if (usage.ok) plan = opencodeUsagePlan(await usage.json());
+      } catch {}
+    }
+    const models = filterOpenCodeModels(await response.json(), plan);
+    const result = check("ok", t("station.profile.works", { n: models.length }), models);
+    if (plan !== null) result.plan = plan;
+    return result;
+  }
   // A `:batch` entry (OpenRouter's) is served by the provider's Batch API alone, results within a day: refused on the
   // endpoints a runtime speaks ("cannot be used with the chat/completions endpoint", checked 2026-11-11).
   const models = sorted((await modelIds(response)).filter((id) => !id.endsWith(":batch")));
   return check("ok", t("station.profile.works", { n: models.length }), models);
+}
+
+/// Best-effort Command Code billing lookup for model tier filtering: fails open (`null`) if billing endpoints are unreachable.
+async function fetchCommandCodeBilling(apiBase: string, key: string): Promise<CommandCodeBilling | null> {
+  if (key === "") return null;
+  const headers = { authorization: `Bearer ${key}`, accept: "application/json" };
+  try {
+    const whoamiRes = await get(`${apiBase}/v1/whoami?limits=1`, headers);
+    if (!whoamiRes.ok) return null;
+    let orgId: string | null = null;
+    try {
+      const whoami: Json = await whoamiRes.json();
+      if (typeof whoami?.org?.id === "string" && whoami.org.id.trim() !== "") orgId = whoami.org.id.trim();
+    } catch {}
+    const qs = orgId !== null ? `?orgId=${encodeURIComponent(orgId)}` : "";
+    const [creditsRes, subRes] = await Promise.all([
+      get(`${apiBase}/v1/billing/credits${qs}`, headers).catch(() => null),
+      get(`${apiBase}/v1/billing/subscriptions${qs}`, headers).catch(() => null),
+    ]);
+    if (!creditsRes?.ok && !subRes?.ok) return null;
+    let creditsBody: Json = null;
+    if (creditsRes?.ok) {
+      try {
+        creditsBody = await creditsRes.json();
+      } catch {}
+    }
+    let subBody: Json = null;
+    if (subRes?.ok) {
+      try {
+        subBody = await subRes.json();
+      } catch {}
+    }
+    if (creditsBody === null && subBody === null) return null;
+    return parseCommandCodeBilling(creditsBody, subBody);
+  } catch {
+    return null;
+  }
 }
