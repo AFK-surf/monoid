@@ -666,6 +666,7 @@ async function primeCoreWorkspaces(dataDir, wsList, stationListForWs) {
 
 async function bootCore(dataDir, origin, stationId, ws = WS, prime = null, proxy = null, expectRoot = "") {
   if (prime) await primeCoreWorkspaces(dataDir, prime.workspaces, prime.stationListForWs);
+  const seenBefore = proxy ? proxy.seen.length : 0;
   const core = new Core(dataDir, origin);
   await core.waitFor((m) => m.id === 0 && m.auth, "core startup");
   const devRes = await core.call(1, "client.device", { app: "desktop", build: BUILD });
@@ -675,14 +676,15 @@ async function bootCore(dataDir, origin, stationId, ws = WS, prime = null, proxy
   let probeId = 500;
   if (proxy) {
     await waitUntil(() => {
-      const sawPerson = proxy.seen.some((e) => e.path === "/lock/person" && e.status === 200);
-      const sawLock = proxy.seen.some((e) => e.path === "/v1/me/personal-lock" && e.status === 200);
-      const sawBoxes = proxy.seen.some((e) => e.path === "/vault/boxes" && e.status === 200);
+      const fresh = proxy.seen.slice(seenBefore);
+      const sawPerson = fresh.some((e) => e.method === "GET" && e.path === "/lock/person" && e.status === 200);
+      const sawLock = fresh.some((e) => e.method === "GET" && e.path === "/v1/me/personal-lock" && e.status === 200);
+      const sawBoxes = fresh.some((e) => e.method === "GET" && e.path === "/vault/boxes" && e.status === 200);
       if ((!sawPerson && !sawLock) || !sawBoxes) return false;
       if (expectRoot) {
-        const boxesHit = proxy.seen.some((e) => e.path === "/vault/boxes" && e.status === 200 && e.body.includes(expectRoot));
-        const personHit = proxy.seen.some((e) => e.path === "/lock/person" && e.status === 200 && e.body.includes(expectRoot));
-        const lockHit = proxy.seen.some((e) => e.path === "/v1/me/personal-lock" && e.status === 200 && e.body.includes(expectRoot));
+        const boxesHit = fresh.some((e) => e.method === "GET" && e.path === "/vault/boxes" && e.status === 200 && e.body.includes(expectRoot));
+        const personHit = fresh.some((e) => e.method === "GET" && e.path === "/lock/person" && e.status === 200 && e.body.includes(expectRoot));
+        const lockHit = fresh.some((e) => e.method === "GET" && e.path === "/v1/me/personal-lock" && e.status === 200 && e.body.includes(expectRoot));
         return boxesHit || personHit || lockHit;
       }
       return true;
@@ -820,9 +822,16 @@ test("FB-241 R5 Core<->Node E2E (1)+(2): real competing ClientCore 409, interrup
 
     // Scenario (2): Interrupt B right before `publish_cert` (400 vault_invalid on PUT /vault/boxes) at gen=2.
     coreB = await bootCore(dirB, proxyB.origin, ST1, WS, null, proxyB, cReset.ok.to);
+    let readyProbe = 700;
+    await waitUntil(async () => {
+      const vs = await coreB.call(readyProbe++, "vault.state", { workspace: WS });
+      return Boolean(vs.ok && vs.ok.latestResetGen === 1 && !(vs.ok.legacyStations?.length));
+    }, "restarted coreB vault.state reflects gen=1 and servesReset");
     failNextBoxPut = true;
     const resetB2 = await coreB.call(12, "vault.reset", { workspace: WS });
     assert.ok(resetB2.error, `expected B reset interrupted at publish_cert: ${JSON.stringify(resetB2)}`);
+    assert.match(String(resetB2.error?.message ?? ""), /injected publish_cert refusal/, `expected injected publish_cert refusal: ${JSON.stringify(resetB2)}`);
+    assert.equal(failNextBoxPut, false, "failNextBoxPut must have been consumed by PUT /vault/boxes");
     await coreB.stop();
     const heldB1 = readHeld(dirB);
     assert.equal(heldB1?.resetWal?.step, "publish_cert", `WAL must stop at publish_cert: ${JSON.stringify(heldB1?.resetWal)}`);
@@ -842,6 +851,11 @@ test("FB-241 R5 Core<->Node E2E (1)+(2): real competing ClientCore 409, interrup
 
     // Reopen B on the exact same SQLite DB and resume `vault.reset` -> conflict clears WAL (no deadlock).
     coreB = await bootCore(dirB, proxyB.origin, ST1, WS, null, proxyB);
+    let resumeProbe = 760;
+    await waitUntil(async () => {
+      const vs = await coreB.call(resumeProbe++, "vault.state", { workspace: WS });
+      return vs.ok?.state === "resetting";
+    }, "restarted coreB vault.state ready in resetting state before resume");
     const resumeB = await coreB.call(14, "vault.reset", { workspace: WS });
     assert.equal(resumeB.error?.code, "vault_reset_conflict", `expected vault_reset_conflict on stale WAL resume: ${JSON.stringify(resumeB)}`);
     await coreB.stop();
@@ -1027,6 +1041,11 @@ test("FB-241 R4 Core<->Node E2E (4): Workspace A create_vault interrupted -> Wor
     const slotA = walBefore?.recoverySlot;
     assert.ok(plannedId && slotA, `missing plannedVaultId/recoverySlot: ${JSON.stringify(walBefore)}`);
     coreB = await bootCore(dirB, proxyB.origin, ST1, WS, null, proxyB);
+    let resumeProbe4 = 760;
+    await waitUntil(async () => {
+      const vs = await coreB.call(resumeProbe4++, "vault.state", { workspace: WS });
+      return vs.ok?.state === "resetting";
+    }, "restarted coreB vault.state ready in resetting state before resume");
     const rResumed = await coreB.call(13, "vault.reset", { workspace: WS });
     assert.ok(rResumed.ok?.state === "unlocked", `resume after confirmRecovery must succeed (no vault_recovery_lost): ${JSON.stringify(rResumed)}`);
     assert.equal(rResumed.ok.made, plannedId, "resumed vault must reuse exact plannedVaultId");
@@ -1286,6 +1305,11 @@ test("FB-241 R6 Core<->Node E2E (7): concurrent stalled boxes PUT on WS_A + WS_B
 
     // Reopen same SQLite DB and resume WS_A reset; both WS_A and WS_B remain unlocked and independent.
     coreB = await bootCore(dirB, proxyB.origin, ST1, WS, null, proxyB);
+    let resumeProbe7 = 760;
+    await waitUntil(async () => {
+      const vs = await coreB.call(resumeProbe7++, "vault.state", { workspace: WS });
+      return vs.ok?.state === "resetting";
+    }, "restarted coreB WS_A vault.state ready in resetting state before resume");
     const rResumed = await coreB.call(13, "vault.reset", { workspace: WS });
     assert.ok(rResumed.ok?.state === "unlocked", `WS_A resume failed: ${JSON.stringify(rResumed)}`);
     assert.equal(rResumed.ok.made, plannedId, "WS_A resume must reuse plannedVaultId");

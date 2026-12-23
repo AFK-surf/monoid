@@ -978,6 +978,7 @@ async function waitUntil(pred, label, timeoutMs = 15_000, intervalMs = 25) {
 
 async function bootCore(dataDir, origin, stationId, ws = WS, prime = null, proxy = null, expectRoot = "") {
   if (prime) await primeCoreWorkspaces(dataDir, prime.workspaces, prime.stationListForWs);
+  const seenBefore = proxy ? proxy.seen.length : 0;
   const core = new Core(dataDir, origin);
   await core.waitFor((m) => m.id === 0 && m.auth, "core startup");
   const devRes = await core.call(1, "client.device", { app: "desktop", build: BUILD });
@@ -987,14 +988,15 @@ async function bootCore(dataDir, origin, stationId, ws = WS, prime = null, proxy
   let probeId = 500;
   if (proxy) {
     await waitUntil(() => {
-      const sawPerson = proxy.seen.some((e) => e.path === "/lock/person" && e.status === 200);
-      const sawLock = proxy.seen.some((e) => e.path === "/v1/me/personal-lock" && e.status === 200);
-      const sawBoxes = proxy.seen.some((e) => e.path === "/vault/boxes" && e.status === 200);
+      const fresh = proxy.seen.slice(seenBefore);
+      const sawPerson = fresh.some((e) => e.method === "GET" && e.path === "/lock/person" && e.status === 200);
+      const sawLock = fresh.some((e) => e.method === "GET" && e.path === "/v1/me/personal-lock" && e.status === 200);
+      const sawBoxes = fresh.some((e) => e.method === "GET" && e.path === "/vault/boxes" && e.status === 200);
       if ((!sawPerson && !sawLock) || !sawBoxes) return false;
       if (expectRoot) {
-        const boxesHit = proxy.seen.some((e) => e.path === "/vault/boxes" && e.status === 200 && e.body.includes(expectRoot));
-        const personHit = proxy.seen.some((e) => e.path === "/lock/person" && e.status === 200 && e.body.includes(expectRoot));
-        const lockHit = proxy.seen.some((e) => e.path === "/v1/me/personal-lock" && e.status === 200 && e.body.includes(expectRoot));
+        const boxesHit = fresh.some((e) => e.method === "GET" && e.path === "/vault/boxes" && e.status === 200 && e.body.includes(expectRoot));
+        const personHit = fresh.some((e) => e.method === "GET" && e.path === "/lock/person" && e.status === 200 && e.body.includes(expectRoot));
+        const lockHit = fresh.some((e) => e.method === "GET" && e.path === "/v1/me/personal-lock" && e.status === 200 && e.body.includes(expectRoot));
         return boxesHit || personHit || lockHit;
       }
       return true;
@@ -1140,9 +1142,16 @@ test("FB-241 R5 Core<->Pion E2E (1)+(2): real competing ClientCore 409, interrup
     assert.ok(mergedB.some((r) => r.gen === 1 && r.to === cReset.ok.to && r.from === rootA), `losing coreB must merge C's winning gen=1 reset (${cReset.ok.to}): ${JSON.stringify(mergedB)}`);
 
     coreB = await bootCore(dirB, proxyB.origin, ST1, WS, null, proxyB, cReset.ok.to);
+    let readyProbe = 700;
+    await waitUntil(async () => {
+      const vs = await coreB.call(readyProbe++, "vault.state", { workspace: WS });
+      return Boolean(vs.ok && vs.ok.latestResetGen === 1 && !(vs.ok.legacyStations?.length));
+    }, "restarted coreB vault.state reflects gen=1 and servesReset");
     failBoxPut = true;
     const resetInt = await coreB.call(12, "vault.reset", { workspace: WS });
     assert.ok(resetInt.error, `expected interrupted reset: ${JSON.stringify(resetInt)}`);
+    assert.match(String(resetInt.error?.message ?? ""), /injected publish_cert refusal/, `expected injected publish_cert refusal: ${JSON.stringify(resetInt)}`);
+    assert.equal(failBoxPut, false, "failBoxPut must have been consumed by PUT /vault/boxes");
     const resetsAfter2 = st1.resetsFromDb();
     assert.equal(resetsAfter2.length, 2, "gen=1 and gen=2 committed on real Pion station");
     const gen2Row = resetsAfter2.find((r) => r.gen === 2);
@@ -1185,6 +1194,11 @@ test("FB-241 R5 Core<->Pion E2E (1)+(2): real competing ClientCore 409, interrup
     assert.equal(bIdem.idempotent, true);
 
     coreB = await bootCore(dirB, proxyB.origin, ST1, WS, null, proxyB);
+    let resumeProbe = 760;
+    await waitUntil(async () => {
+      const vs = await coreB.call(resumeProbe++, "vault.state", { workspace: WS });
+      return vs.ok?.state === "resetting";
+    }, "restarted coreB vault.state ready in resetting state before resume");
     const resumeB = await coreB.call(14, "vault.reset", { workspace: WS });
     assert.ok(resumeB.error && /conflict|vault_reset_conflict|another/i.test(JSON.stringify(resumeB.error)), `expected conflict on resume: ${JSON.stringify(resumeB)}`);
     await coreB.stop();
