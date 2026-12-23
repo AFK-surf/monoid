@@ -42,25 +42,41 @@ fn SlackBot::rank(self : SlackBot, hub : String) -> Int {
   if self.base_id == self.serves { place + 1 } else { place }
 }
 
-/// `bots` with each bot once. A connect that moved is kept under its old and its new id, and one Slack user may be served
-/// by a station and the Hub at once: the same bot, by the record ranked first, whatever order they are kept in.
+/// Whether two records are of one bot: served by one station under one id, one Slack user, or one connect. A `base_id`
+/// with an `@origin` of its own names one connect everywhere: a station that kept it under that id told it on as `id@origin`.
+fn SlackBot::same(self : SlackBot, o : SlackBot) -> Bool {
+  if self.station == o.station && self.serves == o.serves { return true }
+  if self.user != "" && self.user == o.user { return true }
+  (self.base_id.contains("@") && (self.base_id == o.id || self.base_id == o.base_id)) || (o.base_id.contains("@") && o.base_id == self.id)
+}
+
+/// `bots` with each bot once, by its record ranked first. Records are one bot where any two of them are (`same`), whatever
+/// order they are kept in: one that moved is kept under its old and new ids, and a station and the Hub may both serve it.
 fn slack_bots_once(bots : Array[SlackBot], hub : String) -> Array[SlackBot] {
-  let mut out : Array[SlackBot] = []
+  let mut groups : Array[Array[SlackBot]] = []
   for b in bots {
-    let mut best = b
+    let joined : Array[SlackBot] = []
+    let next : Array[Array[SlackBot]] = []
     let mut placed = false
-    let next : Array[SlackBot] = []
-    let mut at = 0
-    for o in out {
-      if (o.station == b.station && o.serves == b.serves) || (b.user != "" && o.user == b.user) {
-        if o.rank(hub) >= best.rank(hub) { best = o }
-        if !placed { placed = true; at = next.length(); next.push(o) }
+    for g in groups {
+      let mut related = false
+      for o in g { if o.same(b) { related = true } }
+      if related {
+        if !placed { placed = true; next.push(joined) }
+        for o in g { joined.push(o) }
       } else {
-        next.push(o)
+        next.push(g)
       }
     }
-    if placed { next[at] = best } else { next.push(b) }
-    out = next
+    if !placed { next.push(joined) }
+    joined.push(b)
+    groups = next
+  }
+  let out : Array[SlackBot] = []
+  for g in groups {
+    let mut best = g[0]
+    for o in g { if o.rank(hub) > best.rank(hub) { best = o } }
+    out.push(best)
   }
   out
 }

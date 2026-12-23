@@ -170,6 +170,20 @@ test "slack_api finds a bot another station serves by its name, by the chat's id
   // A station's record that shares only the user, and an old id's that shares only the connect, are one bot still.
   pca_learn_bot(data, "gpt-old@st-c", "st-c", "", "GPT-Bot", "U3", "codex")
   debug_assert(pca_pick(data, "GPT-Bot", "", "claude") == "gpt-88@hub.ws_a at hub", "kept three times")
+  // One that moved to the Hub, told on before by a station that kept it under its whole id: no user and no wire id say so.
+  for order in [0, 1] {
+    let twice = pca_dir("bots-told-on-" + order.to_string())
+    let old = fn() -> Unit { pca_learn_bot(twice, "cl@st-a@st-b", "st-b", "", "Told-Bot", "", "claude") }
+    if order == 0 { old() }
+    pca_learn_bot(twice, "cl@st-a", "hub", "cl-99", "Told-Bot", "U4", "claude")
+    if order == 1 { old() }
+    debug_assert(pca_pick(twice, "Told-Bot", "", "codex") == "cl@st-a at hub", "told on: by name")
+    debug_assert(pca_pick(twice, "", "chat", "claude") == "cl@st-a at hub", "told on: by runtime")
+    debug_assert(pca_pick(twice, "", "cl", "codex") == "cl@st-a at hub", "told on: the chat's own")
+    // Two stations' connects of one short id are two bots.
+    pca_learn_bot(twice, "cl@st-c", "st-c", "", "Told-Bot", "U5", "claude")
+    debug_assert(pca_pick(twice, "Told-Bot", "", "codex") == "refused: multiple Slack bots named Told-Bot (cl@st-a (Told-Bot), cl@st-c (Told-Bot)): pass its id", "two of one short id")
+  }
   // The call reaches the serving station (no mesh here), not this station's config.
   for args in [pca_args([("bot", "Claude-Bot")]), pca_args([])] {
     match pca_resolve(db, data, args, true, "ember") {
