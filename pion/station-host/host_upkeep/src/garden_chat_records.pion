@@ -350,8 +350,38 @@ pub fn gc_monoid_turn(v : base_codec::Json, session : Option[(String, String)]) 
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
-/// Encodes thread metadata (title, labels, home key, parent) into a `garden.chat.v1` `meta` record string.
-pub fn gc_monoid_meta(thread : base_codec::Json, parent : String) -> String {
+pub struct GcWatchRow {
+  pub id : String
+  pub participant_id : String
+  pub name : String
+  pub kind : String
+  pub started_at : Int64
+}
+
+/// Encodes active watch jobs in `garden.chat.v1` field order (input is already unique and ordered by `jobs.id`).
+pub fn gc_encode_watches(watches : Array[GcWatchRow]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for w in watches {
+    let id = gc_clean(w.id)
+    let participant_id = gc_clean(w.participant_id)
+    if id == "" || participant_id == "" { continue }
+    let kind = if w.kind == "schedule" { "schedule" } else { "process" }
+    out.push(base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("participant_id", base_codec::json_str(participant_id)),
+      ("name", base_codec::json_str(gc_clean_or(w.name, id))),
+      ("kind", base_codec::json_str(kind)),
+      ("started_at", base_codec::json_str(gc_rfc3339_ms(w.started_at))),
+    ]))
+  }
+  out
+}
+
+fn gc_build_meta_line(
+  thread : base_codec::Json,
+  parent : String,
+  encoded_watches : Option[Array[base_codec::Json]],
+) -> String {
   let raw_title = gc_clean(gc_str(thread, "title"))
   let title = if raw_title != "" { raw_title } else { gc_clean(gc_str(thread, "auto_title")) }
   let labels : Array[base_codec::Json] = []
@@ -392,7 +422,39 @@ pub fn gc_monoid_meta(thread : base_codec::Json, parent : String) -> String {
       ("external_chat_id", base_codec::json_str(p)),
     ])))
   }
+  match encoded_watches {
+    Some(ws) => fields.push(("watches", base_codec::json_arr(ws)))
+    None => ()
+  }
   base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+/// Encodes thread metadata (title, labels, home key, parent, optional watches) into a `garden.chat.v1` `meta` record string.
+pub fn gc_monoid_meta(
+  thread : base_codec::Json,
+  parent : String,
+  watches~ : Option[Array[GcWatchRow]] = None,
+) -> String {
+  let encoded = match watches { Some(ws) => Some(gc_encode_watches(ws)); None => None }
+  gc_build_meta_line(thread, parent, encoded)
+}
+
+/// Builds the wire `meta` line (always carrying `watches` at the end, including `[]` when empty)
+/// and its canonical semantic hash (identical to pre-watches `gc_monoid_meta(thread, parent)` when
+/// `watches` is empty so existing watch-free chats are never re-uploaded).
+pub fn gc_monoid_meta_wire_and_hash(
+  thread : base_codec::Json,
+  parent : String,
+  watches : Array[GcWatchRow],
+) -> (String, String) {
+  let encoded = gc_encode_watches(watches)
+  let wire_line = garden_truncate_record(gc_build_meta_line(thread, parent, Some(encoded)))
+  let semantic_line = if encoded.length() > 0 {
+    wire_line
+  } else {
+    garden_truncate_record(gc_build_meta_line(thread, parent, None))
+  }
+  (wire_line, gc_sha256_str(semantic_line))
 }
 
 /// Encodes one `runtime_sessions` link into a `garden.chat.v1` `link` record string (or "").
@@ -551,6 +613,7 @@ pub struct GardenAdoptAcc {
   pub letter_n : Int64
   pub turn_at : Int64
   pub meta_hash : String
+  pub last_watches : Option[base_codec::Json]
   pub last_seq : Int64
   pub turn_sigs : Map[String, Int]
 }
@@ -561,6 +624,7 @@ pub fn GardenAdoptAcc::from_state(base : GardenCursorState) -> GardenAdoptAcc {
     letter_n: base.letter_n,
     turn_at: base.turn_at,
     meta_hash: base.meta_hash,
+    last_watches: None,
     last_seq: base.meta_seq,
     turn_sigs: Map::new(),
   }
@@ -571,14 +635,15 @@ pub fn garden_adopt_fold_lines(acc : GardenAdoptAcc, raw_ndjson : String, page_l
   let mut letter_n = acc.letter_n
   let mut turn_at = acc.turn_at
   let mut meta_hash = acc.meta_hash
+  let mut last_watches = acc.last_watches
   let last_seq = if page_last_seq > acc.last_seq { page_last_seq } else { acc.last_seq }
   let turn_sigs = acc.turn_sigs
   for raw_line in raw_ndjson.split("\n") {
     let line = if raw_line.ends_with("\r") { raw_line.slice(0, raw_line.length() - 1) } else { raw_line }
     let trimmed = station_common::trim_ascii(line)
     if trimmed == "" { continue }
-    let obj = match gc_parse_json(trimmed) {
-      Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    let (obj, obj_fields) = match gc_parse_json(trimmed) {
+      Some(base_codec::Json::Obj(fs)) => (base_codec::Json::Obj(fs), fs)
       _ => continue
     }
     let rec_type = gc_str(obj, "type")
@@ -596,8 +661,37 @@ pub fn garden_adopt_fold_lines(acc : GardenAdoptAcc, raw_ndjson : String, page_l
         }
       }
     } else if rec_type == "meta" {
+      let watches_opt = base_codec::json_get(obj, "watches")
+      let has_watches = watches_opt.is_some()
+      match watches_opt {
+        Some(base_codec::Json::Arr(ws)) if ws.length() > 0 => {
+          last_watches = Some(base_codec::Json::Arr(ws))
+        }
+        Some(_) => {
+          last_watches = None
+        }
+        None => ()
+      }
       if gc_is_thread_meta_obj(obj) {
-        meta_hash = gc_sha256_str(trimmed)
+        if has_watches && last_watches.is_none() {
+          let filtered : Array[(String, base_codec::Json)] = []
+          for kv in obj_fields {
+            if kv.0 != "watches" { filtered.push(kv) }
+          }
+          meta_hash = gc_sha256_str(base_codec::json_stringify(base_codec::Json::Obj(filtered)))
+        } else if !has_watches && last_watches.is_some() {
+          let merged : Array[(String, base_codec::Json)] = []
+          for kv in obj_fields { merged.push(kv) }
+          match last_watches {
+            Some(lw) => merged.push(("watches", lw))
+            None => ()
+          }
+          meta_hash = gc_sha256_str(base_codec::json_stringify(base_codec::Json::Obj(merged)))
+        } else {
+          meta_hash = gc_sha256_str(base_codec::json_stringify(obj))
+        }
+      } else if has_watches {
+        meta_hash = ""
       }
       let author_obj = base_codec::json_get(obj, "author")
       let status_obj = base_codec::json_get(obj, "status")
@@ -623,6 +717,7 @@ pub fn garden_adopt_fold_lines(acc : GardenAdoptAcc, raw_ndjson : String, page_l
     letter_n: letter_n,
     turn_at: turn_at,
     meta_hash: meta_hash,
+    last_watches: last_watches,
     last_seq: last_seq,
     turn_sigs: turn_sigs,
   }

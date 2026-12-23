@@ -245,7 +245,10 @@ fn MemberEvents::tick_throttled(self : MemberEvents, now : Int64) -> Unit {
 
 fn MemberEvents::job_committed(self : MemberEvents, id : String, prev_running~ : Option[Bool] = None) -> Unit {
   if id == "" { return }
-  let now_state = job_store_state(self.db, id)
+  let (now_state, session_key) = match self.db.first("SELECT state, session_key FROM jobs WHERE id = ?1 LIMIT 1", [base_codec::json_str(id)]) {
+    Ok(Some(r)) => (text_column(r, "state"), text_column(r, "session_key"))
+    _ => ("", "")
+  }
   if now_state == "" { return }
   let now_running = now_state == "running"
   let was_running = match prev_running {
@@ -256,6 +259,9 @@ fn MemberEvents::job_committed(self : MemberEvents, id : String, prev_running~ :
   let rows : Array[base_codec::Json] = [
     base_codec::json_obj([("type", base_codec::json_str("job")), ("id", base_codec::json_str(id))]),
   ]
+  if session_key != "" {
+    rows.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(session_key))]))
+  }
   if was_running != now_running {
     rows.push(base_codec::json_obj([("type", base_codec::json_str("workload"))]))
   }

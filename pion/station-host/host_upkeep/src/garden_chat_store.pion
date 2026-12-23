@@ -51,6 +51,11 @@ pub struct GcStationCaps {
   pub has_runtime_sessions : Bool
   pub has_turn_sync_seq : Bool
   pub has_turn_sync_seq_meta : Bool
+  pub has_jobs : Bool
+  pub has_active_watch_jobs : Bool
+  pub has_jobs_by_session : Bool
+  pub has_jobs_kind : Bool
+  pub has_thread_sessions_left_at : Bool
 }
 
 pub fn gc_empty_cursor_row(target_key : String, thread_id : Int64, address : String) -> GcThreadCursorRow {
@@ -155,8 +160,27 @@ pub fn gc_probe_station_caps(db : sql_db::Db) -> Result[GcStationCaps, String] {
     ("table", "runtime_sessions"),
     ("table", "turn_sync_seq"),
     ("table", "turn_sync_seq_meta"),
+    ("table", "jobs"),
+    ("table", "active_watch_jobs"),
+    ("index", "jobs_by_session"),
   ]) {
     Ok(xs) => xs
+    Err(e) => return Err(e.message)
+  }
+  let has_jobs = flags[6]
+  let has_jobs_kind = if has_jobs {
+    match db.first("SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'kind' LIMIT 1", []) {
+      Ok(opt) => opt.is_some()
+      Err(e) => return Err(e.message)
+    }
+  } else {
+    false
+  }
+  let has_thread_sessions_left_at = match db.first(
+    "SELECT 1 FROM pragma_table_info('thread_sessions') WHERE name = 'left_at' LIMIT 1",
+    [],
+  ) {
+    Ok(opt) => opt.is_some()
     Err(e) => return Err(e.message)
   }
   Ok(GcStationCaps::{
@@ -166,6 +190,11 @@ pub fn gc_probe_station_caps(db : sql_db::Db) -> Result[GcStationCaps, String] {
     has_runtime_sessions: flags[3],
     has_turn_sync_seq: flags[4],
     has_turn_sync_seq_meta: flags[5],
+    has_jobs: has_jobs,
+    has_active_watch_jobs: flags[7],
+    has_jobs_by_session: flags[8],
+    has_jobs_kind: has_jobs_kind,
+    has_thread_sessions_left_at: has_thread_sessions_left_at,
   })
 }
 
@@ -699,6 +728,47 @@ pub fn gc_peer_address(
   }
   peers.set(link, address)
   Ok(address)
+}
+
+pub fn gc_thread_watches(
+  station_db : sql_db::Db,
+  caps : GcStationCaps,
+  thread_id : Int64,
+) -> Result[Array[GcWatchRow], String] {
+  if !caps.has_jobs { return Ok([]) }
+  let left_cond = if caps.has_thread_sessions_left_at { " AND left_at IS NULL" } else { "" }
+  let kind_expr = if caps.has_jobs_kind { "j.kind" } else { "''" }
+  let join = if caps.has_active_watch_jobs {
+    "CROSS JOIN active_watch_jobs w INDEXED BY active_watch_jobs_session ON w.session = p.session JOIN jobs j ON j.id = w.job"
+  } else {
+    let idx = if caps.has_jobs_by_session { " INDEXED BY jobs_by_session" } else { "" }
+    "CROSS JOIN jobs j" + idx + " ON j.session_key = p.session"
+  }
+  let sql =
+  "WITH participants(session) AS (" +
+  "SELECT home FROM threads WHERE id = ?1 AND home IS NOT NULL AND home <> '' " +
+  "UNION " +
+  "SELECT session FROM thread_sessions WHERE thread = ?1" + left_cond +
+  ") " +
+  "SELECT j.id AS id, j.session_key AS participant_id, j.name AS name, " + kind_expr + " AS kind, j.started_at AS started_at " +
+  "FROM participants p " + join + " " +
+  "WHERE j.id IS NOT NULL AND j.state = 'running' AND j.watch <> 0 " +
+  "ORDER BY j.id ASC"
+  let rows = match station_db.all(sql, [sql_db::int64_to_json(thread_id)]) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  let out : Array[GcWatchRow] = []
+  for r in rows {
+    out.push(GcWatchRow::{
+      id: gc_map_str(r, "id"),
+      participant_id: gc_map_str(r, "participant_id"),
+      name: gc_map_str(r, "name"),
+      kind: gc_map_str(r, "kind"),
+      started_at: gc_map_i64(r, "started_at"),
+    })
+  }
+  Ok(out)
 }
 
 pub fn gc_thread_links_text(station_db : sql_db::Db, caps : GcStationCaps, thread_id : Int64) -> Result[String, String] {

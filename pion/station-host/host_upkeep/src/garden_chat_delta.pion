@@ -303,13 +303,13 @@ fn gc_build_delta_loaded(
     gc_query_turns_page(station_db, caps, thread_id, cur.state.turn_seq, page_lim)?
   }
 
-  if cur.garden_chat_id == "" && !gc_has_watermarks(cur.state) && entry_rows.length() == 0 && letter_rows.length() == 0 && turn_rows.length() == 0 {
+  let watches = gc_thread_watches(station_db, caps, thread_id)?
+  if cur.garden_chat_id == "" && !gc_has_watermarks(cur.state) && entry_rows.length() == 0 && letter_rows.length() == 0 && turn_rows.length() == 0 && watches.length() == 0 {
     return Ok(None)
   }
 
   let parent = gc_parent_of(station_db, sync_db, caps, b.target_key, home_ws, thread_id, thread_home=Some(gc_clean(gc_str(thread, "home"))))?
-  let meta_line = garden_truncate_record(gc_monoid_meta(thread, parent))
-  let meta_hash = gc_sha256_str(meta_line)
+  let (meta_line, meta_hash) = gc_monoid_meta_wire_and_hash(thread, parent, watches)
   let meta_changed = cur.state.meta_hash == "" || meta_hash != cur.state.meta_hash
   let links_text = gc_thread_links_text(station_db, caps, thread_id)?
   let links_hash = gc_sha256_str(links_text)

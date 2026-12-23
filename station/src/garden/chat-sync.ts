@@ -23,12 +23,11 @@ import {
   isSkippedWorkspace,
   monoidEntry,
   monoidLetter,
-  monoidMeta,
+  monoidMetaWireAndHash,
   monoidTurn,
   parsePendingState,
   parseRawPageJson,
   serializePendingState,
-  sha256Hex,
   targetKeyOf,
   threadAddress,
 } from "./chat-records.ts";
@@ -1406,8 +1405,8 @@ export class GardenChatSync {
       }
 
       const parent = this.#store.parentOf(this.#homeWs, b.targetKey, thread);
-      const metaLine = monoidMeta(thread, parent);
-      const metaHash = sha256Hex(metaLine);
+      const watches = this.#store.activeWatchesFor(thread.id);
+      const { line: metaLine, hash: metaHash } = monoidMetaWireAndHash(thread, parent, watches, this.#maxRecordBytes);
       const metaChanged = metaHash !== cursor.meta_hash;
 
       const links = this.#store.linksFor(thread.id);

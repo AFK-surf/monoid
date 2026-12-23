@@ -10,6 +10,7 @@ import { stepTurnSyncSeqBackfill } from "../store/schema.ts";
 import {
   type CursorWatermark,
   EMPTY_LINKS_HASH,
+  type WatchLike,
   clean,
   monoidLink,
   percentDecoded,
@@ -92,6 +93,11 @@ interface StoreCaps {
   hasRuntimeSessions: boolean;
   hasTurnSyncSeq: boolean;
   hasTurnSyncSeqMeta: boolean;
+  hasJobs: boolean;
+  hasActiveWatchJobs: boolean;
+  hasJobsBySession: boolean;
+  hasJobsKind: boolean;
+  hasThreadSessionsLeftAt: boolean;
 }
 
 const CHAT_SYNC_SCHEMA = `
@@ -195,6 +201,11 @@ export class GardenChatStore {
     hasRuntimeSessions: false,
     hasTurnSyncSeq: false,
     hasTurnSyncSeqMeta: false,
+    hasJobs: false,
+    hasActiveWatchJobs: false,
+    hasJobsBySession: false,
+    hasJobsKind: false,
+    hasThreadSessionsLeftAt: false,
   };
 
   constructor(data: string, storePath: string) {
@@ -284,17 +295,39 @@ export class GardenChatStore {
   #probeCaps(store: DatabaseSync): StoreCaps {
     const rows = store
       .prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('letters', 'letter_deliveries', 'opened_chats', 'runtime_sessions', 'turn_sync_seq', 'turn_sync_seq_meta')",
+        "SELECT type, name FROM sqlite_master WHERE " +
+          "(type = 'table' AND name IN ('letters', 'letter_deliveries', 'opened_chats', 'runtime_sessions', 'turn_sync_seq', 'turn_sync_seq_meta', 'jobs', 'active_watch_jobs')) " +
+          "OR (type = 'index' AND name = 'jobs_by_session')",
       )
-      .all() as unknown as Array<{ name: string }>;
-    const names = new Set(rows.map((r) => r.name));
+      .all() as unknown as Array<{ type: string; name: string }>;
+    const tables = new Set<string>();
+    let hasJobsBySession = false;
+    for (const r of rows) {
+      if (r.type === "table") tables.add(r.name);
+      else if (r.type === "index" && r.name === "jobs_by_session") hasJobsBySession = true;
+    }
+    const hasJobs = tables.has("jobs");
+    let hasJobsKind = false;
+    if (hasJobs) {
+      const col = store
+        .prepare("SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'kind' LIMIT 1")
+        .get();
+      hasJobsKind = col !== undefined;
+    }
+    const hasThreadSessionsLeftAt =
+      store.prepare("SELECT 1 FROM pragma_table_info('thread_sessions') WHERE name = 'left_at' LIMIT 1").get() !== undefined;
     return {
-      hasLetters: names.has("letters"),
-      hasLetterDeliveries: names.has("letter_deliveries"),
-      hasOpenedChats: names.has("opened_chats"),
-      hasRuntimeSessions: names.has("runtime_sessions"),
-      hasTurnSyncSeq: names.has("turn_sync_seq"),
-      hasTurnSyncSeqMeta: names.has("turn_sync_seq_meta"),
+      hasLetters: tables.has("letters"),
+      hasLetterDeliveries: tables.has("letter_deliveries"),
+      hasOpenedChats: tables.has("opened_chats"),
+      hasRuntimeSessions: tables.has("runtime_sessions"),
+      hasTurnSyncSeq: tables.has("turn_sync_seq"),
+      hasTurnSyncSeqMeta: tables.has("turn_sync_seq_meta"),
+      hasJobs,
+      hasActiveWatchJobs: tables.has("active_watch_jobs"),
+      hasJobsBySession,
+      hasJobsKind,
+      hasThreadSessionsLeftAt,
     };
   }
 
@@ -676,6 +709,26 @@ export class GardenChatStore {
       : { rows: raw, truncated: false };
   }
 
+  activeWatchesFor(threadId: number): WatchLike[] {
+    if (!this.#caps.hasJobs) return [];
+    const leftCond = this.#caps.hasThreadSessionsLeftAt ? " AND left_at IS NULL" : "";
+    const kindExpr = this.#caps.hasJobsKind ? "j.kind" : "''";
+    const join = this.#caps.hasActiveWatchJobs
+      ? "CROSS JOIN active_watch_jobs w INDEXED BY active_watch_jobs_session ON w.session = p.session JOIN jobs j ON j.id = w.job"
+      : `CROSS JOIN jobs j${this.#caps.hasJobsBySession ? " INDEXED BY jobs_by_session" : ""} ON j.session_key = p.session`;
+    const sql =
+      "WITH participants(session) AS (" +
+      "SELECT home FROM threads WHERE id = ?1 AND home IS NOT NULL AND home <> '' " +
+      "UNION " +
+      `SELECT session FROM thread_sessions WHERE thread = ?1${leftCond}` +
+      ") " +
+      `SELECT j.id AS id, j.session_key AS participant_id, j.name AS name, ${kindExpr} AS kind, j.started_at AS started_at ` +
+      `FROM participants p ${join} ` +
+      "WHERE j.id IS NOT NULL AND j.state = 'running' AND j.watch <> 0 " +
+      "ORDER BY j.id ASC";
+    return this.#store().prepare(sql).all(threadId) as unknown as WatchLike[];
+  }
+
   hasAnyContent(threadId: number): boolean {
     const db = this.#store();
     if (db.prepare("SELECT 1 FROM entries WHERE thread = ? LIMIT 1").get(threadId) !== undefined) return true;
@@ -683,7 +736,8 @@ export class GardenChatStore {
       return true;
     }
     if (!this.#caps.hasTurnSyncSeq) throw new Error("turn_sync_seq table not ready");
-    return db.prepare("SELECT 1 FROM turn_sync_seq WHERE thread_id = ? LIMIT 1").get(threadId) !== undefined;
+    if (db.prepare("SELECT 1 FROM turn_sync_seq WHERE thread_id = ? LIMIT 1").get(threadId) !== undefined) return true;
+    return this.activeWatchesFor(threadId).length > 0;
   }
 
   /**
