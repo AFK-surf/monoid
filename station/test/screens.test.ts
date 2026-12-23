@@ -34,7 +34,7 @@ import { USAGES, SimInput } from "../src/screens/sim-input.ts";
 import type { SimDebug } from "../src/screens/sim-debug.ts";
 import { OPEN_TIMEOUT_MS, SIMCTL, Simulator, Simulators, bootedOf, deviceTypeName, runtimeName, screenOf } from "../src/screens/simulator.ts";
 import { WindowsDesktop, screenBinary } from "../src/screens/win-desktop.ts";
-import { CaptureStrikes } from "../src/screens/android.ts";
+import { CaptureStrikes } from "../src/screens/capture-strikes.ts";
 import { KEYS, WinInput } from "../src/screens/win-input.ts";
 import { type AudioFrame, CLIP_PNG_MAX, CLIP_TEXT_MAX, CURSOR_PNG_MAX, CURSOR_SHAPE, type Clip, type ClipType, type Frame, type ScreenAccess, type ScreenInput, type ScreenSource, type ScreenView, type ViewOptions, codecFor, cursorImageShape } from "../src/screens/source.ts";
 import { WINDOWS } from "../src/platform/index.ts";
@@ -3986,7 +3986,8 @@ test("the simulators booted, as simctl lists them: their runtime's name, their s
     { udid: "5A25EA86-3568-43D6-9068-8B2CB5FADB26", name: "iPhone 17", runtime: "iOS 26.2", type: "com.apple.CoreSimulator.SimDeviceType.iPhone-17", bootedAt: Date.parse("2026-11-06T08:33:59Z") },
     { udid: "6518D637-E9E0-4293-B844-EAC38471B04F", name: "Apple Vision Pro", runtime: "visionOS 27.0", type: "" },
   ]);
-  assert.deepEqual(bootedOf(null), []);
+  for (const bad of [null, {}, { devices: null }, { devices: [] }]) assert.throws(() => bootedOf(bad));
+  assert.deepEqual(bootedOf({ devices: {} }), []);
   assert.equal(runtimeName("com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4"), "iOS 27.2");
   assert.equal(runtimeName("something else"), "something else");
   assert.equal(deviceTypeName("com.apple.CoreSimulator.SimDeviceType.iPhone-11-Pro"), "iPhone 11 Pro");

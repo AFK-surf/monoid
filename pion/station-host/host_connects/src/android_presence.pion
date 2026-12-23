@@ -309,12 +309,16 @@ fn android_strike(state : AndroidStrikes, now : Int64, opened_at : Int64, lived 
   (AndroidStrikes::{ends:kept.to_imm(),before:row},!said)
 }
 
-fn AndroidScreen::strike(self : AndroidScreen, now : Int64, opened_at : Int64, lived : Int64) -> Bool {
-  let state = self.strikes.lock()
+fn capture_strike(strikes : Mutex[AndroidStrikes], now : Int64, opened_at : Int64, lived : Int64) -> Bool {
+  let state = strikes.lock()
   let (next,again) = android_strike(state,now,opened_at,lived)
-  self.strikes.set(next)
-  self.strikes.unlock()
+  strikes.set(next)
+  strikes.unlock()
   again
+}
+
+fn AndroidScreen::strike(self : AndroidScreen, now : Int64, opened_at : Int64, lived : Int64) -> Bool {
+  capture_strike(self.strikes,now,opened_at,lived)
 }
 
 // How a view's stream that had opened ends, said once and at once as it does, before anything is cleaned up: what is

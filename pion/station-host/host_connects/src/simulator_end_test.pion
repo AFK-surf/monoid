@@ -1,0 +1,491 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+import "station_sys"
+
+fn sim_end_be32(buf : Bytes, off : Int, v : Int) -> Unit {
+  buf[off] = ((v >> 24) & 255).to_byte()
+  buf[off + 1] = ((v >> 16) & 255).to_byte()
+  buf[off + 2] = ((v >> 8) & 255).to_byte()
+  buf[off + 3] = (v & 255).to_byte()
+}
+
+fn sim_end_helper_frame(kind : Int, body : Bytes) -> Bytes {
+  let out = Bytes::new(5 + body.length())
+  out[0] = kind.to_byte()
+  sim_end_be32(out, 1, body.length())
+  for i in 0..<body.length() { out[5 + i] = body[i] }
+  out
+}
+
+fn sim_end_write_fd(fd : Int, data : Bytes) -> Bool {
+  let n = data.length()
+  let p = ptr_alloc(n.to_int64())
+  for i in 0..<n { ptr_write_u8(p, i.to_int64(), data[i].to_int() & 255) }
+  let ok = hc_unix_write_all(fd, -1, 5000, p, n) == 0
+  ptr_free(p)
+  ok
+}
+
+fn sim_end_read_fd_once(fd : Int, cap : Int) -> Unit {
+  let p = ptr_alloc(cap.to_int64())
+  let _ = hc_unix_read_wait(fd, -1, 5000, p, cap)
+  ptr_free(p)
+}
+
+fn sim_end_read_reply_and_frames(w : World, fd : Int) -> (String, Array[(Int, String)]) {
+  let _ = tcp_set_nonblock(w, fd, true)
+  let cap = 16384
+  let p = ptr_alloc(cap.to_int64())
+  let mut buf = Bytes::new(0)
+  let mut head = ""
+  let out : Array[(Int, String)] = []
+  let until = clock_monotonic_us() + 5000000L
+  while clock_monotonic_us() < until {
+    let left = ((until - clock_monotonic_us() + 999L) / 1000L).to_int()
+    if left <= 0 { break }
+    let n = hc_unix_read_wait(fd, -1, left, p, cap)
+    if n <= 0 { break }
+    let raw = bytes_from_ptr(p, n)
+    let next = Bytes::new(buf.length() + raw.length())
+    buf.blit_to(next, 0, 0, buf.length())
+    raw.blit_to(next, 0, buf.length(), raw.length())
+    buf = next
+    if head == "" {
+      let mut nl = -1
+      for i in 0..<buf.length() { if buf[i].to_int() == 10 { nl = i; break } }
+      if nl >= 0 {
+        head = buf.slice(0, nl).to_string()
+        buf = buf.slice(nl + 1, buf.length())
+      }
+    }
+    if head != "" {
+      while buf.length() >= 5 {
+        let sz = screen_u32(buf, 1).to_int()
+        if buf.length() < 5 + sz { break }
+        out.push((buf[0].to_int(), buf.slice(5, 5 + sz).to_string()))
+        buf = buf.slice(5 + sz, buf.length())
+      }
+    }
+  }
+  ptr_free(p)
+  let _ = w
+  debug_assert(head.contains("200") == false || buf.length() == 0, "no truncated trailing screen frame bytes: rem=" + buf.length().to_string())
+  (head, out)
+}
+
+test "CoreSimulator capture-end probe, strikes, deadline from probe start, and shutdown removal" (w : World) {
+  station_sys::set_world(w)
+  let dir = make_temp_dir("sim-end-core")
+  let (simctl, mode, log) = sim_test_fake_simctl(dir)
+  let udid = "33333333-3333-3333-3333-333333333333"
+  let id = "simulator:" + udid
+  let views = ScreenViews::new()
+  let sims = SimulatorScreens::new(views, None, Mutex::new(Map::new()), simctl=simctl, devices_dir=dir, darwin=true, list_timeout_ms=60000)
+  let stop = host_runtime::CancelToken::new()
+  sim_test_set_reply(dir, "ok", sim_test_booted_json(udid, "Sim"))
+  debug_assert(sims.refresh(w, stop), "initial boot succeeds")
+  let sim = match sims.lookup(id) { Some(e) => e; None => panic("missing device") }
+  let tok = sim.stop
+  // 1. Booted quick ends: 3 silent reopens, 4th said with fallback reason, explicit reason preserved.
+  let mut t = 10000000L
+  for i in 0..<3 {
+    let end = simulator_view_end(w, stop, sims, sim, t - 100000L, t, by_us=clock_monotonic_us() + SIMULATOR_END_WAIT_US)
+    debug_assert(end is EndAgain, "quick end " + i.to_string() + " silently reopens")
+    t += 5000000L
+  }
+  let end4 = simulator_view_end(w, stop, sims, sim, t - 100000L, t, by_us=clock_monotonic_us() + SIMULATOR_END_WAIT_US)
+  debug_assert(match end4 { EndSaid(s) => s == "the capture ended"; _ => false }, "4th quick end is said with fallback reason")
+  let end5 = simulator_view_end(w, stop, sims, sim, t + 4900000L, t + 5000000L, err="helper exited", by_us=clock_monotonic_us() + SIMULATOR_END_WAIT_US)
+  debug_assert(end5 is EndAgain && simulator_end_reason("helper exited") == "helper exited", "explicit reason preserved")
+  // 2. Failed read or expired deadline -> Said (never Gone, never Again, NOT counted).
+  let s_after5 = sim.strikes.lock(); sim.strikes.unlock()
+  debug_assert(s_after5.before == 0 && s_after5.ends.length() == 5, "5 ends recorded")
+  sim_test_set_reply(dir, "fail", "")
+  let end_fail = simulator_view_end(w, stop, sims, sim, t + 10000000L, t + 10100000L, by_us=clock_monotonic_us() + SIMULATOR_END_WAIT_US)
+  debug_assert(match end_fail { EndSaid(s) => s.contains("did not list"); _ => false }, "failed read reports failure")
+  let s_after_fail = sim.strikes.lock(); sim.strikes.unlock()
+  debug_assert(s_after_fail.before == 0 && s_after_fail.ends.length() == 5, "failed read does not count a strike")
+  let calls_before_to = sim_test_call_count(w, log)
+  let end_to = simulator_view_end(w, stop, sims, sim, t + 15000000L, t + 15100000L, by_us=clock_monotonic_us() - 1000L)
+  debug_assert(match end_to { EndSaid(s) => s.contains("in time"); _ => false } && sim_test_call_count(w, log) == calls_before_to, "expired deadline reports timeout without running simctl")
+  let s_after_to = sim.strikes.lock(); sim.strikes.unlock()
+  debug_assert(s_after_to.before == 0 && s_after_to.ends.length() == 5, "timeout does not count a strike")
+  // 3. Strikes kept across refresh, views dying together count once, steady capture resets count.
+  sim_test_set_reply(dir, "ok", sim_test_booted_json(udid, "Sim"))
+  let v_base = t + 30000000L
+  let g1 = simulator_view_end(w, stop, sims, sim, v_base - 100000L, v_base, by_us=clock_monotonic_us() + SIMULATOR_END_WAIT_US)
+  let g2 = simulator_view_end(w, stop, sims, sim, v_base - 50000L, v_base + 500000L, by_us=clock_monotonic_us() + SIMULATOR_END_WAIT_US)
+  debug_assert(g1 is EndAgain && g2 is EndAgain, "views dying together both reopen")
+  debug_assert(sims.refresh(w, stop), "refresh while still booted")
+  let sim_kept = match sims.lookup(id) { Some(e) => e; None => panic("missing kept device") }
+  let m3 = simulator_view_end(w, stop, sims, sim_kept, v_base + 4900000L, v_base + 5000000L, by_us=clock_monotonic_us() + SIMULATOR_END_WAIT_US)
+  let m4 = simulator_view_end(w, stop, sims, sim_kept, v_base + 9900000L, v_base + 10000000L, by_us=clock_monotonic_us() + SIMULATOR_END_WAIT_US)
+  debug_assert(m3 is EndAgain && m4 is EndSaid(_), "together counted once and strikes kept across refresh")
+  let st = v_base + 50000000L
+  let steady_end = simulator_view_end(w, stop, sims, sim_kept, st - ANDROID_STEADY_US, st, by_us=clock_monotonic_us() + SIMULATOR_END_WAIT_US)
+  debug_assert(steady_end is EndAgain, "steady capture reopens and resets count")
+  for i in 0..<3 {
+    let at = st + (i + 1).to_int64() * 5000000L
+    let e_ok = simulator_view_end(w, stop, sims, sim_kept, at - 100000L, at, by_us=clock_monotonic_us() + SIMULATOR_END_WAIT_US)
+    debug_assert(e_ok is EndAgain, "quick end after steady " + i.to_string() + " reopens")
+  }
+  let at4 = st + 20000000L
+  let end_after_steady = simulator_view_end(w, stop, sims, sim_kept, at4 - 100000L, at4, by_us=clock_monotonic_us() + SIMULATOR_END_WAIT_US)
+  debug_assert(end_after_steady is EndSaid(_), "4th quick end after steady is said")
+  // 4. Station stopping never confirms gone; shutdown removes entry, cancels stop, notifies views, clears strikes on reboot.
+  let stopped = host_runtime::CancelToken::new()
+  host_runtime::cancel(stopped)
+  sim_test_set_reply(dir, "empty", "")
+  let end_stop = simulator_view_end(w, stopped, sims, sim_kept, st + 30000000L, st + 30100000L, by_us=clock_monotonic_us() + SIMULATOR_END_WAIT_US)
+  debug_assert(end_stop is EndQuiet && sims.lookup(id).is_some(), "station stop never reports gone or drops entry")
+  let v_before_gone = views.version()
+  let end_gone = simulator_view_end(w, stop, sims, sim_kept, st + 30000000L, st + 30100000L, by_us=clock_monotonic_us() + SIMULATOR_END_WAIT_US)
+  debug_assert(end_gone is EndGone && host_runtime::cancelled(tok) && sims.lookup(id).is_none() && views.version() > v_before_gone, "confirmed shutdown drops entry, cancels token, notifies views")
+  sim_test_set_reply(dir, "ok", sim_test_booted_json(udid, "Sim"))
+  debug_assert(sims.refresh(w, stop), "re-boot succeeds")
+  let sim_new = match sims.lookup(id) { Some(e) => e; None => panic("missing rebooted device") }
+  let s_new = sim_new.strikes.lock(); sim_new.strikes.unlock()
+  debug_assert(s_new.before == 0 && s_new.ends.length() == 0, "shutdown cleared strikes")
+  // 5. Old ended_at (10 s ago) with no explicit by_us still gets a fresh 5 s deadline from probe start and runs simctl
+  //    (tested on sim_new so synthetic timestamps above are never mixed with clock_monotonic_us() on freshly booted VMs).
+  let old_at = clock_monotonic_us() - 10000000L
+  let calls_before_old = sim_test_call_count(w, log)
+  let end_old = simulator_view_end(w, stop, sims, sim_new, old_at - 100000L, old_at)
+  debug_assert(end_old is EndAgain && sim_test_call_count(w, log) == calls_before_old + 1, "old ended_at still runs simctl with deadline from probe start")
+  sim_test_rm_files([simctl, mode, log, dir + "/reply.json"], [dir])
+}
+
+test "CoreSimulator probe bypasses blocked refresh_mu and blocked devicetypes, cancels on client leave, and preserves desktop" (w : World) {
+  station_sys::set_world(w)
+  let dir = make_temp_dir("sim-end-iso")
+  let gate = dir + "/gate"
+  let entered = dir + "/entered"
+  let gate_t = dir + "/gate_t"
+  let entered_t = dir + "/entered_t"
+  let gate_c = dir + "/gate_c"
+  let entered_c = dir + "/entered_c"
+  let mode = dir + "/mode"
+  let log = dir + "/calls.log"
+  let simctl = dir + "/simctl"
+  let udid = "44444444-4444-4444-4444-444444444444"
+  let id = "simulator:" + udid
+  let tid = "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro"
+  let stop = host_runtime::CancelToken::new()
+  debug_assert(host_upkeep::command(w, stop, ["/usr/bin/mkfifo", entered, gate, entered_t, gate_t, entered_c, gate_c], 5000).is_ok(), "create fifos")
+  let script = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"" + log + "\"\nif [ \"$3\" = \"devicetypes\" ]; then\n  printf '1\\n' > \"" + entered_t + "\"\n  read -r _ < \"" + gate_t + "\"\n  printf '{\"devicetypes\":[]}'\n  exit 0\nfi\nread -r m < \"" + mode + "\" 2>/dev/null\nif [ \"$m\" = \"gated\" ]; then\n  printf '1\\n' > \"" + entered + "\"\n  read -r _ < \"" + gate + "\"\n  printf '%s' '" + sim_test_booted_json(udid, "Sim", type_id=tid) + "'\n  exit 0\nfi\nif [ \"$m\" = \"gated_c\" ]; then\n  printf '1\\n' > \"" + entered_c + "\"\n  read -r _ < \"" + gate_c + "\"\n  printf '%s' '" + sim_test_booted_json(udid, "Sim") + "'\n  exit 0\nfi\nif [ \"$m\" = \"empty\" ]; then\n  printf '{\"devices\":{}}'\n  exit 0\nfi\nprintf '%s' '" + sim_test_booted_json(udid, "Sim") + "'\n"
+  debug_assert(station_sys::write_file_atomic(simctl, script.to_bytes(), mode=493), "write fake simctl")
+  let sims = SimulatorScreens::new(ScreenViews::new(), None, Mutex::new(Map::new()), simctl=simctl, devices_dir=dir, darwin=true, list_timeout_ms=60000)
+  debug_assert(write_atomic_bytes(mode, "booted\n".to_bytes()), "set booted")
+  debug_assert(sims.refresh(w, stop), "seed booted")
+  let sim = match sims.lookup(id) { Some(e) => e; None => panic("missing device") }
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+
+  // 1. While refresh #1 holds refresh_mu (blocked on gate FIFO), probe STILL completes AND client-leave STILL cancels,
+  //    BOTH asserted BEFORE releasing gate!
+  debug_assert(write_atomic_bytes(mode, "gated\n".to_bytes()), "set gated")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { let _ = sims.refresh(w, stop) })
+    debug_assert(host_upkeep::command(w, stop, ["/bin/cat", entered], 10000).is_ok(), "refresh #1 holds refresh_mu")
+    // (a) Probe completes as EndGone while refresh #1 is still blocked.
+    debug_assert(write_atomic_bytes(mode, "empty\n".to_bytes()), "set empty")
+    let now = clock_monotonic_us()
+    let end_bypass = simulator_view_end(w, stop, sims, sim, now - 100000L, now)
+    debug_assert(end_bypass is EndGone && sims.lookup(id).is_none(), "probe bypassed blocked refresh_mu and reported gone")
+    // (b) Re-seed via entries so we can test client-leave while refresh #1 is STILL holding refresh_mu.
+    let sim_c = SimulatorEntry::{screen:sim.screen,stop:host_runtime::CancelToken::new(),strikes:Mutex::new(android_strikes_new())}
+    sims.entries.set([sim_c])
+    debug_assert(write_atomic_bytes(mode, "gated_c\n".to_bytes()), "set gated_c")
+    let cancel_res : Mutex[Result[Unit, String]] = Mutex::new(Ok(()))
+    scope(w, fn(s2 : Scope) -> Unit {
+      let (cfd, sfd) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+      spawn(s2, fn() -> Unit {
+        let _ = tcp_set_nonblock(w, sfd, true)
+        let lstop = host_runtime::CancelToken::new()
+        let opened_r : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, lstop)
+        if let Ok(r) = opened_r {
+          let _ = r.add(w, sfd, 0, net::EV_READ)
+          let link = SocketStream::{ fd: sfd, reactor: r, stream: host_runtime::Stream::new(sfd), stop: lstop, received: "", eof: false }
+          let t = ViewTiming::new()
+          t.started = true
+          t.ended_at = clock_monotonic_us()
+          t.opened_at = t.ended_at - 100000L
+          let _ = cancel_res.lock(); cancel_res.set(simulator_finish_view(w, link, Some(sims), Some(sim_c), words, "capture broke", t, by_us=clock_monotonic_us() + SIMULATOR_END_WAIT_US)); cancel_res.unlock()
+          r.close(w)
+        }
+        tcp_close(w, sfd)
+      })
+      debug_assert(host_upkeep::command(w, stop, ["/bin/cat", entered_c], 10000).is_ok(), "probe blocked on gate_c")
+      tcp_close(w, cfd)
+    })
+    let got_cancel = cancel_res.lock(); cancel_res.unlock()
+    let sc = sim_c.strikes.lock(); sim_c.strikes.unlock()
+    debug_assert(got_cancel == Err("capture broke") && sc.ends.length() == 0 && sc.before == 0, "client leave aborts probe immediately even while refresh_mu is held")
+    // Now release refresh #1's devices FIFO, wait for its uncached devicetypes FIFO to block, and probe AGAIN before releasing gate_t!
+    debug_assert(host_upkeep::command(w, stop, ["/bin/sh", "-c", "printf 'go\\n' > \"$1\"", "_", gate], 10000).is_ok(), "release refresh #1 devices")
+    debug_assert(host_upkeep::command(w, stop, ["/bin/cat", entered_t], 10000).is_ok(), "refresh #1 blocked on uncached devicetypes")
+    debug_assert(write_atomic_bytes(mode, "booted\n".to_bytes()), "set booted")
+    let now2 = clock_monotonic_us()
+    let end_dt = simulator_view_end(w, stop, sims, sim_c, now2 - 100000L, now2)
+    debug_assert(end_dt is EndAgain, "probe bypassed blocked uncached devicetypes query")
+    debug_assert(host_upkeep::command(w, stop, ["/bin/sh", "-c", "printf 'go\\n' > \"$1\"", "_", gate_t], 10000).is_ok(), "release devicetypes")
+  })
+
+  // 2. Socket-level finish_view: broken (writer_failed), Again (silent), Said (failed), desktop (unchanged even with writer_failed).
+  debug_assert(write_atomic_bytes(mode, "booted\n".to_bytes()), "set booted")
+  debug_assert(sims.refresh(w, stop), "re-seed booted")
+  let sim2 = match sims.lookup(id) { Some(e) => e; None => panic("missing device") }
+  let run_finish = fn(use_sim : Bool, writer_failed : Bool, err : String, at_us : Int64) -> (Result[Unit, String], Array[(Int, String)]) {
+    let (cfd, sfd) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+    let lstop = host_runtime::CancelToken::new()
+    let res : Mutex[Result[Unit, String]] = Mutex::new(Ok(()))
+    let mut frames : Array[(Int, String)] = []
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let _ = tcp_set_nonblock(w, sfd, true)
+        let opened_r : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, lstop)
+        if let Ok(r) = opened_r {
+          let _ = r.add(w, sfd, 0, net::EV_READ)
+          let link = SocketStream::{ fd: sfd, reactor: r, stream: host_runtime::Stream::new(sfd), stop: lstop, received: "", eof: false }
+          let t = ViewTiming::new()
+          t.started = true
+          t.ended_at = at_us
+          t.opened_at = at_us - 100000L
+          if writer_failed { t.writer_failed.store(1) }
+          let _ = res.lock(); res.set(simulator_finish_view(w, link, Some(sims), if use_sim { Some(sim2) } else { None }, words, err, t, by_us=clock_monotonic_us() + SIMULATOR_END_WAIT_US)); res.unlock()
+          r.close(w)
+        }
+        tcp_close(w, sfd)
+      })
+      frames = sim_test_read_frames(w, cfd)
+      tcp_close(w, cfd)
+    })
+    let got_res = res.lock(); res.unlock()
+    (got_res, frames)
+  }
+  let base_us = clock_monotonic_us()
+  let before_broken = sim_test_call_count(w, log)
+  let (rb, fb) = run_finish(true, true, "broken write", base_us)
+  debug_assert(rb.is_err() && fb.length() == 0 && sim_test_call_count(w, log) == before_broken, "writer_failed sends nothing and skips simctl")
+  let (ra, fa) = run_finish(true, false, "", base_us + 5000000L)
+  debug_assert(ra.is_ok() && fa.length() == 0, "quick end 2 ends silently with no frame")
+  let _ = run_finish(true, false, "", base_us + 10000000L)
+  let (rs, fs) = run_finish(true, false, "", base_us + 15000000L)
+  debug_assert(rs.is_ok() && fs.length() == 1 && fs[0].0 == 3 && fs[0].1.contains("the capture ended"), "4th quick end sends station.screen.failed with fallback reason")
+  let (rd, fd) = run_finish(false, false, "", base_us + 25000000L)
+  debug_assert(rd.is_ok() && fd.length() == 1 && fd[0].0 == 3 && fd[0].1.contains("\"ended\":\"gone\""), "desktop empty error keeps existing gone message")
+  let (rd2, fd2) = run_finish(false, false, "encoder died", base_us + 30000000L)
+  debug_assert(rd2.is_ok() && fd2.length() == 1 && fd2[0].0 == 3 && fd2[0].1.contains("\"ended\":\"encoder died\""), "desktop error keeps raw message")
+  let (rd3, fd3) = run_finish(false, true, "encoder died", base_us + 35000000L)
+  debug_assert(rd3.is_ok() && fd3.length() == 1 && fd3[0].0 == 3 && fd3[0].1.contains("\"ended\":\"encoder died\""), "desktop with writer_failed still writes its original ended frame")
+  sim_test_rm_files([simctl, mode, log, gate, entered, gate_t, entered_t, gate_c, entered_c], [dir])
+}
+
+test "CoreSimulator over callback fires before writer drains and without writer_failed" (w : World) {
+  station_sys::set_world(w)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let (over_cfd, over_sfd) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+  let over_ch : Channel[Unit] = Channel::new(1)
+  let wf = AtomicInt::new(0)
+  let wf_at_over = AtomicInt::new(-1)
+  let mut got = 0
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let big_jpg = Bytes::new(4194304)
+      let local_options = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("jpeg")]))]))
+      let lstop = host_runtime::CancelToken::new()
+      let views = ScreenViews::new()
+      let cap = ScreenCapture::{
+        next: fn(_first : Bool, _force : Bool) -> Result[Option[ScreenVideo], String] { Err("capture broke") },
+        input: fn(_a, _b, _c) { Ok(()) },
+        volume: None, desktop: None, browser_clip: None, browser_mic: None, browser_login: None, browser_passkeys: None, rate: None,
+        screen: "simulator:over", title: "Sim", address: "", owner: "", farview: false, meta: None, gone: None, wake: None,
+      }
+      let _ = tcp_set_nonblock(w, over_sfd, true)
+      let opened_o : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, lstop)
+      if let Ok(r) = opened_o {
+        let _ = r.add(w, over_sfd, 0, net::EV_READ)
+        let link = SocketStream::{ fd: over_sfd, reactor: r, stream: host_runtime::Stream::new(over_sfd), stop: lstop, received: "", eof: false }
+        let _ = run_screen_stream(w, link, views, None, cap, jpeg_screen_video(16, 16, big_jpg), local_options, 10, words, ScreenLinkStats::new(None), writer_failed=Some(wf), over=Some(fn() -> Unit {
+          wf_at_over.store(wf.load())
+          let _ = over_ch.try_send(())
+        }))
+        r.close(w)
+      }
+      tcp_close(w, over_sfd)
+    })
+    // The client reads nothing until `over`: said only once the writer was done, it would come after the writer's own
+    // timeout, and the picture would be cut short.
+    let _ = over_ch.recv()
+    let p = ptr_alloc(65536L)
+    while true {
+      let n = hc_unix_read_wait(over_cfd, -1, 5000, p, 65536)
+      if n <= 0 { break }
+      got = got + n
+    }
+    ptr_free(p)
+    tcp_close(w, over_cfd)
+  })
+  debug_assert(wf_at_over.load() == 0 && got > 4194304, "over came while the writer still had the picture to send, got: " + got.to_string())
+}
+
+test "CoreSimulator desktop_screen_link wires helper disconnect to silent reopen or gone" (w : World) {
+  station_sys::set_world(w)
+  let dir = make_temp_dir("sim-link")
+  debug_assert(station_sys::mkdir_p(dir + "/helper"), "mkdir helper")
+  debug_assert(write_atomic_bytes(dir + "/helper/token", "tok\n".to_bytes()), "write helper token")
+  let sock_path = dir + "/helper/helper.sock"
+  let (simctl, mode, log) = sim_test_fake_simctl(dir)
+  let udid = "55555555-5555-5555-5555-555555555555"
+  let id = "simulator:" + udid
+  let sims = SimulatorScreens::new(ScreenViews::new(), None, Mutex::new(Map::new()), simctl=simctl, devices_dir=dir, darwin=true, list_timeout_ms=60000)
+  let stop = host_runtime::CancelToken::new()
+  let reader = ScreenReader::{ name: "a", device: "d", client: "c", app: "a", self_id: "" }
+  let ask = "{\"codecs\":[\"jpeg\"]}"
+  let run_link = fn(after_mode : String) -> Array[(Int, String)] {
+    sim_test_set_reply(dir, "ok", sim_test_booted_json(udid, "Sim"))
+    debug_assert(sims.refresh(w, stop), "seed booted")
+    let _ = station_sys::unlink(sock_path)
+    let lfd = hc_unix_listen_0600(sock_path.as_cstr())
+    let _ = sock_path.length()
+    debug_assert(lfd >= 0, "listen fake helper socket")
+    let (cfd, sfd) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+    let mut frames : Array[(Int, String)] = []
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        // Conn 1: helper.ensure hello
+        let h1 = hc_unix_accept(lfd, -1, 5000)
+        if h1 >= 0 {
+          sim_end_read_fd_once(h1, 512)
+          let _ = sim_end_write_fd(h1, "{\"ok\":true}\n".to_bytes())
+          hc_unix_close(h1)
+        }
+        // Conn 2: simulator.view -> send JPEG config (kind 2) + 1 frame (kind 3), then disconnect helper.
+        let h2 = hc_unix_accept(lfd, -1, 5000)
+        if h2 >= 0 {
+          sim_end_read_fd_once(h2, 1024)
+          sim_test_set_reply(dir, after_mode, sim_test_booted_json(udid, "Sim"))
+          let cfg = Bytes::new(8)
+          sim_end_be32(cfg, 0, 16)
+          sim_end_be32(cfg, 4, 16)
+          let jpg = Bytes::new(13)
+          jpg[0] = 1.to_byte()
+          jpg[9] = 255.to_byte()
+          jpg[10] = 216.to_byte()
+          jpg[11] = 255.to_byte()
+          jpg[12] = 217.to_byte()
+          let _ = sim_end_write_fd(h2, sim_end_helper_frame(2, cfg))
+          let _ = sim_end_write_fd(h2, sim_end_helper_frame(3, jpg))
+          hc_unix_close(h2)
+        }
+        hc_unix_close(lfd)
+      })
+      spawn(s, fn() -> Unit {
+        let helper = DesktopHelper::with_hooks(dir, dir)
+        helper.installed.with_lock(fn(inst) { inst[0] = dir })
+        let _ = tcp_set_nonblock(w, sfd, true)
+        let opened_l : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+        if let Ok(r) = opened_l {
+          let _ = r.add(w, sfd, 0, net::EV_READ)
+          let link = SocketStream::{ fd: sfd, reactor: r, stream: host_runtime::Stream::new(sfd), stop, received: "", eof: false }
+          let _ = desktop_screen_link(w, link, dir, dir, ScreenViews::new(), reader, ask, false, id, 0L, None, Some(helper), Some(sims))
+          r.close(w)
+        }
+        tcp_close(w, sfd)
+      })
+      let (status, got_frames) = sim_end_read_reply_and_frames(w, cfd)
+      debug_assert(status.contains("200"), "desktop_screen_link replied 200, got: " + status)
+      frames = got_frames
+      tcp_close(w, cfd)
+    })
+    frames
+  }
+  let has_ended = fn(frames : Array[(Int, String)]) -> (Bool, Bool) {
+    let mut any = false
+    let mut gone = false
+    for f in frames {
+      if f.0 == 3 && f.1.contains("\"ended\"") {
+        any = true
+        if f.1.contains("\"ended\":\"gone\"") { gone = true }
+      }
+    }
+    (any, gone)
+  }
+  let (booted_ended, _) = has_ended(run_link("ok"))
+  debug_assert(!booted_ended, "booted simulator helper disconnect ends silently with no ended frame")
+  let (empty_ended, empty_gone) = has_ended(run_link("empty"))
+  debug_assert(empty_ended && empty_gone, "shut down simulator helper disconnect sends gone frame")
+  let _ = station_sys::unlink(sock_path)
+  sim_test_rm_files([simctl, mode, log, dir + "/reply.json", dir + "/helper/token"], [dir + "/helper", dir])
+}
+
+test "CoreSimulator an older empty answer does not end what a later read still lists" (w : World) {
+  station_sys::set_world(w)
+  let dir = make_temp_dir("sim-end-older")
+  let gate = dir + "/gate"
+  let entered = dir + "/entered"
+  let mode = dir + "/mode"
+  let simctl = dir + "/simctl"
+  let udid = "66666666-6666-6666-6666-666666666666"
+  let id = "simulator:" + udid
+  let stop = host_runtime::CancelToken::new()
+  debug_assert(host_upkeep::command(w, stop, ["/usr/bin/mkfifo", entered, gate], 5000).is_ok(), "create fifos")
+  let script = "#!/bin/sh\nread -r m < \"" + mode + "\" 2>/dev/null\nif [ \"$m\" = \"gated\" ]; then\n  printf '1\\n' > \"" + entered + "\"\n  read -r _ < \"" + gate + "\"\n  printf '{\"devices\":{}}'\n  exit 0\nfi\nprintf '%s' '" + sim_test_booted_json(udid, "Sim") + "'\n"
+  debug_assert(station_sys::write_file_atomic(simctl, script.to_bytes(), mode=493), "write fake simctl")
+  let sims = SimulatorScreens::new(ScreenViews::new(), None, Mutex::new(Map::new()), simctl=simctl, devices_dir=dir, darwin=true, list_timeout_ms=60000)
+  debug_assert(write_atomic_bytes(mode, "booted\n".to_bytes()), "set booted")
+  debug_assert(sims.refresh(w, stop), "seed booted")
+  let sim = match sims.lookup(id) { Some(e) => e; None => panic("missing device") }
+  debug_assert(write_atomic_bytes(mode, "gated\n".to_bytes()), "set gated")
+  let end : Mutex[Option[SimulatorEnd]] = Mutex::new(None)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let now = clock_monotonic_us()
+      let got = simulator_view_end(w, stop, sims, sim, now - 100000L, now, by_us=now + 60000000L)
+      let _ = end.lock(); end.set(Some(got)); end.unlock()
+    })
+    debug_assert(host_upkeep::command(w, stop, ["/bin/cat", entered], 10000).is_ok(), "the view's read is under way")
+    debug_assert(write_atomic_bytes(mode, "booted\n".to_bytes()), "set booted again")
+    debug_assert(sims.refresh(w, stop), "a later read lists it")
+    debug_assert(host_upkeep::command(w, stop, ["/bin/sh", "-c", "printf 'go\\n' > \"$1\"", "_", gate], 10000).is_ok(), "release the view's read")
+  })
+  let got = end.lock(); end.unlock()
+  debug_assert(got is Some(EndAgain) && sims.lookup(id).is_some() && !host_runtime::cancelled(sim.stop), "the later read stands")
+  sim_test_rm_files([simctl, mode, gate, entered], [dir])
+}
+
+test "CoreSimulator a picture asked ahead that fails says the end at once" {
+  let cap = ScreenCapture::{
+    next: fn(_first : Bool, _force : Bool) -> Result[Option[ScreenVideo], String] { Err("capture broke") },
+    input: fn(_a, _b, _c) { Ok(()) },
+    volume: None, desktop: None, browser_clip: None, browser_mic: None, browser_login: None, browser_passkeys: None, rate: None,
+    screen: "simulator:ahead", title: "Sim", address: "", owner: "", farview: false, meta: None, gone: None, wake: None,
+  }
+  let timing = ViewTiming::new()
+  let ahead = screen_prefetch_one(cap, over=Some(fn() -> Unit { timing.note_end() }))
+  debug_assert(ahead is Failed(_) && timing.ended_at > 0L, "noted as it failed")
+}
+
+test "CoreSimulator two views that find it shut down both say gone" (w : World) {
+  station_sys::set_world(w)
+  let dir = make_temp_dir("sim-end-two")
+  let (simctl, mode, log) = sim_test_fake_simctl(dir)
+  let udid = "77777777-7777-7777-7777-777777777777"
+  let id = "simulator:" + udid
+  let stop = host_runtime::CancelToken::new()
+  let sims = SimulatorScreens::new(ScreenViews::new(), None, Mutex::new(Map::new()), simctl=simctl, devices_dir=dir, darwin=true, list_timeout_ms=60000)
+  sim_test_set_reply(dir, "ok", sim_test_booted_json(udid, "Sim"))
+  debug_assert(sims.refresh(w, stop), "seed booted")
+  let sim = match sims.lookup(id) { Some(e) => e; None => panic("missing device") }
+  sim_test_set_reply(dir, "empty", "")
+  // The first view let go of it and has not yet told anyone; the second one's read comes in between.
+  let first = sims.forget_unlocked(id, asked=Some(sims.began.load()))
+  let now = clock_monotonic_us()
+  let second = simulator_view_end(w, stop, sims, sim, now - 100000L, now)
+  sims.finish_forget(first)
+  let strikes = sim.strikes.lock(); sim.strikes.unlock()
+  debug_assert(first.is_some() && second is EndGone && strikes.ends.length() == 0, "gone for both, nothing counted")
+  sim_test_rm_files([simctl, mode, log, dir + "/reply.json"], [dir])
+}

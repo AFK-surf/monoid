@@ -152,6 +152,8 @@ export interface ScreenView {
   reopen?(): boolean | undefined;
   /// Stops capturing; a pending `next` resolves null.
   close(): void;
+  /// Resolves once when the capture itself ended (before the session notices it while draining).
+  readonly ended?: Promise<void>;
   /// Whether this view has already ended (so callers do not treat a no-op `input` as confirmed).
   isEnded?(): boolean;
   /// Requests a fresh frame directly from the source (e.g. a round-trip after input on one-way streams), or null when ended.
@@ -349,6 +351,10 @@ export type ScreenCurtain = { on: boolean; reason?: "escape" | "ended" | "refuse
 /// machine asks for it now.
 export type ScreenAccess = { capture: boolean; control: boolean; unsupported?: "platform" | "helper"; reason?: "linuxNoDisplay" | "linuxWayland" | "linuxTools" | "linuxToolsPreparing" | "linuxToolsFailed" | "linuxUnavailable" | "linuxPortalConsent" | "linuxPortalUnavailable" | "linuxDesktopStarting" | "linuxX11FallbackUnavailable"; app?: string; path?: string; asking?: boolean };
 
+/// What a source answers when a view's capture ended while the client's link is good: `"gone"` (the source left),
+/// `"reopen"` (still there, end with no word so the client opens again), or `{ failed }` (said with `station.screen.failed`).
+export type EndVerdict = "gone" | "reopen" | { failed: string };
+
 export interface ScreenSource {
   /// Stable while the source lasts: `desktop`, `browser:<targetId>`, `simulator:<udid>`, `android:<id>`.
   readonly id: string;
@@ -358,6 +364,8 @@ export interface ScreenSource {
   size(): { width: number; height: number };
   /// Fails (with a message for the person) when it cannot be seen now: no permission to capture, no display.
   open(options: ViewOptions): Promise<ScreenView>;
+  /// Asked once when a view's capture ends on its own while the link is good (a simulator checks `simctl` anew).
+  reopenAfter?(endedAt: number, openedAt: number, signal: AbortSignal): Promise<EndVerdict>;
   /// Whether it can be seen and driven now; none: always.
   access?(): ScreenAccess;
   /// The clipboard types its views carry both ways while a person drives (`setClipboard`, `watchClipboard`); none: no
