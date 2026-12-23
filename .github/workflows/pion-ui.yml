@@ -4740,17 +4740,26 @@ jobs:
           "$PIONC" build --release --emit-staticlib "$RUNNER_TEMP/libstillfail_host_linux.a" pion/app/packages/stillfail_host
           T_HOST="$(date +%s)"
           echo "Phase stillfail_host staticlib build: $((T_HOST - T0))s"
-          # Verify key zero-Hermes host + core_runtime symbols are compiled into libstillfail_host_linux.a
-          nm -g --defined-only "$RUNNER_TEMP/libstillfail_host_linux.a" > "$RUNNER_TEMP/host_syms.txt"
-          for sym in pion_stillfail_host_attach pion_core_runtime_start mb_core_start mb_core_screen_ack_wait stillfail_host_station_linux_init mb_post; do
-            if ! grep -q " $sym\$" "$RUNNER_TEMP/host_syms.txt"; then
-              echo "::error::Missing expected symbol $sym in libstillfail_host_linux.a" >&2
-              exit 1
-            fi
-          done
+          # Verify key zero-Hermes host + core_runtime symbols in parallel with sffilm and the Linux host lane;
+          # downstream steps only read libstillfail_host_linux.a.
+          rm -f "$RUNNER_TEMP/host_syms.txt" "$RUNNER_TEMP/host_syms.log"
+          (
+            set -euo pipefail
+            TSYM0="$(date +%s%3N)"
+            nm -g --defined-only "$RUNNER_TEMP/libstillfail_host_linux.a" > "$RUNNER_TEMP/host_syms.txt"
+            for sym in pion_stillfail_host_attach pion_core_runtime_start mb_core_start mb_core_screen_ack_wait stillfail_host_station_linux_init mb_post; do
+              if ! grep -q " $sym\$" "$RUNNER_TEMP/host_syms.txt"; then
+                echo "::error::Missing expected symbol $sym in libstillfail_host_linux.a" >&2
+                exit 1
+              fi
+            done
+            echo "Phase stillfail_host symbol check: $(( $(date +%s%3N) - TSYM0 ))ms"
+          ) > "$RUNNER_TEMP/host_syms.log" 2>&1 &
+          PID_SYMS=$!
+          trap '_rc=$?; [ -z "${PID_GVT:-}" ] || kill "$PID_GVT" 2>/dev/null || true; if [ -n "${PID_SYMS:-}" ]; then wait "$PID_SYMS" 2>/dev/null || true; cat "$RUNNER_TEMP/host_syms.log" 2>/dev/null || true; fi; exit "$_rc"' EXIT
           GVT_RC=0
           wait "$PID_GVT" || GVT_RC=$?
-          trap - EXIT
+          PID_GVT=""
           cat "$RUNNER_TEMP/gvt_dir.log" 2>/dev/null || true
           if [ "$GVT_RC" -ne 0 ] || [ ! -s "$RUNNER_TEMP/gvt_dir.txt" ]; then
             echo "::error::Failed to resolve ghostty-vt linux-x64 (rc=$GVT_RC)" >&2
@@ -4826,11 +4835,16 @@ jobs:
             fi
           ) > "$RUNNER_TEMP/linux_host_lane.log" 2>&1 &
           PID_HOST_LANE=$!
-          RC_SFFILM=0; RC_HOST_LANE=0
+          RC_SYMS=0; RC_SFFILM=0; RC_HOST_LANE=0
           wait "$PID_SFFILM" || RC_SFFILM=$?
           wait "$PID_HOST_LANE" || RC_HOST_LANE=$?
+          wait "$PID_SYMS" || RC_SYMS=$?
+          PID_SYMS=""
+          trap - EXIT
+          cat "$RUNNER_TEMP/host_syms.log"
           cat "$RUNNER_TEMP/sffilm_build.log"
           cat "$RUNNER_TEMP/linux_host_lane.log"
+          test "$RC_SYMS" -eq 0
           test "$RC_SFFILM" -eq 0
           test "$RC_HOST_LANE" -eq 0
           echo "Phase Linux parallel lanes (sffilm || host tests+link+prebuilt): $(( $(date +%s) - T_HOST ))s (Linux total $(( $(date +%s) - T0 ))s)"
@@ -5101,11 +5115,6 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
-          src_hash="$(python pion/app/scripts/ci_src_hash.py \
-            --keep-app-target-tests --exclude-dir pion/app/web/ \
-            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules)" || exit 1
-          test "${#src_hash}" -eq 16
-          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
           python pion/app/scripts/win_git_cache.py keys >> "$GITHUB_OUTPUT"
 
       - name: Restore the locked Invar trees and WebView2 SDK
@@ -5132,13 +5141,6 @@ jobs:
           fi
           python pion/app/scripts/win_git_cache.py start "$(cygpath -w "$BASH")"
 
-      - name: Restore pinned Windows Pion toolchain
-        id: toolchain-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-win-x64-v2-${{ steps.pin.outputs.pion_sha }}
-
       - name: Restore Pion git checkouts
         id: git-cache
         uses: actions/cache/restore@v6
@@ -5148,16 +5150,33 @@ jobs:
           restore-keys: |
             pion-ui-git-win-deps-v2-
 
-      - name: Unpack Pion git checkouts while CAS restores
+      - name: Unpack Pion git checkouts while remaining caches restore
         if: steps.git-cache.outputs.cache-matched-key != ''
         run: python pion/app/scripts/win_git_cache.py unpack-start deps
+
+      - name: Compute CAS source hash while checkouts unpack
+        id: src-hash
+        run: |
+          set -euo pipefail
+          src_hash="$(python pion/app/scripts/ci_src_hash.py \
+            --keep-app-target-tests --exclude-dir pion/app/web/ \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules)" || exit 1
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pinned Windows Pion toolchain
+        id: toolchain-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-win-x64-v2-${{ steps.pin.outputs.pion_sha }}
 
       - name: Restore Pion CAS
         id: cas-cache
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+          key: pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.src-hash.outputs.src_hash }}
           # Only restore v2 prefixes: GitHub Actions matches exact restore-keys before prefix restore-keys, so keeping
           # a legacy exact v1 key here caused every new src_hash to discard fresh v2 caches and restore stale v1.
           restore-keys: |
@@ -5410,7 +5429,7 @@ jobs:
           if [ "$left" -ge 15 ]; then
             base_key="pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}"
             if [ "${{ steps.build.outcome }}" = "success" ]; then
-              save_key="${base_key}-${{ steps.pin.outputs.src_hash }}"
+              save_key="${base_key}-${{ steps.src-hash.outputs.src_hash }}"
             else
               save_key="${base_key}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             fi
@@ -5621,11 +5640,6 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
-          src_hash="$(python pion/app/scripts/ci_src_hash.py \
-            --keep-app-target-tests --exclude-dir pion/app/web/ \
-            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules)" || exit 1
-          test "${#src_hash}" -eq 16
-          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
           python pion/app/scripts/win_git_cache.py keys >> "$GITHUB_OUTPUT"
 
       - name: Restore the locked Invar trees and WebView2 SDK
@@ -5652,13 +5666,6 @@ jobs:
           fi
           python pion/app/scripts/win_git_cache.py start "$(cygpath -w "$BASH")"
 
-      - name: Restore pinned Windows Pion toolchain
-        id: toolchain-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-win-x64-v2-${{ steps.pin.outputs.pion_sha }}
-
       - name: Restore Pion git checkouts
         id: git-cache
         uses: actions/cache/restore@v6
@@ -5668,16 +5675,33 @@ jobs:
           restore-keys: |
             pion-ui-git-win-deps-v2-
 
-      - name: Unpack Pion git checkouts while CAS restores
+      - name: Unpack Pion git checkouts while remaining caches restore
         if: steps.git-cache.outputs.cache-matched-key != ''
         run: python pion/app/scripts/win_git_cache.py unpack-start deps
+
+      - name: Compute CAS source hash while checkouts unpack
+        id: src-hash
+        run: |
+          set -euo pipefail
+          src_hash="$(python pion/app/scripts/ci_src_hash.py \
+            --keep-app-target-tests --exclude-dir pion/app/web/ \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules)" || exit 1
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pinned Windows Pion toolchain
+        id: toolchain-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-win-x64-v2-${{ steps.pin.outputs.pion_sha }}
 
       - name: Restore Pion CAS
         id: cas-cache
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+          key: pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.src-hash.outputs.src_hash }}
           restore-keys: |
             pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-
@@ -5922,7 +5946,7 @@ jobs:
           if [ "$left" -ge 15 ]; then
             base_key="pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}"
             if [ "${{ steps.build.outcome }}" = "success" ]; then
-              save_key="${base_key}-${{ steps.pin.outputs.src_hash }}"
+              save_key="${base_key}-${{ steps.src-hash.outputs.src_hash }}"
             else
               save_key="${base_key}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             fi

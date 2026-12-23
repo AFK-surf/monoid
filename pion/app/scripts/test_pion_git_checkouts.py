@@ -399,7 +399,8 @@ class WorkflowTest(unittest.TestCase):
             job = self.wf.split(f"  pion-app-host-windows{arch}:\n", 1)[1]
             job = re.split(r"^  [a-z]", job, maxsplit=1, flags=re.M)[0]
             phases = ["id: invar", "win_git_cache.py unpack-start invar", "win_git_cache.py start",
-                      "id: toolchain-cache", "id: git-cache", "win_git_cache.py unpack-start deps",
+                      "id: git-cache", "win_git_cache.py unpack-start deps",
+                      "id: src-hash", "ci_src_hash.py", "id: toolchain-cache",
                       "id: cas-cache", "win_git_cache.py unpack-join invar", "win_git_cache.py unpack-join deps",
                       "win_git_cache.py join",
                       'pion-fetch-retry.sh "$PREFIX/bin/pionc.exe" --locked pion/app',
