@@ -472,6 +472,30 @@ test "style_node: negative and NaN Space/Len/Radius faults with loc and clamps t
 }
 
 ///|
+test "radius_between clamps negative, -0.0, and NaN to 0.0 in both looks while preserving positive values" {
+  let nan = 0.0 / 0.0
+  for comma in [false, true] {
+    set_comma_look(comma)
+    for bad in [-0.17235101206128078, -10.0, -0.0, nan] {
+      let r = radius_between(bad)
+      let got = ui::tree_theme().corner(r)
+      if !(got == 0.0) {
+        set_comma_look(false)
+        panic("radius_between did not clamp bad value \{bad.to_string()} to 0.0, got \{got.to_string()}")
+      }
+    }
+    let pos = radius_between(14.5)
+    let want = look_corner(14.5)
+    let got_pos = ui::tree_theme().corner(pos)
+    if !((got_pos - want).abs() < 0.001) {
+      set_comma_look(false)
+      panic("radius_between changed positive value: got \{got_pos.to_string()}, want \{want.to_string()}")
+    }
+  }
+  set_comma_look(false)
+}
+
+///|
 test "look-aware concentric helpers and nav_item_node foot_capsule stay non-negative in both Comma and still.fail looks" {
   for comma in [true, false] {
     set_comma_look(comma)
