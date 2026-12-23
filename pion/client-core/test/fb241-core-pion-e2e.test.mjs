@@ -474,26 +474,17 @@ async function buildCoreDriver() {
   await execFileAsync("cc", ["-O2", ...objs, staticLib, lib, ...extra, ...secureLibs, "-lpthread", "-lm", "-ldl", "-o", driverBin], { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 });
 }
 
-function findShellStationLibDir() {
-  const target = `${process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "win32" : "linux"}-${process.arch === "arm64" ? "arm64" : "x64"}`;
-  return execFileSync(process.execPath, ["scripts/native.ts", "path", "shell-station", target], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
+function resolveShellLibDir() {
+  if (process.env.E2E_PION_SHELL_LIB_DIR) return process.env.E2E_PION_SHELL_LIB_DIR;
+  if (shellLibDir) return shellLibDir;
+  return path.dirname(findShellLib().lib);
 }
 
-async function buildPionBridge(outPath = null) {
-  if (!outPath) {
-    const preBridge = process.env.FB241_PION_BRIDGE_BIN;
-    if (preBridge && fs.existsSync(preBridge)) {
-      bridgeBin = preBridge;
-      return;
-    }
-  }
-  const ownDir = outPath ? fs.mkdtempSync(path.join(os.tmpdir(), "fb241-bridge-build-")) : buildDir;
-  const bridgeDir = path.join(ownDir, "pion_bridge");
-  try {
-    fs.mkdirSync(path.join(bridgeDir, "src"), { recursive: true });
-    const p = (rel) => path.join(repoRoot, rel).replace(/\\/g, "/");
-    const netRev = fs.readFileSync(path.join(repoRoot, "pion/station/TOOLCHAIN"), "utf8").trim();
-    fs.writeFileSync(path.join(bridgeDir, "pion.toml"), `[package]
+function writeBridgeProject(bridgeDir) {
+  fs.mkdirSync(path.join(bridgeDir, "src"), { recursive: true });
+  const p = (rel) => path.join(repoRoot, rel).replace(/\\/g, "/");
+  const netRev = fs.readFileSync(path.join(repoRoot, "pion/station/TOOLCHAIN"), "utf8").trim();
+  fs.writeFileSync(path.join(bridgeDir, "pion.toml"), `[package]
 name = "fb241_pion_bridge"
 version = "0.1.0"
 
@@ -512,17 +503,32 @@ form = { path = "${p("pion/rules/packages/form")}" }
 lock = { path = "${p("pion/rules/packages/lock")}" }
 http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.2.0", subdir = "packages/http1" }
 net = { git = "https://github.com/AFK-surf/pion.git", rev = "${netRev}", subdir = "std/net" }
+
+[link.linux]
+libs = ["pthread", "sqlite3"]
+
+[link.macos]
+libs = ["pthread", "sqlite3"]
 `);
-    fs.copyFileSync(path.join(repoRoot, "pion/station-host/host_vault/tests/pion.lock"), path.join(bridgeDir, "pion.lock"));
-    fs.writeFileSync(path.join(bridgeDir, "src/main.pion"), BRIDGE_MAIN_PION.trimStart());
-    const target = outPath ? path.resolve(outPath) : path.join(ownDir, "fb241_pion_bridge");
-    const extraLib = process.env.FB241_SHELL_STATION_LIB_DIR || process.env.LIBRARY_PATH || "";
-    const buildEnv = { ...process.env };
-    if (extraLib) {
-      buildEnv.LIBRARY_PATH = extraLib;
-    } else {
-      buildEnv.LIBRARY_PATH = findShellStationLibDir();
+  fs.copyFileSync(path.join(repoRoot, "pion/station-host/host_vault/tests/pion.lock"), path.join(bridgeDir, "pion.lock"));
+  fs.writeFileSync(path.join(bridgeDir, "src/main.pion"), BRIDGE_MAIN_PION.trimStart());
+}
+
+async function buildPionBridge(outPath = null) {
+  if (!outPath) {
+    const preBridge = process.env.FB241_PION_BRIDGE_BIN;
+    if (preBridge && fs.existsSync(preBridge)) {
+      bridgeBin = preBridge;
+      return;
     }
+  }
+  const ownDir = outPath ? fs.mkdtempSync(path.join(os.tmpdir(), "fb241-bridge-build-")) : buildDir;
+  const bridgeDir = path.join(ownDir, "pion_bridge");
+  try {
+    writeBridgeProject(bridgeDir);
+    const target = outPath ? path.resolve(outPath) : path.join(ownDir, "fb241_pion_bridge");
+    const buildEnv = { ...process.env };
+    buildEnv.LIBRARY_PATH = process.env.E2E_PION_SHELL_LIB_DIR || process.env.LIBRARY_PATH || resolveShellLibDir();
     await execFileAsync(pioncBin, ["build", "-o", target, bridgeDir], { cwd: repoRoot, env: buildEnv, maxBuffer: 16 * 1024 * 1024 });
     bridgeBin = target;
   } finally {
@@ -563,7 +569,7 @@ class PionStation {
     this.waiters = new Map();
     this.stderr = "";
     const libEnvKey = process.platform === "darwin" ? "DYLD_LIBRARY_PATH" : "LD_LIBRARY_PATH";
-    const libDir = process.env.E2E_PION_SHELL_LIB_DIR || shellLibDir || "";
+    const libDir = resolveShellLibDir();
     const childEnv = { ...process.env };
     if (libDir) childEnv[libEnvKey] = childEnv[libEnvKey] ? `${libDir}:${childEnv[libEnvKey]}` : libDir;
     this.proc = spawn(bridgeBin, [], { stdio: ["pipe", "pipe", "pipe"], env: childEnv });
@@ -1035,6 +1041,14 @@ function ensurePionReader() {
       .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
     if (cands.length > 0) process.env.STILLFAIL_PION_READER = cands[0];
   }
+}
+
+const writeBridgeDirArgIdx = process.argv.indexOf("--write-bridge-dir");
+if (writeBridgeDirArgIdx >= 0) {
+  const outDir = process.argv[writeBridgeDirArgIdx + 1];
+  if (!outDir) throw new Error("--write-bridge-dir requires an output directory");
+  writeBridgeProject(path.resolve(outDir));
+  process.exit(0);
 }
 
 const buildBridgeArgIdx = process.argv.indexOf("--build-bridge-only");

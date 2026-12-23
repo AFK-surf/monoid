@@ -184,204 +184,204 @@ fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, b
   let roles = vj_fields(base_codec::json_get(bx, "roles"))
   let cloud = vault_cloud_subs(self.vault_ws_view(ws))
   let chains_ok = if !(chains.length() == 0 && own_in.length() == 0 && roles.length() == 0 && cloud.is_none()) {
-  let pinned_root = if sub.length() > 0 { self.vault_person_root(ws, sub) } else { None }
-  let given_boxes = vj_arr(base_codec::json_get(bx, "boxes"))
-  let pc = self.verified_person_crypto()
-  let checks = self.vault_verify_crypto()
-  self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
-    // (the vaults held and the certificates held and given, which choose between two roots no succession joins)
-    let held_vaults : Array[base_codec::Json] = []
-    for f in h.map("vaults") {
-      held_vaults.push(f.1)
-    }
-    let boxes = vault_all_boxes(h)
-    for c in given_boxes {
-      boxes.push(c)
-    }
-    let active = vault_active_subs(h)
-    let allowed = fn(m : String) -> Bool {
-      match cloud {
-        None => true
-        Some(xs) => xs.contains(m) || active.contains(m)
+    let pinned_root = if sub.length() > 0 { self.vault_person_root(ws, sub) } else { None }
+    let given_boxes = vj_arr(base_codec::json_get(bx, "boxes"))
+    let pc = self.verified_person_crypto()
+    let checks = self.vault_verify_crypto()
+    self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+      // (the vaults held and the certificates held and given, which choose between two roots no succession joins)
+      let held_vaults : Array[base_codec::Json] = []
+      for f in h.map("vaults") {
+        held_vaults.push(f.1)
       }
-    }
-    if chains.length() > 0 || paths.length() > 0 || (cloud.is_some() && h.held.get("memberChains").is_some()) {
-      let next : Array[(String, base_codec::Json)] = []
-      let prev_chains : Map[String, base_codec::Json] = Map::new()
-      for f in h.map("memberChains") {
-        if allowed(f.0) {
-          next.push(f)
-          prev_chains.set(f.0, f.1)
+      let boxes = vault_all_boxes(h)
+      for c in given_boxes {
+        boxes.push(c)
+      }
+      let active = vault_active_subs(h)
+      let allowed = fn(m : String) -> Bool {
+        match cloud {
+          None => true
+          Some(xs) => xs.contains(m) || active.contains(m)
         }
       }
-      for f in chains {
-        if !allowed(f.0) {
-          continue
-        }
-        let mut extra : Array[Array[form::Json]] = []
-        for p in paths {
-          if p.0 == f.0 {
-            extra = p.1
+      if chains.length() > 0 || paths.length() > 0 || (cloud.is_some() && h.held.get("memberChains").is_some()) {
+        let next : Array[(String, base_codec::Json)] = []
+        let prev_chains : Map[String, base_codec::Json] = Map::new()
+        for f in h.map("memberChains") {
+          if allowed(f.0) {
+            next.push(f)
+            prev_chains.set(f.0, f.1)
           }
         }
-        let member_chains : Array[Array[form::Json]] = []
-        let cur_mc = vj_arr(base_codec::json_obj_get(next, f.0))
-        if cur_mc.length() > 0 { member_chains.push(vault_form_entries(cur_mc)) }
-        if f.1.length() > 0 { member_chains.push(vault_form_entries(f.1)) }
-        for xp in extra { if xp.length() > 0 { member_chains.push(xp) } }
-        match h.get_in("memberChainPaths", f.0) {
-          Some(base_codec::Json::Arr(ps)) => {
-            for raw_p in ps {
-              let es = vj_arr(Some(raw_p))
-              if es.length() > 0 { member_chains.push(vault_form_entries(es)) }
+        for f in chains {
+          if !allowed(f.0) {
+            continue
+          }
+          let mut extra : Array[Array[form::Json]] = []
+          for p in paths {
+            if p.0 == f.0 {
+              extra = p.1
             }
           }
-          _ => ()
-        }
-        let verified_resets = vault_reset_filter_verified_chains(ws, f.0, vault_reset_resets_for(h, f.0), member_chains, pc, checks=checks)
-        match vault_member_chain_ex(base_codec::json_obj_get(next, f.0), f.1, f.0, ws, extra, pc, vaults=held_vaults, boxes~, checks~, resets=verified_resets) {
-          Some(Some(chosen)) => base_codec::json_obj_set(next, f.0, base_codec::json_arr(chosen))
-          Some(None) => {
-            // P1-4: Rule 0 returned fail-closed None — remove any stale chain for `f.0` instead of keeping it.
-            let kept : Array[(String, base_codec::Json)] = []
-            for kv in next {
-              if kv.0 != f.0 { kept.push(kv) }
-            }
-            next.clear()
-            for kv in kept { next.push(kv) }
-          }
-          None => ()
-        }
-      }
-      if h.held.get("memberChains").is_some() || next.length() > 0 {
-        h.put("memberChains", base_codec::json_obj(next))
-      }
-      // Persist `memberChainPaths` (1:1 with TS `h.memberChainPaths`) so `vault_is_unverified_cross_root_member`
-      // can verify cross-root succession edges and positively attribute stale keys to the right member.
-      let next_paths : Array[(String, base_codec::Json)] = []
-      for f in h.map("memberChainPaths") {
-        if allowed(f.0) {
-          next_paths.push(f)
-        }
-      }
-      let merge_paths_for = fn(m_sub : String, add : Array[Array[form::Json]]) -> Unit {
-        if !allowed(m_sub) || add.length() == 0 { return }
-        let by_root : form::OrderedMap[Array[form::Json]] = form::OrderedMap::new()
-        let existing_raw = match base_codec::json_obj_get(next_paths, m_sub) {
-          Some(base_codec::Json::Arr(xs)) => xs
-          _ => []
-        }
-        for raw_p in existing_raw {
-          let es = vj_arr(Some(raw_p))
-          if es.length() > 0 {
-            let pf = vault_form_entries(es)
-            let r = personal_root_of(pf)
-            if r.length() == 64 {
-              match by_root.get(r) {
-                Some(prev) if prev.length() >= pf.length() => ()
-                _ => by_root.set(r, pf)
+          let member_chains : Array[Array[form::Json]] = []
+          let cur_mc = vj_arr(base_codec::json_obj_get(next, f.0))
+          if cur_mc.length() > 0 { member_chains.push(vault_form_entries(cur_mc)) }
+          if f.1.length() > 0 { member_chains.push(vault_form_entries(f.1)) }
+          for xp in extra { if xp.length() > 0 { member_chains.push(xp) } }
+          match h.get_in("memberChainPaths", f.0) {
+            Some(base_codec::Json::Arr(ps)) => {
+              for raw_p in ps {
+                let es = vj_arr(Some(raw_p))
+                if es.length() > 0 { member_chains.push(vault_form_entries(es)) }
               }
             }
+            _ => ()
           }
-        }
-        for pf in add {
-          if pf.length() > 0 {
-            let r = personal_root_of(pf)
-            if r.length() == 64 {
-              match by_root.get(r) {
-                Some(prev) if prev.length() >= pf.length() => ()
-                _ => by_root.set(r, pf)
+          let verified_resets = vault_reset_filter_verified_chains(ws, f.0, vault_reset_resets_for(h, f.0), member_chains, pc, checks=checks)
+          match vault_member_chain_ex(base_codec::json_obj_get(next, f.0), f.1, f.0, ws, extra, pc, vaults=held_vaults, boxes~, checks~, resets=verified_resets) {
+            Some(Some(chosen)) => base_codec::json_obj_set(next, f.0, base_codec::json_arr(chosen))
+            Some(None) => {
+              // P1-4: Rule 0 returned fail-closed None — remove any stale chain for `f.0` instead of keeping it.
+              let kept : Array[(String, base_codec::Json)] = []
+              for kv in next {
+                if kv.0 != f.0 { kept.push(kv) }
               }
-            }
-          }
-        }
-        let merged : Array[base_codec::Json] = []
-        for rk in by_root.keys() {
-          match by_root.get(rk) {
-            Some(ch) => {
-              let wire : Array[base_codec::Json] = []
-              for e in ch { wire.push(form_to_codec(e)) }
-              merged.push(base_codec::json_arr(wire))
+              next.clear()
+              for kv in kept { next.push(kv) }
             }
             None => ()
           }
         }
-        if merged.length() > 0 {
-          base_codec::json_obj_set(next_paths, m_sub, base_codec::json_arr(merged))
+        if h.held.get("memberChains").is_some() || next.length() > 0 {
+          h.put("memberChains", base_codec::json_obj(next))
         }
-      }
-      for p in paths {
-        merge_paths_for(p.0, p.1)
-      }
-      for f in next {
-        match prev_chains.get(f.0) {
-          Some(prev_val) => {
-            if physical_equal(prev_val, f.1) || vault_json_exact_equal(prev_val, f.1) {
-              continue
-            }
-            match prev_val {
-              base_codec::Json::Arr(prev_raw) if prev_raw.length() > 0 => {
-                let cur_raw = vj_arr(Some(f.1))
-                if cur_raw.length() > 0 {
-                  let prev_f = vault_form_entries(prev_raw)
-                  let cur_f = vault_form_entries(cur_raw)
-                  if personal_root_of(prev_f) != personal_root_of(cur_f) {
-                    merge_paths_for(f.0, [prev_f])
-                  }
+        // Persist `memberChainPaths` (1:1 with TS `h.memberChainPaths`) so `vault_is_unverified_cross_root_member`
+        // can verify cross-root succession edges and positively attribute stale keys to the right member.
+        let next_paths : Array[(String, base_codec::Json)] = []
+        for f in h.map("memberChainPaths") {
+          if allowed(f.0) {
+            next_paths.push(f)
+          }
+        }
+        let merge_paths_for = fn(m_sub : String, add : Array[Array[form::Json]]) -> Unit {
+          if !allowed(m_sub) || add.length() == 0 { return }
+          let by_root : form::OrderedMap[Array[form::Json]] = form::OrderedMap::new()
+          let existing_raw = match base_codec::json_obj_get(next_paths, m_sub) {
+            Some(base_codec::Json::Arr(xs)) => xs
+            _ => []
+          }
+          for raw_p in existing_raw {
+            let es = vj_arr(Some(raw_p))
+            if es.length() > 0 {
+              let pf = vault_form_entries(es)
+              let r = personal_root_of(pf)
+              if r.length() == 64 {
+                match by_root.get(r) {
+                  Some(prev) if prev.length() >= pf.length() => ()
+                  _ => by_root.set(r, pf)
                 }
               }
-              _ => ()
             }
+          }
+          for pf in add {
+            if pf.length() > 0 {
+              let r = personal_root_of(pf)
+              if r.length() == 64 {
+                match by_root.get(r) {
+                  Some(prev) if prev.length() >= pf.length() => ()
+                  _ => by_root.set(r, pf)
+                }
+              }
+            }
+          }
+          let merged : Array[base_codec::Json] = []
+          for rk in by_root.keys() {
+            match by_root.get(rk) {
+              Some(ch) => {
+                let wire : Array[base_codec::Json] = []
+                for e in ch { wire.push(form_to_codec(e)) }
+                merged.push(base_codec::json_arr(wire))
+              }
+              None => ()
+            }
+          }
+          if merged.length() > 0 {
+            base_codec::json_obj_set(next_paths, m_sub, base_codec::json_arr(merged))
+          }
+        }
+        for p in paths {
+          merge_paths_for(p.0, p.1)
+        }
+        for f in next {
+          match prev_chains.get(f.0) {
+            Some(prev_val) => {
+              if physical_equal(prev_val, f.1) || vault_json_exact_equal(prev_val, f.1) {
+                continue
+              }
+              match prev_val {
+                base_codec::Json::Arr(prev_raw) if prev_raw.length() > 0 => {
+                  let cur_raw = vj_arr(Some(f.1))
+                  if cur_raw.length() > 0 {
+                    let prev_f = vault_form_entries(prev_raw)
+                    let cur_f = vault_form_entries(cur_raw)
+                    if personal_root_of(prev_f) != personal_root_of(cur_f) {
+                      merge_paths_for(f.0, [prev_f])
+                    }
+                  }
+                }
+                _ => ()
+              }
+            }
+            None => ()
+          }
+        }
+        if h.held.get("memberChainPaths").is_some() || next_paths.length() > 0 {
+          h.put("memberChainPaths", base_codec::json_obj(next_paths))
+        }
+      }
+      if sub.length() > 0 && own_in.length() > 0 {
+        let signed : Array[base_codec::Json] = []
+        for f in h.map("vaults") {
+          signed.push(f.1)
+        }
+        for v in listed {
+          signed.push(v)
+        }
+        for field in ["reanchorBefore", "before"] {
+          for f in h.map(field) {
+            for e in vj_fields(Some(f.1)) {
+              signed.push(e.1)
+            }
+          }
+        }
+        match vault_own_chains_merged(vault_own_chains(h), own_in, sub, ws, pinned_root, signed, pc) {
+          Some(next) => {
+            let out : Array[(String, base_codec::Json)] = []
+            for x in next {
+              out.push((x.0, base_codec::json_arr(vault_codec_entries(x.1))))
+            }
+            h.put("ownStationChains", base_codec::json_obj(out))
           }
           None => ()
         }
       }
-      if h.held.get("memberChainPaths").is_some() || next_paths.length() > 0 {
-        h.put("memberChainPaths", base_codec::json_obj(next_paths))
-      }
-    }
-    if sub.length() > 0 && own_in.length() > 0 {
-      let signed : Array[base_codec::Json] = []
-      for f in h.map("vaults") {
-        signed.push(f.1)
-      }
-      for v in listed {
-        signed.push(v)
-      }
-      for field in ["reanchorBefore", "before"] {
-        for f in h.map(field) {
-          for e in vj_fields(Some(f.1)) {
-            signed.push(e.1)
+      if roles.length() > 0 || (cloud.is_some() && h.held.get("memberRoles").is_some()) {
+        let next : Array[(String, base_codec::Json)] = []
+        for f in h.map("memberRoles") {
+          if allowed(f.0) {
+            next.push(f)
           }
         }
-      }
-      match vault_own_chains_merged(vault_own_chains(h), own_in, sub, ws, pinned_root, signed, pc) {
-        Some(next) => {
-          let out : Array[(String, base_codec::Json)] = []
-          for x in next {
-            out.push((x.0, base_codec::json_arr(vault_codec_entries(x.1))))
+        for f in roles {
+          match f.1 {
+            base_codec::Json::Str(r) => if r.length() > 0 && allowed(f.0) { base_codec::json_obj_set(next, f.0, f.1) }
+            _ => ()
           }
-          h.put("ownStationChains", base_codec::json_obj(out))
         }
-        None => ()
+        h.put("memberRoles", base_codec::json_obj(next))
       }
-    }
-    if roles.length() > 0 || (cloud.is_some() && h.held.get("memberRoles").is_some()) {
-      let next : Array[(String, base_codec::Json)] = []
-      for f in h.map("memberRoles") {
-        if allowed(f.0) {
-          next.push(f)
-        }
-      }
-      for f in roles {
-        match f.1 {
-          base_codec::Json::Str(r) => if r.length() > 0 && allowed(f.0) { base_codec::json_obj_set(next, f.0, f.1) }
-          _ => ()
-        }
-      }
-      h.put("memberRoles", base_codec::json_obj(next))
-    }
-  })
+    })
   } else {
     true
   }
@@ -390,7 +390,7 @@ fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, b
   }
   match reset_meta {
     Some((supports_reset, verified_hashes_by_sub)) =>
-      self.vault_reset_ack_verified_pending(ws, station, supports_reset, verified_hashes_by_sub)
+    self.vault_reset_ack_verified_pending(ws, station, supports_reset, verified_hashes_by_sub)
     None => ()
   }
   true

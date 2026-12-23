@@ -1009,7 +1009,7 @@ fn choose_person_log(
     // P0-3: verify signer appeared as `(device, sign_key)` in verified `to` chain history (NOT `signed_log_keys`,
     // and without requiring the signing device to remain active after subsequent device rotations or chain retirement).
     let sig_ok = win.sig_key != "" && win.sig_key == body_sig_key &&
-      station_rules_bridge::vault_reset_history_ok(ws, sub, base.chain, win.body, verify_fn=verify_fn) is None
+    station_rules_bridge::vault_reset_history_ok(ws, sub, base.chain, win.body, verify_fn=verify_fn) is None
     if !sig_ok {
       return None
     }

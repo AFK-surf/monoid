@@ -734,7 +734,7 @@ fn VaultActor::post_commit_reset_cleanup(
       let (kws, kid) = split_unsaved_key(k)
       let (entry_owner, _) = unsaved_unpack(staged.get(k).unwrap_or(""))
       if (kws == ws && (cancelled_ids.contains(kid) || (owner_email != "" && jscase::lower(entry_owner) == owner_email))) ||
-         (kws == "" && cancelled_ids.contains(kid)) {
+      (kws == "" && cancelled_ids.contains(kid)) {
         drop_keys.push(k)
       }
     }

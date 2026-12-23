@@ -71,7 +71,7 @@ function safeModeStatus(cloud: Cloud, ws: string, allowSafeMode: boolean): { err
     return { error: { status: 403, body: { code: "vault_not_member", error: "station is not enrolled in this workspace" } } };
   }
   const pendingFile = at === null ? pendingLockPath(cloud.data) : joinedPendingPath(cloud.data, ws);
-  const isPending = existsSync(pendingFile) || cloud.pendingLock(ws) !== null || (cloud.state?.rig_due?.includes(ws) ?? false);
+  const isPending = existsSync(pendingFile) || cloud.pendingLock(ws) !== null || (cloud.state?.rig_due?.includes(ws) ?? false); // sync: rare vault-reset safe-mode gate; fail-closed check for pending lock file on disk
   if (cloud.rigIn(ws) !== null || cloud.membership(ws) === null) {
     return { error: { status: 403, body: { code: "vault_not_member", error: "station is not a full member of this workspace" } } };
   }

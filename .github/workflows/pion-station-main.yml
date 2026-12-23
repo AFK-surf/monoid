@@ -2081,14 +2081,12 @@ jobs:
             git_auth=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
               "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)")
           fi
-          p_pnpm="" p_pnpm_cloud="" p_shell="" p_other="" p_relay="" p_stdio="" p_rows="" p_workspaces="" p_core="" p_fb241_bridge="" p_fb241="" unit_tmp=""
+          p_pnpm="" p_pnpm_cloud="" p_other="" p_relay="" p_stdio="" p_rows="" p_workspaces="" p_core="" p_fb241_bridge="" p_fb241="" unit_tmp=""
           # (the stdio driver's objects, removed once the processes that may write them are stopped)
-          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_pnpm_cloud:-} ${p_shell:-} ${p_other:-} ${p_relay:-} ${p_stdio:-} ${p_rows:-} ${p_workspaces:-} ${p_core:-} ${p_fb241_bridge:-} ${p_fb241:-}; rm -rf "$RUNNER_TEMP/core-e2e-objs"' EXIT
+          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_pnpm_cloud:-} ${p_other:-} ${p_relay:-} ${p_stdio:-} ${p_rows:-} ${p_workspaces:-} ${p_core:-} ${p_fb241_bridge:-} ${p_fb241:-}; rm -rf "$RUNNER_TEMP/core-e2e-objs" "$RUNNER_TEMP/fb241_pion_bridge_src"' EXIT
           # (two installs at once: only the claude token check needs cloud's packages, the station suites station's alone)
           pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           pnpm --dir cloud install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm-cloud.log" 2>&1 & p_pnpm_cloud=$!
-          # Acquire shell-station:linux-x64 for linking fb241_pion_bridge (sqlite3_* bundled in libstillfail_shell.a).
-          GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           # runner, mesh, launcher, the client shell and the relay are acquired and ensured beside pnpm install and
           # toolchain setup; host_bin is downloaded from station-host-linux-bin.
           (
@@ -2142,22 +2140,20 @@ jobs:
           runner_bin="$(node scripts/native.ts path runner linux-x64)/stillfail-runner"
           mesh_node="$(node scripts/native.ts path mesh linux-x64)/mesh.node"
           iroh_dir="$(node scripts/native.ts path iroh-relay linux-x64)"
-          wait "$p_shell" || { p_shell=""; cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
-          p_shell=""
-          mkdir -p "${RUNNER_TEMP:-/tmp}/natives"
-          STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives" GH_TOKEN="$gh_token" \
-            node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
-          shell_station_dir="$(node scripts/native.ts path shell-station linux-x64)"
+          shell_dir="$(node scripts/native.ts path shell linux-x64)"
           fb241_bridge="$RUNNER_TEMP/fb241_pion_bridge"
-          # Precompile the FB-241 Pion station bridge with git_auth + shell-station LIBRARY_PATH before tests start
-          # so p_fb241 never sees git credentials or needs network access.
+          fb241_bridge_src="$RUNNER_TEMP/fb241_pion_bridge_src"
+          # Emit the FB-241 Pion station bridge project without git credentials, then compile it with
+          # git_auth + shell:linux-x64 LIBRARY_PATH (and ensure-sqlite-dev's system sqlite3) so
+          # p_fb241 never sees git credentials or needs network access.
           (
+            set -euo pipefail
+            node --experimental-strip-types pion/client-core/test/fb241-core-pion-e2e.test.mjs --write-bridge-dir "$fb241_bridge_src" >"$RUNNER_TEMP/fb241-bridge-build.log" 2>&1
             env ${git_auth[@]+"${git_auth[@]}"} \
               PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
-              LIBRARY_PATH="$shell_station_dir" \
-              FB241_SHELL_STATION_LIB_DIR="$shell_station_dir" \
-              node --experimental-strip-types pion/client-core/test/fb241-core-pion-e2e.test.mjs --build-bridge-only "$fb241_bridge" \
-              >"$RUNNER_TEMP/fb241-bridge-build.log" 2>&1
+              LIBRARY_PATH="$shell_dir" \
+              pionc build -o "$fb241_bridge" "$fb241_bridge_src" \
+              >>"$RUNNER_TEMP/fb241-bridge-build.log" 2>&1
           ) & p_fb241_bridge=$!
           load_suite token:workspaces
           env ${unit_env[@]+"${unit_env[@]}"} \

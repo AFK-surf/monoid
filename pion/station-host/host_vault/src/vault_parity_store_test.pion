@@ -418,7 +418,7 @@ test "parity(vault-boxes-growth): GET /vault/boxes filters 120 removed devices, 
     let _ = st.devices.remove(kv.0)
   }
   let re = station_vault::handle_get_boxes(ctx, viewer)
-  debug_assert(re.status == 200 && form::json_stringify(re.body) == "{\"boxes\":[]}", "empty lock has no boxes")
+  debug_assert(re.status == 200 && form::json_stringify(re.body) == "{\"boxes\":[],\"serves\":[\"vault-reset\"]}", "empty lock has no boxes")
   db.close()
 }
 

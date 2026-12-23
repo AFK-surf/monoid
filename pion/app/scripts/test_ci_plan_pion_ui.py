@@ -1628,6 +1628,8 @@ class WorkflowTableTest(unittest.TestCase):
             "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED", "client/delta-apply.ts",
             "station/test/fixtures/vault-vectors.json", "pion/station-host/host_sessions/src/runtime_compat.pion",
             "pion/station-host/host_mesh/src/ws_records_plane.pion",
+            "pion/station-host/host_vault/src/member_routes.pion",
+            "pion/station-main/packages/station_vault/src/routes.pion",
         ):
             self.assertTrue(visible(path, entries), path)
         for workspace in ("plugin_registry", "plugin_sdk", "station", "ui"):
