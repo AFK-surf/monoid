@@ -232,7 +232,7 @@ fn MoveHandle::refresh_directory(self : MoveHandle, w : World, data : String, pl
         }
       }
       if dir_claims.length() > 0 {
-        let _ = reconcile_remote_connects_from_claims(data, here, dir_claims, hub_rows, home_ws=home)
+        let _ = reconcile_remote_connects_from_claims(data, here, dir_claims, hub_rows, home_ws=home, keep_hub=true)
       }
       match yield_connects(w,data,box,here,home,r.yields) { Err(e) => io_eprintln(w,"connects: " + e); Ok(_) => () }
       if r.yields.length() > 0 {
@@ -261,7 +261,7 @@ fn MoveHandle::merge_claims_with(self : MoveHandle, w : World, data : String, pl
   if won.length() > 0 {
     self.dir_changed()
     let hub_rows = hub_active_connectors_in(plane, ws)
-    let _ = reconcile_remote_connects_from_claims(data, here, won, hub_rows)
+    let _ = reconcile_remote_connects_from_claims(data, here, won, hub_rows, home_ws=home, keep_hub=false)
   }
   // (a connect plugin of `ws` another station holds now, by these claims or by ones taken in before whose drain was not
   // done then: ended here before whoever sent them is answered, so that station dials out only once it has)

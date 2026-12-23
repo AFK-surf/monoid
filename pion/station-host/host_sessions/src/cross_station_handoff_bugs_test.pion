@@ -609,6 +609,38 @@ test "handoff target never appends peer origin onto an already-qualified connect
     Err(e) => panic("resolve_handoff_connect_host sender fallback failed: " + e)
   }
   let _ = (station_jobs::sys_fs().remove_dir_all)(sender_dir)
+  // Directory saying `station-q` overrides stale cache+request `station-p` and stale cached Hub alias.
+  let c_dir_q = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("dir-q")), ("origin", base_codec::json_str("station-a"))])),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("holder", base_codec::json_str("station-q")),
+    ("epoch", base_codec::json_int64(3L)),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str("fp-q")),
+    ("removed", base_codec::json_bool(false)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-1", "dir-q", "station-a", "station-q", 3L, "fp-q", false))),
+  ])
+  let c_dir_hub = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("dir-hub")), ("origin", base_codec::json_str("station-a"))])),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("holder", base_codec::json_str(station_mesh::HUB_PEER)),
+    ("epoch", base_codec::json_int64(4L)),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str("fp-h")),
+    ("removed", base_codec::json_bool(false)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-1", "dir-hub", "station-a", station_mesh::HUB_PEER, 4L, "fp-h", false))),
+  ])
+  debug_assert(host_upkeep::directory_merge(w, dir_b, [c_dir_q, c_dir_hub]).is_ok(), "seed dir_q and dir_hub")
+  debug_assert(remote_connect_learn(dir_b, "dir-q@station-a", station_mesh::HUB_PEER, hub_desc, wire_id="dir-q-old").is_ok(), "seed stale hub route")
+  let prep_q = with_key(with_key(prep_req, "handoffId", base_codec::json_str("hid-dir-q")), "session", with_key(prop(prep_req, "session"), "connect", base_codec::json_str("dir-q@station-a")))
+  debug_assert(handoff_handle_prepare(None, db_b, owner_b, dir_b, cloud_b, "station-b", "Station B", "station-p", "ws-1", prep_q, 6000L).is_ok(), "prepare dir-q succeeded")
+  debug_assert(match remote_connect_of(dir_b, "dir-q@station-a") { Some((st, _)) => st == "station-q"; None => false }, "dir_holder q overrides stale hub/peer route")
+  // Directory saying Hub with no cached Hub route fails explicitly instead of creating an unroutable session.
+  let prep_h = with_key(with_key(prep_req, "handoffId", base_codec::json_str("hid-dir-hub-miss")), "session", with_key(prop(prep_req, "session"), "connect", base_codec::json_str("dir-hub@station-a")))
+  match handoff_handle_prepare(None, db_b, owner_b, dir_b, cloud_b, "station-b", "Station B", "station-p", "ws-1", prep_h, 7000L) {
+    Err(e) => debug_assert(e.contains("no Hub route is cached"), "expected explicit hub-missing error, got " + e)
+    Ok(_) => panic("must refuse handoff when directory says Hub but no Hub route is cached")
+  }
   db_b.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
 }

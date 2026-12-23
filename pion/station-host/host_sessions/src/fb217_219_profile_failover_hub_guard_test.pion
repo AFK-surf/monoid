@@ -293,6 +293,88 @@ test "Root cause A: directory claim reconciles stale remote-connects and handoff
   debug_assert(match db_chk.first("SELECT connect FROM thread_sessions WHERE thread=1 AND session='s-hub'", []) { Ok(Some(r)) => match sql_db::row_val(r, "connect") { Str(c) => c == "claude-bot@orig-a"; _ => false }; _ => false }, "thread_sessions.connect repointed")
   debug_assert(match db_chk.first("SELECT connect FROM sessions WHERE key='s-gone'", []) { Ok(Some(r)) => match sql_db::row_val(r, "connect") { Str(c) => c == "dead@orig-a@st-b"; _ => false }; _ => false }, "unresolvable session unchanged")
   db_chk.close()
+  // 2i. `keep_hub=false` (newly won claim) reverts stale Hub alias back to holder, while `keep_hub=true` (replay) preserves it.
+  let rev_dir = fb217_dir("hub-back-won")
+  debug_assert(remote_connect_learn(rev_dir, "ember@orig-a", station_mesh::HUB_PEER, slack_desc, wire_id="ember-wire").is_ok(), "seed hub route for revert")
+  let rev_claim = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("ember")), ("origin", base_codec::json_str("orig-a"))])),
+    ("workspace", base_codec::json_str("ws-demo")),
+    ("holder", base_codec::json_str("orig-a")),
+    ("epoch", base_codec::json_int64(3L)),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str("fp-ember")),
+    ("removed", base_codec::json_bool(false)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-demo", "ember", "orig-a", "orig-a", 3L, "fp-ember", false))),
+  ])
+  debug_assert(reconcile_remote_connects_from_claims(rev_dir, "station-b", [rev_claim], [], home_ws="ws-demo", keep_hub=true) == 0, "replay must keep Hub alias")
+  debug_assert(match remote_connect_of(rev_dir, "ember@orig-a") { Some((st, _)) => st == station_mesh::HUB_PEER; None => false }, "still hub on replay")
+  debug_assert(reconcile_remote_connects_from_claims(rev_dir, "station-b", [rev_claim], [], home_ws="ws-demo", keep_hub=false) == 1, "won claim must revert Hub alias")
+  debug_assert(match remote_connect_of(rev_dir, "ember@orig-a") { Some((st, _)) => st == "orig-a"; None => false }, "reverted to orig-a")
+  // 2j. Unrelated ws-b live Hub row must never open short-cid fallback for ws-a `ops@orig-a` onto `ops@orig-b`.
+  let short_dir = fb217_dir("short-cid-ws-guard")
+  let ops_ws_a = base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws-a")), ("botUserId", base_codec::json_str("U1")), ("team", base_codec::json_str("T1"))])
+  debug_assert(remote_connect_learn(short_dir, "ops@orig-a", "orig-a", ops_ws_a).is_ok(), "seed ops@orig-a")
+  debug_assert(remote_connect_learn(short_dir, "ops@orig-b", station_mesh::HUB_PEER, ops_ws_a, wire_id="ops").is_ok(), "seed ops@orig-b hub")
+  let ops_claim = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("ops")), ("origin", base_codec::json_str("orig-a"))])),
+    ("workspace", base_codec::json_str("ws-a")),
+    ("holder", base_codec::json_str("orig-a")),
+    ("epoch", base_codec::json_int64(2L)),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str("fp-ops-a")),
+    ("removed", base_codec::json_bool(true)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-a", "ops", "orig-a", "orig-a", 2L, "fp-ops-a", true))),
+  ])
+  let unrelated_ws_b = [base_codec::json_obj([("connectId", base_codec::json_str("other-b")), ("workspace", base_codec::json_str("ws-b")), ("kind", base_codec::json_str("slack")), ("fingerprint", base_codec::json_str("fp-b")), ("enabled", base_codec::json_bool(true))])]
+  debug_assert(reconcile_remote_connects_from_claims(short_dir, "station-c", [ops_claim], unrelated_ws_b, home_ws="ws-a") == 0, "ws-b row must not enable short-cid fallback in ws-a")
+  debug_assert(match remote_connect_of(short_dir, "ops@orig-a") { Some((st, _)) => st == "orig-a"; None => false }, "ops@orig-a unchanged")
+  // 2k. Incompatible botUserId target and Phase 2 persist failure keep SQLite and ghost untouched.
+  let compat_dir = fb217_dir("ghost-compat-and-persist")
+  match station_store::Store::open(compat_dir + "/stillfail.db") { Ok(st) => st.close(); Err(e) => panic(e.message) }
+  let cdb = match sql_db::Db::attach(compat_dir + "/stillfail.db", wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let csql =
+  "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES" +
+  "('s-diff', 'diff@orig-a@st-b', 'thread', 'claude', 'p1', '/tmp', 'tok-d', 1, 1, 'ws-demo')," +
+  "('s-fail', 'fail@orig-a@st-b', 'thread', 'claude', 'p1', '/tmp', 'tok-f', 1, 1, 'ws-demo');" +
+  "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(1, 'slack:T1', 'C1', '1.1', 1),(2, 'slack:T1', 'C1', '2.2', 1);" +
+  "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 's-diff', 'diff@orig-a@st-b', 1),(2, 's-fail', 'fail@orig-a@st-b', 1);"
+  debug_assert(cdb.exec(csql).is_ok(), "seed compat db")
+  cdb.close()
+  let d_u1 = base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws-demo")), ("team", base_codec::json_str("T1")), ("botUserId", base_codec::json_str("U1"))])
+  let d_u2 = base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws-demo")), ("team", base_codec::json_str("T1")), ("botUserId", base_codec::json_str("U2"))])
+  debug_assert(remote_connect_learn(compat_dir, "diff@orig-a", "st-q", d_u2).is_ok(), "seed diff target")
+  debug_assert(remote_connect_learn(compat_dir, "diff@orig-a@st-b", "st-x", d_u1).is_ok(), "seed diff ghost")
+  debug_assert(remote_connect_learn(compat_dir, "fail@orig-a@st-b", "st-x", d_u1).is_ok(), "seed fail ghost")
+  let c_diff = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("diff")), ("origin", base_codec::json_str("orig-a"))])),
+    ("workspace", base_codec::json_str("ws-demo")),
+    ("holder", base_codec::json_str("st-q")),
+    ("epoch", base_codec::json_int64(2L)),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str("fp-diff")),
+    ("removed", base_codec::json_bool(true)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-demo", "diff", "orig-a", "st-q", 2L, "fp-diff", true))),
+  ])
+  let c_fail = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("fail")), ("origin", base_codec::json_str("orig-a"))])),
+    ("workspace", base_codec::json_str("ws-demo")),
+    ("holder", base_codec::json_str("st-q")),
+    ("epoch", base_codec::json_int64(2L)),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str("fp-fail")),
+    ("removed", base_codec::json_bool(false)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-demo", "fail", "orig-a", "st-q", 2L, "fp-fail", false))),
+  ])
+  debug_assert(reconcile_remote_connects_from_claims(compat_dir, "station-b", [c_diff], [], home_ws="ws-demo") == 0, "incompatible botUserId must keep ghost")
+  debug_assert(remote_connect_of(compat_dir, "diff@orig-a@st-b").is_some(), "diff ghost kept")
+  let fail_persist = fn(_path : String, _doc : base_codec::Json) -> Bool { false }
+  debug_assert(reconcile_remote_connects_impl(compat_dir, "station-b", [c_fail], [], "ws-demo", true, fail_persist) == 0, "persist failure aborts before SQLite")
+  let cdb2 = match sql_db::Db::attach(compat_dir + "/stillfail.db", wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(match cdb2.first("SELECT connect FROM sessions WHERE key='s-diff'", []) { Ok(Some(r)) => match sql_db::row_val(r, "connect") { Str(c) => c == "diff@orig-a@st-b"; _ => false }; _ => false }, "s-diff unchanged")
+  debug_assert(match cdb2.first("SELECT connect FROM sessions WHERE key='s-fail'", []) { Ok(Some(r)) => match sql_db::row_val(r, "connect") { Str(c) => c == "fail@orig-a@st-b"; _ => false }; _ => false }, "s-fail unchanged on persist failure")
+  cdb2.close()
+  debug_assert(reconcile_remote_connects_from_claims(compat_dir, "station-b", [c_fail], [], home_ws="ws-demo") == 2, "retry promotes and prunes fail ghost")
+  debug_assert(remote_connect_of(compat_dir, "fail@orig-a").is_some() && remote_connect_of(compat_dir, "fail@orig-a@st-b").is_none(), "fail converged after retry")
 }
 
 // ── 3. Root cause B: No literal "cc" placeholder + legacy "cc" recovery ──────

@@ -1,7 +1,7 @@
 // Verifies double-`@` residue pruning, promotion, single-`@` preservation for Hub adoption,
 // directory replay on refresh, session repointing, keepHub vs abort revert, and empty Hub connectId refusal.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -72,6 +72,13 @@ test("RemoteConnects.pruneRemoved preserves single-@ entries while pruning doubl
   try {
     const rc = new RemoteConnects(dir, () => "st-here", async () => ({ result: null }), () => null);
     await rc.ready();
+    rc.learn("keep-no-hook@st-orig@st-old", "st-x", desc("ws_a"));
+    await rc.written();
+    rc.pruneRemoved("keep-no-hook@st-orig", "ws_a");
+    await rc.written();
+    const keptWithoutHook = JSON.parse(readFileSync(join(dir, "remote-connects.json"), "utf8")) as Record<string, { station: string }>;
+    assert.equal(keptWithoutHook["keep-no-hook@st-orig@st-old"]?.station, "st-x", "double-@ ghost must stay when repoint hook is absent");
+    rc.setGhostHooks({ repoint: () => true });
 
     rc.learn("dead@st-orig", "st-b", desc("ws_a"));
     rc.learn("claude@st-orig", HUB_PEER, desc("ws_a"), "claude-wire");
@@ -286,4 +293,160 @@ test("HubConnectSurface refuses an empty connectId across api, uploadFiles, begi
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("Hub -> station move reverts stale Hub alias only on newly won claim, not replay", async (t) => {
+  const ws = "ws-fictional";
+  const peerData = mkdtempSync(join(tmpdir(), "hub-back-"));
+  t.after(() => rmSync(peerData, { recursive: true, force: true }));
+  const handlers = new Map<string, (peer: string, req: any, w?: string) => Promise<any>>();
+  const peerWc = new WorkspaceConnects({
+    data: peerData,
+    hub: () => ({ quietIn: () => false, movedTo: () => null, receive: async () => {}, config: () => hubConfig({ connects: [] }, peerData) }) as any,
+    store: { connectLocalThreads: () => [], connectThreads: () => [], hasConnectThread: () => false, dropConnectThreads: () => {} } as any,
+    config: { raw: () => ({ connects: [] }), updateSoon: async () => {} },
+    bus: { ask: async () => ({}), on: (method: string, handler: any) => { handlers.set(method, handler); } },
+    here: () => "peer-gt1",
+    home: () => ws,
+    names: () => null,
+    stations: () => [{ id: "origin-1", name: "origin" }, { id: "peer-gt1", name: "peer" }],
+    reconcileConnect: async () => {},
+  } as any);
+  t.after(() => peerWc.remote.written());
+  const local = "ember@origin-1";
+  const d = desc(ws);
+  await peerWc.remote.ready();
+  peerWc.remote.learn(local, "origin-1", d);
+  peerWc.remote.moved(local, HUB_PEER, hubConnectIdFor(local), ws);
+  await peerWc.remote.written();
+
+  // Pre-existing claim already on disk at epoch=3: replay keeps Hub alias intact.
+  const claim = sealed({ known: { id: "ember", origin: "origin-1" }, workspace: ws, kind: "slack", fingerprint: "fp-ember", name: "ember", botImage: null, team: "T1", mode: "multi-session", allowlist: [], holder: "origin-1", epoch: 3, removed: false });
+  writeFileSync(join(peerData, "connects-directory.json"), JSON.stringify({ v: 1, claims: [claim] }) + "\n");
+  const replayWc = new WorkspaceConnects({
+    data: peerData,
+    hub: () => ({ quietIn: () => false, movedTo: () => null, receive: async () => {}, config: () => hubConfig({ connects: [] }, peerData) }) as any,
+    store: { connectLocalThreads: () => [], connectThreads: () => [], hasConnectThread: () => false, dropConnectThreads: () => {} } as any,
+    config: { raw: () => ({ connects: [] }), updateSoon: async () => {} },
+    bus: { ask: async () => ({}), on: () => {} },
+    here: () => "peer-gt1",
+    home: () => ws,
+    names: () => null,
+    stations: () => [{ id: "origin-1", name: "origin" }, { id: "peer-gt1", name: "peer" }],
+    reconcileConnect: async () => {},
+  } as any);
+  await replayWc.remote.ready();
+  await replayWc.refreshDirectory();
+  await replayWc.remote.written();
+  let saved = JSON.parse(readFileSync(join(peerData, "remote-connects.json"), "utf8")) as Record<string, { station: string }>;
+  assert.equal(saved[local]?.station, HUB_PEER, "replay must preserve Hub alias");
+
+  // Newly won claim over bus (`connect.claim`): reverts stale Hub alias back to origin-1.
+  await handlers.get("connect.claim")!("origin-1", { claims: [claim] }, ws);
+  await peerWc.remote.written();
+  saved = JSON.parse(readFileSync(join(peerData, "remote-connects.json"), "utf8")) as Record<string, { station: string }>;
+  assert.equal(saved[local]?.station, "origin-1", "newly won claim must revert stale Hub alias to new holder");
+});
+
+test("bus connect.moved repoints sessions with change event, checks compatibility, resolves hashed Hub alias, uses index, and survives write failure", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "moved-residue-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // EXPLAIN QUERY PLAN must avoid full table scan on thread_sessions.
+  const plan = store.db.prepare(
+    "EXPLAIN QUERY PLAN UPDATE thread_sessions SET connect = ?1 WHERE session IN (SELECT key FROM sessions WHERE connect = ?2 AND (ws = ?3 OR (?4 = 1 AND (ws IS NULL OR ws = '')))) AND connect = ?2",
+  ).all("a@orig", "a@orig@p", "ws_a", 1) as { detail: string }[];
+  const planText = plan.map((r) => r.detail).join(" | ");
+  assert.ok(planText.includes("sessions_by_connect"), `expected sessions_by_connect index, got: ${planText}`);
+  assert.ok(!planText.includes("SCAN thread_sessions"), `must not full-scan thread_sessions, got: ${planText}`);
+
+  const changed: string[] = [];
+  store.subscribe((ch) => {
+    if (ch.type === "session") changed.push(ch.key);
+  });
+  store.db.exec(`
+    INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws)
+    VALUES
+      ('s-mv', 'mv@st-orig@st-old', 'thread', 'claude', 'p1', '/tmp', 'tok-mv', 1, 1, 'ws_a'),
+      ('s-xws', 'xws@st-orig@st-old', 'thread', 'claude', 'p1', '/tmp', 'tok-xws', 1, 1, 'ws_a'),
+      ('s-bot', 'bot@st-orig@st-old', 'thread', 'claude', 'p1', '/tmp', 'tok-bot', 1, 1, 'ws_a'),
+      ('s-hash', 'hs@st-orig@st-old', 'thread', 'claude', 'p1', '/tmp', 'tok-hash', 1, 1, 'ws_a'),
+      ('s-crash', 'cr@st-orig@st-old', 'thread', 'claude', 'p1', '/tmp', 'tok-crash', 1, 1, 'ws_a');
+    INSERT INTO threads(id, surface, channel, thread_ts, created_at)
+    VALUES (1,'slack:T1','C1','1.1',1),(2,'slack:T1','C1','2.2',1),(3,'slack:T1','C1','3.3',1),(4,'slack:T1','C1','4.4',1),(5,'slack:T1','C1','5.5',1);
+    INSERT INTO thread_sessions(thread, session, connect, joined_at)
+    VALUES (1,'s-mv','mv@st-orig@st-old',1),(2,'s-xws','xws@st-orig@st-old',1),(3,'s-bot','bot@st-orig@st-old',1),(4,'s-hash','hs@st-orig@st-old',1),(5,'s-crash','cr@st-orig@st-old',1);
+  `);
+
+  const handlers = new Map<string, (peer: string, req: any, w?: string) => Promise<any>>();
+  const wc = new WorkspaceConnects({
+    data: dir,
+    here: () => "st-here",
+    home: () => "ws_a",
+    config: { raw: () => ({ connects: [] }), updateSoon: async () => {}, listen: () => () => {} },
+    store,
+    bus: { on: (method: string, h: any) => { handlers.set(method, h); }, ask: async () => ({}) },
+    stations: () => [{ id: "st-new", name: "new" }],
+    names: () => null,
+  } as never);
+  await wc.remote.ready();
+  const hsWire = hubConnectIdFor("hs@st-orig");
+  wc.remote.learn("mv@st-orig@st-old", "st-old", desc("ws_a"));
+  wc.remote.learn("xws@st-orig", "st-b", desc("ws_b"));
+  wc.remote.learn("xws@st-orig@st-old", "st-old", desc("ws_a"));
+  wc.remote.learn("bot@st-orig", "st-b", { ...desc("ws_a"), botUserId: "U2" });
+  wc.remote.learn("bot@st-orig@st-old", "st-old", { ...desc("ws_a"), botUserId: "U1" });
+  wc.remote.learn("hs-abcd1234@hub.ws_a", HUB_PEER, desc("ws_a"), hsWire);
+  wc.remote.learn("hs@st-orig@st-old", "st-old", desc("ws_a"));
+  wc.remote.learn("cr@st-orig@st-old", "st-old", desc("ws_a"));
+  await wc.remote.written();
+
+  // Bus MOVED promotes mv@st-orig, repoints s-mv + thread_sessions, notifies store subscribers, and deletes ghost.
+  await handlers.get("connect.moved")!("st-new", { connect: { id: "mv", origin: "st-orig" }, station: "st-new" }, "ws_a");
+  await wc.remote.written();
+  let saved = JSON.parse(readFileSync(join(dir, "remote-connects.json"), "utf8")) as Record<string, { station: string }>;
+  assert.equal(saved["mv@st-orig"]?.station, "st-new");
+  assert.equal(saved["mv@st-orig@st-old"], undefined);
+  assert.equal((store.db.prepare("SELECT connect FROM sessions WHERE key = 's-mv'").get() as { connect: string }).connect, "mv@st-orig");
+  assert.equal((store.db.prepare("SELECT connect FROM thread_sessions WHERE thread = 1 AND session = 's-mv'").get() as { connect: string }).connect, "mv@st-orig");
+  assert.ok(changed.includes("s-mv"), "repointConnect must emit session change event");
+
+  // Incompatible targets (cross-workspace and same-ws T1/U1 -> T1/U2) keep original references and ghosts intact.
+  wc.remote.pruneRemoved("xws@st-orig", "ws_a");
+  wc.remote.pruneRemoved("bot@st-orig", "ws_a");
+  // Hashed Hub alias (<id>-<hash>@hub.<ws>) is resolved and repointed cleanly.
+  wc.remote.pruneRemoved("hs@st-orig", "ws_a");
+  await wc.remote.written();
+  saved = JSON.parse(readFileSync(join(dir, "remote-connects.json"), "utf8")) as Record<string, { station: string }>;
+  assert.equal(saved["xws@st-orig@st-old"]?.station, "st-old");
+  assert.equal((store.db.prepare("SELECT connect FROM sessions WHERE key = 's-xws'").get() as { connect: string }).connect, "xws@st-orig@st-old");
+  assert.equal(saved["bot@st-orig@st-old"]?.station, "st-old");
+  assert.equal((store.db.prepare("SELECT connect FROM sessions WHERE key = 's-bot'").get() as { connect: string }).connect, "bot@st-orig@st-old");
+  assert.equal(saved["hs@st-orig@st-old"], undefined);
+  assert.equal((store.db.prepare("SELECT connect FROM sessions WHERE key = 's-hash'").get() as { connect: string }).connect, "hs-abcd1234@hub.ws_a");
+
+  // Step 1 write failure (EISDIR on remote-connects.json): rollback promotion, leave SQLite and ghost intact.
+  const rf = join(dir, "remote-connects.json");
+  const snapshot = readFileSync(rf, "utf8");
+  rmSync(rf);
+  mkdirSync(rf);
+  await handlers.get("connect.moved")!("st-new", { connect: { id: "cr", origin: "st-orig" }, station: "st-new" }, "ws_a");
+  await wc.remote.written();
+  assert.equal(wc.remote.connects().some((c) => c.id === "cr@st-orig"), false, "failed Step 1 must roll back promoted route");
+  assert.equal((store.db.prepare("SELECT connect FROM sessions WHERE key = 's-crash'").get() as { connect: string }).connect, "cr@st-orig@st-old");
+  assert.equal(wc.remote.connects().some((c) => c.id === "cr@st-orig@st-old"), true);
+
+  // Recovery after disk writable again: retry converges cleanly.
+  rmSync(rf, { recursive: true, force: true });
+  writeFileSync(rf, snapshot);
+  await handlers.get("connect.moved")!("st-new", { connect: { id: "cr", origin: "st-orig" }, station: "st-new" }, "ws_a");
+  await wc.remote.written();
+  saved = JSON.parse(readFileSync(rf, "utf8")) as Record<string, { station: string }>;
+  assert.equal(saved["cr@st-orig"]?.station, "st-new");
+  assert.equal(saved["cr@st-orig@st-old"], undefined);
+  assert.equal((store.db.prepare("SELECT connect FROM sessions WHERE key = 's-crash'").get() as { connect: string }).connect, "cr@st-orig");
 });

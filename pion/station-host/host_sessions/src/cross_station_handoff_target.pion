@@ -391,18 +391,34 @@ fn handoff_handle_prepare(
         Some(c) if !(prop(c, "removed") is Bool(true)) => field(c, "holder")
         _ => ""
       }
-      // Never let a stale non-Hub peer handoff downgrade an existing same-workspace Hub route or Hub-held claim.
-      match remote_connect_of(data, target) {
-        Some((st, d)) if st == station_mesh::HUB_PEER && (field(d, "workspace") == "" || field(d, "workspace") == ws) => ()
-        _ if dir_holder == station_mesh::HUB_PEER => ()
-        Some((st, d)) if st == connect_host && field(d, "workspace") == ws => {
-          let refreshed = handoff_merge_remote_described(d, described)
-          remote_connect_learn(data, target, connect_host, refreshed)?
+      // Resolve authoritative directory holder first so stale peers never override `dir_holder`,
+      // Hub-held connects without a cached Hub route fail explicitly, and confirmed reverts leave Hub.
+      let existing = remote_connect_of(data, target)
+      let has_hub_route = match existing {
+        Some((st, d)) => st == station_mesh::HUB_PEER && (field(d, "workspace") == "" || field(d, "workspace") == ws)
+        None => false
+      }
+      if dir_holder == station_mesh::HUB_PEER {
+        if !has_hub_route {
+          return Err("connect is held by Hub but no Hub route is cached yet; retry handoff after directory refresh")
         }
-        Some((st, d)) if dir_holder != "" && st == dir_holder && field(d, "workspace") == ws => ()
-        _ => {
-          let next_host = if dir_holder != "" && dir_holder != here { dir_holder } else { connect_host }
-          remote_connect_learn(data, target, next_host, described)?
+      } else if dir_holder != "" && dir_holder != here {
+        match existing {
+          Some((st, d)) if st == dir_holder && field(d, "workspace") == ws => {
+            if connect_host == dir_holder {
+              let refreshed = handoff_merge_remote_described(d, described)
+              remote_connect_learn(data, target, dir_holder, refreshed)?
+            }
+          }
+          _ => remote_connect_learn(data, target, dir_holder, described)?
+        }
+      } else if !has_hub_route {
+        match existing {
+          Some((st, d)) if st == connect_host && field(d, "workspace") == ws => {
+            let refreshed = handoff_merge_remote_described(d, described)
+            remote_connect_learn(data, target, connect_host, refreshed)?
+          }
+          _ => remote_connect_learn(data, target, connect_host, described)?
         }
       }
     }

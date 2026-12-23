@@ -561,6 +561,12 @@ export function answerCall(surface: (connect: Known, workspace: string | undefin
 /// The connects of other stations a chat here runs on, as the station each runs on described it last, and which station
 /// that is (<data>/remote-connects.json, kept so that a chat of one has its surface as the station starts, before the next
 /// event comes): by their ids here.
+export type GhostHooks = {
+  repoint?: (ghost: string, to: string | null, ws: string) => boolean;
+  localEntry?: (id: string) => { workspace: string; kind: string; team?: string; botUserId?: string } | undefined;
+  hubIdOf?: (localId: string) => string;
+};
+
 export class RemoteConnects {
   private readonly surfaceFor?: (id: string, known: Known, remote: Remote, names: NameBook | null) => RemoteSurface | undefined;
   private readonly file: PrivateFile;
@@ -573,6 +579,15 @@ export class RemoteConnects {
   private readonly told = new Set<string>();
   private loaded = false;
   private readonly loading: Promise<void>;
+  #ghostHooks: GhostHooks = {};
+  #migrations: Promise<void> = Promise.resolve();
+  #pendingMigrations = 0;
+
+  /// Wires unified double-`@` residue migration hooks so every route update path
+  /// (`MOVED`, `take`, `takeOver`, directory replay) fails closed without a `repoint` callback.
+  setGhostHooks(hooks: GhostHooks): void {
+    this.#ghostHooks = hooks;
+  }
 
   constructor(data: string, here: () => string, ask: Ask, names: (kind: ConnectKind) => NameBook | null,
     surfaceFor?: (id: string, known: Known, remote: Remote, names: NameBook | null) => RemoteSurface | undefined) {
@@ -600,12 +615,93 @@ export class RemoteConnects {
 
   /// Once what was changed is written down (or failed).
   writing(): boolean {
-    return !this.loaded || this.file.writing();
+    return !this.loaded || this.#pendingMigrations > 0 || this.file.writing();
   }
 
   async written(): Promise<void> {
     await this.loading;
-    await this.file.written();
+    while (true) {
+      const m = this.#migrations;
+      await m;
+      await this.file.written();
+      if (this.#migrations === m && this.#pendingMigrations === 0 && !this.file.writing()) break;
+    }
+  }
+
+  #enqueueMigration(work: () => Promise<void>): void {
+    this.#pendingMigrations += 1;
+    const next = this.#migrations
+      .then(work)
+      .catch((error) => log.warn("connects", "double-@ residue migration failed", { error: (error as Error).message }))
+      .finally(() => {
+        this.#pendingMigrations -= 1;
+      });
+    this.#migrations = next;
+  }
+
+  #persistNow(): Promise<void> {
+    return this.file.write(JSON.stringify(Object.fromEntries(this.known)) + "\n");
+  }
+
+  #ghostTargetCompatible(ghost: Remote, gws: string, to: string): boolean {
+    const normKind = (k: string) => (k === "lark" ? "feishu" : k);
+    const remoteTarget = this.known.get(to);
+    const target = remoteTarget !== undefined
+      ? {
+          workspace: remoteTarget.described.workspace,
+          kind: remoteTarget.described.kind,
+          team: describedTeam(remoteTarget.described),
+          botUserId: describedBotUser(remoteTarget.described),
+          routable: remoteTarget.station !== "" && (remoteTarget.station !== HUB_PEER || (typeof remoteTarget.connectId === "string" && remoteTarget.connectId.trim() !== "")),
+        }
+      : (() => {
+          const local = this.#ghostHooks.localEntry?.(to);
+          return local === undefined
+            ? null
+            : {
+                workspace: local.workspace,
+                kind: local.kind,
+                team: local.team ?? "",
+                botUserId: local.botUserId ?? "",
+                routable: true,
+              };
+        })();
+    if (target === null || !target.routable) return false;
+    if (gws !== "" && target.workspace !== gws) return false;
+    if (gws === "" && target.workspace !== "") return false;
+    const gKind = normKind(ghost.described.kind);
+    const tKind = normKind(target.kind);
+    if (gKind === "" || tKind === "" || gKind !== tKind) return false;
+    const gTeam = describedTeam(ghost.described);
+    if (gTeam !== "" && target.team !== "" && gTeam !== target.team) return false;
+    const gBot = describedBotUser(ghost.described);
+    if (gBot !== "" && target.botUserId !== "" && gBot !== target.botUserId) return false;
+    return true;
+  }
+
+  async #repointAndDeleteGhosts(
+    ghosts: Array<[string, Remote]>,
+    target: string | null,
+    workspace?: string,
+  ): Promise<void> {
+    const repoint = this.#ghostHooks.repoint;
+    if (repoint === undefined) return;
+    const cleared: string[] = [];
+    for (const [key, r] of ghosts) {
+      const gws = r.described.workspace !== "" ? r.described.workspace : (workspace ?? "");
+      const effTo = target !== null && this.#ghostTargetCompatible(r, gws, target) ? target : null;
+      if (repoint(key, effTo, gws)) cleared.push(key);
+    }
+    if (cleared.length === 0) return;
+    for (const key of cleared) {
+      this.known.delete(key);
+      this.surfaces.delete(key);
+    }
+    try {
+      await this.#persistNow();
+    } catch (error) {
+      log.warn("connects", "pruned double-@ ghosts were not persisted yet", { error: (error as Error).message });
+    }
   }
 
   /// What the connect's station (`station`) said of it now: kept, and its surface made again when that changed.
@@ -718,37 +814,64 @@ export class RemoteConnects {
     station: string,
     hubConnectId?: string,
     workspace?: string,
-    opts?: { keepHub?: boolean; repoint?: (ghost: string, to: string | null, ws: string) => boolean },
+    opts?: { keepHub?: boolean },
   ) {
     // (one the file may keep: once it is read)
     if (!this.loaded) return void this.loading.then(() => this.moved(id, station, hubConnectId, workspace, opts));
     const had = this.known.get(id);
     if (had === undefined) {
       if (!id.includes("@")) return;
-      const ghosts = this.#doubleAtGhosts(id, workspace);
-      if (ghosts.length === 0) return;
-      if (station === this.here()) {
-        if (this.#deleteGhosts(ghosts, id, workspace, opts?.repoint)) this.save();
-        return;
-      }
-      const ghostDesc = ghosts[0]![1].described;
-      let target: string | null = null;
-      if (station === HUB_PEER) {
-        if (typeof hubConnectId !== "string" || hubConnectId === "") return;
-        const existing = this.hubAlias(ghostDesc.workspace, hubConnectId);
-        if (existing === null) {
-          this.known.set(id, { station: HUB_PEER, described: ghostDesc, connectId: hubConnectId });
+      if (this.#doubleAtGhosts(id, workspace).length === 0) return;
+      this.#enqueueMigration(async () => {
+        const ghosts = this.#doubleAtGhosts(id, workspace);
+        if (ghosts.length === 0) return;
+        const hadNow = this.known.get(id);
+        const effWs = workspace ?? ghosts[0]![1].described.workspace;
+        let target: string | null = null;
+        let promoted: Remote | null = null;
+        if (hadNow !== undefined) {
           target = id;
+        } else if (station === this.here()) {
+          target = id;
+        } else if (station === HUB_PEER) {
+          if (typeof hubConnectId !== "string" || hubConnectId.trim() === "") return;
+          const ghostDesc = ghosts[0]![1].described;
+          const existing = this.hubAlias(ghostDesc.workspace, hubConnectId);
+          if (existing === null) {
+            promoted = { station: HUB_PEER, described: ghostDesc, connectId: hubConnectId };
+            target = id;
+          } else {
+            target = existing;
+          }
         } else {
-          target = existing;
+          promoted = { station, described: ghosts[0]![1].described };
+          target = id;
         }
-      } else {
-        this.known.set(id, { station, described: ghostDesc });
-        target = id;
-      }
-      this.#deleteGhosts(ghosts, target, workspace ?? ghostDesc.workspace, opts?.repoint);
-      this.surfaces.delete(id);
-      this.save();
+        // Step 1: persist coexistence of canonical target and ghosts before touching SQLite.
+        if (promoted !== null) {
+          this.known.set(id, promoted);
+          this.surfaces.delete(id);
+          try {
+            await this.#persistNow();
+          } catch (error) {
+            if (this.known.get(id) === promoted) {
+              this.known.delete(id);
+              this.surfaces.delete(id);
+            }
+            log.warn("connects", "promoted connect could not be persisted; keeping double-@ residue", { connect: id, error: (error as Error).message });
+            return;
+          }
+        } else if (target !== null && this.known.has(target)) {
+          try {
+            await this.#persistNow();
+          } catch (error) {
+            log.warn("connects", "target connect could not be persisted; keeping double-@ residue", { connect: target, error: (error as Error).message });
+            return;
+          }
+        }
+        // Steps 2 & 3: validate compatibility, repoint references, then delete cleared ghosts and persist.
+        await this.#repointAndDeleteGhosts(ghosts, target, effWs);
+      });
       return;
     }
     if (workspace !== undefined && workspace !== "" && had.described.workspace !== "" && had.described.workspace !== workspace) return;
@@ -757,7 +880,7 @@ export class RemoteConnects {
       this.known.delete(id);
       hadChanged = true;
     } else if (station === HUB_PEER) {
-      if (typeof hubConnectId !== "string" || hubConnectId === "") return;
+      if (typeof hubConnectId !== "string" || hubConnectId.trim() === "") return;
       const existing = this.hubAlias(had.described.workspace, hubConnectId);
       if (existing !== null && existing !== id) return;
       if (had.station !== HUB_PEER || had.connectId !== hubConnectId) {
@@ -768,9 +891,25 @@ export class RemoteConnects {
       this.known.set(id, { station, described: had.described });
       hadChanged = true;
     }
-    const pruned = id.includes("@") ? this.#pruneDoubleAt(id, workspace ?? had.described.workspace, id, opts?.repoint) : false;
     if (hadChanged) this.surfaces.delete(id);
-    if (hadChanged || pruned) this.save();
+    const effWs = workspace ?? had.described.workspace;
+    if (id.includes("@") && this.#doubleAtGhosts(id, effWs).length > 0) {
+      this.#enqueueMigration(async () => {
+        if (hadChanged || this.known.has(id)) {
+          try {
+            await this.#persistNow();
+          } catch (error) {
+            log.warn("connects", "updated connect could not be persisted; keeping double-@ residue", { connect: id, error: (error as Error).message });
+            return;
+          }
+        }
+        const ghosts = this.#doubleAtGhosts(id, effWs);
+        if (ghosts.length === 0) return;
+        await this.#repointAndDeleteGhosts(ghosts, id, effWs);
+      });
+      return;
+    }
+    if (hadChanged) this.save();
   }
 
   /// Prunes same-workspace double-`@` residue (`id@peer...`) once the directory confirms removal.
@@ -778,17 +917,36 @@ export class RemoteConnects {
   pruneRemoved(
     id: string,
     workspace?: string,
-    opts?: { hasLocal?: boolean; repoint?: (ghost: string, to: string | null, ws: string) => boolean },
+    opts?: { hasLocal?: boolean },
   ): void {
     if (!this.loaded) return void this.loading.then(() => this.pruneRemoved(id, workspace, opts));
     if (!id.includes("@")) return;
-    const to = this.known.has(id) || opts?.hasLocal === true ? id : null;
-    if (this.#pruneDoubleAt(id, workspace, to, opts?.repoint)) this.save();
+    if (this.#doubleAtGhosts(id, workspace).length === 0) return;
+    this.#enqueueMigration(async () => {
+      const ghosts = this.#doubleAtGhosts(id, workspace);
+      if (ghosts.length === 0) return;
+      const effWs = workspace !== undefined && workspace !== "" ? workspace : ghosts[0]![1].described.workspace;
+      let to: string | null = null;
+      if (this.known.has(id)) to = id;
+      else if (opts?.hasLocal === true || this.#ghostHooks.localEntry?.(id) !== undefined) to = id;
+      else if (effWs !== "" && this.#ghostHooks.hubIdOf !== undefined) {
+        to = this.hubAlias(effWs, this.#ghostHooks.hubIdOf(id));
+      }
+      if (to !== null && this.known.has(to)) {
+        try {
+          await this.#persistNow();
+        } catch (error) {
+          log.warn("connects", "canonical connect could not be persisted; keeping double-@ residue", { connect: to, error: (error as Error).message });
+          return;
+        }
+      }
+      await this.#repointAndDeleteGhosts(ghosts, to, effWs);
+    });
   }
 
-  #doubleAtGhosts(id: string, workspace?: string): Array<[string, { station: string; described: Described; connectId?: string }]> {
+  #doubleAtGhosts(id: string, workspace?: string): Array<[string, Remote]> {
     const prefix = `${id}@`;
-    const out: Array<[string, { station: string; described: Described; connectId?: string }]> = [];
+    const out: Array<[string, Remote]> = [];
     for (const [key, r] of this.known) {
       if (r.station === "" || r.station === HUB_PEER) continue;
       if (!key.startsWith(prefix)) continue;
@@ -796,32 +954,6 @@ export class RemoteConnects {
       out.push([key, r]);
     }
     return out;
-  }
-
-  #deleteGhosts(
-    ghosts: Array<[string, { station: string; described: Described; connectId?: string }]>,
-    to: string | null,
-    workspace?: string,
-    repoint?: (ghost: string, to: string | null, ws: string) => boolean,
-  ): boolean {
-    let changed = false;
-    for (const [key, r] of ghosts) {
-      const gws = r.described.workspace !== "" ? r.described.workspace : (workspace ?? "");
-      if (repoint !== undefined && !repoint(key, to, gws)) continue;
-      if (!this.known.delete(key)) continue;
-      this.surfaces.delete(key);
-      changed = true;
-    }
-    return changed;
-  }
-
-  #pruneDoubleAt(
-    id: string,
-    workspace: string | undefined,
-    to: string | null,
-    repoint?: (ghost: string, to: string | null, ws: string) => boolean,
-  ): boolean {
-    return this.#deleteGhosts(this.#doubleAtGhosts(id, workspace), to, workspace, repoint);
   }
 
   /// Its surface: a connect of another station a chat here ran on (none for any other id).
