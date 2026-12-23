@@ -49,7 +49,7 @@ done
 for name do
   if [ -n "$out" ]; then
     mkdir -p "$out/$(dirname "$name")"
-    cp -p "$RELEASE_DIR/$name" "$out/$name"
+    cp -cp "$RELEASE_DIR/$name" "$out/$name" 2>/dev/null || cp -p "$RELEASE_DIR/$name" "$out/$name"
   fi
 done
 if [ -z "$out" ]; then

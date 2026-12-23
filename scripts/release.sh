@@ -74,7 +74,7 @@ copy() {
 # put <file> <name in the bucket> <content type>
 put() {
   if [ -n "${RELEASE_DIR:-}" ]; then
-    mkdir -p "$RELEASE_DIR/$(dirname "$2")" && cp "$1" "$RELEASE_DIR/$2" && echo "put $2 in $RELEASE_DIR"
+    mkdir -p "$RELEASE_DIR/$(dirname "$2")" && { cp -cp "$1" "$RELEASE_DIR/$2" 2>/dev/null || cp -p "$1" "$RELEASE_DIR/$2"; } && echo "put $2 in $RELEASE_DIR"
   else
     # (its failure returned: a caller that goes on without it, as the symbols' below, runs it outside set -e)
     r2 put "$2" --file "$1" --content-type "$3" || return 1
@@ -295,7 +295,7 @@ for platform in $platforms; do
       # Verify the signed DMG below, once, after notarization.
       skip_pre_verify=0
       [ -n "${STILLFAIL_SKIP_DMG:-}" ] || skip_pre_verify=1
-      SF_MAC_DMG_SKIP_PRE_VERIFY=$skip_pre_verify STILLFAIL_CACHE=$app_cache STILLFAIL_VARIANT=$variant RELEASE_DIR="$out/app" \
+      SF_MAC_DMG_SKIP_PRE_VERIFY=$skip_pre_verify STILLFAIL_DEFER_APP_SPCTL=$skip_pre_verify STILLFAIL_CACHE=$app_cache STILLFAIL_VARIANT=$variant RELEASE_DIR="$out/app" \
         bash "$root/pion/app/scripts/beta.sh" mac
       app_dmg="$out/app/mac/app-$variant.dmg"
       [ -n "${STILLFAIL_SKIP_DMG:-}" ] || [ -f "$app_dmg" ] || { echo "release.sh: missing $app_dmg" >&2; exit 1; }
@@ -311,6 +311,7 @@ for platform in $platforms; do
         app=$(find "$out/mac-check" -maxdepth 1 -name '*.app' | head -1)
         [ -n "$app" ] || { echo "release.sh: no app in $app_zip" >&2; exit 1; }
         codesign --verify --deep --strict "$app" || { echo "release.sh: $app does not verify (codesign): not released" >&2; exit 1; }
+        [ "$skip_pre_verify" != 1 ] || spctl --assess --type execute -vv "$app" 2>&1 | sed 's/^/spctl: /' || true
         signed=$(codesign -dvv "$app" 2>&1)
         have_id=$(printf '%s\n' "$signed" | sed -n 's/^Identifier=//p')
         have_team=$(printf '%s\n' "$signed" | sed -n 's/^TeamIdentifier=//p')
@@ -338,23 +339,33 @@ for platform in $platforms; do
       if [ -f "$app_dmg" ]; then
         dmg="$product${beta:+-beta}-0.1.$build-arm64-mac.dmg"
         (
-          verified=
-          attempt=1
-          for wait in ${SF_MAC_DMG_RETRY_SLEEPS:-2 4 6 8 10} ""; do
-            if hdiutil verify "$app_dmg" >/dev/null; then verified=1; break; fi
-            [ -n "$wait" ] || break
-            echo "release.sh: hdiutil verify $app_dmg failed (attempt $attempt); again in $wait s" >&2
-            sleep "$wait"
-            attempt=$((attempt + 1))
-          done
-          [ -n "$verified" ] || { echo "release.sh: $app_dmg failed hdiutil verify: not released" >&2; exit 1; }
-          codesign --verify --verbose=2 "$app_dmg" || { echo "release.sh: $app_dmg does not verify (codesign): not released" >&2; exit 1; }
-          dmg_signed=$(codesign -dvv "$app_dmg" 2>&1)
-          dmg_team=$(printf '%s\n' "$dmg_signed" | sed -n 's/^TeamIdentifier=//p')
-          [ "$dmg_team" = D9AAN3VJK8 ] || [ -n "${UNSIGNED:-}" ] || { echo "release.sh: $app_dmg is signed by ${dmg_team:-no team}, not still.fail's (D9AAN3VJK8): not released" >&2; exit 1; }
-          if [ -z "${UNSIGNED:-}" ] && xcrun stapler validate "$app_dmg" >/dev/null 2>&1; then
-            spctl --assess --type open --context context:primary-signature -vv "$app_dmg" || { echo "release.sh: $app_dmg failed Gatekeeper assessment: not released" >&2; exit 1; }
-          fi
+          (
+            verified=
+            attempt=1
+            for wait in ${SF_MAC_DMG_RETRY_SLEEPS:-2 4 6 8 10} ""; do
+              if hdiutil verify "$app_dmg" >/dev/null; then verified=1; break; fi
+              [ -n "$wait" ] || break
+              echo "release.sh: hdiutil verify $app_dmg failed (attempt $attempt); again in $wait s" >&2
+              sleep "$wait"
+              attempt=$((attempt + 1))
+            done
+            [ -n "$verified" ] || { echo "release.sh: $app_dmg failed hdiutil verify: not released" >&2; exit 1; }
+          ) &
+          hv_pid=$!
+          sig_rc=0
+          (
+            codesign --verify --verbose=2 "$app_dmg" || { echo "release.sh: $app_dmg does not verify (codesign): not released" >&2; exit 1; }
+            dmg_signed=$(codesign -dvv "$app_dmg" 2>&1) || { echo "release.sh: $app_dmg failed codesign -dvv: not released" >&2; exit 1; }
+            dmg_team=$(printf '%s\n' "$dmg_signed" | sed -n 's/^TeamIdentifier=//p')
+            [ "$dmg_team" = D9AAN3VJK8 ] || [ -n "${UNSIGNED:-}" ] || { echo "release.sh: $app_dmg is signed by ${dmg_team:-no team}, not still.fail's (D9AAN3VJK8): not released" >&2; exit 1; }
+            if [ -z "${UNSIGNED:-}" ] && xcrun stapler validate "$app_dmg" >/dev/null 2>&1; then
+              spctl --assess --type open --context context:primary-signature -vv "$app_dmg" || { echo "release.sh: $app_dmg failed Gatekeeper assessment: not released" >&2; exit 1; }
+            fi
+          ) || sig_rc=$?
+          hv_rc=0
+          wait "$hv_pid" || hv_rc=$?
+          [ "$sig_rc" = 0 ] || exit "$sig_rc"
+          [ "$hv_rc" = 0 ] || exit "$hv_rc"
           put "$app_dmg" "desktop/$dmg" application/x-apple-diskimage
         ) &
         dmg_pid=$!

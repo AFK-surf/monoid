@@ -208,7 +208,8 @@ sign() {
   else
     case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*) python3 "$SF_SRC/.github/mac_signing.py" notarize "$APPDIR" --no-staple || dmg_status=$? ;; esac
   fi
-  spctl --assess --type execute -vv "$APPDIR" 2>&1 | sed 's/^/spctl: /' || true
+  # release.sh checks Gatekeeper on the extracted app in zip_pid beside dmg_pid when STILLFAIL_DEFER_APP_SPCTL=1.
+  [ "${STILLFAIL_DEFER_APP_SPCTL:-}" = 1 ] || spctl --assess --type execute -vv "$APPDIR" 2>&1 | sed 's/^/spctl: /' || true
   wait "$zip_pid" || zip_status=$?
   if [ -n "$zip_gate" ]; then
     exec 7<&-

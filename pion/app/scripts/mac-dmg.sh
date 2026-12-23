@@ -62,7 +62,20 @@ retry_hdiutil() {
   return 1
 }
 
+phase_now() { python3 -c 'import time; print(f"{time.monotonic():.3f}")'; }
+phase_fmt() {
+  python3 -c '
+import sys
+items = []
+for a in sys.argv[1:]:
+    k, t0, t1 = a.split("=", 1)[0], *a.split("=", 1)[1].split(":")
+    items.append(f"{k}={max(0.0, float(t1) - float(t0)):.2f}s")
+print(" ".join(items))
+' "$@"
+}
+T_START="$(phase_now)"
 render_bg "${SF_MAC_DMG_BG_CACHE_DIR:-$(dirname "$DMG_OUT")}"
+T_AFTER_BG="$(phase_now)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/sf-dmg.XXXXXX")"
 RW_DMG="$WORK/rw.dmg"
 
@@ -179,8 +192,11 @@ APP_KB="$(du -sk "$APP_PATH" | awk '{print $1}')"
 BG_KB="$(du -sk "$BG_CACHE" | awk '{print $1}')"
 STAGE_KB=$(( APP_KB + BG_KB ))
 IMAGE_KB=$(( STAGE_KB + STAGE_KB / 4 + 32768 ))
+T_LOCK_START="$(phase_now)"
 lock_hdiutil
+T_LOCK_END="$(phase_now)"
 retry_hdiutil create -quiet -ov -volname "$VOLNAME" -fs HFS+ -size "${IMAGE_KB}k" -type UDIF "$RW_DMG"
+T_CREATE_END="$(phase_now)"
 
 # Copy the app and write the layout in one mount to avoid a second eject under the lock.
 # The mount point stays /Volumes/<VOLNAME>: the background's alias names it (mac-dmg-layout.py).
@@ -206,6 +222,7 @@ MOUNT_POINT="$(printf '%s\n' "$ATTACH_OUT" | awk -F'\t' '$1 ~ /^\/dev\/disk/ && 
   exit 1
 }
 
+T_ATTACH_END="$(phase_now)"
 # Keep Spotlight off the volume before copying the app. Indexing can delay the eject.
 : > "$MOUNT_POINT/.metadata_never_index"
 chflags hidden "$MOUNT_POINT/.metadata_never_index" 2>/dev/null || true
@@ -232,20 +249,27 @@ python3 "$D/mac-dmg-layout.py" \
 # Prevent Spotlight/fsevents clutter inside the read-only image.
 rm -rf "$MOUNT_POINT/.fseventsd" "$MOUNT_POINT/.Trashes" 2>/dev/null || true
 
+T_LAYOUT_END="$(phase_now)"
 detach_image || { echo "mac-dmg.sh: $RW_DMG is still attached after 6 detaches" >&2; exit 1; }
+T_DETACH_END="$(phase_now)"
 ATTACHED=""
 MOUNT_POINT=""
 ATTACH_DEV=""
 unlock_hdiutil
+echo "mac-dmg.sh: phases(lock) $(phase_fmt "render_bg=$T_START:$T_AFTER_BG" "lock_wait=$T_LOCK_START:$T_LOCK_END" "create=$T_LOCK_END:$T_CREATE_END" "attach=$T_CREATE_END:$T_ATTACH_END" "copy_layout=$T_ATTACH_END:$T_LAYOUT_END" "detach=$T_LAYOUT_END:$T_DETACH_END" "total=$T_START:$T_DETACH_END")"
 
 # 5. Compress the read-only image with LZMA (ULMO) before signing.
 mkdir -p "$(dirname "$DMG_OUT")"
 rm -f "$DMG_OUT"
+T_CONV_START="$(phase_now)"
 retry_hdiutil convert "$RW_DMG" -format ULMO -ov -o "$DMG_OUT" >/dev/null
+T_CONV_END="$(phase_now)"
 # release.sh verifies the final signed image.
+T_VERIFY_START="$T_CONV_END"
 if [ "${SF_MAC_DMG_SKIP_PRE_VERIFY:-}" != 1 ]; then
   retry_hdiutil verify "$DMG_OUT" >/dev/null
 fi
+T_VERIFY_END="$(phase_now)"
 
 # 6. Sign DMG (Developer ID + timestamp when releasing, else ad-hoc) and single-pass notarize + best-effort staple.
 SIGN_HOW=(--timestamp=none)
@@ -255,11 +279,14 @@ esac
 codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${SIGN_HOW[@]}" "$DMG_OUT"
 codesign --verify --verbose=2 "$DMG_OUT" 2>&1 | sed 's/^/dmg-codesign: /'
 signal_compress_done
+T_CODESIGN_END="$(phase_now)"
 
 case "${MAC_SIGN_IDENTITY:-}" in
   "Developer ID Application:"*)
     python3 "$SF_SRC/.github/mac_signing.py" notarize "$DMG_OUT" --best-effort-staple
     ;;
 esac
+T_NOTARIZE_END="$(phase_now)"
+echo "mac-dmg.sh: phases(pack) $(phase_fmt "convert=$T_CONV_START:$T_CONV_END" "verify=$T_VERIFY_START:$T_VERIFY_END" "codesign=$T_VERIFY_END:$T_CODESIGN_END" "notarize=$T_CODESIGN_END:$T_NOTARIZE_END" "total=$T_START:$T_NOTARIZE_END")"
 
 echo "mac-dmg.sh: $(basename "$DMG_OUT") $(wc -c < "$DMG_OUT" | tr -d ' ') bytes"

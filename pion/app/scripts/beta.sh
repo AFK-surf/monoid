@@ -258,11 +258,11 @@ mac() {
   [ -f "$zip" ] || { echo "beta: no zip of the app" >&2; exit 1; }
   # (UNSIGNED=1, as scripts/release.sh's: trying it out, signed ad hoc; never put)
   grep -q '^codesign: Authority=' "$C/mac-sign.log" || [ -n "${UNSIGNED:-}" ] || { echo "beta: the app is not signed with an identity" >&2; exit 1; }
-  cp "$zip" "$RELEASE_DIR/mac/app-$variant.zip"
+  cp -cp "$zip" "$RELEASE_DIR/mac/app-$variant.zip" 2>/dev/null || cp -p "$zip" "$RELEASE_DIR/mac/app-$variant.zip"
   local dmg="${zip%.zip}.dmg"
   local dmg_note=""
   if [ -f "$dmg" ]; then
-    cp "$dmg" "$RELEASE_DIR/mac/app-$variant.dmg"
+    cp -cp "$dmg" "$RELEASE_DIR/mac/app-$variant.dmg" 2>/dev/null || cp -p "$dmg" "$RELEASE_DIR/mac/app-$variant.dmg"
     dmg_note=", dmg $(wc -c < "$dmg" | tr -d ' ') bytes"
   fi
   summary "- macOS app ($variant) 0.1.$n: $(wc -c < "$zip" | tr -d ' ') bytes${dmg_note}, $(grep '^codesign: Authority=' "$C/mac-sign.log" | head -1 | sed 's/^codesign: //'); built in $tb s, signed and packaged in $(secs $t0) s"
