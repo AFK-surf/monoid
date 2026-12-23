@@ -494,7 +494,7 @@ test "the focus taken into a card by Tab: Escape closes it at once, the focus ba
 }
 
 ///|
-test "the pointer over a card where nothing in it is pressed is the arrow; over what in it is pressed, the hand; over its trigger, the hand" {
+test "the pointer over a card where nothing in it is pressed is the arrow; over what in it is pressed and its trigger, the arrow" {
   let h = hover_rig()
   h.move_to(h.on("甲"))
   h.t.run_for(hover_card_open_ms + hover_settled_ms)
@@ -504,10 +504,11 @@ test "the pointer over a card where nothing in it is pressed is the arrow; over 
   if !(h.t.cursor() == view::Cursor::Arrow) { panic("assert_eq failed at hover_card_node_wbtest.mbt:470: its ground") }
   h.move_to(h.middle("甲的键"))
   h.t.run_for(hover_short_ms)
-  if !(h.t.cursor() == view::Cursor::Hand) { panic("assert_eq failed at hover_card_node_wbtest.mbt:473: its key") }
+  // invar 15c627e5: hands defaults false, so native controls and non-link triggers show Arrow.
+  if !(h.t.cursor() == view::Cursor::Arrow) { panic("assert_eq failed at hover_card_node_wbtest.mbt:473: its key") }
   h.move_to(h.on("甲"))
   h.t.run_for(hover_short_ms)
-  if !(h.t.cursor() == view::Cursor::Hand) { panic("assert_eq failed at hover_card_node_wbtest.mbt:476: its trigger") }
+  if !(h.t.cursor() == view::Cursor::Arrow) { panic("assert_eq failed at hover_card_node_wbtest.mbt:476: its trigger") }
   if !(h.t.audit() == []) { panic("assert_eq failed at hover_card_node_wbtest.mbt:477") }
 }
 

@@ -41,7 +41,7 @@ fn ground_kinds() -> Array[(String, (Int, Double, Double), (Anchor) -> Unit, Str
 }
 
 ///|
-test "a mouse's pointer over a panel's ground is the arrow, over what in it is pressed the hand: a menu, a panel beside what opened it, one in the middle, a confirm, a sheet, a question, a long pick" {
+test "a mouse's pointer over a panel's ground is the arrow, over what in it is pressed the arrow: a menu, a panel beside what opened it, one in the middle, a confirm, a sheet, a question, a long pick" {
   for k in ground_kinds() {
     let (name, at, open, raw_label) = k
     let tt = presenting_tester(at, open)
@@ -69,7 +69,8 @@ test "a mouse's pointer over a panel's ground is the arrow, over what in it is p
         _ => panic("unreachable")
       }
       let over = shape_at(tt, key.0 + key.2 / 2.0, key.1 + key.3 / 2.0)
-      if !(over == view::Cursor::Hand) { panic("assert_eq failed at ground_node_wbtest.mbt:77: \{name}: \{label} at \{repr_tuple([dmath::format_double_shortest(key.0), dmath::format_double_shortest(key.1), dmath::format_double_shortest(key.2), dmath::format_double_shortest(key.3)])}: \{(over).to_string()}") }
+      // invar 15c627e5: hands defaults false, so native controls show Arrow (only links show Hand).
+      if !(over == view::Cursor::Arrow) { panic("assert_eq failed at ground_node_wbtest.mbt:77: \{name}: \{label} at \{repr_tuple([dmath::format_double_shortest(key.0), dmath::format_double_shortest(key.1), dmath::format_double_shortest(key.2), dmath::format_double_shortest(key.3)])}: \{(over).to_string()}") }
       // (a centred one's close button drawn over the top of what it holds by a point (`apart`): so on main before this,
       // none of its own; told, left to its own change. Every other fault none)
       let faults = collections::arr_filter(tt

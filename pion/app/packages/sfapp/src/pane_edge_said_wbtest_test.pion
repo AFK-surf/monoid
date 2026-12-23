@@ -71,7 +71,7 @@ test "大屏: the sidebar's edge with the focus: Enter, Space and a screen reade
 }
 
 ///|
-test "大屏: the sidebar's edge folded: the hand, as what takes presses, read out as a button that opens it, taking the focus; open, the resizing pointer" {
+test "大屏: the sidebar's edge folded: the arrow (invar 15c627e5: hands defaults false), read out as a button that opens it, taking the focus; open, the resizing pointer" {
   let t = wide_tester([])
   t.host_says_finger(Some(false))
   t.draw()
@@ -90,7 +90,7 @@ test "大屏: the sidebar's edge folded: the hand, as what takes presses, read o
       let folded = t.cursor()
       t.ctx().ask_action(s.id, .Focus)
       t.draw()
-      if !((open, folded, s.label, s.actions.contains(view::Action::Activate), collections::opt_map(t.focused(), fn(f) { f.id })) == (view::Cursor::ResizeX, view::Cursor::Hand, sf::t("web-main.sidebar.open"), true, Some(s.id))) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:75") }
+      if !((open, folded, s.label, s.actions.contains(view::Action::Activate), collections::opt_map(t.focused(), fn(f) { f.id })) == (view::Cursor::ResizeX, view::Cursor::Arrow, sf::t("web-main.sidebar.open"), true, Some(s.id))) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:75") }
     }
     _ => { { panic("abort: fail at pane_edge_said_wbtest.mbt:68: no edge folded") } }
   }

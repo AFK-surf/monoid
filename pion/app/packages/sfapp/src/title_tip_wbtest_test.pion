@@ -76,9 +76,9 @@ test "大屏: a row's title cut short shows all of it in a tip as a mouse rests 
   if title_tips(t, title_tip_long()) != 1 {
     panic("the cut title's tip did not show")
   }
-  // (the pointer over it the row's: a hand, as over the rest of the row)
-  if !(t.cursor() == .Hand) {
-    panic("the title showed no hand")
+  // (the pointer over it the row's: the arrow, invar 15c627e5: hands defaults false)
+  if !(t.cursor() == .Arrow) {
+    panic("the title showed no arrow")
   }
   // (pressed: shut at once, the press its row's)
   t.press_at(at.0, at.1)
@@ -224,7 +224,7 @@ fn title_tip_ref_at(t : ui::Tester, label : String) -> (Double, Double) {
 }
 
 ///|
-test "大屏: an `@` menu's title cut short shows all of it in a tip as a mouse rests on it, a hand over it; picked, it goes in and the tip with the menu" {
+test "大屏: an `@` menu's title cut short shows all of it in a tip as a mouse rests on it, the arrow over it; picked, it goes in and the tip with the menu" {
   let calls : Array[Made] = []
   let t = title_tip_refs_open(calls)
   let at = title_tip_ref_at(t, title_tip_ref_long())
@@ -232,8 +232,9 @@ test "大屏: an `@` menu's title cut short shows all of it in a tip as a mouse 
   if title_tips(t, title_tip_ref_long()) != 1 {
     panic("the cut title's tip did not show")
   }
-  if !(t.cursor() == .Hand) {
-    panic("the title showed no hand")
+  // invar 15c627e5: hands defaults false, so menu rows show Arrow.
+  if !(t.cursor() == .Arrow) {
+    panic("the title showed no arrow")
   }
   t.tap(at.0, at.1)
   t.run_for(motion::pop_out_ms)

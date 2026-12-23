@@ -414,7 +414,7 @@ test "wide: layout changes show while the core is still keeping them" {
 }
 
 ///|
-test "wide: the mouse's pointer over the layout's ground (its title, a heading's words) is the arrow, over its controls the hand (@sf.ground_node)" {
+test "wide: the mouse's pointer over the layout's ground (its title, a heading's words) is the arrow, over its controls the arrow (@sf.ground_node)" {
   let t = layout_wide()
   let words = layout_words(t, fn(x, y) { x >= 955.0 && y >= 40.0 })
   let shape_on = fn(x : Double, y : Double) {
@@ -431,7 +431,8 @@ test "wide: the mouse's pointer over the layout's ground (its title, a heading's
   })
   if !(grounds == [("排版", .Arrow), ("背景", .Arrow)]) { panic("assert_eq failed at reader_layout_wbtest.mbt:429: \{repr_array(collections::arr_map(words, fn(e) { repr_tuple([utf16::debug_quote(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3), dmath::format_double_shortest(e.4)]) }))}") }
   let (kx, ky) = layout_middle(t, .Button, "增大字号")
-  if !(shape_on(kx, ky) == .Hand) { panic("assert_eq failed at reader_layout_wbtest.mbt:431") }
+  // invar 15c627e5: hands defaults false, so native buttons show Arrow.
+  if !(shape_on(kx, ky) == .Arrow) { panic("assert_eq failed at reader_layout_wbtest.mbt:431") }
 }
 
 ///|
