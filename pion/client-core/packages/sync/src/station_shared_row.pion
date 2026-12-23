@@ -807,17 +807,18 @@ fn StationEvents::reproject_shared_marks_in_burst(
     return sql::SqlResult::Ok(())
   }
   let has_kept = b.db.verified_tables.contains("chat_row")
+  let has_opened = self.rd.hot_chats.has_opened_named(b.db, self.station)
   let need_counts = self.old_columns()
-  let cols = "SELECT c.json, s.said, c.ord, c.unread, c.mine, c.pinned_at, c.running, c.tone, c.asks, c.desk" + (if has_kept { ", CASE WHEN r.state IS NOT NULL THEN char(1) || r.key ELSE r.key END" } else { ", NULL" }) + count_columns(need_counts)
+  let cols = "SELECT c.json, s.said, c.ord, c.unread, c.mine, c.pinned_at, c.running, c.tone, c.asks, c.desk" + (if has_kept { ", CASE WHEN r.state IS NOT NULL THEN char(1) || r.key ELSE r.key END" } else { ", NULL" }) + count_columns(need_counts) + chat_target_columns_c + (if has_opened { opened_flags } else { "" })
   let kept = if has_kept { " LEFT JOIN chat_row r ON r.station = c.station AND r.id = c.id" } else { "" }
-  let sidecar = " CROSS JOIN shared_sidecar s ON s.station = c.station AND s.id = c.id"
+  let sidecar = " CROSS JOIN shared_sidecar s ON s.station = c.station AND s.id = c.id" + (if has_opened { opened_joins } else { "" })
   // Each row as it was (its JSON parsed once, for the marks and for what it was), what it said, and its columns as
   // the row alone is read (`ord .. desk` from 2, its JSON first, its kept key at 10, its count columns from 11).
   let chats : Array[(base_codec::Json, base_codec::Json, ChatExistingRow)] = []
   let take = fn(r : sql::SqlRow) -> Bool {
     let held = shared_object_of_text(r.col_text(0))
     // (its id as the put names it: the one its JSON says)
-    let existing = read_chat_existing_row(r, j_str(held, "id"), need_counts, 2, 0, 10, 11)
+    let existing = read_chat_existing_row(r, j_str(held, "id"), need_counts, 2, 0, 10, 11, opened=has_opened)
     // (`null` is what an unreadable JSON is taken as here: it is parsed again where it is asked)
     if !(held is base_codec::Json::Null) {
       existing.parsed = Some(held)

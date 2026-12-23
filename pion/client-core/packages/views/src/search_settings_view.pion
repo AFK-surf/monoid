@@ -164,7 +164,7 @@ pub fn listed_search_rank(doc : base_codec::Json, station_name : String, words :
 /// Every key of a chat's record that `listed_search_find`, `listed_search_rank`, `opened_rank_ssv`,
 /// `chat_hit_excluded_ssv` and the `eligible` / `is_shared` tests their callers give read (their own and those of
 /// what they call: titles, origin, preview, agents, opener, sharing). One more read of the record is one more key here.
-let CHAT_FIND_JSON_KEYS : Array[String] = [
+pub let CHAT_FIND_JSON_KEYS : Array[String] = [
   "title", "named", "autoTitle", "originKind", "originText", "connect", "origin", "last", "agents", "project", "tags",
   "xshare", "pending", "opener", "hidden", "outside", "session",
 ]

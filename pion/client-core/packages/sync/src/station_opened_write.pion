@@ -1,46 +1,106 @@
 import "base_codec"
+import "protocol"
 import "sql"
 import "store"
+import "views"
 
-let opened_flags : String = ",oi.found IS NOT NULL,os.found IS NOT NULL"
-let opened_joins : String = " LEFT JOIN chat_opened_named oi ON c.archived=0 AND oi.station=c.station AND oi.req_id=c.id AND oi.found=1 AND oi.archived=0 AND oi.id=c.id AND oi.json IS NOT NULL" +
-" LEFT JOIN chat_opened_named os ON c.archived=0 AND c.session IS NOT NULL AND c.session<>c.id AND os.station=c.station AND os.req_id=c.session AND os.found=1 AND os.archived=0 AND os.id=c.id AND os.json IS NOT NULL"
-/// `opened_flags` of one unarchived row of `?1` by its id (`?2`) and its session where that is not its id (`?3`, else
-/// NULL), read of `chat_opened_named` alone as `opened_joins` reads them.
-let opened_flags_one : String = "SELECT EXISTS(SELECT 1 FROM chat_opened_named WHERE station=?1 AND req_id=?2 AND found=1 AND archived=0 AND id=?2 AND json IS NOT NULL)," +
-"EXISTS(SELECT 1 FROM chat_opened_named WHERE station=?1 AND req_id=?3 AND found=1 AND archived=0 AND id=?2 AND json IS NOT NULL)"
+// 0 = absent, 1 = present (negative/archived/stale), 2 = live kept hit for this row.
+let opened_flags : String = ",CASE WHEN oi.station IS NULL THEN 0 WHEN c.archived=0 AND oi.found=1 AND oi.archived=0 AND oi.id=c.id AND oi.json IS NOT NULL THEN 2 ELSE 1 END,CASE WHEN os.station IS NULL THEN 0 WHEN c.archived=0 AND os.found=1 AND os.archived=0 AND os.id=c.id AND os.json IS NOT NULL THEN 2 ELSE 1 END"
+let opened_joins : String = " LEFT JOIN chat_opened_named oi ON oi.station=c.station AND oi.req_id=c.id" +
+" LEFT JOIN chat_opened_named os ON c.session IS NOT NULL AND c.session<>c.id AND os.station=c.station AND os.req_id=c.session"
+/// `opened_flags` of one row of `?1` by its id (`?2`) and its session where that is not its id (`?3`, else NULL).
+let opened_flags_one : String = "SELECT coalesce((SELECT CASE WHEN found=1 AND archived=0 AND id=?2 AND json IS NOT NULL THEN 2 ELSE 1 END FROM chat_opened_named WHERE station=?1 AND req_id=?2),0)," +
+"coalesce((SELECT CASE WHEN found=1 AND archived=0 AND id=?2 AND json IS NOT NULL THEN 2 ELSE 1 END FROM chat_opened_named WHERE station=?1 AND req_id=?3),0)"
 
 struct OpenedWrites {
   before : Int64
   statements : Int
   rows : Array[(String, store::ChatNamed)]
+  kept_id : Bool
+  kept_sess : Option[String]
 }
 
-fn write_opened_targets(b : sql::Burst, station : String, cid : String, keep_id : Bool, keep_sess : Bool, merged : base_codec::Json, clean : base_codec::Json, session : Option[String], thread : Option[Int64], mine : Int) -> sql::SqlResult[Option[OpenedWrites]] {
-  let before = b.db.table_generation(store::CHAT_OPENED_NAMED)
-  let slim = store::chat_opened_slim_from_json(clean)
-  let d = chat_made_cols(merged)
-  let mark = d.archived_mark.to_int()
-  let th = match thread { Some(t) if t >= 0L => Some(t.to_double().to_int()); _ => None }
-  let named = store::ChatNamed::{ id: cid, marked: mark != 0, json: Some(slim), title: d.title, thread: th, archived: false, mine: mine != 0, creator: None }
+fn opened_named_gen(db : sql::Sql) -> Int64 { db.table_generation(store::CHAT_OPENED_NAMED) }
+
+fn write_opened_targets(b : sql::Burst, station : String, cid : String, keep_id : Bool, keep_sess : Bool, merged : base_codec::Json, clean : base_codec::Json, session : Option[String], thread : Option[Int64], mine : Int, drop_id : Bool = false, drop_sess : Option[String] = None) -> sql::SqlResult[Option[OpenedWrites]] {
+  let before = opened_named_gen(b.db)
   let rows : Array[(String, store::ChatNamed)] = []
   let mut statements = 0
-  if keep_id {
-    statements += 1
-    match store::rewrite_opened_named_id(b, station, cid, d.title, thread, mark, mine, slim) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(n) => if n == 1 { rows.push((cid, named)) }
+  let mut kept_sess : Option[String] = None
+  if keep_id || keep_sess {
+    let slim = store::chat_opened_slim_from_json(clean)
+    let d = chat_made_cols(merged)
+    let mark = d.archived_mark.to_int()
+    let th = match thread { Some(t) if t >= 0L => Some(t.to_double().to_int()); _ => None }
+    let named = store::ChatNamed::{ id: cid, marked: mark != 0, json: Some(slim), title: d.title, thread: th, archived: false, mine: mine != 0, creator: None }
+    if keep_id {
+      statements += 1
+      match store::rewrite_opened_named_id(b, station, cid, d.title, thread, mark, mine, slim) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(n) => if n == 0 || n == 1 { rows.push((cid, named)) }
+      }
+    }
+    if keep_sess {
+      let key = session.unwrap_or("")
+      statements += 1
+      match store::rewrite_opened_named_session(b, station, key, cid, d.title, thread, mark, mine, slim) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(n) if n == 1 => { rows.push((key, named)); kept_sess = Some(key) }
+        sql::SqlResult::Ok(n) if n == 0 => match store::row_typed(b.db, "SELECT 1 FROM chat_opened_named WHERE station=?1 AND req_id=?2 AND id=?3 AND found=1 AND archived=0 AND json IS NOT NULL", [sql::SqlParam::Text(station), sql::SqlParam::Text(key), sql::SqlParam::Text(cid)], fn(_ : sql::SqlRow) -> Int { 1 }) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(Some(_)) => { rows.push((key, named)); kept_sess = Some(key) }
+          sql::SqlResult::Ok(None) => ()
+        }
+        sql::SqlResult::Ok(_) => ()
+      }
     }
   }
-  if keep_sess {
-    let key = session.unwrap_or("")
+  if drop_id || drop_sess.is_some() {
+    let k1 = if drop_id { cid } else { drop_sess.unwrap_or("") }
+    let k2 = match drop_sess { Some(s) => s; None => k1 }
     statements += 1
-    match store::rewrite_opened_named_session(b, station, key, cid, d.title, thread, mark, mine, slim) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(n) => if n == 1 { rows.push((key, named)) }
-    }
+    if b.run_typed("DELETE FROM chat_opened_named WHERE station = ?1 AND req_id IN (?2, ?3)", params=[sql::SqlParam::Text(station), sql::SqlParam::Text(k1), sql::SqlParam::Text(k2)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
-  sql::SqlResult::Ok(Some(OpenedWrites::{ before, statements, rows }))
+  sql::SqlResult::Ok(Some(OpenedWrites::{ before, statements, rows, kept_id: keep_id, kept_sess }))
+}
+
+let FIND_AGENT_KEYS : Array[String] = ["key", "runtime", "model", "effort", "agentText"]
+
+fn json_opt_eq(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
+  match (a, b) { (None, None) => true; (Some(x), Some(y)) => physical_equal(x, y) || protocol::json_equal(x, y); _ => false }
+}
+
+fn chat_find_fields_same(prev : base_codec::Json, clean : base_codec::Json) -> Bool {
+  if !(prev is base_codec::Json::Obj(_)) || !(clean is base_codec::Json::Obj(_)) { return false }
+  for k in views::CHAT_FIND_JSON_KEYS {
+    let (a, bv) = (base_codec::json_get(prev, k), base_codec::json_get(clean, k))
+    if k == "agents" {
+      match (a, bv) {
+        (Some(base_codec::Json::Arr(xs)), Some(base_codec::Json::Arr(ys))) => {
+          if xs.length() != ys.length() { return false }
+          for i in 0..<xs.length() {
+            if !(xs[i] is base_codec::Json::Obj(_)) || !(ys[i] is base_codec::Json::Obj(_)) {
+              if !json_opt_eq(Some(xs[i]), Some(ys[i])) { return false }
+              continue
+            }
+            for ak in FIND_AGENT_KEYS { if !json_opt_eq(base_codec::json_get(xs[i], ak), base_codec::json_get(ys[i], ak)) { return false } }
+          }
+        }
+        _ => if !json_opt_eq(a, bv) { return false }
+      }
+    } else if !json_opt_eq(a, bv) { return false }
+  }
+  true
+}
+
+fn sync_chat_find_after_write(b : sql::Burst, station : String, cid : String, r : ChatExistingRow, clean : base_codec::Json, thread : Option[Int64], last_active : Int64) -> sql::SqlResult[Unit] {
+  let prev = if r.parse_tried { r.parsed } else { match views::parse_chat_find_doc(r.json) { base_codec::Json::Null => None; j => Some(j) } }
+  let same_searchable = match (r.target, prev) { (Some(t), Some(old)) if t.thread == Some(thread) => chat_find_fields_same(old, clean); _ => false }
+  if !same_searchable { return store::chat_find_mark_one(b, station, cid, last_active) }
+  if (match r.target { Some(t) => t.last_active != Some(Some(last_active)); None => true }) {
+    if b.run_typed("UPDATE chat_find SET last_active = ?2 WHERE station = ?1 AND id = ?3 AND last_active IS NOT ?2", params=[sql::SqlParam::Text(station), sql::SqlParam::Int64(last_active), sql::SqlParam::Text(cid)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
+  sql::SqlResult::Ok(())
 }
 
 // Only consecutive writes known to this commit may advance the named generation.
@@ -123,6 +183,14 @@ fn OpenedNamedLog::note_drop(self : OpenedNamedLog, id : String, before : Option
   for key in [Some(id), opened_session(before), opened_session(after)] {
     if key is Some(k) { let _ = self.live.remove(k) }
   }
+}
+
+fn OpenedNamedLog::note_gen(self : OpenedNamedLog, db : sql::Sql, all : Bool = false, id : String = "", session : String = "") -> Unit {
+  if !db.verified_tables.contains(store::CHAT_OPENED_NAMED) { return }
+  let after = opened_named_gen(db)
+  if self.first < 0L { self.first = after - 1L } else if self.next != after - 1L { self.broken = true }
+  self.next = after
+  if all { self.owners.clear(); self.live.clear() } else if id.length() > 0 { self.note_drop(id, None, None); if session.length() > 0 { let _ = self.live.remove(session) } }
 }
 
 fn OpenedNamedLog::finish(self : OpenedNamedLog, rows : Array[RowTold], archived : ArchivedTold) -> (Int64, Int64, Array[(String, store::ChatNamed)]) {

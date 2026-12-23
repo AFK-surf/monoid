@@ -40,6 +40,11 @@ fn ck_put(core : ClientCore, n : Int, title : String, project : String) -> Unit 
     sql::SqlResult::Err(e) => panic("chat_find_chunk_test: put: " + e.message)
     _ => ()
   }
+  if core.db.verified_tables.contains("chat_find") {
+    if store::chat_find_mark_one(sql::Burst::in_step(core.db), CB_STATION, id, (1000 + n).to_int64()) is sql::SqlResult::Err(e) {
+      panic("chat_find_chunk_test: mark: " + e.message)
+    }
+  }
 }
 
 /// A big chat's title and project: 700 letters and 400 others, about 2,200 grams.

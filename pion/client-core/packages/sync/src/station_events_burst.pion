@@ -236,6 +236,7 @@ fn StationEvents::note_unread_cleared(self : StationEvents, c : store::ChatUnrea
   self.rows_told_chat_writes += c.writes
   carry_unread_opened_texts(self.db, self.rd.hot_chats.texts, c)
   // Keep the existing untracked notification for other readers, even for a zero-row clear.
+  if c.legacy > 0 { self.rows_told_opened_named.note_gen(self.db, all=true) }
   if c.legacy > 0 { self.untracked_kept.note_all() } else if c.changed > 0 { self.untracked_kept.note_thread(thread) }
   if c.changed > 0 && c.legacy == 0 && self.rows_told_untracked < 2 {
     match self.rows_told_unread {
@@ -499,10 +500,10 @@ fn chats_listed_in_burst(b : sql::Burst, station : String) -> sql::SqlResult[Boo
 fn read_chat_alone(db : sql::Sql, station : String, archived : Int, cid : String, counted : views::CountRead, hot : Option[HotChatRows] = None) -> sql::SqlResult[Option[ChatExistingRow]] {
   let count_active = !(counted is views::CountRead::Skip)
   let kept = archived == 0 && db.verified_tables.contains("chat_row")
-  let opened = archived == 0 && (match hot {
+  let opened = match hot {
     Some(h) => h.has_opened_named(db, station)
     None => db.verified_tables.contains(store::CHAT_OPENED_NAMED)
-  })
+  }
   // A bound archive flag makes SQLite prepare this point read again on each bind
   // because of the partial indexes on active chats. Keep other archive keys bound.
   let active = archived == 0
@@ -851,20 +852,25 @@ fn finish_chat_change(
           _ => ()
         }
       }
-      let opened = if writes > 0 && archived == 0 && b.db.verified_tables.contains(store::CHAT_OPENED_NAMED) {
-        let has_opener = is_led || match base_codec::json_get(merged, "opener") { Some(base_codec::Json::Obj(_)) => true; _ => false }
-        let keep_id = has_opener || match existing { Some(r) => r.opened_id_kept; None => false }
-        let keep_sess = match session {
-          Some(s) if s.length() > 0 && s != cid => has_opener || match existing { Some(r) => r.opened_sess_kept == Some(s); None => false }
+      let opened = if writes > 0 && b.db.verified_tables.contains(store::CHAT_OPENED_NAMED) {
+        let key_moved = match existing { Some(r) => match r.target { Some(t) => match t.session { Some(old_s) => old_s != session; None => false }; None => false }; None => false }
+        let keep_id = archived == 0 && match existing { Some(r) => r.opened_id_kept; None => false }
+        let keep_sess = archived == 0 && match session {
+          Some(s) if s.length() > 0 && s != cid => match existing { Some(r) => r.opened_sess_kept == Some(s); None => false }
           _ => false
         }
-        if keep_id || keep_sess {
-          match write_opened_targets(b, station, cid, keep_id, keep_sess, merged, clean, session, thread, mine) {
+        let drop_id = !keep_id && !key_moved && match existing { Some(r) => r.opened_id_any || r.target.is_none(); None => false }
+        let drop_sess = if !keep_sess && !key_moved { match existing { Some(r) => if r.target.is_none() { session } else { r.opened_sess_any }; None => None } } else { None }
+        if keep_id || keep_sess || drop_id || drop_sess.is_some() {
+          match write_opened_targets(b, station, cid, keep_id, keep_sess, merged, clean, session, thread, mine, drop_id=drop_id, drop_sess=drop_sess) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(v) => v
           }
         } else { None }
       } else { None }
+      if writes > 0 && archived == 0 && b.db.verified_tables.contains("chat_find") {
+        if existing is Some(r) && sync_chat_find_after_write(b, station, cid, r, clean, thread, last_active) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      }
       if writes > 0 && store::sync_chat_marks_row(b, station, cid, archived, is_led, tone, asks, last_active, unread, clean) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       match hot {
         Some(h) => {
@@ -1395,8 +1401,8 @@ fn StationEvents::patch_chats_for_thread_bool_in_burst(
               sql::SqlParam::Text(cid),
             ]) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => {
-                self.note_untracked_chat_row(1L, cid, session=j_str(cj, "session"), thread=Some(thread))
+              sql::SqlResult::Ok(n) => {
+                self.note_untracked_chat_row(1L, cid, session=j_str(cj, "session"), thread=Some(thread), named_dropped=n > 0)
                 changed.push(cid)
               }
             }
