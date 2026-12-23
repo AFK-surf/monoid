@@ -1112,3 +1112,160 @@ test "winter_snow_partial_horizontal_clip_keeps_top_seen_and_clips_quad" {
   ws_check(rmin >= 40.0 - ws_strip_side - 0.5 && rmax <= 220.0 + 0.5, "right-clipped quad clamps right edge to clip: rmin=\{rmin} rmax=\{rmax}")
   ws_check(lmin >= 240.0 - 0.5 && lmax <= 420.0 + ws_strip_side + 0.5, "left-clipped quad clamps left edge to clip: lmin=\{lmin} lmax=\{lmax}")
 }
+
+///| The pictures of the snowman and the pines painted, what the last was painted with, and whether their shader is let go.
+struct WsDecorSpy {
+  mut runs : Int
+  mut last_u : Array[Double]
+  mut shader : Int
+  mut let_go : Bool
+}
+
+///|
+fn WsDecorSpy::install(self : WsDecorSpy) -> Unit {
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  hostapi::set_layer_upload_hook(fn(_, pw, ph, px) { px.length() == pw * ph * 4 })
+  hostapi::set_shader_hooks(
+    fn(_, _, _, _) { true },
+    fn(id) {
+      if id == self.shader {
+        self.let_go = true
+      }
+    },
+    fn(id, _, _, _, uniforms, nu, _, _, _) {
+      // (the snow's own shaders are painted at another height)
+      if nu == 12 && uniforms[1] == ws_decor_up + ws_decor_down {
+        self.runs += 1
+        self.shader = id
+        let u : Array[Double] = []
+        for i in 0..<nu {
+          u.push(uniforms[i])
+        }
+        self.last_u = u
+      }
+      true
+    },
+  )
+  hostapi::set_mesh_hook(fn(_, _, _, _, _, _, _, _, _, _) { true })
+}
+
+///|
+fn ws_spy_cleanup() -> Unit {
+  hostapi::reset_shader_hooks()
+  hostapi::reset_mesh_hook()
+  hostapi::set_layer_upload_hook(fn(_, _, _, _) { false })
+}
+
+///|
+/// A control with a hat, its right end at x = 740 and its top edge at y = 180, told how many presses reach it.
+fn ws_pines_tester(spy : WsDecorSpy, pressed : () -> Unit, still : Bool) -> ui::Tester {
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      root.box(fn(b) {
+        b.width(.Is(Some(700.0)), loc=ws_loc).height(.Is(Some(80.0)), loc=ws_loc).margin(.Is((40.0, 180.0, 0.0, 0.0)), loc=ws_loc).on_press(pressed) |> ignore
+        snow_ledge(b, "pines-test", radius=24.0, hat=fn() { true })
+      }, loc=ws_loc)
+      |> ignore
+      winter_snow_overlay_node(root)
+    },
+    w=900.0,
+    h=400.0,
+    platform=0,
+    env=if still { [("INVAR_REDUCE_MOTION", "1")] } else { [] },
+    loc="src/sfnoel/winter_snow_wbtest_test.pion@stillfail",
+  )
+  t.set_frame_period(16.666666666666668)
+  t.run_for(300.0)
+  t
+}
+
+///|
+fn ws_said(u : Array[Double]) -> String {
+  let mut s = ""
+  for v in u {
+    s = "\{s} \{v}"
+  }
+  s
+}
+
+///| Where to press the `i`th pine of `ws_pines_tester`.
+fn ws_pine_at(i : Int) -> (Double, Double) {
+  (740.0 - ws_decor_w + ws_pines[i].0, 180.0 - ws_pine_foot - ws_pines[i].1 * 0.4)
+}
+
+test "winter_snow_a_pressed_pine_sheds_its_snow_then_has_it_back_and_rests" {
+  sfbase::christmas_recap_feature.set(true)
+  let spy = WsDecorSpy::{ runs: 0, last_u: [], shader: -1, let_go: false }
+  let reached = signals::ref_new(0)
+  let t = ws_pines_tester(spy, fn() { reached.v = reached.v + 1 }, false)
+  let crest = ws_world.untracked().sites[0].crest
+  let lay = crest.h.copy()
+  spy.runs = 0
+  t.run_for(500.0)
+  ws_check(spy.runs == 0 && t.at_rest(), "pines nobody pressed submit nothing: runs=\{spy.runs}")
+  for i, p in ws_pines {
+    let (x, y) = ws_pine_at(i)
+    spy.runs = 0
+    t.tap(x, y)
+    t.run_for(200.0)
+    let u = spy.last_u
+    ws_check(spy.runs > 3 && u.length() == 12 && u[4] == p.1 && u[5] == p.2, "a press shakes the pine it is on: \{i} \{ws_said(u)}")
+    ws_check(u[8] > 0.1 && u[8] < 0.4 && u[9] == 1.0 && u[10] == 0.0, "all its snow is falling: \{ws_said(u)}")
+    t.run_for(ws_pine_shake_ms)
+    ws_check(spy.last_u[8] == ws_pine_shake_ms / 1000.0 && spy.last_u[10] == 0.0, "shaken out, it stands bare: \{ws_said(spy.last_u)}")
+    spy.runs = 0
+    t.run_for(1000.0)
+    ws_check(spy.runs == 0, "a bare pine submits nothing: runs=\{spy.runs}")
+    t.run_for(ws_pine_bare_ms + ws_pine_settle_ms - ws_pine_shake_ms - 1000.0)
+    ws_check(spy.runs > 3 && spy.last_u[10] == 1.0, "its snow settles on it again: \{ws_said(spy.last_u)}")
+    spy.runs = 0
+    t.run_for(1000.0)
+    ws_check(spy.runs == 0 && t.at_rest(), "snowed over again it is at rest: runs=\{spy.runs}")
+  }
+  ws_check(reached.v == 0, "no press on a pine reaches the control under it")
+  for i, h in lay {
+    ws_check((crest.h[i] - h).abs() < 0.01, "a press on a pine leaves the control's snow as it lay")
+  }
+  // (pressed again as its snow has begun to fall: what is still on it falls, never all of it again)
+  let (x, y) = ws_pine_at(1)
+  t.tap(x, y)
+  t.run_for(200.0)
+  t.tap(x, y)
+  t.run_for(50.0)
+  ws_check(spy.last_u[9] > 0.2 && spy.last_u[9] < 0.8 && spy.last_u[8] < 0.1, "a second press sheds only what is left: \{ws_said(spy.last_u)}")
+  // (the experiment turned off as it shakes)
+  sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  spy.runs = 0
+  t.run_for(ws_pine_bare_ms + 500.0)
+  ws_check(spy.runs == 0 && spy.let_go, "a pine gone as it shakes is painted no more and lets go of its shader: runs=\{spy.runs}")
+  ws_spy_cleanup()
+}
+
+test "winter_snow_a_pressed_pine_never_sways_under_reduced_motion" {
+  sfbase::christmas_recap_feature.set(true)
+  let spy = WsDecorSpy::{ runs: 0, last_u: [], shader: -1, let_go: false }
+  let t = ws_pines_tester(spy, fn() { }, true)
+  let (x, y) = ws_pine_at(1)
+  spy.runs = 0
+  t.tap(x, y)
+  t.run_for(1000.0)
+  ws_check(spy.runs == 1 && spy.last_u[8] == ws_pine_shake_ms / 1000.0 && spy.last_u[9] == 0.0 && spy.last_u[10] == 0.0, "its snow is gone in one picture: runs=\{spy.runs} \{ws_said(spy.last_u)}")
+  spy.runs = 0
+  t.run_for(ws_pine_bare_ms)
+  ws_check(spy.runs == 1 && spy.last_u[10] == 1.0 && t.at_rest(), "and back in one: runs=\{spy.runs} \{ws_said(spy.last_u)}")
+  // (reduced as it shakes: still at once)
+  t.set_reduce_motion(false)
+  t.tap(x, y)
+  t.run_for(100.0)
+  t.set_reduce_motion(true)
+  t.draw()
+  spy.runs = 0
+  t.run_for(500.0)
+  ws_check(spy.runs == 0, "reduced motion turned on stops a shaking pine: runs=\{spy.runs}")
+  ws_spy_cleanup()
+  sfbase::christmas_recap_feature.set(false)
+}

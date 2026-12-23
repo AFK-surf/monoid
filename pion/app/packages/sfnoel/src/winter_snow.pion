@@ -801,8 +801,8 @@ fn ws_register(v : view::View, lane : String, key : String, radius : Double, fro
 
 ///|
 /// Registers `v` (a card, a button, a field's box) to catch snow on its top edge, its corners rounded by `radius`; while
-/// `hat` says so a Santa hat hangs on its top left corner, the snow lying up against it. Off (`winter_snow_on`),
-/// nothing.
+/// `hat` says so a Santa hat hangs on its top left corner, the snow lying up against it, and a snowman stands among pines
+/// at its right end. Off (`winter_snow_on`), nothing.
 pub fn snow_ledge(v : view::View, key : String, radius? : Double, hat? : () -> Bool, shown? : () -> Bool) -> Unit {
   let is_shown = shown.unwrap_or(fn() { true })
   // (the hat goes with the snow as the experiment is turned off or the control is hidden under it)
@@ -816,10 +816,152 @@ pub fn snow_ledge(v : view::View, key : String, radius? : Double, hat? : () -> B
     made.v = true
     ws_register(v, ws_lane_main, key, radius.unwrap_or(8.0), false, hat?=hat, shown=is_shown) |> ignore
     match hat {
-      Some(hat_shown) => ws_hat_node(v, hat_shown)
+      Some(hat_shown) => {
+        ws_hat_node(v, hat_shown)
+        ws_decor_node(v, hat_shown)
+      }
       None => ()
     }
   })
+}
+
+///| The box the snowman and the pines stand in, at their control's right end (pt): its width, how far above the control's
+///| top edge it reaches and below it, and how far in from that end it is filled.
+let ws_decor_w : Double = 168.0
+
+let ws_decor_up : Double = 62.0
+
+let ws_decor_down : Double = 6.0
+
+let ws_decor_room : Double = 134.0
+
+///| The pines: where each one's foot is across that box, how tall it is (pt), and its seed. All stand this far above the
+///| control's top edge, in the snow.
+let ws_pines : Array[(Double, Double, Double)] = [(46.0, 26.0, 2.0), (66.0, 40.0, 5.0), (136.0, 30.0, 9.0)]
+
+let ws_pine_foot : Double = 5.0
+
+///| Half the width a pine is drawn in: room for its sway and what falls off it.
+let ws_pine_half : Double = 28.0
+
+///| How long a shaken pine's sway and falling snow take (ms), how long it then stands bare, counted from the press, and
+///| how long the snow takes to settle on it again.
+let ws_pine_shake_ms : Double = 1500.0
+
+let ws_pine_bare_ms : Double = 5000.0
+
+let ws_pine_settle_ms : Double = 1800.0
+
+///|
+/// The snowman and the pines at `v`'s right end while they are `shown`, mounted under the crest, whose snow buries their
+/// feet. The snowman is painted once for a theme and scale. They take no room and, but for a press on a pine, no press.
+fn ws_decor_node(v : view::View, shown : () -> Bool) -> Unit {
+  v.show(shown, at_once=true, fn(h) {
+    let sh = match ws_compile(ws_decor_shader_src()) {
+      Some(sh) => sh
+      None => return
+    }
+    h
+    .over(.Is(true), edges=(None, Some(-ws_decor_up), Some(0.0), None), loc=ws_loc)
+    .width(.Is(Some(ws_decor_w)), loc=ws_loc)
+    .height(.Is(Some(ws_decor_up + ws_decor_down)), loc=ws_loc)
+    |> ignore
+    h.owns(fn() { sh.destroy() }) |> ignore
+    for p in ws_pines {
+      ws_pine_node(h, sh, p.0, p.1, p.2)
+    }
+    ws_decor_paint_node(h, sh, 0.0, ws_decor_w, 0.0, 0.0, 0.0, fn(_) { (0.0, 0.0, 0.0) })
+  }, loc=ws_loc)
+}
+
+///|
+/// One picture of the decor's shader, `w` wide from `x` in the decor's box `h`, painted again only as `state` (its `u2`),
+/// the theme or the scale changes. `foot`: how far above the control's edge the point its parts are placed from is.
+fn ws_decor_paint_node(
+  h : view::View,
+  sh : ui::CustomShader,
+  x : Double,
+  w : Double,
+  tall : Double,
+  seed : Double,
+  foot : Double,
+  state : (view::View) -> (Double, Double, Double),
+) -> Unit {
+  let full = ws_decor_up + ws_decor_down
+  h.box(fn(b) {
+    let tgt = ui::ShaderTarget::new(1, 1)
+    b
+    .over(.Is(true), edges=(Some(x), Some(0.0), None, None), loc=ws_loc)
+    .width(.Is(Some(w)), loc=ws_loc)
+    .height(.Is(Some(full)), loc=ws_loc)
+    .points(.Is(false))
+    .presses(.Is(false))
+    |> ignore
+    ui::shader_view(b, tgt, fit=2) |> ignore
+    b.owns(fn() { tgt.destroy() }) |> ignore
+    b.reacts(fn() { (sf::theme().dark, b.pixel_scale(), state(b)) }, fn(now) {
+      let (dark, q, of) = now
+      let (shaken, had, grown) = of
+      let pw = (w * q).ceil().to_int().max(1)
+      let ph = (full * q).ceil().to_int().max(1)
+      if tgt.width() != pw || tgt.height() != ph {
+        tgt.resize(pw, ph)
+      }
+      let left = if tall > 0.0 { w * 0.5 } else { 0.0 }
+      sh.run(tgt, uniforms=[w, full, left, ws_decor_up - foot, tall, seed, if dark { 1.0 } else { 0.0 }, q, shaken, had, grown, foot - 0.3], inputs=[]) |> ignore
+    })
+  }, loc=ws_loc)
+  |> ignore
+}
+
+///|
+/// A pine `tall` pt high, its foot at `x` in the decor's box. A press shakes it: it sways and its snow falls off into the
+/// snow under it, to settle on it again a few seconds later. Where motion is reduced its snow is only gone, then back.
+fn ws_pine_node(h : view::View, sh : ui::CustomShader, x : Double, tall : Double, seed : Double) -> Unit {
+  // (seconds since the press; how much snow has settled on it since; how much it had as it was pressed)
+  let shaken = motion::NodeWay::new(0.0)
+  let grown = motion::NodeWay::new(1.0)
+  let had = signals::ref_new(0.0)
+  let settles : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let done = ws_pine_shake_ms / 1000.0
+  ws_decor_paint_node(h, sh, x - ws_pine_half, 2.0 * ws_pine_half, tall, seed, ws_pine_foot, fn(b) { (shaken.shown(b), had.v, grown.shown(b)) })
+  let half = tall * 0.3 + 2.0
+  h.box(fn(b) {
+    b
+    .over(.Is(true), edges=(Some(x - half), Some(ws_decor_up - ws_pine_foot - tall - 2.0), None, None), loc=ws_loc)
+    .width(.Is(Some(2.0 * half)), loc=ws_loc)
+    .height(.Is(Some(tall)), loc=ws_loc)
+    .cursor(.Is(Some(.Hand)), loc=ws_loc)
+    .on_press(fn() {
+      let still = signals::untracked(ui::reduced_motion)
+      // (pressed again before all its snow has left it: what is still on it falls)
+      let left = 1.0 - ws_clamp(signals::untracked(fn() { shaken.shown(b) }) / 0.4, 0.0, 1.0)
+      had.v = signals::untracked(fn() { grown.shown(b) }).max(had.v * left)
+      (settles.v)()
+      grown.put(0.0, loc=ws_loc)
+      if still {
+        had.v = 0.0
+        shaken.put(done, loc=ws_loc)
+      } else {
+        shaken.go_from(b, 0.0, done, motion::tween(ws_pine_shake_ms, ease=.Linear), loc=ws_loc)
+      }
+      settles.v = ui::after(b, ws_pine_bare_ms, fn() {
+        if signals::untracked(ui::reduced_motion) {
+          grown.put(1.0, loc=ws_loc)
+        } else {
+          grown.go_ms(b, 1.0, ws_pine_settle_ms, ease=.InOut, loc=ws_loc)
+        }
+      }, loc=ws_loc)
+    })
+    |> ignore
+    b.reacts(fn() { ui::reduced_motion() }, fn(reduced) {
+      if reduced && had.v > 0.0 {
+        had.v = 0.0
+        shaken.put(done, loc=ws_loc)
+      }
+    }, at_start=false)
+  }, loc=ws_loc)
+  |> ignore
 }
 
 ///| The Santa hat's width (pt), how far its picture reaches past its box's left edge and above its top one (its cuff
@@ -833,10 +975,10 @@ let ws_hat_up : Double = 42.0
 let ws_hat_covers : Double = 48.0
 
 ///|
-/// How far in from the side of a control the hat hangs on what stands just over it keeps clear of the hat (pt), followed:
-/// 0 while there is no snow.
+/// How far in from either side of a control the hat hangs on what stands just over it keeps clear of the hat and of the
+/// pines and snowman at its other end (pt), followed: 0 while there is no snow.
 pub fn winter_snow_hat_room() -> Double {
-  if ws_on_tracked() { ws_hat_w - ws_hat_out + 6.0 } else { 0.0 }
+  if ws_on_tracked() { (ws_hat_w - ws_hat_out + 6.0).max(ws_decor_room) } else { 0.0 }
 }
 
 ///| As the pointer comes over it the hat tips (radians, clockwise) about its cuff's lower end, up off the snow, and its
