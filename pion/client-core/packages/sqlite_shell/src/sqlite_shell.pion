@@ -146,7 +146,7 @@ fn cached_print_of(sql : String) -> sqlite_ffi::Print {
 fn tx_exec_only(print : sqlite_ffi::Print) -> Bool {
   if print.multi { return false }
   let t = print.text
-  if t == "COMMIT" || t == "BEGIN IMMEDIATE" || t == "ROLLBACK" { return true }
+  if t == "COMMIT" || t == "BEGIN IMMEDIATE" || t == "ROLLBACK" || t == "SAVEPOINT ?" || t == "RELEASE SAVEPOINT ?" || t == "ROLLBACK TO SAVEPOINT ?" { return true }
   let mut end = 0
   while end < t.length() && t.code_unit_at(end) != 32 && t.code_unit_at(end) != 59 {
     end += 1

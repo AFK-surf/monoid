@@ -73,6 +73,7 @@ struct Conn {
   db : sqlite_ffi::Db
   path : Option[String]
   kept : Kept
+  tx_kept : Map[String, sqlite_ffi::Stmt]
   prints : Map[String, Print]
   mut step : Int
   mut out : base_codec::Json
@@ -142,7 +143,7 @@ fn keep_conn(db : sqlite_ffi::Db, path : Option[String], wal_worker : Int64) -> 
   // (a missing file is -1: none)
   let open_wal_bytes = if wal_path.length() > 0 { file_size(wal_path) } else { 0L }
   st.conns.set(id, Conn::{
-    db, path, kept: Kept::new(), prints: Map::new(), step: 0, out: base_codec::json_null(), depth: 0,
+    db, path, kept: Kept::new(), tx_kept: Map::new(), prints: Map::new(), step: 0, out: base_codec::json_null(), depth: 0,
     wal_written_bytes: 0L, wal_path, open_wal_bytes: if open_wal_bytes > 0L { open_wal_bytes } else { 0L },
     last_db_bytes,
     last_commit_ended: 0L, last_commit_us: 0L, last_commit_written: 0L, last_commit_wal_bytes: -1L, last_commit_has_db_growth: false, last_commit_db_growth: 0L,
@@ -150,6 +151,16 @@ fn keep_conn(db : sqlite_ffi::Db, path : Option[String], wal_worker : Int64) -> 
     wal_worker,
   })
   id
+}
+
+fn Conn::drop_tx_kept(self : Conn) -> Unit {
+  for sql in self.tx_kept.keys() {
+    match self.tx_kept.get(sql) {
+      Some(st) if st.handle != 0L => { let _ = st.finalize() }
+      _ => ()
+    }
+  }
+  self.tx_kept.clear()
 }
 
 fn Conn::close(self : Conn) -> Unit {
@@ -162,14 +173,38 @@ fn Conn::close(self : Conn) -> Unit {
     let _ = sqn_wal_detach(self.wal_worker)
   }
   self.kept.drop_all()
+  self.drop_tx_kept()
   self.prints.clear()
   let _ = self.db.close()
 }
 
 // ── opening and closing ──
 
+fn reclaim_all_tx_kept() -> Bool {
+  let mut freed = false
+  let st = state()
+  for id in st.conns.keys() {
+    match st.conns.get(id) {
+      Some(c) if c.tx_kept.length() > 0 => {
+        c.drop_tx_kept()
+        freed = true
+      }
+      _ => ()
+    }
+  }
+  freed
+}
+
+fn prepare_or_reclaim(db : sqlite_ffi::Db, sql : String) -> Result[sqlite_ffi::Stmt, sqlite_ffi::SqliteError] {
+  match db.prepare(sql) {
+    Ok(s) => Ok(s)
+    Err(e) if e.code == SQLITE_NOMEM && reclaim_all_tx_kept() => db.prepare(sql)
+    Err(e) => Err(e)
+  }
+}
+
 fn pragma_int(db : sqlite_ffi::Db, sql : String) -> Result[Option[Int64], sqlite_ffi::SqliteError] {
-  let stmt = db.prepare(sql)?
+  let stmt = prepare_or_reclaim(db, sql)?
   let rc = stmt.step()
   let result : Result[Option[Int64], sqlite_ffi::SqliteError] = if rc == sqlite_ffi::SQLITE_ROW {
     Ok(Some(stmt.column_int64(0)))
@@ -183,7 +218,7 @@ fn pragma_int(db : sqlite_ffi::Db, sql : String) -> Result[Option[Int64], sqlite
 }
 
 fn pragma_text(db : sqlite_ffi::Db, sql : String) -> Result[String, sqlite_ffi::SqliteError] {
-  let stmt = db.prepare(sql)?
+  let stmt = prepare_or_reclaim(db, sql)?
   let rc = stmt.step()
   let result : Result[String, sqlite_ffi::SqliteError] = if rc == sqlite_ffi::SQLITE_ROW {
     Ok(stmt.column_text(0))
@@ -406,7 +441,7 @@ fn Conn::acquire(self : Conn, sql : String) -> Result[KeptStmt, Failed] {
     }
     _ => ()
   }
-  let stmt = match self.db.prepare(sql) {
+  let stmt = match prepare_or_reclaim(self.db, sql) {
     Ok(s) => s
     Err(e) => return Err(Failed::{ message: e.message, code: e.code })
   }
@@ -509,6 +544,9 @@ fn tx_word(print : sqlite_ffi::Print) -> String {
   let t = print.text
   if t == "COMMIT" { return "COMMIT" }
   if t == "BEGIN IMMEDIATE" { return "BEGIN" }
+  if t == "SAVEPOINT ?" { return "SAVEPOINT" }
+  if t == "RELEASE SAVEPOINT ?" { return "RELEASE" }
+  if t == "ROLLBACK TO SAVEPOINT ?" || t == "ROLLBACK" { return "ROLLBACK" }
   let mut end = 0
   while end < t.length() && t.code_unit_at(end) != 32 && t.code_unit_at(end) != 59 {
     end += 1
@@ -520,6 +558,102 @@ fn tx_word(print : sqlite_ffi::Print) -> String {
   }
   let word = sb.to_string()
   if word == "BEGIN" || word == "COMMIT" || word == "ROLLBACK" || word == "SAVEPOINT" || word == "RELEASE" || word == "END" { word } else { "" }
+}
+
+fn lower_ascii(c : Int) -> Int {
+  if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+fn eq_word_ci(s : String, n : Int, w : String) -> Bool {
+  if w.length() != n { return false }
+  for i in 0..<n {
+    if lower_ascii(s.code_unit_at(i)) != w.code_unit_at(i) { return false }
+  }
+  true
+}
+
+/// Whether a non-`sql.exec` statement is guaranteed not to alter schema or attached databases.
+/// Uses a strict positive allowlist on single statements (`!print.multi`): anything with leading `;`,
+/// UTF-8 BOM, multi-statement text, non-ASCII lead, or any non-DML/non-SELECT keyword conservatively
+/// returns `false` so `Conn.tx_kept` is invalidated.
+fn keeps_tx_kept(print : sqlite_ffi::Print) -> Bool {
+  if print.multi { return false }
+  if print.select { return true }
+  let t = print.text
+  let len = t.length()
+  let mut end = 0
+  while end < len {
+    let c = t.code_unit_at(end)
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 {
+      end += 1
+    } else {
+      break
+    }
+  }
+  if end < 6 || end > 7 { return false }
+  eq_word_ci(t, end, "insert") ||
+  eq_word_ci(t, end, "update") ||
+  eq_word_ci(t, end, "delete") ||
+  eq_word_ci(t, end, "replace")
+}
+
+/// Fixed hot transaction control strings cached in `Conn.tx_kept` apart from `Conn.kept`
+/// so dynamic savepoint names never bound-evict real SQL statements or inflate `kept_count`.
+fn tx_cacheable(sql : String) -> Bool {
+  match sql {
+    "BEGIN IMMEDIATE" | "COMMIT" | "ROLLBACK" => true
+    "SAVEPOINT burst_1" | "SAVEPOINT burst_2" | "SAVEPOINT burst_3" | "SAVEPOINT burst_4" => true
+    "RELEASE SAVEPOINT burst_1" | "RELEASE SAVEPOINT burst_2" | "RELEASE SAVEPOINT burst_3" | "RELEASE SAVEPOINT burst_4" => true
+    "ROLLBACK TO SAVEPOINT burst_1" | "ROLLBACK TO SAVEPOINT burst_2" | "ROLLBACK TO SAVEPOINT burst_3" | "ROLLBACK TO SAVEPOINT burst_4" => true
+    _ => false
+  }
+}
+
+fn Conn::exec_tx_cached(self : Conn, sql : String) -> Result[Unit, Failed] {
+  let mut tries = 0
+  while true {
+    let st = match self.tx_kept.get(sql) {
+      Some(s) => s
+      None => match self.db.prepare(sql) {
+        Ok(s) => {
+          if s.handle == 0L { return Ok(()) }
+          self.tx_kept.set(sql, s)
+          s
+        }
+        Err(e) if e.code == SQLITE_NOMEM => return match self.db.exec(sql) {
+          Ok(_) => Ok(())
+          Err(e2) => Err(Failed::{ message: e2.message, code: e2.code })
+        }
+        Err(e) => return Err(Failed::{ message: e.message, code: e.code })
+      }
+    }
+    let mut rc = st.step()
+    while rc == sqlite_ffi::SQLITE_ROW {
+      rc = st.step()
+    }
+    if rc == sqlite_ffi::SQLITE_DONE {
+      let rrc = st.reset()
+      if rrc == SQLITE_SCHEMA || rrc == sqlite_ffi::SQLITE_MISUSE {
+        self.tx_kept.remove(sql)
+        let _ = st.finalize()
+      }
+      return Ok(())
+    }
+    let msg = self.db.errmsg()
+    if rc == SQLITE_SCHEMA && tries == 0 {
+      self.tx_kept.remove(sql)
+      let _ = st.finalize()
+      tries += 1
+      continue
+    }
+    let rrc = st.reset()
+    if rrc == SQLITE_SCHEMA || rrc == sqlite_ffi::SQLITE_MISUSE {
+      self.tx_kept.remove(sql)
+      let _ = st.finalize()
+    }
+    return Err(Failed::{ message: msg, code: rc })
+  }
+  Ok(())
 }
 
 /// Whether a statement that failed with `code` was stopped by the armed budget (`by` why): interrupted, or given up
@@ -646,6 +780,7 @@ fn Conn::step_through(self : Conn, sql : String, params : Array[sql::SqlParam], 
 }
 
 let SQLITE_SCHEMA : Int = 17
+let SQLITE_NOMEM : Int = 7
 
 /// A budget as SQLite's budget takes it: steps, ms (< 0: none), and whether it gives way.
 fn armed_of(b : sql::Budget) -> (Int64, Int64, Bool) {
@@ -798,10 +933,20 @@ fn run_statement(id : Int, op : String, sql : String, params : Array[sql::SqlPar
   let t0 = clock_monotonic_us()
   let ran : Result[(Int, Int64), Failed] = if op == "sql.exec" {
     let word = tx_word(print)
-    if word == "" { c.kept.drop_all() }
-    let r = match db.exec(sql) {
-      Ok(_) => Ok((0, 0L))
-      Err(e) => Err(Failed::{ message: e.message, code: e.code })
+    if word == "" {
+      c.kept.drop_all()
+      c.drop_tx_kept()
+    }
+    let r = if word != "" && tx_cacheable(sql) {
+      match c.exec_tx_cached(sql) {
+        Ok(_) => Ok((0, 0L))
+        Err(f) => Err(f)
+      }
+    } else {
+      match db.exec(sql) {
+        Ok(_) => Ok((0, 0L))
+        Err(e) => Err(Failed::{ message: e.message, code: e.code })
+      }
     }
     let ended = clock_monotonic_us()
     if r is Ok(_) {
@@ -817,10 +962,16 @@ fn run_statement(id : Int, op : String, sql : String, params : Array[sql::SqlPar
   } else if kick > 0L {
     match kicked(kick) {
       Some((frames, done)) => c.answer_busy(p, sink, frames, done, t0)
-      None => c.step_through(sql, params, sink, t0, measured)
+      None => {
+        let r = c.step_through(sql, params, sink, t0, measured)
+        if !keeps_tx_kept(print) { c.drop_tx_kept() }
+        r
+      }
     }
   } else {
-    c.step_through(sql, params, sink, t0, measured)
+    let r = c.step_through(sql, params, sink, t0, measured)
+    if !keeps_tx_kept(print) { c.drop_tx_kept() }
+    r
   }
   let by = if arming.is_some() { db.budget_disarm() } else if stepping { db.budget_by() } else { 0 }
   let us = clock_monotonic_us() - t0
@@ -932,7 +1083,7 @@ fn begin(id : Int, b : sql::Budget) -> Result[Unit, shell::ShellError] {
   if spent != 0 { return preempted(told_out(spent, 0L, 0L, "")) }
   let t0 = clock_monotonic_us()
   let _ = db.budget_arm(steps, ms, give_way)
-  match db.exec("BEGIN IMMEDIATE") {
+  match c.exec_tx_cached("BEGIN IMMEDIATE") {
     Ok(_) => ()
     Err(e) => {
       let ran = db.budget_steps()
@@ -967,7 +1118,7 @@ fn end(id : Int, commit : Bool) -> Result[base_codec::Json, shell::ShellError] {
   let steps = db.budget_steps()
   if !db.autocommit() {
     let start = if commit { clock_monotonic_us() } else { 0L }
-    match db.exec(if commit { "COMMIT" } else { "ROLLBACK" }) {
+    match c.exec_tx_cached(if commit { "COMMIT" } else { "ROLLBACK" }) {
       Ok(_) => if commit {
         let ended = clock_monotonic_us()
         c.note_commit(ended, ended - start)
