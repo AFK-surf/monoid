@@ -127,3 +127,6 @@ wasm_vm = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "wasm_v
 
 # Public sanitized skydive_client v0.1.0 (commit 59c3b647c928c8a60010617bf7409bed0c80b39b, zero token)
 skydive_client = { git = "https://monoid.garden/afk-ai/skydive-client.git", tag = "v0.1.0" }
+
+[native]
+allow_deps = ["film", "gpu", "halt", "host", "host_web", "hostapi"]
