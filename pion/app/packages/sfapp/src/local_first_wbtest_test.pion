@@ -20,8 +20,6 @@ struct LfRun {
   /// Whether the space is open: the accounts and workspaces the core says then.
   open : signals::Signal[Bool]
   mode : signals::Signal[String]
-  /// Whether the agent a key is added with is there now (the draft says no install more).
-  there : signals::Signal[Bool]
 }
 
 /// The app on a machine whose host says `door` of its station.
@@ -32,7 +30,6 @@ fn lf_run(door : String, mode~ : String = "newchat-local") -> LfRun {
   let made = collections::arr_map(modes, fn(m) { sffixture::fixture(m) })
   let open = signals::signal(false)
   let now = signals::signal(mode)
-  let there = signals::signal(false)
   let base = made[0]
   let src : sfbase::Source = sfbase::Source::{ ..base,
     topic_read: fn(name, params) {
@@ -41,8 +38,6 @@ fn lf_run(door : String, mode~ : String = "newchat-local") -> LfRun {
       let t = (made[at].topic_read)(name, params)
       if (name == "accounts" || name == "workspaces") && !open.get() {
         sfbase::Topic::{ ..t, value: Some(codec::Json::Array([])) }
-      } else if name == "profileFlow" && there.get() {
-        match t.value { Some(codec::Json::Object(o)) => { let left = o.copy(); left.remove("keyInstall"); sfbase::Topic::{ ..t, value: Some(codec::Json::Object(left)) } }; _ => t }
       } else {
         t
       }
@@ -61,7 +56,7 @@ fn lf_run(door : String, mode~ : String = "newchat-local") -> LfRun {
   sfbase::local_space_reset()
   t.frame()
   t.frame()
-  LfRun::{ t, calls, open, mode: now, there }
+  LfRun::{ t, calls, open, mode: now }
 }
 
 fn LfRun::asked(self : LfRun, name : String) -> Array[Made] {
@@ -327,7 +322,7 @@ test "signed in, this machine in a workspace and nothing open of its own: the ap
   }
 }
 
-test "a key added where there is no agent puts one there by the same press, its install shown, then the new chat" {
+test "a key added where there is no agent starts the new chat on the station's own, nothing installed" {
   let r = lf_run(lf_door, mode="newchat-local-none")
   r.opened()
   lf_expect(r.t.find("还没有能用的 agent，登录一个，或填 API key，就能开始") is Some(_), "the key not said beside signing in")
@@ -335,19 +330,13 @@ test "a key added where there is no agent puts one there by the same press, its 
   r.t.run_for(2.0 * ui::move_most_ms)
   r.t.tap_text("DeepSeek")
   r.t.run_for(2.0 * ui::move_most_ms)
-  lf_expect(r.t.find("这里还没有能用它的 agent，添加后会自动装好 Claude Code") is Some(_), "what is put there not said")
-  lf_expect(r.asked("software.update").length() == 0, "installed before it was asked")
-  r.t.click(.TextField, label="API key")
+  r.t.click(.TextField, label="验证可用后再添加")
   r.t.type_text("sk-1")
   r.t.draw()
   r.t.tap_text("验证并添加")
-  r.t.run_for(ui::move_most_ms)
-  let asks = r.asked("software.update")
-  lf_expect(asks.length() == 1 && settings::text(Some(asks[0].params), "id") == "claude", "installs asked: " + asks.length().to_string())
-  lf_expect(r.t.find("正在安装 Claude Code") is Some(_) && r.t.find("装好后就能开始对话") is Some(_) && r.t.find("验证并添加") is None, "its install not shown in the form's place")
-  r.there.set(true)
   r.t.run_for(3.0 * ui::move_most_ms)
-  lf_expect(r.t.find("想让 agent 做什么？") is Some(_) && r.t.find("正在安装 Claude Code") is None, "not back at the new chat once it is there")
+  lf_expect(r.asked("profile.flow.submit").length() == 1 && r.asked("software.update").length() == 0, "something installed")
+  lf_expect(r.t.find("想让 agent 做什么？") is Some(_) && r.t.find("使用 API key") is None, "not at a new chat that can start")
 }
 
 test "with nobody signed in the settings open at 通用, no account's row over it" {

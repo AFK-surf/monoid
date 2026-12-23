@@ -674,7 +674,7 @@ fn admin_post_machine_profile_finish(
     _ => machine_runtime_label(runtime)
   }
   // (made as a member's is: profiles_pace.pion `adopt_machine_profile`)
-  match adopt_machine_profile(w, data, id, runtime, name, base_codec::json_obj([])) {
+  match adopt_machine_profile(w, data, id, runtime, name, base_codec::json_obj([]), access_kind=login_kind(login)) {
     Ok(_) => ()
     Err((status, why)) => return said_json(status, why)
   }

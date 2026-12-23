@@ -586,6 +586,7 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
       }
     }
   }
+  let uninstalled = uninstalled_runtimes(overview)
   let makers = model_metadata(cj_at(overview, "modelMakers"))
   let windows = model_metadata(cj_at(cj_at(overview, "contextCaps"), "windows"))
   // Lending sorts the union by model key. Keep the stable inner order
@@ -609,7 +610,8 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
     }
     let (m, spelled) = spellings(key, g.ids)
     let window = context_window(windows, spelled)
-    // (the runtimes by their best profile's rank, then as they are offered)
+    // (the runtimes by their best profile's rank, then as they are offered; one not installed here after every one that
+    // is, so a chat naming none starts on one that can run)
     let rts0 = sorted_set(g.runtimes)
     let rts : Array[String] = []
     let ranks : Map[String, ModelAccount] = Map::new()
@@ -621,7 +623,8 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
       while pos > 0 {
         let prev = rts[pos - 1]
         let order = model_account_order(ranks.get(prev).unwrap_or(best), best)
-        let c = if order != 0 { order } else { runtime_rank(prev) - runtime_rank(r) }
+        let gone = uninstalled.has(prev)
+        let c = if gone != uninstalled.has(r) { if gone { 1 } else { -1 } } else if order != 0 { order } else { runtime_rank(prev) - runtime_rank(r) }
         if c > 0 {
           pos -= 1
         } else {

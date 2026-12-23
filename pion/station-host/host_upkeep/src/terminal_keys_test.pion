@@ -92,6 +92,23 @@ test "Codex's provider by a token of its file, by a profile, by a sign-in, or by
   tk_expect(codex_terminal_key("", "model_provider = [", tk_no_shell) is None, "a file that does not parse")
 }
 
+test "no key stands on a command line: a key command's words in a variable, a key in an address not taken" {
+  let p = station_drivers::Profile::{ ..station_drivers::Profile::default("machine-claude", Some(station_drivers::RuntimeKind::Claude), "/h") }
+  let with = with_terminal_key(p, TerminalKey::{ env: [], helper: "echo secret", overrides: [] })
+  tk_expect(!with.key_command.contains("secret") && with.env.contains(("STILLFAIL_TERMINAL_HELPER", "echo secret")), "Claude Code's: " + with.key_command)
+  let of = fn(more : String) -> Option[TerminalKey] { codex_terminal_key("", "model_provider = \"gw\"\n[model_providers.gw]\n" + more, tk_no_shell) }
+  tk_expect(tk_set(of("base_url = \"https://gw.example.com\"\nquery_params = { api-version = \"1\" }\n"), "model_providers.gw.query_params").contains("\"1\""), "a version not said")
+  for more in ["base_url = \"https://gw.example.com\"\nquery_params = { key = \"secret\" }\n", "base_url = \"https://gw.example.com?key=secret\"\n", "base_url = \"https://u:secret@gw.example.com\"\n"] {
+    tk_expect(of(more) is None, "a key in an address taken: " + more)
+  }
+  tk_expect(codex_terminal_key("{\"OPENAI_API_KEY\":\"k\"}", "openai_base_url = \"https://o.example.com?key=secret\"\n", tk_no_shell) is None, "one of Codex's own provider")
+  let k = of("base_url = \"https://gw.example.com\"\nnew_secret = \"secret\"\nauth = { command = \"echo\", args = [\"it's secret\"], timeout_ms = 5000 }\n")
+  if windows() { tk_expect(k is None, "a key command's words on Windows"); return }
+  tk_expect(tk_env(k, "STILLFAIL_TERMINAL_AUTH") == "'echo' 'it'\\''s secret'", "its words: " + tk_env(k, "STILLFAIL_TERMINAL_AUTH"))
+  tk_expect(tk_set(k, "model_providers.gw.auth").contains("timeout_ms") && tk_set(k, "model_providers.gw.auth").contains("STILLFAIL_TERMINAL_AUTH"), "its command")
+  match k { Some(t) => { for kv in t.overrides { tk_expect(!kv.1.contains("secret"), "a secret on the command line: " + kv.0) } }; None => () }
+}
+
 test "a key goes to a process as it was read, the profile's own variables over it" {
   let k = TerminalKey::{ env: [("A", "1"), ("B", "x\ny")], helper: "h", overrides: [("model", "\"m\"")] }
   let back = match terminal_key_of_text(k.to_text()) { Some(t) => t; None => panic("not read back") }
@@ -99,7 +116,7 @@ test "a key goes to a process as it was read, the profile's own variables over i
   tk_expect(terminal_key_of_text("sk-ant-oat") is None && terminal_key_of_text("") is None, "a token read as a key")
   let p = station_drivers::Profile::{ ..station_drivers::Profile::default("machine-claude", Some(station_drivers::RuntimeKind::Claude), "/h"), env: [("A", "own")] }
   let with = with_terminal_key(p, back)
-  tk_expect(with.env == [("A", "own"), ("B", "x\ny")] && with.key_command == "h" && with.terminal_overrides == k.overrides, "not the profile's")
+  tk_expect(with.env == [("A", "own"), ("B", "x\ny"), ("STILLFAIL_TERMINAL_HELPER", "h")] && with.key_command == command_of_var("STILLFAIL_TERMINAL_HELPER", windows()) && with.terminal_overrides == k.overrides, "not the profile's")
 }
 
 test "a shell's variables are read past what it prints, a line end in one kept; those asked alone" (w : World) {

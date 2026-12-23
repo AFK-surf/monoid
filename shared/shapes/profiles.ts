@@ -833,9 +833,9 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
   ]),
   MachineLogin: struct([
     ["runtime", "RuntimeKind"],
-    ["installed", "bool", { default: true, doc: "Its command line is on the station's machine." }],
-    ["loggedIn", "bool", { default: true, doc: "It is signed in there, or set up with a key." }],
-    ["keyed", "bool", { default: true, doc: "It runs there on a key the person set up in the terminal, not on a sign-in." }],
+    ["installed", opt("bool"), { doc: "Its command line is on the station's machine." }],
+    ["loggedIn", opt("bool"), { doc: "It is signed in there, or set up with a key." }],
+    ["keyed", opt("bool"), { doc: "It runs there on a key the person set up in the terminal, not on a sign-in." }],
     ["email", opt("String"), { said: true }],
     ["planText", "String", { default: true, doc: "Its plan as a name, for its tag (pro: Pro; none: \"\")." }],
     ["usable", "bool", { default: true, doc: "A profile can use it as it is (kept in a file, not only in the keychain)." }],

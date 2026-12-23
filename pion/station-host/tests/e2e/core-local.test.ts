@@ -3,10 +3,12 @@
 // machine. No cloud, no relay and no mesh: the core's origin answers nothing.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { before, test } from "node:test";
 import { ask, buildCore, coreAndStation, coreAt, coreSkip } from "./core-station-harness.ts";
+import { MAR_WIRE } from "../../../../station/test/runtime-cases.ts";
 import { binary, binOf, fresh, given, launch, readJson, rows, setupRetireHarness, stationDir, type Launched } from "./fault-replica-retire-harness.ts";
 
 const LOCAL = "00000000000000000000000000";
@@ -202,6 +204,72 @@ test("a key set up in a terminal is used with nothing asked, told to the process
   };
   look(s.data);
   assert.deepEqual(holding, [], "kept by the station");
+});
+
+/// The station's own agent as its releases carry it (`STILLFAIL_MAR_BIN`), else what it says on the wire, answering in
+/// the chat it was asked in.
+function marOf(): string {
+  if (process.env.STILLFAIL_MAR_BIN) return process.env.STILLFAIL_MAR_BIN;
+  const at = path.join(fresh("mar"), "mar");
+  const act = `async function act(_runtime, url, token, text) {
+  const to = [...String(text).matchAll(/thread=\\\\?"([^"\\\\]+)\\\\?"/g)].pop()[1];
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "chat_post", arguments: { to, title: "A chat", text: "r-reply", kind: "all_done", done: "replied" } } });
+  await new Promise((done) => require("node:http").request({ ...(url.unix_sock ? { socketPath: url.unix_sock } : { hostname: new URL(url).hostname, port: new URL(url).port }), path: "/mcp", method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer " + token, "content-length": Buffer.byteLength(body) } }, (r) => { r.resume(); r.on("end", done); }).end(body));
+}
+`;
+  script(path.dirname(at), "mar", `#!${process.execPath}\n${act}${MAR_WIRE}`);
+  return at;
+}
+
+test("a key added on a machine with no agent answers on the station's own, nothing installed", { skip, timeout: 120_000 }, async () => {
+  const asked: { url: string; auth: string }[] = [];
+  let turns = 0;
+  const api = http.createServer(async (q, r) => {
+    let body = "";
+    for await (const part of q) body += part;
+    asked.push({ url: `${q.method} ${q.url}`, auth: String(q.headers.authorization ?? "") });
+    if (q.method === "GET") return void r.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: [{ id: "gw-model" }] }));
+    const to = [...body.matchAll(/thread=\\?"(CHAT\/[0-9.]+)\\?"/g)].pop()?.[1];
+    const output = to && turns++ === 0
+      ? [{ type: "function_call", name: "call", call_id: "c1", arguments: JSON.stringify({ tool: "stillfail.chat_post", action: "Answer", arguments: { to, title: "A chat", text: "r-reply", kind: "all_done", done: "replied" }, wait: 60 }) }]
+      : [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "done", annotations: [] }] }];
+    r.writeHead(200, { "content-type": "text/event-stream" }).end(`data: ${JSON.stringify({ type: "response.completed", response: { id: "r", output, usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`);
+  });
+  await new Promise<void>((ok) => api.listen(0, "127.0.0.1", ok));
+  try {
+    const s = stationDir({ language: "en", profiles: [] });
+    fs.writeFileSync(path.join(s.app, "BUILD"), "99999\n");
+    const up = await launch(s.data, s.app, { PATH: "/usr/bin:/bin", HOME: fresh("home"), STILLFAIL_MAR_BIN: marOf(), STILLFAIL_LOCAL_ADMIN: "0", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+    const door = () => readJson(path.join(s.data, "run", "app.json"));
+    await given("the local door told", () => door()?.token, up.err);
+    const core = await localCore(fresh("core-data"));
+    assert.deepEqual((await core.call(1, "local.open", { door: door() })).ok, { open: true });
+    const st = `${LOCAL}/${s.id}`;
+    core.send({ id: 12, subscribe: { topic: "newChat", scope: LOCAL } });
+    await core.until(12, (v) => v?.station?.station === st && v.blocked === "profile", "nothing to run on"); // nothing to run on yet
+    // The form as the page fills it in: a provider, what is typed, its one press.
+    const at = { station: st, form: "f" };
+    const endpoint = `http://127.0.0.1:${(api.address() as { port: number }).port}/v1`;
+    assert.ok(!(await core.call(2, "profile.flow.open", { ...at, input: {} })).error);
+    for (const [i, input] of [{ provider: "custom" }, { endpoint }, { protocol: "responses" }, { key: "fixture-key" }].entries())
+      assert.ok(!(await core.call(3 + i, "profile.flow.edit", { ...at, input })).error, JSON.stringify(input));
+    core.send({ id: 11, subscribe: { topic: "profileFlow", ...at } });
+    await core.until(11, (v) => v?.canSubmit === true && /Monoid Agent Runtime/.test(v.usesLine) && !/Codex|Claude Code/.test(v.usesLine), "the form");
+    const added = await core.call(9, "profile.flow.submit", { ...at, input: {} });
+    assert.ok(added.ok?.id, JSON.stringify(added));
+    await core.until(12, (v) => v?.runtime === "mar" && !v.blocked && !v.problem, "the new chat"); // the new chat can start, on the station's own
+    const picked = await core.call(20, "newChat.create", { station: st, scope: LOCAL, key: "" });
+    assert.ok(picked.ok?.key, JSON.stringify(picked));
+    assert.ok(!(await core.call(21, "chat.send", { station: st, session: picked.ok.key, text: "the first words" })).error);
+    const said = () => rows<{ author_kind: string; text: string }>(s.data, "SELECT author_kind, text FROM entries ORDER BY n");
+    await given("the agent's answer", () => said().some((e) => e.author_kind === "agent" && e.text === "r-reply"), () => `${JSON.stringify(said())}\n${JSON.stringify(asked)}\n${up.err()}`, 60_000);
+    assert.ok(asked.length > 0 && asked.every((q) => q.auth === "Bearer fixture-key"), JSON.stringify(asked));
+    assert.equal(fs.existsSync(path.join(s.data, "node")), false, "something was installed");
+    await up.stop();
+  } finally {
+    api.close();
+  }
 });
 
 test("every other login a terminal made is taken up, each home on the machine's own", { skip, timeout: 120_000 }, async () => {
