@@ -104,6 +104,19 @@ async function waitUntil(pred, label, timeoutMs = 15_000, intervalMs = 25) {
   }
 }
 
+// ClientCore opens its account SQLite DB with PRAGMA locking_mode = EXCLUSIVE, so test code cannot readHeld()
+// while Core is running. Waiting for GET /vault/cross-uses after a matching 200 GET /vault/boxes proves Core already
+// ran vault_take_chains -> vault_take_reset_meta_inner (persisting resetSafeRootsByStation) in vault_took_station.
+async function waitForBoxesSafeRoot(proxy, matchBody, startIdx, label, timeoutMs = 15_000) {
+  await waitUntil(() => {
+    const boxesIdx = proxy.seen.findIndex(
+      (e, i) => i >= startIdx && e.method === "GET" && e.path === "/vault/boxes" && e.status === 200 && matchBody(e.body),
+    );
+    if (boxesIdx < 0) return false;
+    return proxy.seen.slice(boxesIdx + 1).some((e) => e.method === "GET" && e.path === "/vault/cross-uses");
+  }, label, timeoutMs, 50);
+}
+
 function seed32(tag) {
   const b = new Uint8Array(32);
   for (let i = 0; i < 32; i++) b[i] = (tag + i * 17) & 0xff;
@@ -1186,7 +1199,7 @@ test("FB-241 R5 Core<->Node E2E (6): safe-mode-off first reset (gen=1, from=X ->
     proxyY = await startProxyForDevice(st1, cloudLock, [WS], stList);
     seedCoreAccount(dirY, jwtLike("access"), jwtLike("refresh"), [WS]);
     coreY = await bootCore(dirY, proxyY.origin, ST1, WS, { workspaces: [WS], stationListForWs: stList }, proxyY, gX.root);
-    assert.ok(proxyY.seen.some((e) => e.path === "/vault/boxes" && e.status === 200 && e.body.includes(gX.root)), "GET /vault/boxes must advertise safeRoots=X");
+    await waitForBoxesSafeRoot(proxyY, (b) => b.includes(gX.root), 0, "coreY processed GET /vault/boxes safeRoots=X");
 
     const resetY = await coreY.call(11, "vault.reset", { workspace: WS });
     assert.ok(resetY.ok?.state === "unlocked", `safe-mode-off gen=1 reset failed: ${JSON.stringify(resetY)}`);
@@ -1409,10 +1422,9 @@ test("FB-241 R7 Core<->Node E2E (8a): A->B(gen1)->recover B2->safe ON(B2)->OFF->
 
     // New device D resets -> gen=2, from=B2, D unlocked.
     coreD = await bootCore(dirD, proxyD.origin, ST1, WS, { workspaces: [WS], stationListForWs: stList }, proxyD, rootB2);
-    await waitUntil(() => proxyD.seen.some((e) => {
-      if (e.path !== "/vault/boxes" || e.status !== 200) return false;
-      try { return JSON.parse(e.body).safeRoots?.[SUB] === rootB2; } catch { return false; }
-    }), "GET /vault/boxes must advertise safeRoots[SUB]=B2", 10_000, 100);
+    await waitForBoxesSafeRoot(proxyD, (b) => {
+      try { return JSON.parse(b).safeRoots?.[SUB] === rootB2; } catch { return false; }
+    }, 0, "coreD processed GET /vault/boxes safeRoots[SUB]=B2");
     const resetD = await coreD.call(13, "vault.reset", { workspace: WS });
     assert.ok(resetD.ok?.state === "unlocked", `resetD failed: ${JSON.stringify(resetD)}`);
     assert.equal(resetD.ok.gen, 2, `resetD must be gen=2: ${JSON.stringify(resetD.ok)}`);
@@ -1522,10 +1534,9 @@ test("FB-241 R7 Core<->Node E2E (8b, Opus P1-1): A->B(gen1)->recover B2->safe ON
     await coreA.stop();
     const seenBefore = proxyA.seen.length;
     coreA = await bootCore(dirA, proxyA.origin, ST1, WS, null, proxyA);
-    await waitUntil(() => proxyA.seen.slice(seenBefore).some((e) => {
-      if (e.path !== "/vault/boxes" || e.status !== 200) return false;
-      try { return JSON.parse(e.body).safeRoots?.[SUB] === rootB2; } catch { return false; }
-    }), "old device A must receive safeRoots[SUB]=B2 on /vault/boxes", 10_000, 100);
+    await waitForBoxesSafeRoot(proxyA, (b) => {
+      try { return JSON.parse(b).safeRoots?.[SUB] === rootB2; } catch { return false; }
+    }, seenBefore, "old device A processed GET /vault/boxes safeRoots[SUB]=B2");
     let probe = 920;
     await waitUntil(async () => {
       const s = await coreA.call(probe++, "vault.state", { workspace: WS });
