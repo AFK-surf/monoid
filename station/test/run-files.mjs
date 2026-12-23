@@ -91,7 +91,7 @@ if (process.argv[2] === "--batch") {
     /node:child_process|spawnSync|execFileSync|execSync|\bspawn\(|\bexecFile\(/,
     /node:worker_threads|LOCK_FORK_WORKERS/,
     /left-running|STILLFAIL_TEST_FILE|store-template|setup-env|invalidatePionBinaryCache/,
-    /\b(setStationLang|learn\s*\(|learnCatalog\s*\(|hearLines|setLog|globalThis\b)|console\.\w+\s*=|mock\.method\(\s*console\b/,
+    /\b(setStationLang|learn\s*\(|learnCatalog\s*\(|hearLines|setLog|globalThis\b)|console\.\w+\s*=|mock\.method\(\s*console\b|ops\/config\.ts/, // ConfigFile calls setStationLang() globally
     /mock\.module|mock\.timers|mock\.method\(\s*(?:wall|Date)\b|Module\.registerHooks|Date\.now\s*=|wall\.\w+\s*=/,
     /memoryMesh|globalAgent|setDefaultResultOrder|HTTP_PROXY|HTTPS_PROXY|NO_PROXY/,
     /from\s+["']\.\/(_[\w-]+|move-world|accounts-fakes|lock-fork-pool|rules-fork-runner|dirsync-pair)\.ts["']/,
@@ -99,8 +99,9 @@ if (process.argv[2] === "--batch") {
   ];
   // Global state mutations inside local test/ helper files (e.g. fixture files calling catalog learn())
   // still leak across files sharing a --batch worker, even when the .test.ts entry file itself looks pure.
+  // Subset of global-state mutators only (not full UNSAFE_FOR_POOL, which would reject read-only process.env checks in helpers).
   const UNSAFE_HELPER_STATE = [
-    /\b(setStationLang|learn\s*\(|learnCatalog\s*\(|hearLines|setLog|globalThis\b)|console\.\w+\s*=|mock\.method\(/,
+    /\b(setStationLang|learn\s*\(|learnCatalog\s*\(|hearLines|setLog|globalThis\b)|console\.\w+\s*=|mock\.method\(|ops\/config\.ts/,
     /mock\.module|mock\.timers|Module\.registerHooks|Date\.now\s*=|wall\.\w+\s*=/,
   ];
   const LOCAL_IMPORT = /(?:\bfrom|\bimport)\s*\(?\s*["'](\.[^"']+)["']/g;
