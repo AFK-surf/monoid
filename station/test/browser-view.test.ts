@@ -6,6 +6,12 @@ import type { Cdp, CdpEvent } from "../src/browser/cdp.ts";
 import { FarviewScreen } from "../src/browser/farview-screen.ts";
 import type { BrowserVideoEncoder } from "../src/browser/video-encode.ts";
 import {
+  DETACH_CHECK_MS,
+  Tabs,
+} from "../src/browser/tabs.ts";
+import { CaptureStrikes, RESTARTS_MOST, STEADY } from "../src/screens/strikes.ts";
+import { ScreenHub } from "../src/screens/hub.ts";
+import {
   H264_AUTO_MAX_HEIGHT,
   H264_AUTO_MAX_WIDTH,
   H264_SOURCE_QUALITY,
@@ -489,5 +495,502 @@ test("FarviewScreen direct-touch drag sends prior hover move and clears buttons 
   } finally {
     for (const s of sockets) s.destroy();
     server.close();
+  }
+});
+
+test("TabView detach checks browser target: destroyed target sends gone, surviving/timeout/error triggers reopen, encoder EOF reopens when !allowJpeg", async () => {
+  // 1. Destroyed target: view WS detaches before main WS gets Target.targetDestroyed; verifyTarget gets explicit missing error -> drops tab from ScreenHub.
+  {
+    const hub = new ScreenHub();
+    const browserCdp = new FakeCdp();
+    const viewCdps: FakeCdp[] = [];
+    browserCdp.answers["Target.getTargetInfo"] = () => Promise.reject(new Error("No target with given id"));
+    const tabs = new Tabs({
+      cdp: browserCdp,
+      screens: hub,
+      connect: async () => {
+        const c = new FakeCdp();
+        c.answers["Target.attachToTarget"] = () => ({ sessionId: "S-DEAD" });
+        viewCdps.push(c);
+        return c;
+      },
+      now: () => 1_000,
+      activity: () => {},
+    });
+    await tabs.start();
+    browserCdp.emit("Target.targetCreated", { targetInfo: { targetId: "T-DEAD", type: "page", title: "Gone", url: "https://example.com" } });
+    assert.ok(hub.get("browser:T-DEAD"));
+    const beforeDead = viewCdps.length;
+    const view = await hub.get("browser:T-DEAD")!.open({ maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"] });
+    const pending = view.next();
+    viewCdps[beforeDead]!.emit("Target.detachedFromTarget", { sessionId: "S-DEAD" });
+    assert.equal(await pending, null);
+    assert.equal(hub.get("browser:T-DEAD"), undefined, "explicit target-missing reply removes tab from ScreenHub so stream sends gone");
+    assert.equal(view.reopen?.(), undefined);
+    tabs.close();
+  }
+
+  // 2. Surviving target: first RESTARTS_MOST quick detaches reopen cleanly; next ends with failed reason; steady >= 30s resets.
+  {
+    let now = 10_000;
+    const hub = new ScreenHub();
+    const browserCdp = new FakeCdp();
+    let seq = 0;
+    let lastCdp!: FakeCdp;
+    let lastSid = "";
+    browserCdp.answers["Target.getTargetInfo"] = (p) => ({ targetInfo: { targetId: p.targetId } });
+    const tabs = new Tabs({
+      cdp: browserCdp,
+      screens: hub,
+      connect: async () => {
+        const c = new FakeCdp();
+        c.answers["Target.attachToTarget"] = () => {
+          const sid = `S-${++seq}`;
+          lastCdp = c;
+          lastSid = sid;
+          return { sessionId: sid };
+        };
+        return c;
+      },
+      now: () => now,
+      activity: () => {},
+    });
+    await tabs.start();
+    browserCdp.emit("Target.targetCreated", { targetInfo: { targetId: "T-LIVE", type: "page", title: "Live", url: "https://example.com" } });
+    const detachOnce = async (livedMs: number, how: "detach" | "inspector" | "close") => {
+      now += 10;
+      const view = await hub.get("browser:T-LIVE")!.open({ maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"] });
+      const pending = view.next();
+      const c = lastCdp;
+      const sid = lastSid;
+      now += livedMs;
+      if (how === "detach") c.emit("Target.detachedFromTarget", { sessionId: sid });
+      else if (how === "inspector") c.emit("Inspector.detached", {}, sid);
+      else c.close();
+      assert.equal(await pending, null);
+      assert.ok(hub.get("browser:T-LIVE"), "surviving tab stays in ScreenHub");
+      const reopen = view.reopen?.();
+      view.close();
+      return reopen;
+    };
+    for (let i = 0; i < RESTARTS_MOST; i++) {
+      assert.equal(await detachOnce(1_000, i === 0 ? "detach" : i === 1 ? "inspector" : "close"), true);
+    }
+    assert.equal(await detachOnce(1_000, "detach"), false);
+    assert.equal(await detachOnce(STEADY, "detach"), true);
+    assert.equal(await detachOnce(1_000, "detach"), true);
+    tabs.close();
+  }
+
+  // 3. Hung Target.getTargetInfo hits DETACH_CHECK_MS deadline and treats target as alive (reopen=true, no hang).
+  {
+    const armed: { ms: number; fire: () => void; off: boolean }[] = [];
+    const hub = new ScreenHub();
+    const browserCdp = new FakeCdp();
+    const viewCdps: FakeCdp[] = [];
+    browserCdp.answers["Target.getTargetInfo"] = () => new Promise(() => {});
+    const tabs = new Tabs({
+      cdp: browserCdp,
+      screens: hub,
+      connect: async () => {
+        const c = new FakeCdp();
+        c.answers["Target.attachToTarget"] = () => ({ sessionId: "S-HANG" });
+        viewCdps.push(c);
+        return c;
+      },
+      now: () => 1_000,
+      activity: () => {},
+      later: (ms, fire) => {
+        const entry = { ms, fire, off: false };
+        armed.push(entry);
+        return () => { entry.off = true; };
+      },
+    });
+    await tabs.start();
+    browserCdp.emit("Target.targetCreated", { targetInfo: { targetId: "T-HANG", type: "page", title: "Hang", url: "https://example.com" } });
+    const view = await hub.get("browser:T-HANG")!.open({ maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"] });
+    const pending = view.next();
+    const viewCdp = viewCdps.find((x) => x.of("Target.attachToTarget").length > 0 && !x.gone)!;
+    viewCdp.emit("Target.detachedFromTarget", { sessionId: "S-HANG" });
+    const checkTimer = armed.findLast((a) => !a.off && a.ms === DETACH_CHECK_MS);
+    assert.ok(checkTimer, "detach verification arms DETACH_CHECK_MS deadline");
+    assert.equal(DETACH_CHECK_MS, 2_000);
+    checkTimer.fire();
+    assert.equal(await pending, null);
+    assert.equal(view.reopen?.(), true);
+    assert.ok(hub.get("browser:T-HANG"));
+    tabs.close();
+  }
+
+  // 4. Non-missing transport error during Target.getTargetInfo waits for DETACH_CHECK_MS (or Tabs.close()) before treating target as alive.
+  {
+    const armed: { ms: number; fire: () => void; off: boolean }[] = [];
+    const hub = new ScreenHub();
+    const browserCdp = new FakeCdp();
+    const viewCdps: FakeCdp[] = [];
+    browserCdp.answers["Target.getTargetInfo"] = () => Promise.reject(new Error("socket busy"));
+    const tabs = new Tabs({
+      cdp: browserCdp,
+      screens: hub,
+      connect: async () => {
+        const c = new FakeCdp();
+        c.answers["Target.attachToTarget"] = () => ({ sessionId: "S-ERR" });
+        viewCdps.push(c);
+        return c;
+      },
+      now: () => 1_000,
+      activity: () => {},
+      later: (ms, fire) => {
+        const entry = { ms, fire, off: false };
+        armed.push(entry);
+        return () => { entry.off = true; };
+      },
+    });
+    await tabs.start();
+    browserCdp.emit("Target.targetCreated", { targetInfo: { targetId: "T-ERR", type: "page", title: "Err", url: "https://example.com" } });
+    const view = await hub.get("browser:T-ERR")!.open({ maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"] });
+    const pending = view.next();
+    const viewCdp = viewCdps.find((x) => x.of("Target.attachToTarget").length > 0 && !x.gone)!;
+    viewCdp.emit("Target.detachedFromTarget", { sessionId: "S-ERR" });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(view.reopen?.(), undefined, "transport error must wait for Tabs.close() or deadline");
+    const checkTimer = armed.findLast((a) => !a.off && a.ms === DETACH_CHECK_MS);
+    assert.ok(checkTimer);
+    checkTimer.fire();
+    assert.equal(await pending, null);
+    assert.equal(view.reopen?.(), true);
+    view.close();
+    tabs.close();
+  }
+
+  // 5. H.264 encoder EOF when !allowJpeg counts a strike and reopens instead of returning undefined (which sent gone).
+  {
+    const strikes = new CaptureStrikes();
+    let now = 5_000;
+    const cdp = new FakeCdp();
+    const view = new TabView({
+      cdp,
+      session: "S-ENC",
+      targetId: "T-ENC",
+      now: () => now,
+      strikes,
+      createEncoder: async () => ({
+        pushJpeg() {},
+        setBitrate() {},
+        requestKeyframe() {},
+        next: async () => null,
+        info: () => ({ encoder: "Fake", hardware: false }),
+        close() {},
+      }),
+    });
+    await view.start({ maxWidth: 1280, maxHeight: 720, codecs: ["h264"] });
+    now += 1_000;
+    assert.equal(await view.next(), null);
+    assert.equal(view.reopen?.(), true);
+    assert.match(view.why?.() ?? "", /H\.264 encoder stopped/);
+  }
+
+  // 6. Detach timestamp is captured when capture fails, not after verifyTarget completes (29.5s lived + 2s verify is still quick).
+  {
+    let now = 1_000;
+    const strikes = new CaptureStrikes();
+    // Pre-fill RESTARTS_MOST quick ends so the 4th quick end returns false; a steady end (>= 30s) would reset and return true.
+    for (let i = 0; i < RESTARTS_MOST; i++) {
+      const opened = now;
+      now += 1_000;
+      assert.equal(strikes.strike(now, opened, now - opened), true);
+      now += 10;
+    }
+    const cdp = new FakeCdp();
+    let releaseVerify!: (v: "alive") => void;
+    const view = new TabView({
+      cdp,
+      session: "S-TS",
+      targetId: "T-TS",
+      now: () => now,
+      strikes,
+      verifyTarget: () => new Promise((resolve) => { releaseVerify = resolve; }),
+    });
+    await view.start({ maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"] });
+    const pending = view.next();
+    now += 29_500;
+    cdp.emit("Target.detachedFromTarget", { sessionId: "S-TS" });
+    now += 2_000;
+    releaseVerify("alive");
+    assert.equal(await pending, null);
+    assert.equal(view.reopen?.(), false, "29.5s capture that took 2s to verify is still a quick end, not steady");
+    view.close();
+  }
+
+  // 7. Target.targetCrashed keeps the tab in ScreenHub; subsequent Inspector.detached with target present reopens (never gone).
+  {
+    const hub = new ScreenHub();
+    const browserCdp = new FakeCdp();
+    let lastCdp!: FakeCdp;
+    let lastSid = "";
+    let seq = 0;
+    browserCdp.answers["Target.getTargetInfo"] = (p) => ({ targetInfo: { targetId: p.targetId } });
+    const tabs = new Tabs({
+      cdp: browserCdp,
+      screens: hub,
+      connect: async () => {
+        const c = new FakeCdp();
+        c.answers["Target.attachToTarget"] = () => {
+          lastCdp = c;
+          lastSid = `SC-${++seq}`;
+          return { sessionId: lastSid };
+        };
+        return c;
+      },
+      now: () => 1_000,
+      activity: () => {},
+    });
+    await tabs.start();
+    browserCdp.emit("Target.targetCreated", { targetInfo: { targetId: "T-CRASH", type: "page", title: "Crash", url: "https://example.com" } });
+    const view = await hub.get("browser:T-CRASH")!.open({ maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"] });
+    const pending = view.next();
+    browserCdp.emit("Target.targetCrashed", { targetId: "T-CRASH", status: "killed" });
+    assert.ok(hub.get("browser:T-CRASH"), "crashed tab stays in ScreenHub");
+    lastCdp.emit("Inspector.detached", { reason: "target_closed" }, lastSid);
+    assert.equal(await pending, null);
+    assert.equal(view.reopen?.(), true, "crashed tab with target still present reopens instead of saying gone");
+    assert.ok(hub.get("browser:T-CRASH"));
+    view.close();
+    tabs.close();
+  }
+});
+
+test("N3: TabView self-end cleans up CDP once (stopScreencast, clearDeviceMetricsOverride, gamepads, detach, close) and never hangs or throws on dead CDP", async () => {
+  // 1. Self-end via H.264 encoder EOF (!allowJpeg) while fitted with an active gamepad: full CDP cleanup runs once even if close() is called afterward.
+  {
+    const strikes = new CaptureStrikes();
+    let now = 5_000;
+    let released = 0;
+    let closeCalls = 0;
+    const cdp = new FakeCdp();
+    const origClose = cdp.close.bind(cdp);
+    cdp.close = () => {
+      closeCalls++;
+      origClose();
+    };
+    const fitSlot = {
+      claim: () => 1,
+      releaseIfOwner: (tok: number) => {
+        if (tok === 1 && released === 0) {
+          released++;
+          return true;
+        }
+        return false;
+      },
+      clearActive: () => false,
+    };
+    const view = new TabView({
+      cdp,
+      session: "S-SELF",
+      targetId: "T-SELF",
+      now: () => now,
+      strikes,
+      fitSlot,
+      createEncoder: async () => ({
+        pushJpeg() {},
+        setBitrate() {},
+        requestKeyframe() {},
+        next: async () => null,
+        info: () => ({ encoder: "Fake", hardware: false }),
+        close() {},
+      }),
+    });
+    await view.start({ maxWidth: 1280, maxHeight: 720, codecs: ["h264"], fit: { width: 390, height: 844, scale: 2 } });
+    await view.input({ t: "gamepad", index: 0, connected: true, buttons: 1, lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0 });
+    now += 1_000;
+    assert.equal(await view.next(), null);
+    await new Promise((r) => setImmediate(r));
+    view.close();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(cdp.of("Page.stopScreencast").length, 1, "self-ended TabView must stop screencast once");
+    assert.equal(cdp.of("Emulation.clearDeviceMetricsOverride").length, 1, "self-ended TabView must clear viewport override once");
+    assert.equal(released, 1, "fitSlot ownership released once");
+    assert.equal(
+      cdp.of("Runtime.evaluate").filter((s) => String(s.params.expression).includes('"connected":false')).length,
+      1,
+      "self-ended TabView must release active gamepads once",
+    );
+    assert.equal(cdp.of("Target.detachFromTarget").length, 1, "self-ended TabView must detach once");
+    assert.equal(cdp.gone, true, "self-ended TabView must close its CDP connection");
+    assert.equal(closeCalls, 1, "cdp.close() called once");
+  }
+
+  // 2. Self-end via Target.detachedFromTarget: closes leaked view CDP connection and releases fitSlot once.
+  {
+    let released = 0;
+    let closeCalls = 0;
+    const cdp = new FakeCdp();
+    const origClose = cdp.close.bind(cdp);
+    cdp.close = () => {
+      closeCalls++;
+      origClose();
+    };
+    const fitSlot = {
+      claim: () => 2,
+      releaseIfOwner: (tok: number) => {
+        if (tok === 2 && released === 0) {
+          released++;
+          return true;
+        }
+        return false;
+      },
+      clearActive: () => false,
+    };
+    const view = new TabView({
+      cdp,
+      session: "S-DET",
+      targetId: "T-DET",
+      now: () => 1_000,
+      strikes: new CaptureStrikes(),
+      fitSlot,
+      verifyTarget: async () => "alive",
+    });
+    await view.start({ maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"], fit: { width: 390, height: 844, scale: 2 } });
+    const pending = view.next();
+    cdp.emit("Target.detachedFromTarget", { sessionId: "S-DET" });
+    assert.equal(await pending, null);
+    view.close();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(cdp.gone, true, "detached TabView must close its CDP connection");
+    assert.equal(closeCalls, 1);
+    assert.equal(released, 1);
+  }
+
+  // 3. Already-closed CDP whose send() throws synchronously: close and self-end never throw or hang.
+  {
+    let ended!: () => void;
+    let closedCount = 0;
+    let dead = false;
+    const listeners = new Set<(e: CdpEvent) => void>();
+    const brokenCdp: Cdp = {
+      send(method: string) {
+        if (dead) throw new Error(`sync send failure on dead socket: ${method}`);
+        return Promise.resolve({});
+      },
+      on(l) {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+      closed: new Promise<void>((r) => (ended = r)),
+      close() {
+        closedCount++;
+        dead = true;
+        ended();
+      },
+    };
+    const view = new TabView({
+      cdp: brokenCdp,
+      session: "S-DEAD-WS",
+      targetId: "T-DEAD-WS",
+      now: () => 1_000,
+      strikes: new CaptureStrikes(),
+      verifyTarget: async () => "alive",
+    });
+    await view.start({ maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"] });
+    const pending = view.next();
+    dead = true;
+    ended();
+    assert.equal(await pending, null);
+    assert.doesNotThrow(() => view.close());
+    await new Promise((r) => setImmediate(r));
+    assert.equal(closedCount, 1);
+  }
+});
+
+test("N4: browser Tab peek views use separate CaptureStrikes from regular views", async () => {
+  let now = 10_000;
+  const hub = new ScreenHub();
+  const browserCdp = new FakeCdp();
+  let seq = 0;
+  let lastCdp!: FakeCdp;
+  let lastSid = "";
+  browserCdp.answers["Target.getTargetInfo"] = (p) => ({ targetInfo: { targetId: p.targetId } });
+  const tabs = new Tabs({
+    cdp: browserCdp,
+    screens: hub,
+    connect: async () => {
+      const c = new FakeCdp();
+      c.answers["Target.attachToTarget"] = () => {
+        const sid = `SP-${++seq}`;
+        lastCdp = c;
+        lastSid = sid;
+        return { sessionId: sid };
+      };
+      return c;
+    },
+    now: () => now,
+    activity: () => {},
+  });
+  try {
+    await tabs.start();
+    browserCdp.emit("Target.targetCreated", { targetInfo: { targetId: "T-PEEK", type: "page", title: "Peek", url: "https://example.com" } });
+    const dropOnce = async (peek: boolean) => {
+      now += 10;
+      const view = await hub.get("browser:T-PEEK")!.open({ maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"], ...(peek ? { peek: true } : {}) });
+      const pending = view.next();
+      const c = lastCdp;
+      const sid = lastSid;
+      now += 1_000;
+      c.emit("Target.detachedFromTarget", { sessionId: sid });
+      assert.equal(await pending, null);
+      const reopen = view.reopen?.();
+      view.close();
+      return reopen;
+    };
+
+    // 3 quick peek drops leave peek counter at 3 — must NOT consume regular views' CaptureStrikes.
+    for (let i = 0; i < RESTARTS_MOST; i++) assert.equal(await dropOnce(true), true, `peek quick end #${i + 1} reopens`);
+
+    // Regular views still have their full RESTARTS_MOST = 3 budget untouched (fails if sharing strikes with peek).
+    for (let i = 0; i < RESTARTS_MOST; i++) assert.equal(await dropOnce(false), true, `regular quick end #${i + 1} must still reopen`);
+
+    // 4th quick drop on each counter independently stops reopening.
+    assert.equal(await dropOnce(true), false, "4th quick peek end stops reopening on peek's own counter");
+    assert.equal(await dropOnce(false), false, "4th regular quick end stops reopening");
+  } finally {
+    tabs.close();
+  }
+});
+
+test("N5: Target.getTargetInfo returning empty or malformed shape treats target as unknown, not gone", async () => {
+  const shapes: unknown[] = [{}, null, undefined, { targetInfo: null }, { targetInfo: {} }, { targetInfo: { targetId: "OTHER" } }];
+  for (let i = 0; i < shapes.length; i++) {
+    const hub = new ScreenHub();
+    const browserCdp = new FakeCdp();
+    let viewCdp!: FakeCdp;
+    const tid = `T-SHAPE-${i}`;
+    browserCdp.answers["Target.getTargetInfo"] = () => shapes[i];
+    const tabs = new Tabs({
+      cdp: browserCdp,
+      screens: hub,
+      connect: async () => {
+        const c = new FakeCdp();
+        c.answers["Target.attachToTarget"] = () => {
+          viewCdp = c;
+          return { sessionId: `S-SHAPE-${i}` };
+        };
+        return c;
+      },
+      now: () => 1_000,
+      activity: () => {},
+    });
+    try {
+      await tabs.start();
+      browserCdp.emit("Target.targetCreated", { targetInfo: { targetId: tid, type: "page", title: "Shape", url: "https://example.com" } });
+      const view = await hub.get(`browser:${tid}`)!.open({ maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"] });
+      const pending = view.next();
+      viewCdp.emit("Target.detachedFromTarget", { sessionId: `S-SHAPE-${i}` });
+      assert.equal(await pending, null);
+      assert.ok(hub.get(`browser:${tid}`), `shape ${JSON.stringify(shapes[i])} must keep tab in ScreenHub`);
+      assert.equal(view.reopen?.(), true, `shape ${JSON.stringify(shapes[i])} must be unknown (reopen=true), not gone`);
+      view.close();
+    } finally {
+      tabs.close();
+    }
   }
 });

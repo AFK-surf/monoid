@@ -287,8 +287,14 @@ export class FarviewTabs {
     return file !== null && groupAlive(file.pid) && (await answers(file.agent)) ? file : null;
   }
 
-  #up(session: string, n: number, dir: string, file: HostFile, started: number | null): Host {
-    const screen = new FarviewScreen({ session, port: file.frame, n });
+  #up(session: string, n: number, dir: string, file: HostFile, started: number | null, host?: HostStart): Host {
+    const screen = new FarviewScreen({
+      session,
+      port: file.frame,
+      n,
+      hostAlive: () => groupAlive(file.pid),
+      onHostDead: () => this.#forget(session, n),
+    });
     // (a page that asks for a new tab: opened beside it, one of the screens, linked to this one where it is a window
     // the page holds)
     screen.opened = (url, meta) => {
@@ -300,9 +306,14 @@ export class FarviewTabs {
     };
     const unscreen = this.#o.screens?.add(screen) ?? (() => {});
     screen.watch();
-    const host: Host = { ...file, started, dir, n, screen, unscreen };
-    this.#tabsOf(session).set(n, host);
-    return host;
+    const record: Host = { ...file, started, dir, n, screen, unscreen };
+    this.#tabsOf(session).set(n, record);
+    // When this station process spawned the host, forget the tab as soon as the child exits (even if the frame socket
+    // broke moments before groupAlive flipped false).
+    host?.onExit(() => {
+      if (this.#hosts.get(session)?.get(n) === record) this.#forget(session, n);
+    });
+    return record;
   }
 
   /// `session`'s chat's tab `n` (0: its first): the one that runs (this process's, or one an earlier station process
@@ -368,7 +379,7 @@ export class FarviewTabs {
     // with a target/saved URL. Keeping `#beforeStart` and `#beforePublish` outside `#withProfile` preserves a strict
     // lock order (`Browsers.#serialize` -> `FarviewTabs.#withProfile`) and prevents AB-BA deadlocks on resume/reconcile.
     await this.#beforeStart?.(session);
-    const started = await this.#withProfile(session, async (): Promise<{ dir: string; file: HostFile; started: number | null; reused: boolean }> => {
+    const started = await this.#withProfile(session, async (): Promise<{ dir: string; file: HostFile; started: number | null; reused: boolean; host?: HostStart }> => {
       const alive = await this.#alive(dir);
       if (alive !== null) return { dir, file: alive, started: await startTimeOf(alive.pid), reused: true };
       const chat = this.#chatOf(session);
@@ -412,7 +423,7 @@ export class FarviewTabs {
           await wall.sleep(LOOK_MS);
           const file = await this.#fileOf(dir);
           if (file !== null && (host.pid === null || file.pid === host.pid)) {
-            return { dir, file, started: host.pid === null ? null : await startTimeOf(host.pid), reused: false };
+            return { dir, file, started: host.pid === null ? null : await startTimeOf(host.pid), reused: false, host };
           }
         }
       } finally {
@@ -427,7 +438,7 @@ export class FarviewTabs {
       throw e;
     }
     if (!started.reused) log.info("browser", "a chat's Farview tab started", { session, tab: n, pid: started.file.pid, agent: started.file.agent });
-    return this.#up(session, n, started.dir, started.file, started.started);
+    return this.#up(session, n, started.dir, started.file, started.started, started.host);
   }
 
   /// A new tab of `session`'s chat on `url` (its agent's, or a page's that asked for one, `meta` linking it to the
@@ -895,6 +906,8 @@ export class HostStart {
   pid: number | null = null;
   ended: number | null | undefined;
   #marker: string | null = null;
+  #child: ReturnType<typeof startLasting> | null = null;
+  #exitListener: (() => void) | null = null;
   readonly #program: string;
   readonly #args: string[];
   readonly #dir: string;
@@ -912,9 +925,24 @@ export class HostStart {
   #spawn(command: string, args: string[], env: NodeJS.ProcessEnv) {
     this.ended = undefined;
     const child = startLasting(command, args, { cwd: this.#dir, stdio: "ignore", env });
-    child.once("exit", (code) => (this.ended = code));
-    child.once("error", () => (this.ended = -1));
+    this.#child = child;
+    child.once("exit", (code) => {
+      if (this.#child !== child) return;
+      this.ended = code;
+      this.#exitListener?.();
+    });
+    child.once("error", () => {
+      if (this.#child !== child) return;
+      this.ended = -1;
+      this.#exitListener?.();
+    });
     this.pid = child.pid ?? null;
+  }
+
+  /// Calls `listener` when the current host child exits (or immediately if it already exited).
+  onExit(listener: () => void): void {
+    this.#exitListener = listener;
+    if (this.ended !== undefined) listener();
   }
 
   /// One that ended started again as before where its scope's shell never ran and it is still `wanted` (asked right

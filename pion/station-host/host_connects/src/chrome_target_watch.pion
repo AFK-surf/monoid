@@ -46,16 +46,21 @@ fn BrowserManager::watch_chrome_targets(self : BrowserManager, w : World, childr
   if self.chrome.target_watch is Some(watch) && watch.address == process.ws && watch.live.load() == 1 { return }
   let watch = ChromeTargetWatch::{address:process.ws,live:AtomicInt::new(1)}
   self.chrome.target_watch = Some(watch)
+  let pid = process.pid
+  let started = process.started
   spawn(children,fn() -> Unit {
-    run_chrome_target_watch(w,process.ws,process.stop,box)
+    run_chrome_target_watch(w,process.ws,process.stop,pid,started,box)
     watch.live.store(0)
   })
 }
 
-fn run_chrome_target_watch(w : World, address : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[BrowserCmd]) -> Unit {
+fn run_chrome_target_watch(w : World, address : String, stop : host_runtime::CancelToken, pid : Int, started : Int64, box : host_runtime::Mailbox[BrowserCmd]) -> Unit {
   let conn = hc_ws_connect(address.as_cstr(),3000)
   let _ = address.length()
-  if conn == 0L { return }
+  if conn == 0L {
+    if pid > 1 && started > 0L && !proc_same_alive(pid, started) { host_runtime::cancel(stop) }
+    return
+  }
   let wake = host_runtime::subscribe(stop)
   if wake < 0 { hc_ws_close(conn); return }
   let heard = fn(doc : base_codec::Json) -> Unit {
@@ -71,6 +76,9 @@ fn run_chrome_target_watch(w : World, address : String, stop : host_runtime::Can
   }
   host_runtime::unsubscribe(w,stop,wake)
   hc_ws_close(conn)
+  if !host_runtime::cancelled(stop) && pid > 1 && started > 0L && !proc_same_alive(pid, started) {
+    host_runtime::cancel(stop)
+  }
 }
 
 fn UserBrowserScreens::at_target(self : UserBrowserScreens, target : String) -> Option[UserBrowserTab] {
@@ -135,12 +143,14 @@ fn BrowserManager::chrome_target_notice(self : BrowserManager, w : World, addres
       chrome.target_meta.with_lock(fn(rows) { let _ = rows.remove(id) })
       if let Some(tab) = chrome.users.at_target(id) {
         if tab.popup {
-          chrome.users.tabs.with_lock(fn(rows) { let _ = rows.remove(tab.id) })
+          // The crashed popup remains in Chrome's target list until Target.targetDestroyed.
+          let _ = self.views.change_view("browser:"+tab.id,"","end","")
         } else {
           let _ = chrome.put_user(UserBrowserTab::{..tab,target:""})
+          let _ = self.views.change_view("browser:"+tab.id,"","end","")
         }
-        let _ = self.views.change_view("browser:"+tab.id,"","end","")
       } else {
+        // The crashed target remains in Chrome's target list, so do not mark it gone.
         let _ = self.views.change_view("browser:"+id,"","end","")
       }
       changed = true
@@ -151,12 +161,15 @@ fn BrowserManager::chrome_target_notice(self : BrowserManager, w : World, addres
       if let Some(tab) = chrome.users.at_target(id) {
         if tab.popup {
           chrome.users.tabs.with_lock(fn(rows) { let _ = rows.remove(tab.id) })
+          let _ = self.views.change_view("browser:"+tab.id,"","gone","")
+          self.views.forget_screen("browser:"+tab.id)
         } else {
           let _ = chrome.put_user(UserBrowserTab::{..tab,target:""})
+          let _ = self.views.change_view("browser:"+tab.id,"","end","")
         }
-        let _ = self.views.change_view("browser:"+tab.id,"","end","")
       } else {
-        let _ = self.views.change_view("browser:"+id,"","end","")
+        let _ = self.views.change_view("browser:"+id,"","gone","")
+        self.views.forget_screen("browser:"+id)
       }
       changed = true
     }

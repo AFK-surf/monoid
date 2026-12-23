@@ -273,17 +273,19 @@ export class ScreenRegistry extends Context.Service<ScreenRegistry, ScreenHub>()
           const remove = hub.add(desktop);
           // Its size and grants are looked at as the screens are asked for (the helper started then, not before).
           const unrefresh = hub.refresher(() => desktop.refresh());
-          return () => (unrefresh(), remove(), void desktop.close());
+          return () => (unrefresh(), hub.close(), remove(), void desktop.close());
         }),
         (stop) => Effect.sync(stop),
       );
       // The iOS Simulators booted on this Mac, each a screen while it is (still.fail Helper's, as the desktop is).
       yield* Effect.acquireRelease(
         Effect.sync(() => {
-          const simulators = new Simulators({ screens: hub, helper });
+          const simulators = new Simulators({ screens: hub, helper, stopping: () => hub.close() });
           void simulators.start();
-          const unrefresh = hub.refresher(() => simulators.refresh());
-          return () => (unrefresh(), simulators.close());
+          const unrefresh = hub.refresher(() => simulators.refreshForList());
+          const untell = hub.teller(simulators);
+          const unfind = hub.finder((id, o) => (id.startsWith("simulator:") ? simulators.ready(id, o) : undefined));
+          return () => (unrefresh(), untell(), unfind(), simulators.close());
         }),
         (stop) => Effect.sync(stop),
       );

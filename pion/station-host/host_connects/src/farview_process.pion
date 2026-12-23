@@ -8,14 +8,24 @@ extern "C" fn hc_sleep_ms(ms : Int) -> Unit
 extern "C" fn hc_farview_child_exited(pid : Int, block : Int) -> Int
 
 fn wait_farview_child(w : World, child : station_sys::ChildProcess, tok : host_runtime::CancelToken, retain : Option[AtomicInt]) -> Unit {
-  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,tok)
-  if let Ok(reactor) = opened {
-    // timer: watch the external Farview process for exit even when it publishes no more data.
+  let wake = host_runtime::subscribe(tok)
+  let watch = if wake >= 0 { hc_proc_exit_open(child.pid) } else { -1 }
+  if watch >= 0 {
     while !host_runtime::cancelled(tok) && hc_farview_child_exited(child.pid,0) == 0 {
-      if reactor.wait(w,100).is_err() { break }
+      if hc_proc_exit_wait(watch,wake,-1) != 0 { break }
     }
-    reactor.close(w)
+    hc_proc_exit_close(watch)
+  } else if watch != -2 {
+    let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,tok)
+    if let Ok(reactor) = opened {
+      // timer: watch the external Farview process for exit when OS process-exit watch is unavailable.
+      while !host_runtime::cancelled(tok) && hc_farview_child_exited(child.pid,0) == 0 {
+        if reactor.wait(w,100).is_err() { break }
+      }
+      reactor.close(w)
+    }
   }
+  if wake >= 0 { host_runtime::unsubscribe(w,tok,wake) }
   let leave_running = match retain { Some(flag) => flag.load() == 1; None => false }
   if !leave_running {
     if child.kill(9,true) == 0 { let _ = hc_farview_child_exited(child.pid,1) }
@@ -59,6 +69,8 @@ fn spawn_farview_worker(
   window : Option[FarviewWindow] = None,
   retain : Option[AtomicInt] = None,
   data : String = "",
+  views : Option[ScreenViews] = None,
+  started_out : Option[Mutex[Int64]] = None,
 ) -> Result[browser_proto::FarviewHostFile, String] {
   let profile_dir = chat_dir + "/profile"
   if !fs_mkdir_p(w, profile_dir) || !fs_mkdir_p(w, tab_dir) {
@@ -67,6 +79,7 @@ fn spawn_farview_worker(
   let host_json_path = tab_dir + "/host.json"
   let _ = fs_remove(w, host_json_path)
   let actual_pid = AtomicInt::new(0)
+  let actual_started : Mutex[Int64] = Mutex::new(0L)
   // (its start's marker where it went in the agents' cgroup scope, and whether it was published: farview_scoped)
   let marker_box : Mutex[Array[String]] = Mutex::new([""])
   let published = AtomicInt::new(0)
@@ -88,7 +101,11 @@ fn spawn_farview_worker(
     if station_sys::os_name() == "win32" {
       let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd:tab_dir,env_set:env,env_unset:if window.is_none() { ["FV_OPENER_ID","FV_OPENER_ORIGIN"] } else { [] },clear_env:false}
       let _ = host_runtime::with_child(w,[bin,"--tab","0",url],opts,fn(child : proc::Child) -> Result[Unit,String] {
-        actual_pid.store(proc::child_pid(child))
+        let cpid = proc::child_pid(child)
+        let _ = actual_started.lock()
+        actual_started.set(station_sys::proc_start_time_ms(cpid).unwrap_or(0L))
+        actual_started.unlock()
+        actual_pid.store(cpid)
         proc::child_close_stdin(w,child)
         while !host_runtime::cancelled(tok) && !host_runtime::cancelled(stopping) {
           if proc::child_try_wait(w,child) is Ok(Some(_)) { break }
@@ -103,9 +120,10 @@ fn spawn_farview_worker(
         program:bin,args:["--tab","0",url],env:Some(farview_child_env(env)),cwd:tab_dir,
         new_pgid:true,strip_malloc_space_efficient:false,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false,
       }
-      farview_scoped(w,data,tab_dir,plain,tok,stopping,stop_at,retain,actual_pid,marker_box,published)
+      farview_scoped(w,data,tab_dir,plain,tok,stopping,stop_at,retain,actual_pid,actual_started,marker_box,published)
     }
     exited.store(1)
+    if let Some(v) = views { v.changed() }
     let _ = done.send(true)
   })
   // Wait for child to publish host.json with its real listening agent port.
@@ -117,6 +135,13 @@ fn spawn_farview_worker(
       Ok(raw) => match browser_proto::FarviewHostFile::from_json(raw.to_string().trim()) {
         Ok(hf) if valid_host_file(hf) && hf.pid == actual_pid.load() => {
           published.store(1)
+          if let Some(out) = started_out {
+            let st = actual_started.lock()
+            actual_started.unlock()
+            let _ = out.lock()
+            out.set(if st > 0L { st } else { station_sys::proc_start_time_ms(hf.pid).unwrap_or(0L) })
+            out.unlock()
+          }
           marker_box.with_lock(fn(m : Array[String]) -> Unit { if m[0] != "" { host_upkeep::agent_scope_marker_drop(m[0]) } })
           return Ok(hf)
         }
@@ -148,13 +173,19 @@ fn FarviewTabProc::wait_ended(self : FarviewTabProc) -> Result[Unit,String] {
 // Farview's host spawned (in the agents' cgroup scope where there is one, its marker in the tab's directory: host_upkeep
 // agent_scope.pion) and waited for; one in a scope that ended before it published host.json, its scope's shell never
 // having run, spawned again as before, once, unless cancelled or past its start's deadline `stop_at` (monotonic us).
-fn farview_scoped(w : World, data : String, tab_dir : String, plain : station_sys::SpawnOptions, tok : host_runtime::CancelToken, stopping : host_runtime::CancelToken, stop_at : Int64, retain : Option[AtomicInt], actual_pid : AtomicInt, marker_box : Mutex[Array[String]], published : AtomicInt) -> Unit {
+fn farview_scoped(w : World, data : String, tab_dir : String, plain : station_sys::SpawnOptions, tok : host_runtime::CancelToken, stopping : host_runtime::CancelToken, stop_at : Int64, retain : Option[AtomicInt], actual_pid : AtomicInt, actual_started : Mutex[Int64], marker_box : Mutex[Array[String]], published : AtomicInt) -> Unit {
   let scoped = if data == "" { None } else { host_upkeep::agent_scoped_sys(w,data,tab_dir,"farview",plain) }
   let (first,marker) = match scoped { Some(sc) => sc; None => (plain,"") }
   marker_box.with_lock(fn(m : Array[String]) -> Unit { m[0] = marker })
   let spawned = station_sys::proc_spawn(0L,first)
   match spawned {
-    Ok(child) => { actual_pid.store(child.pid); wait_farview_child(w,child,tok,retain) }
+    Ok(child) => {
+      let _ = actual_started.lock()
+      actual_started.set(station_sys::proc_start_time_ms(child.pid).unwrap_or(0L))
+      actual_started.unlock()
+      actual_pid.store(child.pid)
+      wait_farview_child(w,child,tok,retain)
+    }
     Err(_) => ()
   }
   if marker == "" { return }
@@ -162,7 +193,14 @@ fn farview_scoped(w : World, data : String, tab_dir : String, plain : station_sy
   farview_again(marker,published.load() != 0,stop_at,stopping,tok,
     fn() -> Bool {
       match station_sys::proc_spawn(0L,plain) {
-        Ok(child) => { actual_pid.store(child.pid); child_box.push(child); true }
+        Ok(child) => {
+          let _ = actual_started.lock()
+          actual_started.set(station_sys::proc_start_time_ms(child.pid).unwrap_or(0L))
+          actual_started.unlock()
+          actual_pid.store(child.pid)
+          child_box.push(child)
+          true
+        }
         Err(_) => false
       }
     },

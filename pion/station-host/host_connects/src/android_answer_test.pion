@@ -25,6 +25,7 @@ fn android_answer_handle(w : World, screens : AndroidScreens, use : (ConnectsHan
     drive: DriveHttpState::open(data, 0L),
     screen_views: screens.views,
     simulator_debug: None,
+    simulator_screens: None,
     simulator_types: Mutex::new(Map::new()),
     simulator_chrome_cache: Mutex::new(Map::new()),
     android_screens: Some(screens),

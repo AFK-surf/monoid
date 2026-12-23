@@ -1,0 +1,733 @@
+import "base_codec"
+import "browser_proto"
+import "crypto"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+import "station_common"
+import "station_ops"
+import "station_sys"
+
+fn r1_temp_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/sf-r1-" + tag + "-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn r1_words() -> host_upkeep::Words {
+  host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+}
+
+fn r1_reader() -> ScreenReader {
+  ScreenReader::{ name: "Pat", device: "dev", client: "", app: "", self_id: "" }
+}
+
+fn r1_valid_jpeg_b64() -> String {
+  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q=="
+}
+
+fn r1_valid_jpeg_bytes() -> Bytes {
+  match base_codec::base64_decode(r1_valid_jpeg_b64()) {
+    Some(b) => b
+    None => panic("bad jpeg fixture")
+  }
+}
+
+fn r1_ws_accept(key : String) -> String {
+  let hex = crypto::sha1_hex((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").to_bytes())
+  match decode_hex_bytes(hex) {
+    Ok(raw) => base_codec::base64_encode(raw)
+    Err(e) => panic("sha1 hex decode: " + e)
+  }
+}
+
+fn r1_tcp_write_all(w : World, fd : Int, text : String) -> Bool {
+  let mut at = 0
+  while at < text.length() {
+    let n = tcp_write(w, fd, text.slice(at, text.length()))
+    if n <= 0 { return false }
+    at += n
+  }
+  true
+}
+
+fn r1_ws_handshake(w : World, fd : Int) -> Bool {
+  let mut req = ""
+  while !req.contains("\r\n\r\n") {
+    let chunk = tcp_read(w, fd, 4096)
+    if chunk == "" { return false }
+    req = req + chunk
+  }
+  let mut key = ""
+  for line in req.split("\r\n") {
+    if station_common::ascii_lower(line).starts_with("sec-websocket-key:") {
+      key = line.slice(18, line.length()).trim()
+    }
+  }
+  if key == "" { return false }
+  let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + r1_ws_accept(key) + "\r\n\r\n"
+  r1_tcp_write_all(w, fd, resp)
+}
+
+fn r1_read_exact(w : World, fd : Int, buf : Array[Byte], want : Int) -> Bool {
+  while buf.length() < want {
+    let chunk = tcp_read(w, fd, 4096)
+    if chunk == "" { return false }
+    let bs = chunk.to_bytes()
+    for i in 0..<bs.length() { buf.push(bs[i]) }
+  }
+  true
+}
+
+fn r1_take_bytes(buf : Array[Byte], n : Int) -> Bytes {
+  let out = Bytes::new(n)
+  for i in 0..<n { out[i] = buf[i] }
+  let rest : Array[Byte] = []
+  for i in n..<buf.length() { rest.push(buf[i]) }
+  buf.clear()
+  for b in rest { buf.push(b) }
+  out
+}
+
+fn r1_ws_read_text(w : World, fd : Int, buf : Array[Byte]) -> Option[String] {
+  if !r1_read_exact(w, fd, buf, 2) { return None }
+  let head = r1_take_bytes(buf, 2)
+  let op = head[0].to_int() & 15
+  let masked = (head[1].to_int() & 128) != 0
+  let mut len = head[1].to_int() & 127
+  if len == 126 {
+    if !r1_read_exact(w, fd, buf, 2) { return None }
+    let ext = r1_take_bytes(buf, 2)
+    len = ((ext[0].to_int() & 255) << 8) | (ext[1].to_int() & 255)
+  } else if len == 127 {
+    if !r1_read_exact(w, fd, buf, 8) { return None }
+    let ext = r1_take_bytes(buf, 8)
+    len = ((ext[4].to_int() & 255) << 24) | ((ext[5].to_int() & 255) << 16) | ((ext[6].to_int() & 255) << 8) | (ext[7].to_int() & 255)
+  }
+  let mask = if masked {
+    if !r1_read_exact(w, fd, buf, 4) { return None }
+    r1_take_bytes(buf, 4)
+  } else {
+    Bytes::new(0)
+  }
+  if !r1_read_exact(w, fd, buf, len) { return None }
+  let payload = r1_take_bytes(buf, len)
+  if masked {
+    for i in 0..<len {
+      payload[i] = ((payload[i].to_int() & 255) ^ (mask[i % 4].to_int() & 255)).to_byte()
+    }
+  }
+  if op == 8 { return None }
+  Some(payload.to_string())
+}
+
+fn r1_ws_send_text(w : World, fd : Int, text : String) -> Bool {
+  let body = text.to_bytes()
+  let n = body.length()
+  let head = if n < 126 {
+    let b = Bytes::new(2)
+    b[0] = 129.to_byte()
+    b[1] = n.to_byte()
+    b
+  } else {
+    let b = Bytes::new(4)
+    b[0] = 129.to_byte()
+    b[1] = 126.to_byte()
+    b[2] = ((n >> 8) & 255).to_byte()
+    b[3] = (n & 255).to_byte()
+    b
+  }
+  r1_tcp_write_all(w, fd, head.to_string() + body.to_string())
+}
+
+fn r1_spawn_gated_child(w : World, dir : String, name : String) -> (station_sys::ChildProcess, String, Int64) {
+  let fifo = dir + "/" + name + ".fifo"
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["/usr/bin/mkfifo", fifo], 2000)
+  let opts = station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: ["-c", "read _line < \"$1\"", "sh", fifo],
+    env: None,
+    cwd: dir,
+    new_pgid: true,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }
+  let child = match station_sys::proc_spawn(0L, opts) {
+    Ok(c) => c
+    Err(e) => panic("proc_spawn gated child failed: " + e)
+  }
+  let started = station_sys::proc_start_time_ms(child.pid).unwrap_or(0L)
+  debug_assert(started > 0L, "child start time")
+  (child, fifo, started)
+}
+
+fn r1_release_fifo(w : World, fifo : String) -> Unit {
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["/bin/sh", "-c", "printf 'go\\n' > \"$1\"", "sh", fifo], 2000)
+}
+
+fn r1_connects_handle(data : String, views : ScreenViews, users : UserBrowserScreens, browser_box : host_runtime::Mailbox[BrowserCmd], sims : Option[SimulatorScreens] = None) -> (ConnectsHandle, host_runtime::Mailbox[ConnectsCmd]) {
+  let box_res : Result[host_runtime::Mailbox[ConnectsCmd], String] = host_runtime::Mailbox::new(4)
+  let box = match box_res { Ok(m) => m; Err(e) => panic(e) }
+  let h = ConnectsHandle::{
+    box,
+    browser: browser_box,
+    browser_archives: Mutex::new(Map::new()),
+    running_browsers: Mutex::new([]),
+    data_dir: data,
+    next_term_id: AtomicInt::new(1),
+    hub_cmds: Channel::new(4),
+    drive: DriveHttpState::open(data, 0L),
+    screen_views: views,
+    simulator_debug: None,
+    simulator_screens: sims,
+    simulator_types: Mutex::new(Map::new()),
+    simulator_chrome_cache: Mutex::new(Map::new()),
+    android_screens: None,
+    user_screens: users,
+    open_terminals: AtomicInt::new(0),
+    screen_service: None,
+    desktop_clipboard: false,
+    permission_watch: Mutex::new(None),
+    watches: None,
+    people: PeopleNames::new(),
+  }
+  (h, box)
+}
+
+// ── P1: Chrome and Account Chrome process exit detected without manual proc.stop cancel ──
+
+test "r1(P1): main Chrome closing WS then exiting resolves persistent tab to Sleeping and agent tab to Gone" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = r1_temp_dir("p1-main")
+  let views = ScreenViews::new()
+  let users = UserBrowserScreens::load(dir, true)
+  let mgr = BrowserManager::new(dir, "", None, users=Some(users), views=views)
+
+  let check_case = fn(key : String, is_user : Bool) -> BrowserScreenState {
+    let listener = tcp_listen(w, "127.0.0.1", 0)
+    debug_assert(listener >= 0, "listen ws")
+    let port = tcp_local_port(w, listener)
+    let ws = "ws://127.0.0.1:" + port.to_string() + "/devtools/browser/test"
+    let (child, fifo, started) = r1_spawn_gated_child(w, dir, "chrome-" + key)
+    let proc = ChromeProcess::{
+      ws,
+      http: "http://127.0.0.1:" + port.to_string(),
+      binary: "/bin/sh",
+      headless: true,
+      stop: host_runtime::CancelToken::new(),
+      pid: child.pid,
+      started,
+      profile: dir,
+      child: None,
+    }
+    mgr.chrome.process = Some(proc)
+    if is_user {
+      users.put(UserBrowserTab::{ id: key, url: "https://example.com/", title: "Ex", target: "11111111111111111111111111111111", popup: false })
+    }
+    let connected : Channel[Bool] = Channel::new(1)
+    let mut state = BrowserScreenState::Unknown
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let peer = tcp_accept(w, listener)
+        if peer >= 0 {
+          let _ = r1_ws_handshake(w, peer)
+          tcp_close(w, peer)
+        }
+        let _ = connected.send(true)
+      })
+      spawn(s, fn() -> Unit {
+        let _ = connected.recv()
+        r1_release_fifo(w, fifo)
+      })
+      let plan = mgr.screen_plan(key)
+      state = resolve_browser_screen_plan(w, plan, host_runtime::CancelToken::new(), clock_monotonic_us() + 1500000L)
+    })
+    tcp_close(w, listener)
+    let _ = child.kill(9, true)
+    let _ = child.close()
+    state
+  }
+
+  let user_state = check_case("u_aaaaaaaaaaaa", true)
+  debug_assert(user_state is Sleeping, "P1: persistent user tab must resolve to Sleeping when Chrome exits after WS close")
+
+  let agent_state = check_case("22222222222222222222222222222222", false)
+  debug_assert(agent_state is Gone, "P1: agent tab must resolve to Gone when Chrome exits after WS close")
+
+  helper_rm_tree(dir)
+}
+
+test "r1(P1): account Chrome exit is detected both after exit and during post-WS-close wait" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = r1_temp_dir("p1-acct")
+  let views = ScreenViews::new()
+  let users = UserBrowserScreens::load(dir, true)
+  let mgr = BrowserManager::new(dir, "", None, users=Some(users), views=views)
+  let tid = "33333333333333333333333333333333"
+  let key = "acct-1-" + tid
+
+  let exited_opts = station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: ["-c", "exit 0"],
+    env: None,
+    cwd: dir,
+    new_pgid: true,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }
+  let dead = match station_sys::proc_spawn(0L, exited_opts) { Ok(c) => c; Err(e) => panic(e) }
+  let dead_started = station_sys::proc_start_time_ms(dead.pid).unwrap_or(1L)
+  debug_assert(hc_farview_child_is_zombie(dead.pid, 1) == 1, "wait for dead account Chrome child")
+  let dead_proc = ChromeProcess::{
+    ws: "ws://127.0.0.1:1/devtools/browser/dead",
+    http: "http://127.0.0.1:1",
+    binary: "/bin/sh",
+    headless: true,
+    stop: host_runtime::CancelToken::new(),
+    pid: dead.pid,
+    started: dead_started,
+    profile: dir,
+    child: None,
+  }
+  let dead_acct = AccountChrome::{
+    seq: 1,
+    home: dir,
+    key: "login-1",
+    generation: 1L,
+    workspace: "ws1",
+    pool: false,
+    x11: false,
+    process: dead_proc,
+    context: "ctx",
+    target: tid,
+    startup: Map::new(),
+    life: LoginPageLife::new(),
+    epoch: 1,
+    stop: host_runtime::CancelToken::new(),
+    passkeys: Mutex::new(Map::new()),
+    keys_loaded: true,
+    kept: AtomicInt::new(0),
+    worker: None,
+    ended: false,
+    closing: false,
+  }
+  mgr.chrome.accounts.set(dir, dead_acct)
+  let dead_state = resolve_browser_screen_plan(w, mgr.screen_plan(key), host_runtime::CancelToken::new(), clock_monotonic_us() + 400000L)
+  let _ = dead.close()
+  debug_assert(dead_state is Gone, "P1: already-exited account Chrome must report Gone, not Unknown")
+
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, listener)
+  let (child, fifo, started) = r1_spawn_gated_child(w, dir, "acct-live")
+  let live_proc = ChromeProcess::{
+    ws: "ws://127.0.0.1:" + port.to_string() + "/devtools/browser/live",
+    http: "http://127.0.0.1:" + port.to_string(),
+    binary: "/bin/sh",
+    headless: true,
+    stop: host_runtime::CancelToken::new(),
+    pid: child.pid,
+    started,
+    profile: dir,
+    child: None,
+  }
+  let live_acct = AccountChrome::{ ..dead_acct, process: live_proc, stop: host_runtime::CancelToken::new(), life: LoginPageLife::new() }
+  mgr.chrome.accounts.set(dir, live_acct)
+  let connected : Channel[Bool] = Channel::new(1)
+  let mut live_state = BrowserScreenState::Unknown
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let peer = tcp_accept(w, listener)
+      if peer >= 0 {
+        let _ = r1_ws_handshake(w, peer)
+        tcp_close(w, peer)
+      }
+      let _ = connected.send(true)
+    })
+    spawn(s, fn() -> Unit {
+      let _ = connected.recv()
+      r1_release_fifo(w, fifo)
+    })
+    live_state = resolve_browser_screen_plan(w, mgr.screen_plan(key), host_runtime::CancelToken::new(), clock_monotonic_us() + 1500000L)
+  })
+  tcp_close(w, listener)
+  let _ = child.kill(9, true)
+  let _ = child.close()
+  debug_assert(live_state is Gone, "P1: account Chrome exiting after WS close must report Gone, not Unknown")
+
+  let (grace_child, grace_fifo, grace_started) = r1_spawn_gated_child(w, dir, "acct-grace")
+  let grace_proc = ChromeProcess::{
+    ws: "ws://127.0.0.1:1/devtools/browser/grace",
+    http: "http://127.0.0.1:1",
+    binary: "/bin/sh",
+    headless: true,
+    stop: host_runtime::CancelToken::new(),
+    pid: grace_child.pid,
+    started: grace_started,
+    profile: dir,
+    child: Some(grace_child),
+  }
+  r1_release_fifo(w, grace_fifo)
+  debug_assert(wait_account_end(w, grace_proc).is_ok(), "graceful exit succeeds")
+  debug_assert(host_runtime::cancelled(grace_proc.stop), "P1: wait_account_end must cancel process.stop on normal exit")
+
+  helper_rm_tree(dir)
+}
+
+// ── P2: state & views updated BEFORE Target.closeTarget; all close entries covered ──
+
+test "r1(P2): sleep, close, close_agent_screen, and close_login_screen sibling update state and views before Target.closeTarget finishes" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = r1_temp_dir("p2-order")
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "listen ws")
+  let port = tcp_local_port(w, listener)
+  let ws = "ws://127.0.0.1:" + port.to_string() + "/devtools/browser/p2"
+  let self_pid = host_proc_self_pid()
+  let started = station_sys::proc_start_time_ms(self_pid).unwrap_or(1L)
+
+  let got_close : Channel[String] = Channel::new(8)
+  let release_close : Channel[Bool] = Channel::new(8)
+  let check_errors : Mutex[Array[String]] = Mutex::new([])
+  let server_stop = host_runtime::CancelToken::new()
+
+  let views = ScreenViews::new()
+  let users = UserBrowserScreens::load(dir, true)
+  let mgr = BrowserManager::new(dir, "", None, users=Some(users), views=views)
+  let proc = ChromeProcess::{
+    ws,
+    http: "http://127.0.0.1:" + port.to_string(),
+    binary: "/bin/sh",
+    headless: true,
+    stop: host_runtime::CancelToken::new(),
+    pid: self_pid,
+    started,
+    profile: dir,
+    child: None,
+  }
+  mgr.chrome.process = Some(proc)
+
+  let agent_tid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let login_main = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let login_sib = "cccccccccccccccccccccccccccccccc"
+  let acct_main = "dddddddddddddddddddddddddddddddd"
+  let acct_sib = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  mgr.chrome.contexts.set("chat-1", "ctx-agent")
+  let login_life = LoginPageLife::new()
+  mgr.chrome.login_tabs.set("login-1", ChromeLoginTab::{
+    generation: 1L,
+    workspace: "ws1",
+    home: "",
+    context: "ctx-login",
+    target: login_main,
+    life: login_life,
+    stop: host_runtime::CancelToken::new(),
+    passkeys: Mutex::new(Map::new()),
+  })
+  let acct = AccountChrome::{
+    seq: 2,
+    home: dir + "/acct-home",
+    key: "acct-login",
+    generation: 1L,
+    workspace: "ws1",
+    pool: false,
+    x11: false,
+    process: proc,
+    context: "ctx-acct",
+    target: acct_main,
+    startup: Map::new(),
+    life: LoginPageLife::new(),
+    epoch: 1,
+    stop: host_runtime::CancelToken::new(),
+    passkeys: Mutex::new(Map::new()),
+    keys_loaded: true,
+    kept: AtomicInt::new(0),
+    worker: None,
+    ended: false,
+    closing: false,
+  }
+  mgr.chrome.accounts.set(acct.home, acct)
+
+  let sleep_tab = UserBrowserTab::{ id: "u_111111111111", url: "https://s.example/", title: "S", target: "11111111111111111111111111111111", popup: false }
+  let close_tab = UserBrowserTab::{ id: "u_222222222222", url: "https://c.example/", title: "C", target: "22222222222222222222222222222222", popup: false }
+  users.put(sleep_tab)
+  users.put(close_tab)
+
+  let v_sleep = views.join("browser:" + sleep_tab.id, r1_reader(), true, false, 1L)
+  let v_close = views.join("browser:" + close_tab.id, r1_reader(), true, false, 1L)
+  let v_agent = views.join("browser:" + agent_tid, r1_reader(), true, false, 1L)
+  let v_lsib = views.join("browser:" + login_sib, r1_reader(), true, false, 1L)
+  let v_asib = views.join("browser:acct-2-" + acct_sib, r1_reader(), true, false, 1L)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(server_stop) {
+        let peer = tcp_accept(w, listener)
+        if peer < 0 { break }
+        if host_runtime::cancelled(server_stop) { tcp_close(w, peer); break }
+        if r1_ws_handshake(w, peer) {
+          let buf : Array[Byte] = []
+          while r1_ws_read_text(w, peer, buf) is Some(msg) {
+            if let Ok(doc) = base_codec::json_parse(msg) {
+              let id = station_common::json_int_field(doc, "id").unwrap_or(1)
+              let method = tab_string(doc, "method")
+              if method == "Target.getTargets" {
+                let targets = "[{\"targetId\":\"" + agent_tid + "\",\"type\":\"page\",\"browserContextId\":\"ctx-agent\"}," +
+                "{\"targetId\":\"" + login_sib + "\",\"type\":\"page\",\"browserContextId\":\"ctx-login\"}," +
+                "{\"targetId\":\"" + acct_sib + "\",\"type\":\"page\",\"browserContextId\":\"ctx-acct\"}]"
+                let _ = r1_ws_send_text(w, peer, "{\"id\":" + id.to_string() + ",\"result\":{\"targetInfos\":" + targets + "}}")
+              } else if method == "Target.closeTarget" {
+                let tid = match base_codec::json_get(doc, "params") { Some(p) => tab_string(p, "targetId"); None => "" }
+                let _ = got_close.send(tid)
+                let _ = release_close.recv()
+                let _ = r1_ws_send_text(w, peer, "{\"id\":" + id.to_string() + ",\"result\":{\"success\":true}}")
+              }
+            }
+          }
+        }
+        tcp_close(w, peer)
+      }
+    })
+
+    // Inspector thread verifies invariants WHILE each Target.closeTarget is blocked in flight!
+    spawn(s, fn() -> Unit {
+      let note = fn(ok : Bool, msg : String) -> Unit {
+        if !ok { check_errors.with_lock(fn(xs) { xs.push(msg) }) }
+      }
+      // 1. User sleep
+      note(got_close.recv() == Some(sleep_tab.target), "sleep sent Target.closeTarget")
+      note(users.get(sleep_tab.id) is Some(t) && t.target == "", "P2: sleep must clear target before Target.closeTarget completes")
+      note(v_sleep.ended.load() == 1 && v_sleep.end_gone.load() == 0, "P2: sleep must mark view finished before Target.closeTarget completes")
+      let _ = release_close.send(true)
+      // 2. User close
+      note(got_close.recv() == Some(close_tab.target), "close sent Target.closeTarget")
+      note(users.get(close_tab.id).is_none(), "P2: close must remove user tab before Target.closeTarget completes")
+      note(v_close.ended.load() == 1 && v_close.end_gone.load() == 1, "P2: close must mark view gone before Target.closeTarget completes")
+      let _ = release_close.send(true)
+      // 3. close_agent_screen
+      note(got_close.recv() == Some(agent_tid), "agent close sent Target.closeTarget")
+      note(v_agent.ended.load() == 1 && v_agent.end_gone.load() == 1, "P2: close_agent_screen must mark view gone before Target.closeTarget completes")
+      let _ = release_close.send(true)
+      // 4. close_login_screen station login sibling
+      note(got_close.recv() == Some(login_sib), "login sibling close sent Target.closeTarget")
+      note(v_lsib.ended.load() == 1 && v_lsib.end_gone.load() == 1, "P2: close_login_screen sibling must mark view gone before Target.closeTarget completes")
+      let _ = release_close.send(true)
+      // 5. close_login_screen account Chrome sibling
+      note(got_close.recv() == Some(acct_sib), "account sibling close sent Target.closeTarget")
+      note(v_asib.ended.load() == 1 && v_asib.end_gone.load() == 1, "P2: account sibling close must mark view gone before Target.closeTarget completes")
+      let _ = release_close.send(true)
+    })
+
+    debug_assert(mgr.chrome.apply_user(w, s, sleep_tab, "sleep", "").is_ok(), "sleep finished ok")
+    debug_assert(mgr.chrome.apply_user(w, s, close_tab, "close", "").is_ok(), "close finished ok")
+    debug_assert(mgr.chrome.close_agent_screen(w, "browser:" + agent_tid, "chat-1").is_ok(), "agent close finished ok")
+    debug_assert(mgr.chrome.close_login_screen(w, login_sib, "ws1").is_ok(), "login sibling close finished ok")
+    debug_assert(mgr.chrome.close_login_screen(w, "acct-2-" + acct_sib, "ws1").is_ok(), "account sibling close finished ok")
+
+    host_runtime::cancel(server_stop)
+    let poke = tcp_connect(w, "127.0.0.1", port)
+    if poke >= 0 { tcp_close(w, poke) }
+  })
+  tcp_close(w, listener)
+  helper_rm_tree(dir)
+  let errs = check_errors.with_lock(fn(xs) { xs.join("; ") })
+  debug_assert(errs == "", errs)
+}
+
+// ── P3: CDP refusal wording + targetInfo shape validation ──
+
+test "r1(P3): chrome_cdp_target_state_by treats only explicit target-missing refusals as absent and malformed/other refusals as Unknown" (w : World) {
+  station_sys::set_world(w)
+  let target = "11111111111111111111111111111111"
+  let ask_reply = fn(reply_json : String) -> BrowserScreenState {
+    let listener = tcp_listen(w, "127.0.0.1", 0)
+    let port = tcp_local_port(w, listener)
+    let ws = "ws://127.0.0.1:" + port.to_string() + "/devtools/browser/p3"
+    let mut got = BrowserScreenState::Unknown
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let peer = tcp_accept(w, listener)
+        if peer >= 0 {
+          if r1_ws_handshake(w, peer) {
+            let buf : Array[Byte] = []
+            if r1_ws_read_text(w, peer, buf) is Some(_) {
+              let _ = r1_ws_send_text(w, peer, reply_json)
+            }
+          }
+          tcp_close(w, peer)
+        }
+      })
+      got = chrome_cdp_target_state_by(w, ws, host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), target, BrowserScreenState::Gone, clock_monotonic_us() + 2000000L)
+    })
+    tcp_close(w, listener)
+    got
+  }
+
+  debug_assert(ask_reply("{\"id\":1,\"error\":{\"code\":-32000,\"message\":\"No target with given id found\"}}") is Gone, "no target with given id -> Gone")
+  debug_assert(ask_reply("{\"id\":1,\"error\":{\"code\":-32000,\"message\":\"TARGET NOT FOUND\"}}") is Gone, "target not found (case-insensitive) -> Gone")
+  debug_assert(ask_reply("{\"id\":1,\"error\":{\"code\":-32000,\"message\":\"No such target\"}}") is Gone, "no such target -> Gone")
+  debug_assert(ask_reply("{\"id\":1,\"error\":{\"code\":-32000,\"message\":\"Internal error\"}}") is Unknown, "P3: generic CDP refusal must be Unknown, not Gone")
+  debug_assert(ask_reply("{\"id\":1,\"result\":{}}") is Unknown, "P3: empty Target.getTargetInfo result must be Unknown")
+  debug_assert(ask_reply("{\"id\":1,\"result\":{\"targetInfo\":{\"targetId\":\"22222222222222222222222222222222\"}}}") is Unknown, "P3: mismatched targetInfo.targetId must be Unknown")
+  debug_assert(ask_reply("{\"id\":1,\"result\":{\"targetInfo\":{\"targetId\":\"" + target + "\"}}}") is Live, "matching targetInfo -> Live")
+}
+
+// ── P4: popup renderer crash keeps entry and emits finished until targetDestroyed ──
+
+test "r1(P4): popup ChromeTargetCrashed keeps entry and emits finished; targetDestroyed removes it with gone" (w : World) {
+  station_sys::set_world(w)
+  let dir = r1_temp_dir("p4-popup")
+  let views = ScreenViews::new()
+  let users = UserBrowserScreens::load(dir, true)
+  let mgr = BrowserManager::new(dir, "", None, users=Some(users), views=views)
+  let proc = ChromeProcess::{
+    ws: "ws://127.0.0.1:9/devtools/browser/p4",
+    http: "http://127.0.0.1:9",
+    binary: "/usr/bin/false",
+    headless: true,
+    stop: host_runtime::CancelToken::new(),
+    pid: 1,
+    started: 0L,
+    profile: dir,
+    child: None,
+  }
+  mgr.chrome.process = Some(proc)
+  let popup = UserBrowserTab::{ id: "u_p_9_abcdef", url: "https://p.example/", title: "Popup", target: "44444444444444444444444444444444", popup: true }
+  users.put(popup)
+  let v1 = views.join("browser:" + popup.id, r1_reader(), true, false, 1L)
+
+  mgr.chrome_target_notice(w, proc.ws, ChromeTargetCrashed(popup.target, "crashed"))
+  debug_assert(users.get(popup.id) is Some(kept) && kept.target == popup.target, "P4: popup entry must stay listed after crash")
+  debug_assert(v1.ended.load() == 1 && v1.end_gone.load() == 0, "P4: popup crash must emit finished, not gone")
+
+  let v2 = views.join("browser:" + popup.id, r1_reader(), true, false, 2L)
+  mgr.chrome_target_notice(w, proc.ws, ChromeTargetDestroyed(popup.target))
+  debug_assert(users.get(popup.id).is_none(), "P4: popup removed only on targetDestroyed")
+  debug_assert(v2.ended.load() == 1 && v2.end_gone.load() == 1, "P4: popup targetDestroyed emits gone")
+  helper_rm_tree(dir)
+}
+
+// ── P5: self-spawned Farview exit detected on the spot without reaping child, and brief disconnect-before-exit covered ──
+
+test "r1(P5): self-spawned Farview exit resolves to Gone on the spot and after brief disconnect-before-exit without reaping" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = r1_temp_dir("p5-fv")
+  let views = ScreenViews::new()
+  let mgr = BrowserManager::new(dir, "", None, views=views)
+  let session = "chat-p5"
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "listen farview frame port")
+  let frame_port = tcp_local_port(w, listener)
+
+  let fifo = dir + "/fv.fifo"
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["/usr/bin/mkfifo", fifo], 2000)
+  let fake_host = dir + "/fake-farview-host.sh"
+  let script = "#!/bin/sh\n" +
+  "printf '{\"pid\":%s,\"port\":%s,\"agent\":%s,\"frame\":%s}\\n' \"$$\" \"" + frame_port.to_string() + "\" \"" + frame_port.to_string() + "\" \"" + frame_port.to_string() + "\" > \"$FV_STATE_DIR/host.json\"\n" +
+  "read _line < \"" + fifo + "\"\n"
+  screen_end_write_exec(fake_host, script)
+  let install = FarviewInstall::{ host: fake_host, agent: fake_host, dir, release: None }
+
+  scope(w, fn(s : Scope) -> Unit {
+    let tab = match mgr.start_farview(w, s, install, session, 0, "https://example.com/") {
+      Ok(t) => t
+      Err(e) => panic("start_farview failed: " + e)
+    }
+
+    let live_state = resolve_browser_screen_plan(w, mgr.screen_plan(tab.id), host_runtime::CancelToken::new(), clock_monotonic_us() + 1500000L)
+    debug_assert(live_state is Live, "live Farview host must report Live")
+
+    // Close listener so frame probe fails while child is still blocked on FIFO, then unblock FIFO.
+    tcp_close(w, listener)
+    let started_check : Channel[Bool] = Channel::new(1)
+    let mut exit_state = BrowserScreenState::Unknown
+    scope(w, fn(inner : Scope) -> Unit {
+      spawn(inner, fn() -> Unit {
+        let _ = started_check.recv()
+        r1_release_fifo(w, fifo)
+      })
+      let plan = mgr.screen_plan(tab.id)
+      let _ = started_check.send(true)
+      exit_state = resolve_browser_screen_plan(w, plan, host_runtime::CancelToken::new(), clock_monotonic_us() + 1500000L)
+    })
+    debug_assert(exit_state is Gone, "P5: Farview closing frame port then exiting must resolve to Gone, not Live/Unknown")
+    host_runtime::cancel(tab.token)
+  })
+
+  // Un-reaped zombie child with tab.exited still 0 must resolve to Gone immediately without reaping.
+  let zombie_child = match station_sys::proc_spawn(0L, station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: ["-c", "exit 0"],
+    env: None,
+    cwd: dir,
+    new_pgid: true,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }) {
+    Ok(c) => c
+    Err(e) => panic("spawn zombie child: " + e)
+  }
+  let z_started = station_sys::proc_start_time_ms(zombie_child.pid).unwrap_or(1L)
+  let _ = hc_farview_child_exited(zombie_child.pid, 1)
+  debug_assert(hc_farview_child_is_zombie(zombie_child.pid, 0) == 1, "zombie child must be un-reaped before check")
+  let z_id = "fv_fedcba9876543210fedcba98"
+  let z_tab = FarviewTabProc::{
+    id: z_id,
+    number: 0,
+    profile_id: z_id,
+    tab_dir: dir,
+    url: "https://example.com/",
+    latest_page: Mutex::new(FarviewPageState::{ url: "https://example.com/", title: "Z" }),
+    has_passkeys: None,
+    agent_port: 1,
+    frame_port: 1,
+    pid: zombie_child.pid,
+    started: z_started,
+    token: host_runtime::CancelToken::new(),
+    exited: AtomicInt::new(0),
+    done: Channel::new(1),
+    retain: AtomicInt::new(0),
+    inherited: None,
+  }
+  mgr.tabs.set("chat-p5-z", [z_tab])
+  let z_state = resolve_browser_screen_plan(w, mgr.screen_plan(z_id), host_runtime::CancelToken::new(), clock_monotonic_us() + 1500000L)
+  debug_assert(z_state is Gone, "P5: un-reaped zombie Farview child with exited==0 must resolve to Gone")
+  debug_assert(hc_farview_child_is_zombie(zombie_child.pid, 0) == 1, "P5: exit check must NOT reap child process")
+  let _ = zombie_child.close()
+
+  // A host still running stays, though the machine's clock was set since it started (Linux says a start by that clock).
+  let live_child = match station_sys::proc_spawn(0L, station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: ["-c", "read _line < \"$1\"", "sh", fifo],
+    env: None,
+    cwd: dir,
+    new_pgid: true,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }) {
+    Ok(c) => c
+    Err(e) => panic("spawn live child: " + e)
+  }
+  let clock_started = station_sys::proc_start_time_ms(live_child.pid).unwrap_or(3600001L) - 3600000L
+  let c_tab = FarviewTabProc::{ ..z_tab, pid: live_child.pid, started: clock_started, exited: AtomicInt::new(0) }
+  mgr.tabs.set("chat-p5-z", [c_tab])
+  debug_assert(c_tab.active(), "a running host is active after the clock was set")
+  let c_state = resolve_browser_screen_plan(w, mgr.screen_plan(z_id), host_runtime::CancelToken::new(), clock_monotonic_us() + 100000L)
+  debug_assert(!(c_state is Gone), "a running host is not gone after the clock was set")
+  r1_release_fifo(w, fifo)
+  let _ = hc_farview_child_exited(live_child.pid, 1)
+  let _ = live_child.close()
+  helper_rm_tree(dir)
+}

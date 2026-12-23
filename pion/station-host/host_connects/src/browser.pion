@@ -38,6 +38,8 @@ pub struct FarviewTabProc {
   mut has_passkeys : Option[Bool]
   pub agent_port : Int
   pub frame_port : Int
+  pub pid : Int
+  pub started : Int64
   pub token : host_runtime::CancelToken
   pub exited : AtomicInt
   pub done : Channel[Bool]
@@ -86,9 +88,12 @@ pub fn BrowserManager::running(self : BrowserManager) -> Array[(String,Int)] {
 
 fn BrowserManager::stop_session(self : BrowserManager, session : String) -> Result[Unit,String] {
   let list = self.tabs.get(session).unwrap_or([])
+  for tab in list {
+    let _ = self.views.change_view("browser:"+tab.id,"","gone","")
+    self.views.forget_screen("browser:"+tab.id)
+  }
   for tab in list { host_runtime::cancel(tab.token) }
   for tab in list { tab.wait_ended()? }
-  for tab in list { self.views.forget_screen("browser:"+tab.id) }
   let _ = self.tabs.remove(session)
   Ok(())
 }

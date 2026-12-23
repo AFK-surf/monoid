@@ -1,0 +1,191 @@
+// Shared quick-end strike counter for Android, iOS Simulator, and browser screen captures.
+// Extracted unchanged from `android_presence.pion` so all screen kinds use the same constants
+// and merge/order rules: up to CAPTURE_RESTARTS_MOST (3) quick ends in a row reconnect cleanly;
+// the next one ends the stream with `station.screen.failed`.
+
+// A capture that lived this long is no quick end.
+let CAPTURE_STEADY_US : Int64 = 30000000L
+// How many quick ends in a row of a screen's captures are met by opening the view again,
+// before one is said with its words (the 4th quick end in a row ends with its reason).
+let CAPTURE_RESTARTS_MOST : Int = 3
+// Ends of one screen's captures within this of the one counted are that one (its views die together).
+let CAPTURE_TOGETHER_US : Int64 = 2000000L
+// How long the ends of captures are kept one by one, to be put in the order they came: a view's
+// end may be told a while after it (what its client was still being sent first), never this long.
+let CAPTURE_ENDS_KEPT_US : Int64 = 60000000L
+
+// One end of a screen's capture: when it ended, when its view had opened, whether it had lived
+// CAPTURE_STEADY_US, and whether it was the one said with its words.
+struct CaptureEnd {
+  at : Int64
+  opened_at : Int64
+  steady : Bool
+  said : Bool
+}
+
+// The ends of a screen's captures by when they came; `before`: how many quick ends in a row came before them.
+struct CaptureStrikes {
+  ends : ImmArray[CaptureEnd]
+  before : Int
+}
+
+fn capture_strikes_new() -> CaptureStrikes {
+  CaptureStrikes::{ends:[],before:0}
+}
+
+// The ends as those that came together: of views opened before the first of them and within CAPTURE_TOGETHER_US of it.
+fn capture_strike_groups(ends : ImmArray[CaptureEnd]) -> Array[Array[CaptureEnd]] {
+  let groups : Array[Array[CaptureEnd]] = []
+  for end in ends {
+    let last = groups.length()-1
+    if last >= 0 && end.opened_at <= groups[last][0].at && end.at-groups[last][0].at < CAPTURE_TOGETHER_US { groups[last].push(end) } else { groups.push([end]) }
+  }
+  groups
+}
+
+// Of `groups` after `before` quick ends in a row: the quick ones in a row at their end, and how many runs of them went
+// over CAPTURE_RESTARTS_MOST.
+fn capture_strike_count(before : Int, groups : Array[Array[CaptureEnd]]) -> (Int,Int) {
+  let mut row = before
+  let mut said = 0
+  for group in groups {
+    let mut steady = false
+    for end in group { if end.steady { steady = true } }
+    if steady { row = 0; continue }
+    row += 1
+    if row > CAPTURE_RESTARTS_MOST {
+      row = 0
+      said += 1
+    }
+  }
+  (row,said)
+}
+
+// The end of a capture of a screen that stays, counted: whether the view is met by opening it again. `opened_at` is when
+// its stream opened and `now` when its capture ended (before any cleanup). Up to CAPTURE_RESTARTS_MOST quick ends in a row
+// (each of a capture that did not live CAPTURE_STEADY_US) are; one more is not, and the count starts over, as a person
+// opens the view again. A steady one clears the count. Ends of views that die together count once, with one verdict: one
+// that opened no later than the first of them ended, and ended within CAPTURE_TOGETHER_US of it (a view opened after that
+// one ended is its own). What is counted is the ends in the order they came, whichever order they are told in: one told late
+// is counted where it belongs.
+fn capture_strike(state : CaptureStrikes, now : Int64, opened_at : Int64, lived : Int64) -> (CaptureStrikes,Bool) {
+  let (_,before) = capture_strike_count(state.before,capture_strike_groups(state.ends))
+  let steady = lived >= CAPTURE_STEADY_US
+  let ends : Array[CaptureEnd] = []
+  let mut mine = -1
+  let end = CaptureEnd::{at:now,opened_at,steady,said:false}
+  for kept in state.ends {
+    if mine < 0 && kept.at > now { mine = ends.length(); ends.push(end) }
+    ends.push(kept)
+  }
+  if mine < 0 { mine = ends.length(); ends.push(end) }
+  let groups = capture_strike_groups(ends.to_imm())
+  let (_,after) = capture_strike_count(state.before,groups)
+  // (the verdict of one of those that die together is the others')
+  let mut echo = false
+  let mut at = 0
+  for group in groups {
+    if mine >= at && mine < at+group.length() { for one in group { if one.said { echo = true } } }
+    at += group.length()
+  }
+  let said = !steady && (after > before || echo)
+  ends[mine] = CaptureEnd::{..end,said}
+  // (those that came long before the last one are kept as their count alone)
+  let from = ends[ends.length()-1].at-CAPTURE_ENDS_KEPT_US
+  let old : Array[Array[CaptureEnd]] = []
+  let kept : Array[CaptureEnd] = []
+  for group in capture_strike_groups(ends.to_imm()) {
+    if group[0].at < from { old.push(group) } else { for one in group { kept.push(one) } }
+  }
+  let (row,_) = capture_strike_count(state.before,old)
+  (CaptureStrikes::{ends:kept.to_imm(),before:row},!said)
+}
+
+fn strike_mutex(cell : Mutex[CaptureStrikes], now : Int64, opened_at : Int64, lived : Int64) -> Bool {
+  let state = cell.lock()
+  let (next,again) = capture_strike(state,now,opened_at,lived)
+  cell.set(next)
+  cell.unlock()
+  again
+}
+
+// Records the monotonic timestamp of the first post-start capture backend failure so
+// `ended_at` is stamped before teardown/cleanup/socket-close work runs.
+struct CaptureEndStamp {
+  at : Mutex[Int64]
+}
+
+fn CaptureEndStamp::new() -> CaptureEndStamp {
+  CaptureEndStamp::{ at: Mutex::new(0L) }
+}
+
+fn CaptureEndStamp::mark(self : CaptureEndStamp) -> Unit {
+  let cur = self.at.lock()
+  if cur == 0L { self.at.set(clock_monotonic_us()) }
+  self.at.unlock()
+}
+
+fn CaptureEndStamp::read_or_now(self : CaptureEndStamp) -> Int64 {
+  let cur = self.at.lock()
+  self.at.unlock()
+  if cur > 0L { cur } else { clock_monotonic_us() }
+}
+
+fn stamp_capture_errors(capture : ScreenCapture, stamp : CaptureEndStamp) -> ScreenCapture {
+  let next = capture.next
+  let input = capture.input
+  let clip = match capture.browser_clip {
+    Some(c) => {
+      let paste = c.paste
+      Some(BrowserClipboardPort::{
+        ..c,
+        paste: fn(text : String) -> Result[Unit, String] {
+          let r = paste(text)
+          if r.is_err() { stamp.mark() }
+          r
+        },
+      })
+    }
+    None => None
+  }
+  ScreenCapture::{
+    ..capture,
+    next: fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo], String] {
+      let r = next(first, force)
+      if r.is_err() { stamp.mark() }
+      r
+    },
+    input: fn(mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit, String] {
+      let r = input(mac, linux, portal)
+      if r.is_err() { stamp.mark() }
+      r
+    },
+    browser_clip: clip,
+  }
+}
+
+// Per-screen quick-end strike book (shared across browser tabs and screens that do not own an entry struct).
+// Preview (`peek`) views use a separate strike map so thumbnail reconnects never count against formal views.
+struct ScreenStrikeBook {
+  by_id : Mutex[Map[String,CaptureStrikes]]
+  peek_by_id : Mutex[Map[String,CaptureStrikes]]
+}
+
+fn ScreenStrikeBook::new() -> ScreenStrikeBook {
+  ScreenStrikeBook::{by_id:Mutex::new(Map::new()),peek_by_id:Mutex::new(Map::new())}
+}
+
+fn ScreenStrikeBook::strike(self : ScreenStrikeBook, id : String, now : Int64, opened_at : Int64, lived : Int64, peek : Bool = false) -> Bool {
+  let book = if peek { self.peek_by_id } else { self.by_id }
+  book.with_lock(fn(map) {
+    let cur = map.get(id).unwrap_or(capture_strikes_new())
+    let (next,again) = capture_strike(cur,now,opened_at,lived)
+    map.set(id,next)
+    again
+  })
+}
+
+fn ScreenStrikeBook::forget(self : ScreenStrikeBook, id : String) -> Unit {
+  self.by_id.with_lock(fn(map) { let _ = map.remove(id) })
+  self.peek_by_id.with_lock(fn(map) { let _ = map.remove(id) })
+}

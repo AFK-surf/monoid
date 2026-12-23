@@ -1,0 +1,511 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "net"
+import "station_common"
+import "station_sys"
+
+// ── P6 & P7: ended_at stamped at capture error moment (Chrome, Farview, Simulator) & peek strikes isolated ──
+
+test "r1(P6+P7): browser Chrome capture stamps ended_at before Emulation.clearDeviceMetricsOverride and isolates peek strikes" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = r1_temp_dir("p6-chrome")
+  let views = ScreenViews::new()
+  let users = UserBrowserScreens::load(dir, true)
+  let b_open : Result[host_runtime::Mailbox[BrowserCmd], String] = host_runtime::Mailbox::new(16)
+  let b_box = match b_open { Ok(b) => b; Err(e) => panic(e) }
+  let (connects, c_box) = r1_connects_handle(dir, views, users, b_box)
+  let tid = "55555555555555555555555555555555"
+  let screen_id = "browser:" + tid
+
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, listener)
+  let ws = "ws://127.0.0.1:" + port.to_string() + "/devtools/browser/p6"
+  let server_stop = host_runtime::CancelToken::new()
+  let clear_at : Mutex[Int64] = Mutex::new(0L)
+  let jpeg_b64 = r1_valid_jpeg_b64()
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let open_r : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, server_stop)
+      if let Ok(r) = open_r {
+        let _ = r.add(w, b_box.fd, 0, net::EV_READ)
+        while !host_runtime::cancelled(server_stop) {
+          let batch = match r.wait(w, -1) { Ok(xs) => xs; Err(_) => break }
+          for ev in batch {
+            if ev is Source(_, _) && b_box.receive() is Some(cmd) {
+              match cmd {
+                OpenBrowserView(_, _, _, reply) => {
+                  let _ = reply.send(Ok(BrowserViewOpen::{
+                    ws,
+                    stop: host_runtime::CancelToken::new(),
+                    target: tid,
+                    title: "T",
+                    url: "https://example.com/",
+                    owner: "",
+                    login_workspace: None,
+                    passkeys: None,
+                    target_meta: None,
+                    frame_port: 0,
+                  }))
+                }
+                ScreenState(_, reply) => { let _ = reply.send(BrowserScreenPlan::PlanKnown(BrowserScreenState::Live)) }
+                _ => ()
+              }
+            }
+          }
+        }
+        r.close(w)
+      }
+    })
+
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(server_stop) {
+        let peer = tcp_accept(w, listener)
+        if peer < 0 { break }
+        if host_runtime::cancelled(server_stop) { tcp_close(w, peer); break }
+        if r1_ws_handshake(w, peer) {
+          let buf : Array[Byte] = []
+          let mut shots = 0
+          let mut err_at = 0L
+          while r1_ws_read_text(w, peer, buf) is Some(msg) {
+            if let Ok(doc) = base_codec::json_parse(msg) {
+              let id = station_common::json_int_field(doc, "id").unwrap_or(1)
+              let method = tab_string(doc, "method")
+              if method == "Target.attachToTarget" {
+                let _ = r1_ws_send_text(w, peer, "{\"id\":" + id.to_string() + ",\"result\":{\"sessionId\":\"sid-1\"}}")
+              } else if method == "Page.getLayoutMetrics" {
+                let _ = r1_ws_send_text(w, peer, "{\"id\":" + id.to_string() + ",\"result\":{\"cssVisualViewport\":{\"clientWidth\":800,\"clientHeight\":600,\"pageX\":0,\"pageY\":0}}}")
+              } else if method == "Page.startScreencast" {
+                let _ = r1_ws_send_text(w, peer, "{\"id\":" + id.to_string() + ",\"error\":{\"code\":-32000,\"message\":\"no screencast\"}}")
+              } else if method == "Page.captureScreenshot" {
+                shots += 1
+                if shots == 1 {
+                  let _ = r1_ws_send_text(w, peer, "{\"id\":" + id.to_string() + ",\"result\":{\"data\":\"" + jpeg_b64 + "\"}}")
+                } else {
+                  err_at = clock_monotonic_us()
+                  let _ = r1_ws_send_text(w, peer, "{\"id\":" + id.to_string() + ",\"error\":{\"code\":-32000,\"message\":\"capture error\"}}")
+                }
+              } else if method == "Emulation.clearDeviceMetricsOverride" {
+                let mut now = clock_monotonic_us()
+                while now <= err_at { now = clock_monotonic_us() }
+                let _ = clear_at.lock()
+                clear_at.set(now)
+                clear_at.unlock()
+                let _ = r1_ws_send_text(w, peer, "{\"id\":" + id.to_string() + ",\"result\":{}}")
+              } else {
+                let _ = r1_ws_send_text(w, peer, "{\"id\":" + id.to_string() + ",\"result\":{}}")
+              }
+            }
+          }
+        }
+        tcp_close(w, peer)
+      }
+    })
+
+    let run_view = fn(peek : Bool, with_fit : Bool) -> String {
+      let opts = if peek {
+        "{\"codecs\":[\"jpeg\"],\"peek\":true}"
+      } else if with_fit {
+        "{\"codecs\":[\"jpeg\"],\"control\":true,\"fit\":{\"width\":800,\"height\":600,\"scale\":1}}"
+      } else {
+        "{\"codecs\":[\"jpeg\"]}"
+      }
+      screen_end_with_link(w, fn(link : SocketStream) -> Unit {
+        let _ = browser_screen_link(w, link, dir, dir, connects, r1_reader(), screen_id, opts, false, "ws1", fn(_ : String) -> Bool { true }, 0L, None)
+      })
+    }
+
+    let wire0 = run_view(false, true)
+    debug_assert(!wire0.contains("\"ended\":"), "1st formal quick end must be clean EOF")
+    let t_clear = clear_at.lock()
+    clear_at.unlock()
+    debug_assert(t_clear > 0L, "clearDeviceMetricsOverride must have run")
+    let recorded_at = views.strikes.by_id.with_lock(fn(map) {
+      match map.get(screen_id) {
+        Some(st) if st.ends.length() > 0 => st.ends[0].at
+        _ => 0L
+      }
+    })
+    debug_assert(recorded_at > 0L && recorded_at < t_clear, "P6(chrome): ended_at (" + recorded_at.to_string() + ") must precede clearDeviceMetricsOverride (" + t_clear.to_string() + ")")
+
+    views.forget_screen(screen_id)
+    for i in 0..<3 {
+      let pw = run_view(true, false)
+      debug_assert(!pw.contains("\"ended\":"), "peek quick end #" + (i + 1).to_string() + " must reconnect cleanly: " + pw)
+    }
+    for i in 0..<3 {
+      let fw = run_view(false, false)
+      debug_assert(!fw.contains("\"ended\":"), "P7(chrome): formal quick end #" + (i + 1).to_string() + " must still reconnect cleanly after 3 peek failures: " + fw)
+    }
+    let fw4 = run_view(false, false)
+    debug_assert(fw4.contains("capture error") && !fw4.contains("\"ended\":\"gone\""), "4th formal quick end must emit failed reason: " + fw4)
+    let pw4 = run_view(true, false)
+    debug_assert(pw4.contains("capture error") && !pw4.contains("\"ended\":\"gone\""), "4th peek quick end must emit failed reason independently: " + pw4)
+
+    host_runtime::cancel(server_stop)
+    let poke = tcp_connect(w, "127.0.0.1", port)
+    if poke >= 0 { tcp_close(w, poke) }
+  })
+  b_box.stop()
+  b_box.release(w)
+  c_box.stop()
+  c_box.release(w)
+  tcp_close(w, listener)
+  helper_rm_tree(dir)
+}
+
+test "r1(P6+P7): iOS Simulator stamps ended_at before exit-release cleanup and isolates peek strikes" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() != "darwin" { return }
+  let dir = r1_temp_dir("p6-sim")
+  debug_assert(station_sys::mkdir_p(dir + "/helper"), "mkdir helper dir")
+  debug_assert(station_sys::write_atomic_under_nofollow(dir, "helper/token", "test-tok".to_bytes()).is_ok(), "write helper token")
+  let sock_path = dir + "/helper/helper.sock"
+  let lfd = hc_unix_listen_0600(sock_path.as_cstr())
+  let _ = sock_path.length()
+  debug_assert(lfd >= 0, "listen fake helper.sock")
+
+  let helper = DesktopHelper::with_hooks(dir, dir + "/fake.app")
+  helper.installed.with_lock(fn(inst) { inst[0] = dir + "/fake.app" })
+  let views = ScreenViews::new()
+  let udid = "01234567-89AB-CDEF-0000-123456789ABC"
+  let sim_id = "simulator:" + udid
+  let dev_dir = dir + "/devices"
+  let fake_simctl = dir + "/simctl"
+  debug_assert(station_sys::mkdir_p(dev_dir), "mkdir devices")
+  debug_assert(station_sys::write_atomic_under_nofollow(dir, "simctl", "#!/bin/sh\nexit 0\n".to_bytes()).is_ok(), "write stub simctl")
+  let _ = station_sys::chmod(fake_simctl, 493)
+  let sims = match SimulatorScreens::new(w, views, None, simctl=fake_simctl, devices_dir=dev_dir, check_darwin=false) { Ok(s) => s; Err(e) => panic(e) }
+  let dev = SimulatorScreen::{ id: sim_id, udid, title: "iPhone", model: "iPhone", type_id: "", details: None, since: 1L, install_folder: "" }
+  let _ = sims.apply_list(w, 0, 1, Ok([dev]))
+
+  let server_stop = host_runtime::CancelToken::new()
+  let cleanup_at : Mutex[Int64] = Mutex::new(0L)
+  let got_begin : Channel[Bool] = Channel::new(1)
+  let got_touch_end : Channel[Bool] = Channel::new(1)
+  let sim_conn_no = AtomicInt::new(0)
+  let jpeg = r1_valid_jpeg_bytes()
+  let cfg_payload = Bytes::new(8)
+  cfg_payload[3] = 1.to_byte()
+  cfg_payload[7] = 1.to_byte()
+  let frame_payload = Bytes::new(9 + jpeg.length())
+  frame_payload[0] = 1.to_byte()
+  frame_payload[8] = 1.to_byte()
+  for i in 0..<jpeg.length() { frame_payload[9 + i] = jpeg[i] }
+  let init_packets = screen_packet(2, cfg_payload.to_string()) + screen_packet(3, frame_payload.to_string())
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let wake = host_runtime::subscribe(server_stop)
+      while !host_runtime::cancelled(server_stop) {
+        let peer = hc_unix_accept(lfd, wake, 5000)
+        if peer == -2 { continue }
+        if peer < 0 { break }
+        if host_runtime::cancelled(server_stop) { tcp_close(w, peer); break }
+        let _ = tcp_set_nonblock(w, peer, false)
+        let mut head = ""
+        while !head.contains("\n") {
+          let chunk = tcp_read(w, peer, 4096)
+          if chunk == "" { break }
+          head = head + chunk
+        }
+        let nl = head.index_of("\n")
+        let rest_str = if nl >= 0 && nl + 1 < head.length() { head.slice(nl + 1, head.length()) } else { "" }
+        if head.contains("\"hello\"") {
+          let _ = r1_tcp_write_all(w, peer, "{\"ok\":true}\n")
+          tcp_close(w, peer)
+          continue
+        }
+        if head.contains("\"simulator.view\"") {
+          let cno = sim_conn_no.fetch_add(1) + 1
+          let is_p6 = cno == 1
+          let buf : Array[Byte] = []
+          let rest_b = rest_str.to_bytes()
+          for i in 0..<rest_b.length() { buf.push(rest_b[i]) }
+          // first_picture() sends kind=2 (force) and kind=1 (ask).
+          if r1_read_exact(w, peer, buf, 10) {
+            let _ = r1_take_bytes(buf, 10)
+            let _ = r1_tcp_write_all(w, peer, init_packets)
+            while r1_read_exact(w, peer, buf, 5) {
+              let h5 = r1_take_bytes(buf, 5)
+              let kind = h5[0].to_int()
+              let plen = screen_u32(h5, 1).to_int()
+              let pbody = if plen > 0 && r1_read_exact(w, peer, buf, plen) { r1_take_bytes(buf, plen).to_string() } else { "" }
+              if kind == 1 || kind == 2 {
+                let _ = r1_tcp_write_all(w, peer, screen_packet(1, "{\"error\":\"sim helper failed\"}"))
+              } else if is_p6 && kind == 3 {
+                if pbody.contains("\"begin\"") {
+                  let _ = got_begin.send(true)
+                } else if pbody.contains("\"end\"") {
+                  // (nobody let go of the touch: this is the station's cleanup, which only the failure begins. The
+                  // press above may be passed on before the station reads that failure.)
+                  let _ = cleanup_at.lock()
+                  cleanup_at.set(clock_monotonic_us())
+                  cleanup_at.unlock()
+                  let _ = got_touch_end.send(true)
+                  break
+                }
+              }
+            }
+          }
+        }
+        tcp_close(w, peer)
+      }
+      if wake >= 0 { host_runtime::unsubscribe(w, server_stop, wake) }
+    })
+
+    let (mine, theirs) = match host_mesh::open_duplex_socketpair() { Ok(pair) => pair; Err(e) => panic(e) }
+    let wire_box : Mutex[String] = Mutex::new("")
+    let mut link_res : Result[Unit, String] = Ok(())
+    scope(w, fn(inner : Scope) -> Unit {
+      spawn(inner, fn() -> Unit {
+        let mut raw = ""
+        let mut sent_down = false
+        while true {
+          let chunk = tcp_read(w, mine, 65536)
+          if chunk == "" { break }
+          raw = raw + chunk
+          if !sent_down && raw.contains("\"status\":200") && raw.length() > 80 {
+            sent_down = true
+            let down = screen_packet(16, "{\"t\":\"pointer\",\"kind\":\"down\",\"buttons\":1,\"x\":0.5,\"y\":0.5}")
+            let _ = r1_tcp_write_all(w, mine, down)
+            if got_begin.recv_timeout(5000L) is Ok(Some(true)) {
+              let _ = r1_tcp_write_all(w, mine, screen_packet(18, ""))
+            }
+          }
+        }
+        let _ = wire_box.lock()
+        wire_box.set(raw)
+        wire_box.unlock()
+      })
+      let stop = host_runtime::CancelToken::new()
+      let ropen : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+      let reactor = match ropen { Ok(r) => r; Err(e) => panic(e) }
+      let _ = tcp_set_nonblock(w, theirs, true)
+      let _ = reactor.add(w, theirs, 0, net::EV_READ)
+      let link = SocketStream::{ fd: theirs, reactor, stream: host_runtime::Stream::new(theirs), stop, received: "", eof: false }
+      link_res = desktop_screen_link(w, link, dir, dir, views, r1_reader(), "{\"codecs\":[\"jpeg\"],\"control\":true,\"fps\":1}", false, sim_id, 0L, None, Some(helper), Some(sims))
+      reactor.close(w)
+      tcp_close(w, theirs)
+    })
+    tcp_close(w, mine)
+    let saw_end = got_touch_end.recv_timeout(5000L) == Ok(Some(true))
+    let t_cleanup = cleanup_at.lock()
+    cleanup_at.unlock()
+    let got_wire = wire_box.lock()
+    wire_box.unlock()
+    let res_msg = match link_res { Ok(_) => "Ok"; Err(e) => "Err:" + e }
+    debug_assert(t_cleanup > 0L && saw_end, "simulator P6 causal barrier and touch end must complete (res=" + res_msg + " t_cleanup=" + t_cleanup.to_string() + " end=" + saw_end.to_string() + " wire=" + got_wire.slice(0, if got_wire.length() < 200 { got_wire.length() } else { 200 }) + ")")
+    let sim_entry = sims.roster_now().entries[0]
+    let rec_at = sim_entry.strikes.with_lock(fn(st) { if st.ends.length() > 0 { st.ends[0].at } else { 0L } })
+    debug_assert(rec_at > 0L && rec_at < t_cleanup, "P6(sim): ended_at (" + rec_at.to_string() + ") must precede the cleanup of its input (" + t_cleanup.to_string() + ")")
+
+    let _ = sim_entry.strikes.lock()
+    sim_entry.strikes.set(capture_strikes_new())
+    sim_entry.strikes.unlock()
+    let run_sim = fn(peek : Bool) -> String {
+      let opts = if peek { "{\"codecs\":[\"jpeg\"],\"peek\":true}" } else { "{\"codecs\":[\"jpeg\"]}" }
+      screen_end_with_link(w, fn(link : SocketStream) -> Unit {
+        let _ = desktop_screen_link(w, link, dir, dir, views, r1_reader(), opts, false, sim_id, 0L, None, Some(helper), Some(sims))
+      })
+    }
+    for i in 0..<3 {
+      let pw = run_sim(true)
+      debug_assert(!pw.contains("\"ended\":"), "sim peek quick end #" + (i + 1).to_string() + " clean EOF: " + pw)
+    }
+    for i in 0..<3 {
+      let fw = run_sim(false)
+      debug_assert(!fw.contains("\"ended\":"), "P7(sim): formal quick end #" + (i + 1).to_string() + " must stay clean EOF after 3 peek failures: " + fw)
+    }
+    let fw4 = run_sim(false)
+    debug_assert(fw4.contains("sim helper failed") && !fw4.contains("\"ended\":\"gone\""), "4th sim formal quick end emits failed: " + fw4)
+    let pw4 = run_sim(true)
+    debug_assert(pw4.contains("sim helper failed") && !pw4.contains("\"ended\":\"gone\""), "4th sim peek quick end emits failed independently: " + pw4)
+
+    host_runtime::cancel(server_stop)
+    let poke = hc_helper_dial(sock_path.as_cstr())
+    let _ = sock_path.length()
+    if poke >= 0 { tcp_close(w, poke) }
+  })
+  tcp_close(w, lfd)
+  sims.release(w)
+  helper_rm_tree(dir)
+}
+
+test "r1(P6+P7): Farview capture stamps ended_at before exit-release cleanup and isolates peek strikes" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = r1_temp_dir("p6-fv")
+  let views = ScreenViews::new()
+  let users = UserBrowserScreens::load(dir, false)
+  let b_open : Result[host_runtime::Mailbox[BrowserCmd], String] = host_runtime::Mailbox::new(16)
+  let b_box = match b_open { Ok(b) => b; Err(e) => panic(e) }
+  let (connects, c_box) = r1_connects_handle(dir, views, users, b_box)
+  let fv_id = "fv_0123456789abcdef01234567"
+  let screen_id = "browser:" + fv_id
+
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, listener)
+  let server_stop = host_runtime::CancelToken::new()
+  let cleanup_at : Mutex[Int64] = Mutex::new(0L)
+  let got_down : Channel[Bool] = Channel::new(1)
+  let got_pointer_up : Channel[Bool] = Channel::new(1)
+  let fv_conn_no = AtomicInt::new(0)
+  let jpeg = r1_valid_jpeg_bytes()
+  let first_reply = "{\"frame\":{\"format\":\"jpeg\",\"bytes\":" + jpeg.length().to_string() + ",\"seq\":1,\"width\":1,\"height\":1}}\n" + jpeg.to_string() + "{\"changed\":2}\n"
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let open_r : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, server_stop)
+      if let Ok(r) = open_r {
+        let _ = r.add(w, b_box.fd, 0, net::EV_READ)
+        while !host_runtime::cancelled(server_stop) {
+          let batch = match r.wait(w, -1) { Ok(xs) => xs; Err(_) => break }
+          for ev in batch {
+            if ev is Source(_, _) && b_box.receive() is Some(cmd) {
+              match cmd {
+                OpenBrowserView(_, _, _, reply) => {
+                  let _ = reply.send(Ok(BrowserViewOpen::{
+                    ws: "",
+                    stop: host_runtime::CancelToken::new(),
+                    target: fv_id,
+                    title: "FV",
+                    url: "https://example.com/",
+                    owner: "",
+                    login_workspace: None,
+                    passkeys: None,
+                    target_meta: None,
+                    frame_port: port,
+                  }))
+                }
+                ScreenState(_, reply) => { let _ = reply.send(BrowserScreenPlan::PlanKnown(BrowserScreenState::Live)) }
+                _ => ()
+              }
+            }
+          }
+        }
+        r.close(w)
+      }
+    })
+
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(server_stop) {
+        let peer = tcp_accept(w, listener)
+        if peer < 0 { break }
+        if host_runtime::cancelled(server_stop) { tcp_close(w, peer); break }
+        let cno = fv_conn_no.fetch_add(1) + 1
+        let is_p6 = cno == 1
+        let mut buf = ""
+        let mut frames = 0
+        let mut failed = false
+        while true {
+          while buf.index_of("\n") < 0 {
+            let chunk = tcp_read(w, peer, 4096)
+            if chunk == "" { break }
+            buf = buf + chunk
+          }
+          let nl = buf.index_of("\n")
+          if nl < 0 { break }
+          let line = buf.slice(0, nl)
+          buf = buf.slice(nl + 1, buf.length())
+          if line.contains("\"frame\"") {
+            frames += 1
+            if frames == 1 {
+              let _ = r1_tcp_write_all(w, peer, first_reply)
+            } else {
+              failed = true
+              let _ = r1_tcp_write_all(w, peer, "{\"frame\":{\"format\":\"bad\",\"bytes\":-1,\"seq\":2,\"width\":1,\"height\":1}}\n")
+              if !is_p6 { break }
+            }
+          } else if is_p6 && line.contains("\"pointer\"") {
+            if line.contains("\"down\"") {
+              let _ = got_down.send(true)
+            } else if failed && line.contains("\"up\"") {
+              // (the station's cleanup, as the simulator's test says)
+              let _ = cleanup_at.lock()
+              cleanup_at.set(clock_monotonic_us())
+              cleanup_at.unlock()
+              let _ = got_pointer_up.send(true)
+              break
+            }
+          }
+        }
+        tcp_close(w, peer)
+      }
+    })
+
+    let (mine, theirs) = match host_mesh::open_duplex_socketpair() { Ok(pair) => pair; Err(e) => panic(e) }
+    scope(w, fn(inner : Scope) -> Unit {
+      spawn(inner, fn() -> Unit {
+        let mut raw = ""
+        let mut sent_down = false
+        while true {
+          let chunk = tcp_read(w, mine, 65536)
+          if chunk == "" { break }
+          raw = raw + chunk
+          if !sent_down && raw.contains("\"status\":200") && raw.length() > 100 {
+            sent_down = true
+            let down = screen_packet(16, "{\"t\":\"pointer\",\"kind\":\"down\",\"button\":0,\"buttons\":1,\"x\":0.5,\"y\":0.5}")
+            let _ = r1_tcp_write_all(w, mine, down)
+            if got_down.recv_timeout(5000L) is Ok(Some(true)) {
+              let _ = r1_tcp_write_all(w, mine, screen_packet(18, ""))
+            }
+          }
+        }
+      })
+      let stop = host_runtime::CancelToken::new()
+      let ropen : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+      let reactor = match ropen { Ok(r) => r; Err(e) => panic(e) }
+      let _ = tcp_set_nonblock(w, theirs, true)
+      let _ = reactor.add(w, theirs, 0, net::EV_READ)
+      let link = SocketStream::{ fd: theirs, reactor, stream: host_runtime::Stream::new(theirs), stop, received: "", eof: false }
+      let _ = browser_screen_link(w, link, dir, dir, connects, r1_reader(), screen_id, "{\"codecs\":[\"jpeg\"],\"control\":true,\"fps\":1}", false, "ws1", fn(_ : String) -> Bool { true }, 0L, None)
+      reactor.close(w)
+      tcp_close(w, theirs)
+    })
+    tcp_close(w, mine)
+    let saw_up_ok = got_pointer_up.recv_timeout(5000L) == Ok(Some(true))
+    let t_cleanup = cleanup_at.lock()
+    cleanup_at.unlock()
+    debug_assert(t_cleanup > 0L && saw_up_ok, "Farview P6 causal barrier and pointer up must complete")
+    let rec_at = views.strikes.by_id.with_lock(fn(map) {
+      match map.get(screen_id) {
+        Some(st) if st.ends.length() > 0 => st.ends[0].at
+        _ => 0L
+      }
+    })
+    debug_assert(rec_at > 0L && rec_at < t_cleanup, "P6(farview): ended_at (" + rec_at.to_string() + ") must precede the cleanup of its input (" + t_cleanup.to_string() + ")")
+
+    views.forget_screen(screen_id)
+    let run_fv = fn(peek : Bool) -> String {
+      let opts = if peek { "{\"codecs\":[\"jpeg\"],\"peek\":true}" } else { "{\"codecs\":[\"jpeg\"]}" }
+      screen_end_with_link(w, fn(link : SocketStream) -> Unit {
+        let _ = browser_screen_link(w, link, dir, dir, connects, r1_reader(), screen_id, opts, false, "ws1", fn(_ : String) -> Bool { true }, 0L, None)
+      })
+    }
+    for i in 0..<3 {
+      let pw = run_fv(true)
+      debug_assert(!pw.contains("\"ended\":"), "fv peek quick end #" + (i + 1).to_string() + " clean EOF: " + pw)
+    }
+    for i in 0..<3 {
+      let fw = run_fv(false)
+      debug_assert(!fw.contains("\"ended\":"), "P7(farview): formal quick end #" + (i + 1).to_string() + " must stay clean EOF after 3 peek failures: " + fw)
+    }
+    let fw4 = run_fv(false)
+    debug_assert(fw4.contains("invalid Farview frame header") && !fw4.contains("\"ended\":\"gone\""), "4th fv formal emits failed: " + fw4)
+    let pw4 = run_fv(true)
+    debug_assert(pw4.contains("invalid Farview frame header") && !pw4.contains("\"ended\":\"gone\""), "4th fv peek emits failed independently: " + pw4)
+
+    host_runtime::cancel(server_stop)
+    let poke = tcp_connect(w, "127.0.0.1", port)
+    if poke >= 0 { tcp_close(w, poke) }
+  })
+  b_box.stop()
+  b_box.release(w)
+  c_box.stop()
+  c_box.release(w)
+  tcp_close(w, listener)
+  helper_rm_tree(dir)
+}

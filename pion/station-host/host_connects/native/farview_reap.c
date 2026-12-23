@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #if defined(__APPLE__)
@@ -19,7 +20,6 @@
 #include <mach/vm_prot.h>
 #include <sys/event.h>
 #include <sys/proc.h>
-#include <time.h>
 #else
 #include <sys/syscall.h>
 #endif
@@ -100,6 +100,144 @@ static int wait_kqueue_exit(int fd, pid_t pid, int timeout_ms) {
     }
 }
 #endif
+
+#if !defined(__APPLE__)
+static int is_exited_or_zombie(pid_t pid) {
+    if (pid <= 1) return 1;
+    if (kill(pid, 0) < 0) return errno == ESRCH;
+    char path[64], stat_buf[4096];
+    snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT || errno == ESRCH;
+    ssize_t n = read(fd, stat_buf, sizeof stat_buf - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    stat_buf[n] = '\0';
+    char *rp = strrchr(stat_buf, ')');
+    if (rp && rp[1] == ' ' && rp[2] != '\0') {
+        return rp[2] == 'Z' || rp[2] == 'X' || rp[2] == 'x';
+    }
+    return 0;
+}
+#endif
+
+// Non-reaping OS process-exit helpers shared by Chrome and Farview liveness checks.
+int32_t hc_proc_exited(int32_t pid) {
+    if (pid <= 1) return 1;
+    return is_exited_or_zombie((pid_t)pid) ? 1 : 0;
+}
+
+// Returns >= 0 watch fd, -2 if pid already exited/zombie, or -1 if unavailable.
+int32_t hc_proc_exit_open(int32_t pid) {
+    if (pid <= 1) return -2;
+    if (is_exited_or_zombie((pid_t)pid)) return -2;
+#if defined(__APPLE__)
+    int fd = kqueue();
+    if (fd < 0) return -1;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { close(fd); return -1; }
+    struct kevent ev;
+    EV_SET(&ev, (uintptr_t)pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+    if (kevent(fd, &ev, 1, NULL, 0, NULL) < 0) {
+        int rc = (errno == ESRCH || is_exited_or_zombie((pid_t)pid)) ? -2 : -1;
+        close(fd);
+        return rc;
+    }
+    if (is_exited_or_zombie((pid_t)pid)) { close(fd); return -2; }
+    return fd;
+#else
+    int fd = (int)syscall(SYS_pidfd_open, pid, 0);
+    if (fd < 0) return errno == ESRCH ? -2 : -1;
+    if (is_exited_or_zombie((pid_t)pid)) { close(fd); return -2; }
+    return fd;
+#endif
+}
+
+// Waits for process exit on watch_fd or wake_fd readability up to timeout_ms (< 0 = wait forever).
+// Returns 1 if process exited, 0 if woken or timed out, -1 on error.
+int32_t hc_proc_exit_wait(int32_t watch_fd, int32_t wake_fd, int32_t timeout_ms) {
+    if (watch_fd < 0) return -1;
+#if defined(__APPLE__)
+    if (wake_fd >= 0) {
+        struct kevent wev;
+        EV_SET(&wev, (uintptr_t)wake_fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
+        if (kevent(watch_fd, &wev, 1, NULL, 0, NULL) < 0 && errno != EEXIST) return -1;
+    }
+    int64_t deadline_ns = -1;
+    if (timeout_ms >= 0) {
+        struct timespec start;
+        if (clock_gettime(CLOCK_MONOTONIC, &start) == 0) {
+            deadline_ns = (int64_t)start.tv_sec * 1000000000LL + start.tv_nsec + (int64_t)timeout_ms * 1000000LL;
+        }
+    }
+    for (;;) {
+        struct timespec budget;
+        struct timespec *tp = NULL;
+        if (timeout_ms == 0) {
+            budget.tv_sec = 0;
+            budget.tv_nsec = 0;
+            tp = &budget;
+        } else if (deadline_ns >= 0) {
+            struct timespec now;
+            if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return -1;
+            int64_t rem_ns = deadline_ns - ((int64_t)now.tv_sec * 1000000000LL + now.tv_nsec);
+            if (rem_ns <= 0) return 0;
+            budget.tv_sec = (time_t)(rem_ns / 1000000000LL);
+            budget.tv_nsec = (long)(rem_ns % 1000000000LL);
+            tp = &budget;
+        }
+        struct kevent evs[2];
+        int n = kevent(watch_fd, NULL, 0, evs, 2, tp);
+        if (n > 0) {
+            for (int i = 0; i < n; ++i) {
+                if (evs[i].filter == EVFILT_PROC) return 1;
+            }
+            return 0;
+        }
+        if (n == 0) return 0;
+        if (errno != EINTR) return -1;
+    }
+#else
+    struct pollfd pfds[2];
+    pfds[0].fd = watch_fd;
+    pfds[0].events = POLLIN;
+    pfds[0].revents = 0;
+    nfds_t nfds = 1;
+    if (wake_fd >= 0) {
+        pfds[1].fd = wake_fd;
+        pfds[1].events = POLLIN;
+        pfds[1].revents = 0;
+        nfds = 2;
+    }
+    int64_t deadline_ms = -1;
+    if (timeout_ms >= 0) {
+        struct timespec start;
+        if (clock_gettime(CLOCK_MONOTONIC, &start) == 0) {
+            deadline_ms = (int64_t)start.tv_sec * 1000LL + start.tv_nsec / 1000000LL + (int64_t)timeout_ms;
+        }
+    }
+    for (;;) {
+        int rem = timeout_ms;
+        if (deadline_ms >= 0) {
+            struct timespec now;
+            if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return -1;
+            int64_t left = deadline_ms - ((int64_t)now.tv_sec * 1000LL + now.tv_nsec / 1000000LL);
+            if (left <= 0) return 0;
+            rem = left > 2147483647LL ? 2147483647 : (int)left;
+        }
+        int pr = poll(pfds, nfds, rem);
+        if (pr > 0) {
+            if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) return 1;
+            return 0;
+        }
+        if (pr == 0) return 0;
+        if (errno != EINTR) return -1;
+    }
+#endif
+}
+
+void hc_proc_exit_close(int32_t watch_fd) {
+    if (watch_fd >= 0) close(watch_fd);
+}
 
 // HOST_GONE allows the caller to remove a stale record. A running process in
 // the tab directory remains an obstacle until its executable is verified.
@@ -210,6 +348,27 @@ int32_t hc_end_inherited_farview(int32_t pid, const char *cwd, const char *exe) 
     return result;
 }
 #else
+int32_t hc_proc_exited(int32_t pid) {
+    (void)pid;
+    return 0;
+}
+
+int32_t hc_proc_exit_open(int32_t pid) {
+    (void)pid;
+    return -1;
+}
+
+int32_t hc_proc_exit_wait(int32_t watch_fd, int32_t wake_fd, int32_t timeout_ms) {
+    (void)watch_fd;
+    (void)wake_fd;
+    (void)timeout_ms;
+    return -1;
+}
+
+void hc_proc_exit_close(int32_t watch_fd) {
+    (void)watch_fd;
+}
+
 int32_t hc_farview_child_exited(int32_t pid, int32_t block) {
     (void)pid;
     (void)block;

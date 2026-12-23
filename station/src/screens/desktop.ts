@@ -33,6 +33,7 @@ import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { ScreenRefused } from "./hub.ts";
 import { MacInput } from "./mac-input.ts";
+import type { CaptureStrikes } from "./strikes.ts";
 import { helperUi } from "./ui.ts";
 export type { HelperStatus } from "../helper/grants.ts";
 import { type AudioCodec, type AudioFrame, type Clip, type ClipType, PRIVACY_CODE, privacyOf, type Codec, type Frame, type FrameConfig, type Region, type ScreenAccess, type ScreenCursor, type ScreenGamepad, type ScreenInput, type ScreenMic, type ScreenResolution, type ScreenCurtain, type ScreenVideo, type ScreenSource, type ScreenView, type ScreenWindows, type ViewOptions, CURSOR_IMAGES_MOST, CURSOR_SHAPE, MIC_PCM_MAX, OPUS_MAX, clipFits, codecFor, cursorImageShape, regionOf, resolutionOf, displayFields, windowsOf } from "./source.ts";
@@ -506,6 +507,12 @@ export class HelperView implements ScreenView {
   #ended = false;
   /// Its connection ended or broke: nothing more reaches the helper.
   #cut = false;
+  /// Why it ended by itself while its source may stay, when it opened, and whether its client should reopen it.
+  #why = "";
+  #openedAt = 0;
+  #again: boolean | undefined;
+  readonly #strikes: CaptureStrikes | undefined;
+  readonly #now: () => number;
   #settle!: { resolve: (v: { width: number; height: number }) => void; reject: (e: Error) => void };
   readonly #gone: () => void;
   /// Who hears the clipboard as it changes, while it is watched.
@@ -544,7 +551,7 @@ export class HelperView implements ScreenView {
   /// The machine's virtual microphone, where its helper has one to watch (`mic`: a desktop's, not a simulator's).
   readonly watchMic?: (heard: (mic: ScreenMic) => void) => () => void;
 
-  constructor(codec: Codec, socket: HelperPipe, gone: () => void, input: InputOps = new MacInput(), capture = "ScreenCaptureKit", audio = false, mic = false) {
+  constructor(codec: Codec, socket: HelperPipe, gone: () => void, input: InputOps = new MacInput(), capture = "ScreenCaptureKit", audio = false, mic = false, strikes?: CaptureStrikes, now: () => number = () => wall.now()) {
     if (mic) this.watchMic = (heard) => this.#watchMic(heard);
     this.#audio = audio;
     this.#codec = codec;
@@ -552,24 +559,40 @@ export class HelperView implements ScreenView {
     this.#socket = socket;
     this.#input = input;
     this.#gone = gone;
+    this.#strikes = strikes;
+    this.#now = now;
     this.ready = new Promise((resolve, reject) => (this.#settle = { resolve, reject }));
     this.ready.catch(() => {});
     socket.on("data", (chunk: Buffer) => this.#heard(chunk));
     socket.on("error", () => {
+      if (this.#ended) return;
       this.#cut = true;
+      this.#why ||= "the screen's helper closed the connection";
+      this.#recordStrike();
       this.close();
     });
     socket.on("close", () => {
+      if (this.#ended) return;
       this.#cut = true;
+      this.#why ||= "the screen's helper ended the view";
+      this.#recordStrike();
       this.#settle.reject(new Error("the screen's helper ended the view"));
       this.close();
     });
+  }
+
+  #recordStrike() {
+    if (this.#again !== undefined || this.#strikes === undefined || this.#openedAt <= 0) return;
+    const at = this.#now();
+    this.#again = this.#strikes.strike(at, this.#openedAt, at - this.#openedAt);
   }
 
   #fail(reason: string) {
     if (this.#ended) return;
     log.warn("screens", "closing helper view on malformed frame", { reason });
     this.#cut = true;
+    this.#why = reason;
+    this.#recordStrike();
     this.#settle.reject(new Error(reason));
     this.close();
   }
@@ -624,6 +647,8 @@ export class HelperView implements ScreenView {
         }
         if (typeof info.error === "string") {
           this.#cut = true;
+          this.#why = info.error;
+          this.#recordStrike();
           this.#settle.reject(Object.assign(new Error(info.error), { code: info.code }));
           this.close();
         } else if (typeof info.width !== "number" || typeof info.height !== "number") {
@@ -638,6 +663,7 @@ export class HelperView implements ScreenView {
           this.#regions = info.regions === true;
           if (Array.isArray(info.windows)) this.#windows = { ...displayFields(info), windows: windowsOf(info.windows), window: typeof info.window === "number" ? info.window : null };
           this.#audio = this.#audio && info.audio === true;
+          this.#openedAt = this.#now();
           this.#settle.resolve({ width: info.width, height: info.height });
         }
         return;
@@ -826,6 +852,14 @@ export class HelperView implements ScreenView {
     return { capture: this.#capture, encoder: this.#encoder, hardware: !/software/i.test(this.#encoder) };
   }
 
+  why(): string | undefined {
+    return this.#strikes === undefined || this.#why === "" ? undefined : this.#why;
+  }
+
+  reopen(): boolean | undefined {
+    return this.#again;
+  }
+
   rate(bitsPerSecond: number) {
     if (this.#codec === "jpeg") return;
     const payload = Buffer.alloc(4);
@@ -948,11 +982,21 @@ export class HelperView implements ScreenView {
 
   close() {
     if (this.#ended) return;
-    // What its person holds down is let go of on the machine, else it stays held after them (x11-desktop.ts the same).
-    if (!this.#cut) for (const op of this.#input.release?.() ?? []) this.#send(TO_HELPER.input, Buffer.from(JSON.stringify(op)));
+    const sendRelease = !this.#cut;
     this.#ended = true;
+    this.#cut = true;
+    // What its person holds down is let go of on the machine, else it stays held after them (x11-desktop.ts the same).
+    if (sendRelease) {
+      for (const op of this.#input.release?.() ?? []) {
+        try {
+          this.#socket.write(helperMessage(TO_HELPER.input, Buffer.from(JSON.stringify(op))));
+        } catch {}
+      }
+    }
     this.#bodyParts.length = 0;
-    this.#socket.destroy();
+    try {
+      this.#socket.destroy();
+    } catch {}
     for (const resolve of this.#waiting.splice(0)) resolve(null);
     this.#audioWait?.(null);
     this.#audioWait = null;

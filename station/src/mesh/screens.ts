@@ -416,11 +416,20 @@ function said<K extends string>(field: K, v: unknown, most: number): { [F in K]?
 export async function answerScreen(hub: ScreenHub, stream: Stream, carry: Buffer, head: any, viewer: Viewer, up: () => boolean, clock: Clock.Clock = liveClock, conn?: Pick<Connection, "paths">, canSee?: (viewer: Viewer, source: ScreenSource) => boolean): Promise<void> {
   // What waits for the opening (a device away for the moment) stops as the client goes or the station stops.
   const gone = new AbortController();
-  const stop = () => gone.abort();
-  const unstop = hub.whenStopping(stop);
-  void stream.stopped().then(stop, stop);
+  let stopping = false;
+  let streamStopped = false;
+  const onStop = () => {
+    stopping = true;
+    gone.abort();
+  };
+  const onStream = () => {
+    streamStopped = true;
+    gone.abort();
+  };
+  const unstop = hub.whenStopping(onStop);
+  void stream.stopped().then(onStream, onStream);
   try {
-    await answeredScreen(hub, stream, carry, head, viewer, up, clock, conn, canSee, gone.signal);
+    await answeredScreen(hub, stream, carry, head, viewer, up, clock, conn, canSee, gone.signal, () => stopping, () => streamStopped);
   } finally {
     unstop();
   }
@@ -430,7 +439,7 @@ export async function answerScreen(hub: ScreenHub, stream: Stream, carry: Buffer
 /// client waits for it (`SOCKET_OPEN_MS`).
 const OPEN_MOST = 25_000;
 
-async function answeredScreen(hub: ScreenHub, stream: Stream, carry: Buffer, head: any, viewer: Viewer, up: () => boolean, clock: Clock.Clock, conn: Pick<Connection, "paths"> | undefined, canSee: ((viewer: Viewer, source: ScreenSource) => boolean) | undefined, signal: AbortSignal): Promise<void> {
+async function answeredScreen(hub: ScreenHub, stream: Stream, carry: Buffer, head: any, viewer: Viewer, up: () => boolean, clock: Clock.Clock, conn: Pick<Connection, "paths"> | undefined, canSee: ((viewer: Viewer, source: ScreenSource) => boolean) | undefined, signal: AbortSignal, isStopping: () => boolean, isStreamStopped: () => boolean): Promise<void> {
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(head.headers ?? {})) if (typeof v === "string") headers[k] = v;
   const lang = langOfCore(headers);
@@ -452,7 +461,16 @@ async function answeredScreen(hub: ScreenHub, stream: Stream, carry: Buffer, hea
   }
   // (a device away for the moment, or its list not read yet, is waited for, a little)
   const by = wall.now() + OPEN_MOST;
-  await hub.find(id, { signal, by });
+  try {
+    await hub.find(id, { signal, by });
+  } catch (error) {
+    if (signal.aborted) return;
+    if (error instanceof ScreenRefused) {
+      const access = accessShown(error.access, lang);
+      return await refuse(error.status, access?.message ?? tr(lang, error.key, error.args), access ? { access } : {});
+    }
+    throw error;
+  }
   // (the client or the station gone while it waited: nothing is opened for them)
   if (signal.aborted) return;
   const source = hub.get(id);
@@ -503,6 +521,14 @@ async function answeredScreen(hub: ScreenHub, stream: Stream, carry: Buffer, hea
     // Its picture and sound as datagrams where the client takes them under its token and the link carries them (the
     // reply says so: `x-screen-dgram`), else on the stream as before.
     const datagrams = ask.datagrams !== undefined && stream.mediaDatagrams ? await stream.mediaDatagrams(ask.datagrams).catch(() => false) : false;
+    if (signal.aborted) {
+      view.close();
+      return;
+    }
+    if (hub.get(id) !== source) {
+      view.close();
+      return await refuse(404, tr(lang, "station.screen.notFound"));
+    }
     const access = accessShown(source.access?.(), lang);
     // (as the source has it now it is open: a grant it found missing as it opened drives nothing)
     // (as it is now it joins: made to only look while it opened, by the Mac's Esc twice or another's taking over, it
@@ -534,6 +560,17 @@ async function answeredScreen(hub: ScreenHub, stream: Stream, carry: Buffer, hea
       session.unlist();
       stall.done();
       view.close();
+      return;
+    }
+    if (signal.aborted) {
+      if (isStopping() && !isStreamStopped()) {
+        session.stop("stopping");
+        await session.run().finally(stall.done);
+      } else {
+        session.unlist();
+        stall.done();
+        view.close();
+      }
       return;
     }
     await session.run().finally(stall.done);
@@ -571,6 +608,7 @@ class ViewSession {
   #soundOn = true;
   #leave: () => void = () => {};
   #unwatch: () => void = () => {};
+  #unstop: () => void = () => {};
   #unclip: () => void = () => {};
   #unlock: () => void = () => {};
   /// The person shares their microphone (`micOn`), and the virtual one's state as the view said it last.
@@ -700,6 +738,8 @@ class ViewSession {
     this.#title = o.source.title();
     this.#site = o.source.site?.();
     this.#address = addressShown(o.source.address?.());
+    // Subscribe to station shutdown from construction (before writeLine(200)) so even peek views never miss it and emit `gone`.
+    this.#unstop = this.hub.whenStopping(() => this.#stop("stopping"));
   }
 
   /// A frame went: once the screen has been still for STILL_MS and cooled down for SHARPEN_COOLDOWN_MS, if the link is
@@ -743,11 +783,17 @@ class ViewSession {
     return this.#send(KIND.state, Buffer.from(JSON.stringify(state)));
   }
 
+  stop(reason: string | null) {
+    this.#stop(reason);
+  }
+
   /// Ends the view once: its capture stops, its people are told. `reason` null: the stream broke, nothing is written, or,
   /// with `eof`, the stream is finished with no word (the client opens the view again: `ScreenView.reopen`).
   #stop(reason: string | null, eof = false) {
     if (this.#closed) return;
     this.#closed = true;
+    this.#unstop();
+    this.#unstop = () => {};
     this.#unclip();
     this.#unlock();
     this.#unmic();
@@ -805,6 +851,8 @@ class ViewSession {
   /// Its client never answered: no heir after all, and a curtain handed on to it meanwhile handed on again or taken
   /// away, locked (it never runs, so never ends otherwise); off the screen.
   unlist() {
+    this.#unstop();
+    this.#unstop = () => {};
     if (this.#closed) return;
     this.#closed = true;
     driving.delete(this);
@@ -890,8 +938,11 @@ class ViewSession {
         void this.#state(patch);
       }
     });
-    const unstop = this.hub.whenStopping(() => this.#stop("stopping"));
-    this.#unwatch = () => (unwatch(), unstop());
+    this.#unwatch = unwatch;
+    if (this.hub.get(this.id) !== this.source) {
+      this.#stop("gone");
+      return this.#over;
+    }
     // The screen's clipboard, as it changes, to a person who drives it (never to one who only looks).
     const types = this.control ? (this.source.clipboard?.() ?? []) : [];
     if (types.length > 0 && this.view.watchClipboard) {
@@ -1139,10 +1190,14 @@ class ViewSession {
       if (next === null) {
         // Its source gone or going (a tab closed, a simulator shut down): over for good.
         if (this.hub.get(this.id) !== this.source) return this.#stop("gone");
-        // Its source stays but its capture ended (an Android device's scrcpy exiting): the view ends with no word, as a
-        // broken link does, and the client opens it again; a run of quick ends is said with its words instead. Never "gone"
-        // (the app's 此屏幕已不存在 with no way on).
+        // Its source stays but its capture ended (an Android device's scrcpy, a simulator's helper, a browser tab's CDP or
+        // encoder): "finished" (a persistent user tab put to sleep) ends without auto-reopen; true ends with no word so
+        // the client opens it again; false (past RESTARTS_MOST quick ends) ends with its words. Never "gone".
         const reopen = this.view.reopen?.();
+        if (reopen === "finished") {
+          log.info("screens", "a view ended without removing its source", { screen: this.id, why: this.view.why?.() ?? "" });
+          return this.#stop("finished");
+        }
         if (reopen === true) {
           log.info("screens", "a view's capture ended; the client opens it again", { screen: this.id, why: this.view.why?.() ?? "" });
           return this.#stop(null, true);
@@ -1150,7 +1205,7 @@ class ViewSession {
         if (reopen === false) {
           const said = this.view.why?.() ?? "";
           log.warn("screens", "a view's capture ended again and again", { screen: this.id, why: said });
-          return this.#stop(tr(this.#lang, "station.screen.failed", { said: said || "the capture ended" }));
+          return this.#stop(tr(this.#lang, "station.screen.failed", { said: said || tr(this.#lang, "station.screen.captureEndedUnsaid") }));
         }
         if (this.source.kind !== "desktop") return this.#stop("gone");
         // A desktop does not go while its station runs, so its capture ending (a Linux desktop's ffmpeg or portal helper

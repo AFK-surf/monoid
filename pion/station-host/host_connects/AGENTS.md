@@ -38,15 +38,8 @@ and directory watching, Screens enumeration, and member PTY Terminals.
 - Slack download requests only attach the bot Bearer token to verified HTTPS
   Slack hosts (`slack.com`, `*.slack.com`, `*.slack-edge.com`) or the exact
   configured base origin.
-- Drive resolves logical root IDs exclusively through `DriveRootRegistry`
-  (pinned `dirfd`, never trusting raw paths from requests), enforces caller/grant
-  permissions, reserves unique canonical target paths across the whole batch
-  before any mutation, refuses implicit `replace`, and never releases source on
-  premature EOF.
-- The drive's routes and the transfers into it (`drive_http*.pion`, `drive_transfer_*.pion`, `drive_peer.pion`) check
-  every path as the member asking reads it (`resolve_drive_target`: a pinned root, links not leading out, the station's
-  data never) at each step, a transfer's too, and keep Node's formats on disk (`drive-grant.key`, `drive-transfers/`),
-  which a handover between the engines takes up as it is.
+- Drive resolves logical root IDs via `DriveRootRegistry` (pinned `dirfd`), enforces caller/grant permissions, reserves unique canonical target paths before mutation, refuses implicit `replace`, and never releases source on premature EOF.
+- Drive routes and transfers (`drive_http*.pion`, `drive_transfer_*.pion`, `drive_peer.pion`) re-check every path per step (`resolve_drive_target`: pinned root, no escaping links, never station data) and keep Node's disk formats (`drive-grant.key`, `drive-transfers/`) for handover.
 - The browser actor owns browser startup and CDP operations independently of the connects registry. On cancellation it refuses queued requests before joining its processes.
 - A local account's sign-in (a subscription or service with a home of its own: `LoginPageAsk.own`) opens in that account's own Chrome on `<home>/.stillfail-browser-profile`
   (0700, never a link), in its default context, which is never disposed: one Chrome a home at a time, its screens
@@ -93,14 +86,13 @@ and directory watching, Screens enumeration, and member PTY Terminals.
 - Screen views share one control registry with the desktop MCP tools. Read-only views never inject input. A view releases its held pointer buttons and keys before leaving or changing to watch only.
 - A desktop clipboard is watched only while its member drives. Private clips use frame 9 only with `privateClip`.
   Ending or giving up control discards any queued clip. The system audio queue holds at most one packet per view.
-- The macOS permissions overview reads a cache. The Helper's authenticated watch refreshes the cache when the Helper comes back or reports a grant change. A request for an older overview refreshes on that thread and tells members through their existing overview stream.
-- Simulator listings, screen events, and MCP share geometry read from CoreSimulator device types. Device cases use only the local Xcode DeviceKit PDF assets. The station sends composed PNGs without copying the source PDFs into its data directory or release.
+- The macOS permissions overview reads a cache refreshed by the Helper's authenticated watch; an older-overview request refreshes on its thread and notifies members.
+- Simulators watch `Devices` + `<UDID>` (`hc_watch_*`; failed adds omitted and retried 2 s→60 s unless ENOENT), keep known cache on missing `simctl` or non-array/corrupt JSON, load `devicetypes`/`plutil` async with backoff, and wake `find` on an in-flight hit.
+- Screen-end (`station/src/screens/AGENTS.md`): non-reaping OS exit watch (`kqueue`/`pidfd`) for Chrome/account/Farview, state + `change_view` before CDP close, strict target-missing CDP check, popup crash `finished` until `targetDestroyed`, capture-error `ended_at` before cleanup, isolated `peek` strikes.
 - Android screens follow ready USB, explicitly connected network and emulator devices through the machine's adb, with automatic mDNS connections disabled. Use the bundled scrcpy server and a per-view forward over loopback. Only an emulator can be closed through the member door. Only its current driver can change or read media volume through the view.
   A device away from adb keeps its screen and views for `ANDROID_GONE_AFTER_US` and comes back in place by its id: a listed serial is only checked, its look void once it leaves the list (claimed and bound in one step, `AndroidState.looks`). Only a view's cleanup is asked by the serial of a device away (`AndroidScreen::here`), and an event begins a round only where none goes on. The rest is Node's rule (`station/src/screens/AGENTS.md`).
 - Windows screen-service setup runs the bundled installer on a dedicated worker. It binds installation to the station's Windows user and asks through UAC when the user is a limited administrator. Agents' computer control never uses the LocalSystem service.
-- Interactive member PTY sessions are served via `serve_terminal_duplex` (taking
-  an already-authenticated `TerminalViewer` and duplex fd, entering a cancellable
-  `Reactor` before the first byte for async PTY stdout push and idle cancel).
+- Interactive member PTY sessions use `serve_terminal_duplex` (authenticated `TerminalViewer`, cancellable `Reactor` before first byte).
 - A terminal view never holds the hub, nor more than its bound beside the last screen given it and one frame (a screen
   is the whole picture anew, never a backlog: one larger than the bound still reaches a view, which then takes output).
   The typing view falling behind is never let go (that would end its typing for output it was too slow to want): its

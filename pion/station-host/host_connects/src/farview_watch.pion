@@ -93,6 +93,8 @@ fn BrowserManager::farview_notice(self : BrowserManager, w : World, children : S
 }
 
 fn BrowserManager::close_farview_tab(self : BrowserManager, w : World, tab : FarviewTabProc) -> Result[Unit,String] {
+  let _ = self.views.change_view("browser:"+tab.id,"","gone","")
+  self.views.forget_screen("browser:"+tab.id)
   host_runtime::cancel(tab.token)
   tab.wait_ended()?
   let _ = host_upkeep::command(w,self.stop,["rm","-rf","--",tab.tab_dir],5000)?

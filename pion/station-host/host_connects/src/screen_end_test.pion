@@ -1,0 +1,640 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+import "station_ops"
+import "station_sys"
+
+fn screen_end_test_words() -> host_upkeep::Words {
+  host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+}
+
+fn screen_end_test_reader() -> ScreenReader {
+  ScreenReader::{ name: "Pat", device: "dev", client: "", app: "", self_id: "" }
+}
+
+fn screen_end_with_link(w : World, run : (SocketStream) -> Unit) -> String {
+  let (mine, theirs) = match host_mesh::open_duplex_socketpair() { Ok(pair) => pair; Err(e) => panic(e) }
+  let said : Mutex[String] = Mutex::new("")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let buf = StringBuilder()
+      while true {
+        let chunk = tcp_read(w, mine, 65536)
+        if chunk == "" { break }
+        buf.write_string(chunk)
+      }
+      let _ = said.lock()
+      said.set(buf.to_string())
+      said.unlock()
+    })
+    let stop = host_runtime::CancelToken::new()
+    let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+    let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
+    let _ = tcp_set_nonblock(w, theirs, true)
+    let _ = reactor.add(w, theirs, 0, net::EV_READ)
+    let link = SocketStream::{ fd: theirs, reactor, stream: host_runtime::Stream::new(theirs), stop, received: "", eof: false }
+    run(link)
+    reactor.close(w)
+    tcp_close(w, theirs)
+  })
+  tcp_close(w, mine)
+  let out = said.lock()
+  said.unlock()
+  out
+}
+
+fn screen_end_temp_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/screen-end-" + tag + "-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  dir
+}
+
+fn screen_end_write_exec(path : String, body : String) -> Unit {
+  debug_assert(write_atomic_bytes(path, body.to_bytes()), "write script: " + path)
+  debug_assert(station_sys::chmod(path, 493), "chmod script: " + path)
+}
+
+fn screen_end_sim_json(udid : String, state : String) -> String {
+  "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-27-0\":[{\"udid\":\"" + udid + "\",\"state\":\"" + state + "\",\"name\":\"iPhone Test\",\"deviceTypeIdentifier\":\"com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro\"}]}}"
+}
+
+test "screen end: change_view gone emits ended=gone while end emits finished" (w : World) {
+  station_sys::set_world(w)
+  let run_case = fn(op : String, by : String) -> String {
+    screen_end_with_link(w, fn(link : SocketStream) -> Unit {
+      let views = ScreenViews::new()
+      let view = views.join("browser:T1", screen_end_test_reader(), true, true, 0L)
+      let first = jpeg_screen_video_at(64, 36, Bytes::new(4), 1000L)
+      let mut calls = 0
+      let pipe = ScreenCapture::from_backend(
+        "browser:T1",
+        "Tab",
+        fn(_key : Bool, _still : Bool) -> Result[Option[ScreenVideo], String] {
+          calls += 1
+          if calls == 1 { let _ = views.change_view("browser:T1", "", op, by) }
+          Ok(None)
+        },
+        fn(_ : base_codec::Json, _ : base_codec::Json, _ : base_codec::Json) -> Result[Unit, String] { Ok(()) },
+      )
+      let opts = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("jpeg")]))]))
+      let _ = run_screen_stream(w, link, views, Some(view), pipe, first, opts, 20, screen_end_test_words(), ScreenLinkStats::new(None))
+      views.leave(view.id)
+    })
+  }
+  let gone_wire = run_case("gone", "")
+  debug_assert(gone_wire.contains("\"ended\":\"gone\""), "gone must emit ended=gone: " + gone_wire)
+  debug_assert(!gone_wire.contains("\"ended\":\"finished\""), "gone must not emit finished")
+
+  let sleep_wire = run_case("end", "")
+  debug_assert(sleep_wire.contains("\"ended\":\"finished\""), "end with empty by must emit finished: " + sleep_wire)
+  debug_assert(!sleep_wire.contains("\"ended\":\"gone\""), "end must not emit gone")
+
+  let by_wire = run_case("end", "Alice")
+  debug_assert(by_wire.contains("Alice"), "end with actor must emit endedBy: " + by_wire)
+  debug_assert(!by_wire.contains("\"ended\":\"gone\""), "endedBy must not emit gone")
+}
+
+test "screen end: chrome target watch distinguishes destroyed, crashed, sleep, and close" (w : World) {
+  station_sys::set_world(w)
+  let dir = screen_end_temp_dir("chrome-kinds")
+  let views = ScreenViews::new()
+  let users = UserBrowserScreens::load(dir, true)
+  let mgr = BrowserManager::new(dir, "", None, users=Some(users), views=views)
+  let proc = ChromeProcess::{
+    ws: "ws://127.0.0.1:9/devtools/browser/test",
+    http: "http://127.0.0.1:9",
+    binary: "/usr/bin/false",
+    headless: true,
+    stop: host_runtime::CancelToken::new(),
+    pid: 1,
+    started: 0L,
+    profile: dir,
+    child: None,
+  }
+  mgr.chrome.process = Some(proc)
+
+  let agent_id = "11111111111111111111111111111111"
+  let crash_id = "22222222222222222222222222222222"
+  let persist_tab = UserBrowserTab::{ id: "u_aaaaaaaaaaaa", url: "https://a.example/", title: "A", target: "33333333333333333333333333333333", popup: false }
+  let popup_tab = UserBrowserTab::{ id: "u_p_1_abcdef", url: "https://p.example/", title: "P", target: "44444444444444444444444444444444", popup: true }
+  let popup_crash = UserBrowserTab::{ id: "u_p_2_fedcba", url: "https://q.example/", title: "Q", target: "77777777777777777777777777777777", popup: true }
+  let sleep_tab = UserBrowserTab::{ id: "u_bbbbbbbbbbbb", url: "https://b.example/", title: "B", target: "55555555555555555555555555555555", popup: false }
+  let close_tab = UserBrowserTab::{ id: "u_cccccccccccc", url: "https://c.example/", title: "C", target: "66666666666666666666666666666666", popup: false }
+  users.put(persist_tab)
+  users.put(popup_tab)
+  users.put(popup_crash)
+  users.put(sleep_tab)
+  users.put(close_tab)
+
+  let v_agent = views.join("browser:" + agent_id, screen_end_test_reader(), true, false, 1L)
+  let v_crash = views.join("browser:" + crash_id, screen_end_test_reader(), true, false, 1L)
+  let v_persist = views.join("browser:" + persist_tab.id, screen_end_test_reader(), true, false, 1L)
+  let v_popup = views.join("browser:" + popup_tab.id, screen_end_test_reader(), true, false, 1L)
+  let v_popup_crash = views.join("browser:" + popup_crash.id, screen_end_test_reader(), true, false, 1L)
+  let v_sleep = views.join("browser:" + sleep_tab.id, screen_end_test_reader(), true, false, 1L)
+  let v_close = views.join("browser:" + close_tab.id, screen_end_test_reader(), true, false, 1L)
+
+  mgr.chrome_target_notice(w, proc.ws, ChromeTargetDestroyed(agent_id))
+  debug_assert(v_agent.ended.load() == 1 && v_agent.end_gone.load() == 1, "agent destroyed -> gone")
+
+  // A crashed target remains listed in Chrome, so it must end as finished, not gone.
+  mgr.chrome_target_notice(w, proc.ws, ChromeTargetCrashed(crash_id, "crashed"))
+  debug_assert(v_crash.ended.load() == 1 && v_crash.end_gone.load() == 0, "agent crashed -> finished, not gone")
+
+  mgr.chrome_target_notice(w, proc.ws, ChromeTargetDestroyed(popup_tab.target))
+  debug_assert(v_popup.ended.load() == 1 && v_popup.end_gone.load() == 1, "popup destroyed -> gone")
+  debug_assert(users.get(popup_tab.id).is_none(), "popup removed on destroy")
+
+  mgr.chrome_target_notice(w, proc.ws, ChromeTargetCrashed(popup_crash.target, "crashed"))
+  debug_assert(v_popup_crash.ended.load() == 1 && v_popup_crash.end_gone.load() == 0, "popup crashed -> finished, not gone")
+  debug_assert(users.get(popup_crash.id) is Some(kept) && kept.target == popup_crash.target, "popup kept listed after crash until targetDestroyed")
+  let v_popup_after = views.join("browser:" + popup_crash.id, screen_end_test_reader(), true, false, 2L)
+  mgr.chrome_target_notice(w, proc.ws, ChromeTargetDestroyed(popup_crash.target))
+  debug_assert(v_popup_after.ended.load() == 1 && v_popup_after.end_gone.load() == 1, "popup destroyed after crash -> gone")
+  debug_assert(users.get(popup_crash.id).is_none(), "popup removed on targetDestroyed")
+
+  mgr.chrome_target_notice(w, proc.ws, ChromeTargetDestroyed(persist_tab.target))
+  debug_assert(v_persist.ended.load() == 1 && v_persist.end_gone.load() == 0, "persistent user tab destroyed -> finished")
+  debug_assert(users.get(persist_tab.id) is Some(t) && t.target == "", "persistent user tab kept sleeping")
+
+  mgr.chrome.process = None
+  scope(w, fn(s : Scope) -> Unit {
+    debug_assert(mgr.chrome.apply_user(w, s, sleep_tab, "sleep", "").is_ok(), "sleep ok")
+    debug_assert(v_sleep.ended.load() == 1 && v_sleep.end_gone.load() == 0, "user sleep -> finished")
+    debug_assert(mgr.chrome.apply_user(w, s, close_tab, "close", "").is_ok(), "close ok")
+    debug_assert(v_close.ended.load() == 1 && v_close.end_gone.load() == 1, "user close -> gone")
+  })
+  helper_rm_tree(dir)
+}
+
+test "screen end: browser reconnects 3 quick errors, fails on 4th, merges concurrent drops by ended_at, ignores client break" (w : World) {
+  station_sys::set_world(w)
+  let views = ScreenViews::new()
+  let words = screen_end_test_words()
+  let id = "browser:11111111111111111111111111111111"
+  let key = "11111111111111111111111111111111"
+  let base_now = clock_monotonic_us()
+  let mut step = 0L
+  let run_at = fn(state : BrowserScreenState, writer_failed : Bool, eof : Bool, cancel : Bool, opened_at : Int64, ended_at : Int64) -> String {
+    screen_end_with_link(w, fn(link : SocketStream) -> Unit {
+      link.eof = eof
+      if cancel { host_runtime::cancel(link.stop) }
+      let _ = finish_browser_screen_stream(w, link, views, words, id, key, writer_failed, opened_at, ended_at, "CDP socket reset", fn(_ : String) -> BrowserScreenState { state })
+    })
+  }
+  let run_end = fn(state : BrowserScreenState, writer_failed : Bool, eof : Bool, cancel : Bool, lived_us : Int64) -> String {
+    step += 1L
+    let now = base_now + step * 5000000L
+    run_at(state, writer_failed, eof, cancel, now - lived_us, now)
+  }
+
+  debug_assert(run_end(BrowserScreenState::Live, true, false, false, 1000L) == "", "writer_failed silent")
+  debug_assert(run_end(BrowserScreenState::Live, false, true, false, 1000L) == "", "eof silent")
+  debug_assert(run_end(BrowserScreenState::Live, false, false, true, 1000L) == "", "cancel silent")
+
+  for i in 0..<3 {
+    let wire = run_end(BrowserScreenState::Live, false, false, false, 1000000L)
+    debug_assert(wire == "", "quick end #" + (i + 1).to_string() + " must be clean EOF, got: " + wire)
+  }
+  let fourth = run_end(BrowserScreenState::Live, false, false, false, 1000000L)
+  debug_assert(fourth.contains("CDP socket reset"), "4th quick end must carry reason: " + fourth)
+  debug_assert(!fourth.contains("\"ended\":\"gone\""), "4th quick end must never emit gone")
+
+  // Two views that ended together (same ended_at window) merge into a single strike even when reported later.
+  let t0 = base_now + 100000000L
+  debug_assert(run_at(BrowserScreenState::Live, false, false, false, t0 - 1000000L, t0) == "", "concurrent #1a")
+  debug_assert(run_at(BrowserScreenState::Live, false, false, false, t0 - 900000L, t0 + 500000L) == "", "concurrent #1b merged")
+  debug_assert(run_at(BrowserScreenState::Live, false, false, false, t0 + 4000000L, t0 + 5000000L) == "", "strike #2")
+  debug_assert(run_at(BrowserScreenState::Live, false, false, false, t0 + 9000000L, t0 + 10000000L) == "", "strike #3")
+  let merged_4th = run_at(BrowserScreenState::Live, false, false, false, t0 + 14000000L, t0 + 15000000L)
+  debug_assert(merged_4th.contains("CDP socket reset"), "4th strike after merged pair must fail: " + merged_4th)
+
+  let unk = run_at(BrowserScreenState::Unknown, false, false, false, t0 + 20000000L, t0 + 21000000L)
+  debug_assert(unk == "", "unknown state treated as alive (clean EOF)")
+
+  debug_assert(run_at(BrowserScreenState::Live, false, false, false, t0 + 25000000L, t0 + 56000000L) == "", "steady reset")
+  debug_assert(run_at(BrowserScreenState::Live, false, false, false, t0 + 60000000L, t0 + 61000000L) == "", "restarts from 1 after steady")
+
+  debug_assert(run_at(BrowserScreenState::Gone, false, false, false, t0 + 65000000L, t0 + 66000000L).contains("\"ended\":\"gone\""), "Gone emits gone")
+  debug_assert(run_at(BrowserScreenState::Sleeping, false, false, false, t0 + 70000000L, t0 + 71000000L).contains("\"ended\":\"finished\""), "Sleeping emits finished")
+
+  views.forget_screen(id)
+  for j in 0..<3 {
+    let at = t0 + (80L + j.to_int64() * 5L) * 1000000L
+    debug_assert(run_at(BrowserScreenState::Live, false, false, false, at - 1000000L, at) == "", "cleared strikes allow 3 quick reconnects again")
+  }
+}
+
+test "screen end: browser plan stays in-memory without blocking actor thread" (w : World) {
+  station_sys::set_world(w)
+  let dir = screen_end_temp_dir("browser-plan")
+  let views = ScreenViews::new()
+  let users = UserBrowserScreens::load(dir, true)
+  let mgr = BrowserManager::new(dir, "", None, users=Some(users), views=views)
+  let self_pid = host_proc_self_pid()
+  let started = station_sys::proc_start_time_ms(self_pid).unwrap_or(0L)
+  let proc = ChromeProcess::{
+    ws: "ws://127.0.0.1:1/devtools/browser/unreachable",
+    http: "http://127.0.0.1:1",
+    binary: "/usr/bin/false",
+    headless: true,
+    stop: host_runtime::CancelToken::new(),
+    pid: self_pid,
+    started,
+    profile: dir,
+    child: None,
+  }
+  mgr.chrome.process = Some(proc)
+  let agent_id = "11111111111111111111111111111111"
+  debug_assert(mgr.screen_plan(agent_id) is PlanCheckCdp(_, _, _, _, _, _), "live Chrome target returns CheckCdp plan without I/O")
+
+  let sleep_tab = UserBrowserTab::{ id: "u_bbbbbbbbbbbb", url: "https://b.example/", title: "B", target: "", popup: false }
+  users.put(sleep_tab)
+  debug_assert(mgr.screen_plan(sleep_tab.id) is PlanKnown(Sleeping), "sleeping persistent tab returns Known(Sleeping)")
+  debug_assert(mgr.screen_plan("u_999999999999") is PlanKnown(Gone), "missing tab returns Known(Gone)")
+
+  let cancelled = host_runtime::CancelToken::new()
+  host_runtime::cancel(cancelled)
+  let resolved = resolve_browser_screen_plan(w, mgr.screen_plan(agent_id), cancelled, clock_monotonic_us() + 2000000L)
+  debug_assert(resolved is Unknown, "cancelled link_stop returns Unknown immediately")
+
+  // Chrome crash ordering A: process.stop already cancelled -> Sleeping/Gone immediately (never Unknown).
+  let crashed_a = host_runtime::CancelToken::new()
+  host_runtime::cancel(crashed_a)
+  let res_a = chrome_cdp_target_state_by(w, "ws://127.0.0.1:1/devtools/browser/none", crashed_a, host_runtime::CancelToken::new(), "33333333333333333333333333333333", BrowserScreenState::Sleeping, clock_monotonic_us() + 2000000L)
+  debug_assert(res_a is Sleeping, "already-stopped Chrome returns Sleeping for persistent tab")
+
+  // Chrome crash ordering B: WS fails FIRST (listener accepts and closes), then process.stop cancels before deadline -> Sleeping/Gone.
+  let crashed_b = host_runtime::CancelToken::new()
+  let link_b = host_runtime::CancelToken::new()
+  let b_listener = tcp_listen(w, "127.0.0.1", 0)
+  let b_port = tcp_local_port(w, b_listener)
+  let mut res_b : BrowserScreenState = BrowserScreenState::Unknown
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let peer = tcp_accept(w, b_listener)
+      if peer >= 0 { tcp_close(w, peer) }
+      host_runtime::cancel(crashed_b)
+    })
+    res_b = chrome_cdp_target_state_by(w, "ws://127.0.0.1:" + b_port.to_string() + "/devtools/browser/drop", crashed_b, link_b, "33333333333333333333333333333333", BrowserScreenState::Sleeping, clock_monotonic_us() + 1500000L)
+  })
+  tcp_close(w, b_listener)
+  debug_assert(res_b is Sleeping, "Chrome exiting after connect failure returns Sleeping, not Unknown")
+
+  // Chrome still alive past short deadline -> Unknown (reopen with strike accounting).
+  let alive_c = host_runtime::CancelToken::new()
+  let res_c = chrome_cdp_target_state_by(w, "ws://127.0.0.1:1/devtools/browser/none", alive_c, host_runtime::CancelToken::new(), "33333333333333333333333333333333", BrowserScreenState::Sleeping, clock_monotonic_us() + 80000L)
+  debug_assert(res_c is Unknown, "live Chrome unreachable past deadline returns Unknown")
+  helper_rm_tree(dir)
+}
+
+test "simulator presence: active asks wait for one fresh coalesced scan while push reads cache" (w : World) {
+  station_sys::set_world(w)
+  let root = screen_end_temp_dir("sim-fresh")
+  let devices = root + "/Devices"
+  let _ = station_sys::mkdir_p(devices)
+  let udid1 = "01234567-89AB-CDEF-0000-123456789ABC"
+  let udid2 = "01234567-89AB-CDEF-0000-123456789DEF"
+  let state_file = root + "/simctl-out.json"
+  let count_file = root + "/simctl-count"
+  let fail_file = root + "/simctl-fail"
+  let simctl = root + "/fake-simctl.sh"
+  let script = "#!/bin/sh\nif [ \"$3\" = \"devicetypes\" ]; then /bin/echo '{\"devicetypes\":[]}'; exit 0; fi\necho x >> \"" + count_file + "\"\nif [ -f \"" + fail_file + "\" ]; then exit 1; fi\n/bin/cat \"" + state_file + "\"\n"
+  screen_end_write_exec(simctl, script)
+  debug_assert(write_atomic_bytes(state_file, screen_end_sim_json(udid1, "Booted").to_bytes()), "write 1 sim")
+
+  let views = ScreenViews::new()
+  let sims = match SimulatorScreens::new(w, views, None, simctl=simctl, devices_dir=devices, list_timeout_ms=5000, first_look_ms=3000L, retry_base_ms=5000, check_darwin=false) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { sims.run(w, stop) })
+    let first = sims.cached(w, stop, fresh=false)
+    debug_assert(first.length() == 1 && first[0].id == "simulator:" + udid1, "cold start push sees sim1")
+    let count_before_push = station_sys::read_file_under_nofollow_capped(root, "simctl-count", 4096L).unwrap_or(Bytes::new(0)).length()
+    // Push read (fresh=false) must NOT trigger a new simctl scan.
+    let push_again = sims.cached(w, stop, fresh=false)
+    debug_assert(push_again.length() == 1, "push returns cached sim1")
+    let count_after_push = station_sys::read_file_under_nofollow_capped(root, "simctl-count", 4096L).unwrap_or(Bytes::new(0)).length()
+    debug_assert(count_after_push == count_before_push, "push read must not trigger simctl")
+
+    // Add sim2 WITHOUT touching Devices dir: active ask (fresh=true) must see it immediately.
+    let two = "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-27-0\":[{\"udid\":\"" + udid1 + "\",\"state\":\"Booted\",\"name\":\"Sim 1\"},{\"udid\":\"" + udid2 + "\",\"state\":\"Booted\",\"name\":\"Sim 2\"}]}}"
+    debug_assert(write_atomic_bytes(state_file, two.to_bytes()), "write 2 sims")
+    let fresh_list = sims.cached(w, stop, fresh=true)
+    debug_assert(fresh_list.length() == 2, "active ask must wait for fresh scan and see newly booted sim2")
+
+    // Missing simulator with failed fresh scan answers Unknown (503), never NotFound (404).
+    let missing_id = "simulator:FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"
+    debug_assert(write_atomic_bytes(fail_file, "1".to_bytes()), "enable failure")
+    debug_assert(sims.find(w, stop, missing_id) is Unknown, "failed fresh scan on find must return Unknown (503)")
+
+    // Missing simulator with successful fresh scan answers NotFound (404).
+    let _ = station_sys::unlink(fail_file)
+    debug_assert(sims.find(w, stop, missing_id) is NotFound, "successful fresh scan on missing sim returns NotFound (404)")
+    host_runtime::cancel(stop)
+  })
+  sims.release(w)
+  helper_rm_tree(root)
+}
+
+test "screen end: chrome detach detection and drain exit promptly" {
+  let ev_target = match base_codec::json_parse("{\"method\":\"Target.detachedFromTarget\",\"params\":{\"sessionId\":\"s1\"}}") { Ok(j) => j; Err(_) => panic("json") }
+  let ev_other = match base_codec::json_parse("{\"method\":\"Target.detachedFromTarget\",\"params\":{\"sessionId\":\"s2\"}}") { Ok(j) => j; Err(_) => panic("json") }
+  let ev_inspector = match base_codec::json_parse("{\"method\":\"Inspector.detached\",\"sessionId\":\"s1\",\"params\":{\"reason\":\"target_closed\"}}") { Ok(j) => j; Err(_) => panic("json") }
+  debug_assert(chrome_is_detach_event("s1", ev_target), "Target.detachedFromTarget matching session")
+  debug_assert(!chrome_is_detach_event("s1", ev_other), "Target.detachedFromTarget other session ignored")
+  debug_assert(chrome_is_detach_event("s1", ev_inspector), "Inspector.detached matching session")
+  debug_assert(chrome_is_closed_err("Chrome tab detached"), "detach is treated as closed error")
+
+  let flag = AtomicInt::new(1)
+  let drained = chrome_drain_cdp_events(0L, -1, fn(_ : base_codec::Json) -> Unit { () }, 10, 4, detached=Some(flag))
+  debug_assert(drained == Err("Chrome tab detached"), "drain stops immediately when detached")
+}
+
+test "screen end: farview live drop reconnects while exited host reports gone" (w : World) {
+  station_sys::set_world(w)
+  let dir = screen_end_temp_dir("farview")
+  let views = ScreenViews::new()
+  let mgr = BrowserManager::new(dir, "", None, views=views)
+  let id = "fv_0123456789abcdef01234567"
+  let tab = FarviewTabProc::{
+    id,
+    number: 0,
+    profile_id: id,
+    tab_dir: dir,
+    url: "https://example.com/",
+    latest_page: Mutex::new(FarviewPageState::{ url: "https://example.com/", title: "Ex" }),
+    has_passkeys: None,
+    agent_port: 10001,
+    frame_port: 10002,
+    pid: 0,
+    started: 0L,
+    token: host_runtime::CancelToken::new(),
+    exited: AtomicInt::new(0),
+    done: Channel::new(1),
+    retain: AtomicInt::new(0),
+    inherited: None,
+  }
+  mgr.tabs.set("chat-1", [tab])
+  debug_assert(mgr.screen_state(id) is Live, "live Farview tab reports Live")
+
+  tab.exited.store(1)
+  debug_assert(mgr.screen_state(id) is Gone, "exited Farview host reports Gone")
+
+  let now = clock_monotonic_us()
+  let wire = screen_end_with_link(w, fn(link : SocketStream) -> Unit {
+    let _ = finish_browser_screen_stream(w, link, views, screen_end_test_words(), "browser:" + id, id, false, now - 1000L, now, "Farview closed its frame port", fn(k : String) -> BrowserScreenState { mgr.screen_state(k) })
+  })
+  debug_assert(wire.contains("\"ended\":\"gone\""), "dead Farview host emits gone: " + wire)
+  helper_rm_tree(dir)
+}
+
+test "simulator presence: rejects corrupt JSON, preserves since, backs off retries, rejects stale post-close scan" (w : World) {
+  station_sys::set_world(w)
+  // Corrupt JSON or missing devices object must return Err, never Ok([]).
+  debug_assert(decode_simulator_screens_checked("{bad json", 0L).is_err(), "invalid JSON must fail")
+  debug_assert(decode_simulator_screens_checked("{}", 0L).is_err(), "missing devices object must fail")
+  debug_assert(decode_simulator_screens_checked("{\"devices\":[]}", 0L).is_err(), "non-object devices must fail")
+
+  // Exponential backoff: 2 s doubling, capped at 60 s.
+  debug_assert(simulator_next_retry_ms(0) == 2000, "first retry 2s")
+  debug_assert(simulator_next_retry_ms(2000) == 4000, "second retry 4s")
+  debug_assert(simulator_next_retry_ms(4000) == 8000, "third retry 8s")
+  debug_assert(simulator_next_retry_ms(32000) == 60000, "capped at 60s")
+  debug_assert(simulator_next_retry_ms(60000) == 60000, "stays at 60s")
+
+  let udid = "01234567-89AB-CDEF-0000-123456789ABC"
+  let id = "simulator:" + udid
+  let views = ScreenViews::new()
+  let sims = match SimulatorScreens::new(w, views, None, simctl="/nonexistent", devices_dir="/nonexistent", check_darwin=false) { Ok(s) => s; Err(e) => panic(e) }
+  let dev_no_since = SimulatorScreen::{ id, udid, title: "iPhone", model: "iPhone", type_id: "", details: None, since: 0L, install_folder: "" }
+
+  // Missing lastUsedAt keeps original observed since without bumping views.version().
+  let _ = sims.apply_list(w, 0, 1, Ok([dev_no_since]))
+  let v1 = views.version()
+  let s1 = sims.roster_now().entries[0].screen.since
+  debug_assert(s1 > 0L, "initial missing since filled with observation time")
+  let _ = sims.apply_list(w, 0, 2, Ok([dev_no_since]))
+  debug_assert(sims.roster_now().entries[0].screen.since == s1, "subsequent read preserves since")
+  debug_assert(views.version() == v1, "unchanged simulator list does not bump views.version()")
+
+  // Pre-close scan returning after mark_closed must be rejected as Stale.
+  let pre_close_gen = sims.roster_now().epoch
+  sims.mark_closed(id)
+  debug_assert(sims.roster_now().entries.length() == 0, "mark_closed removes simulator")
+  let apply_stale = sims.apply_list(w, pre_close_gen, 3, Ok([dev_no_since]))
+  debug_assert(apply_stale is Stale, "scan from before mark_closed must be Stale")
+  debug_assert(sims.roster_now().entries.length() == 0, "stale scan must not re-add closed simulator")
+  sims.release(w)
+
+  // simulator_rearm_watch reports changed=true only when the Devices/<UDID> set changes.
+  let wroot = screen_end_temp_dir("sim-rearm")
+  let wdev = wroot + "/Devices"
+  let _ = station_sys::mkdir_p(wdev)
+  let rstop = host_runtime::CancelToken::new()
+  let ropen : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, rstop)
+  let reactor = match ropen { Ok(r) => r; Err(e) => panic(e) }
+  let (fd1, dirs1, changed1, inc1) = simulator_rearm_watch(w, reactor, -1, [], wdev)
+  debug_assert(fd1 >= 0 && changed1 && !inc1, "initial watch arms and reports changed=true")
+  let (fd2, dirs2, changed2, inc2) = simulator_rearm_watch(w, reactor, fd1, dirs1, wdev)
+  debug_assert(fd2 == fd1 && !changed2 && !inc2, "unchanged dir set reuses existing watch fd")
+  let _ = station_sys::mkdir_p(wdev + "/" + udid)
+  let (fd3, dirs3, changed3, inc3) = simulator_rearm_watch(w, reactor, fd2, dirs2, wdev)
+  debug_assert(fd3 >= 0 && changed3 && !inc3 && dirs3.length() == 2, "added UDID dir rearms watch and reports changed=true")
+  reactor.remove(w, fd3)
+  hc_watch_close(fd3)
+  reactor.close(w)
+  helper_rm_tree(wroot)
+}
+
+test "simulator presence: watches Devices and UDID dirs, preserves cache on failure, retries known failure, activates when Xcode appears" (w : World) {
+  station_sys::set_world(w)
+  let root = screen_end_temp_dir("sim-watch")
+  let devices = root + "/Devices"
+  let udid = "01234567-89AB-CDEF-0000-123456789ABC"
+  let dev_dir = devices + "/" + udid
+  let state_file = root + "/simctl-out.json"
+  let fail_file = root + "/simctl-fail"
+  let simctl = root + "/fake-simctl.sh"
+  let script = "#!/bin/sh\nif [ \"$3\" = \"devicetypes\" ]; then /bin/echo '{\"devicetypes\":[]}'; exit 0; fi\nif [ -f \"" + fail_file + "\" ]; then exit 1; fi\n/bin/cat \"" + state_file + "\"\n"
+  screen_end_write_exec(simctl, script)
+  debug_assert(write_atomic_bytes(state_file, screen_end_sim_json(udid, "Booted").to_bytes()), "write booted state")
+
+  // 1. Start before Devices exists: stays alive with stopped==0, returns NotFound without waiting.
+  let views = ScreenViews::new()
+  let sims = match SimulatorScreens::new(w, views, None, simctl=simctl, devices_dir=devices, list_timeout_ms=5000, first_look_ms=3000L, retry_base_ms=100, check_darwin=false) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let stop = host_runtime::CancelToken::new()
+  let screen_id = "simulator:" + udid
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { sims.run(w, stop) })
+    sims.wait_for(w, stop, 2000L, fn() -> Bool { sims.idle_waiting.load() == 1 })
+    debug_assert(sims.idle_waiting.load() == 1, "watcher must enter idle loop when Devices dir is absent")
+    debug_assert(sims.stopped.load() == 0, "watcher stays alive when Devices dir is absent")
+    debug_assert(sims.find(w, stop, screen_id) is NotFound, "absent Devices dir returns NotFound (404)")
+
+    // 2. Create Devices + UDID dir and refresh: watcher activates and sees booted simulator.
+    let _ = station_sys::mkdir_p(dev_dir)
+    sims.request_refresh()
+    sims.wait_for(w, stop, 3000L, fn() -> Bool { sims.roster_now().entries.length() == 1 })
+    debug_assert(sims.find(w, stop, screen_id) is Found(_), "watcher activates once Devices dir appears")
+    let v_after_boot = views.version()
+
+    // 3. Transient failure while known==true keeps cache, then recovers via backoff retry without watch event.
+    debug_assert(write_atomic_bytes(fail_file, "1".to_bytes()), "enable simctl failure")
+    let live_view = views.join(screen_id, screen_end_test_reader(), true, false, 1L)
+    sims.request_refresh()
+    sims.wait_for(w, stop, 2000L, fn() -> Bool { sims.warned.load() > 0 })
+    debug_assert(sims.find(w, stop, screen_id) is Found(_), "cache preserved on simctl failure")
+    debug_assert(live_view.ended.load() == 0, "live view stays up on simctl failure")
+
+    // Clear failure and change state WITHOUT writing UDID dir: backoff retry must catch shutdown!
+    let _ = station_sys::unlink(fail_file)
+    debug_assert(write_atomic_bytes(state_file, screen_end_sim_json(udid, "Shutdown").to_bytes()), "write shutdown state")
+    sims.wait_for(w, stop, 3000L, fn() -> Bool { live_view.ended.load() == 1 && views.version() > v_after_boot })
+    debug_assert(live_view.ended.load() == 1 && views.version() > v_after_boot, "retry backoff after known failure must catch missed shutdown")
+    debug_assert(live_view.end_gone.load() == 1, "shutdown must mark view gone")
+    debug_assert(sims.find(w, stop, screen_id) is NotFound, "shutdown sim removed from known cache")
+
+    // 4. Reboot via UDID dir write triggers watcher debounce and puts simulator back.
+    let v_after_down = views.version()
+    debug_assert(write_atomic_bytes(state_file, screen_end_sim_json(udid, "Booted").to_bytes()), "write rebooted state")
+    debug_assert(write_atomic_bytes(dev_dir + "/device.plist", "v3".to_bytes()), "trigger UDID dir write for reboot")
+    sims.wait_for(w, stop, 3000L, fn() -> Bool { views.version() > v_after_down && sims.roster_now().entries.length() == 1 })
+    debug_assert(views.version() > v_after_down && sims.find(w, stop, screen_id) is Found(_), "watcher must push views.changed() and restore rebooted simulator")
+
+    host_runtime::cancel(stop)
+  })
+  sims.release(w)
+  debug_assert(sims.stopped.load() == 1, "watcher stops cleanly")
+  helper_rm_tree(root)
+}
+
+test "simulator presence: cold start returns Unknown on failure or slow FIFO scan" (w : World) {
+  station_sys::set_world(w)
+  let views = ScreenViews::new()
+  let udid = "01234567-89AB-CDEF-0000-123456789ABC"
+  let id = "simulator:" + udid
+
+  // Failing cold-start simctl: known stays false, find returns Unknown (503, never 404).
+  let root = screen_end_temp_dir("sim-cold-fail")
+  let devices = root + "/Devices"
+  let _ = station_sys::mkdir_p(devices)
+  let simctl = root + "/fail-simctl.sh"
+  screen_end_write_exec(simctl, "#!/bin/sh\nexit 1\n")
+  let cold = match SimulatorScreens::new(w, views, None, simctl=simctl, devices_dir=devices, first_look_ms=200L, check_darwin=false) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let cstop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { cold.run(w, cstop) })
+    cold.wait_for(w, cstop, 2000L, fn() -> Bool { cold.warned.load() > 0 })
+    debug_assert(cold.find(w, cstop, id) is Unknown, "failed cold start must return Unknown (503), not NotFound (404)")
+    debug_assert(cold.cached(w, cstop).length() == 0, "failed cold start listing returns empty without blocking")
+    host_runtime::cancel(cstop)
+  })
+  cold.release(w)
+  helper_rm_tree(root)
+
+  // Slow cold-start simctl blocked on a POSIX FIFO (no sleep): bounded wait, then Unknown, then Found.
+  let sroot = screen_end_temp_dir("sim-cold-slow")
+  let sdev = sroot + "/Devices"
+  let _ = station_sys::mkdir_p(sdev)
+  let fifo = sroot + "/gate.fifo"
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["/usr/bin/mkfifo", fifo], 2000)
+  let slow_simctl = sroot + "/slow-simctl.sh"
+  screen_end_write_exec(slow_simctl, "#!/bin/sh\nif [ \"$3\" = \"devicetypes\" ]; then /bin/echo '{\"devicetypes\":[]}'; exit 0; fi\nread _line < \"" + fifo + "\"\n/bin/echo '" + screen_end_sim_json(udid, "Booted") + "'\n")
+  let slow = match SimulatorScreens::new(w, views, None, simctl=slow_simctl, devices_dir=sdev, first_look_ms=150L, check_darwin=false) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let sstop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { slow.run(w, sstop) })
+    let look = slow.find(w, sstop, id)
+    debug_assert(look is Unknown, "slow cold start past deadline must return Unknown (503)")
+    let v0 = views.version()
+    let _ = host_upkeep::command(w, sstop, ["/bin/sh", "-c", "printf 'go\\n' > \"" + fifo + "\""], 2000)
+    slow.wait_for(w, sstop, 2000L, fn() -> Bool { views.version() > v0 && slow.roster_now().entries.length() == 1 })
+    debug_assert(views.version() > v0 && slow.find(w, sstop, id) is Found(_), "late cold-start result populates cache and bumps views")
+    host_runtime::cancel(sstop)
+  })
+  slow.release(w)
+  helper_rm_tree(sroot)
+}
+
+test "simulator stream: reconnects 3 quick Helper ends, merges concurrent ends by ended_at, fails on 4th, sends gone when stopped" (w : World) {
+  station_sys::set_world(w)
+  let words = screen_end_test_words()
+  let udid = "01234567-89AB-CDEF-0000-123456789ABC"
+  let id = "simulator:" + udid
+  let dev = SimulatorScreen::{ id, udid, title: "iPhone", model: "iPhone", type_id: "", details: None, since: 0L, install_folder: "" }
+  let entry = SimulatorEntry::{ screen: dev, stop: host_runtime::CancelToken::new(), strikes: Mutex::new(capture_strikes_new()), peek_strikes: Mutex::new(capture_strikes_new()) }
+  let base_now = clock_monotonic_us()
+  let run_sim_at = fn(writer_failed : Bool, eof : Bool, opened_at : Int64, ended_at : Int64) -> String {
+    screen_end_with_link(w, fn(link : SocketStream) -> Unit {
+      link.eof = eof
+      let _ = simulator_finish_stream(w, link, words, id, Some(entry), writer_failed, opened_at, ended_at, "the desktop helper closed before sending a picture")
+    })
+  }
+  debug_assert(run_sim_at(true, false, base_now, base_now + 1000L) == "", "writer_failed silent and no strike")
+  debug_assert(run_sim_at(false, true, base_now + 4000000L, base_now + 5000000L) == "", "eof silent and no strike")
+  debug_assert(run_sim_at(false, false, base_now + 9000000L, base_now + 10000000L) == "", "sim quick end #1a")
+  debug_assert(run_sim_at(false, false, base_now + 9500000L, base_now + 10500000L) == "", "sim quick end #1b merged")
+  debug_assert(run_sim_at(false, false, base_now + 14000000L, base_now + 15000000L) == "", "sim quick end #2")
+  debug_assert(run_sim_at(false, false, base_now + 19000000L, base_now + 20000000L) == "", "sim quick end #3")
+  let fourth = run_sim_at(false, false, base_now + 24000000L, base_now + 25000000L)
+  debug_assert(fourth.contains("the desktop helper closed before sending a picture"), "4th quick end emits failed reason: " + fourth)
+  debug_assert(!fourth.contains("\"ended\":\"gone\""), "4th quick end never emits gone")
+
+  host_runtime::cancel(entry.stop)
+  let gone_wire = run_sim_at(false, false, base_now + 29000000L, base_now + 30000000L)
+  debug_assert(gone_wire.contains("\"ended\":\"gone\""), "stopped simulator entry emits gone: " + gone_wire)
+
+  let views = ScreenViews::new()
+  let sims = match SimulatorScreens::new(w, views, None, simctl="/nonexistent", devices_dir="/nonexistent", check_darwin=false) { Ok(s) => s; Err(e) => panic(e) }
+  let live_entry = SimulatorEntry::{ screen: dev, stop: host_runtime::CancelToken::new(), strikes: Mutex::new(capture_strikes_new()), peek_strikes: Mutex::new(capture_strikes_new()) }
+  let prev = sims.state.lock()
+  sims.state.set(SimulatorRoster::{ ..prev, entries: [live_entry], known: true, settled: true, first_by: 0L })
+  sims.state.unlock()
+  let sim_view = views.join(id, screen_end_test_reader(), true, false, 1L)
+  sims.mark_closed(id)
+  debug_assert(host_runtime::cancelled(live_entry.stop), "mark_closed cancels entry.stop")
+  debug_assert(sim_view.ended.load() == 1 && sim_view.end_gone.load() == 1, "mark_closed marks active view gone")
+  sims.release(w)
+}
+
+test "simulator stream: opens by the escaped id a client asks with" (w : World) {
+  station_sys::set_world(w)
+  let udid = "01234567-89AB-CDEF-0000-123456789ABC"
+  let root = screen_end_temp_dir("sim-escaped")
+  let devices = root + "/Devices"
+  let _ = station_sys::mkdir_p(devices)
+  let simctl = root + "/fake-simctl.sh"
+  screen_end_write_exec(simctl, "#!/bin/sh\nexit 1\n")
+  let views = ScreenViews::new()
+  let sims = match SimulatorScreens::new(w, views, None, simctl=simctl, devices_dir=devices, first_look_ms=1L, check_darwin=false) { Ok(s) => s; Err(e) => panic(e) }
+  let device = SimulatorScreen::{ id: "simulator:" + udid, udid, title: "iPhone", model: "iPhone", type_id: "", details: None, since: 1L, install_folder: "" }
+  let _ = sims.apply_list(w, 0, 1, Ok([device]))
+  let open = fn(id : String) -> String {
+    screen_end_with_link(w, fn(link : SocketStream) -> Unit {
+      let _ = desktop_screen_link(w, link, root, root, views, screen_end_test_reader(), "{\"codecs\":[\"h264\"]}", false, id, 0L, None, None, Some(sims))
+    })
+  }
+  // The simulator is found; what fails here is only that there is no Helper to take its picture.
+  for id in ["simulator%3A" + udid, "simulator:" + udid] {
+    let wire = open(id)
+    debug_assert(!wire.contains("404"), "a listed simulator is no missing screen: " + wire)
+    debug_assert(wire.contains("503") && wire.contains("Helper"), "it opens as far as its Helper: " + wire)
+  }
+  sims.release(w)
+  helper_rm_tree(root)
+}

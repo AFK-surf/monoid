@@ -801,3 +801,28 @@ test("a start whose spawn's pid runs again (of unknown standing) is never signal
   assert.equal(s.accounts.list().length, 0);
   assert.ok((proc.kills ?? []).every((r) => r.pid === null), "never asked to end it by its pid");
 });
+
+test("closing one account browser at runtime never calls screens.close()", async () => {
+  const s = setup();
+  let closeCalls = 0;
+  let stoppedNotified = 0;
+  const origClose = s.hub.close.bind(s.hub);
+  s.hub.close = () => {
+    closeCalls++;
+    origClose();
+  };
+  const unstop = s.hub.whenStopping(() => stoppedNotified++);
+  try {
+    const home = s.home("alice");
+    const id = await s.pages.open("profile:alice", "https://login.example.com/a", opts(home, "1"));
+    assert.ok(s.hub.get(id));
+    await s.pages.close("profile:alice");
+    assert.equal(s.hub.get(id), undefined);
+    assert.equal(closeCalls, 0);
+    assert.equal(stoppedNotified, 0);
+  } finally {
+    unstop();
+    await s.accounts.closeAll();
+    assert.equal(closeCalls, 0, "AccountBrowsers.closeAll() itself must not call screens.close()");
+  }
+});

@@ -97,6 +97,14 @@ fn ChromeHost::forget_site_context(self : ChromeHost, session : String, dispose 
 
 fn ChromeHost::drop_site_context(self : ChromeHost, w : World, session : String) -> Unit {
   self.forget_site_context(session, fn(p : ChromeProcess, context : String) -> Unit {
+    if let Ok(rows) = chrome_tabs(w,p,context) {
+      for row in rows {
+        if let Some(id) = station_common::json_str_field(row,"targetId") {
+          let _ = self.views.change_view("browser:"+id,"","gone","")
+          self.views.forget_screen("browser:"+id)
+        }
+      }
+    }
     let _ = chrome_cdp_call(w,p,"Target.disposeBrowserContext",base_codec::json_obj([input_word("browserContextId",context)]))
   })
 }

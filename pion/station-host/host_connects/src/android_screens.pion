@@ -21,8 +21,8 @@ struct AndroidScreen {
   // Its comings and goings, counted (shared as `serial` is, and kept true by `AndroidScreens::change`): odd while it is on
   // adb, even while it is away. While it is away nothing is asked of its serial, which may be another device's by now.
   presence : AtomicInt
-  // The ends of its views' captures, counted for the device, not for each view (`android_strike`).
-  strikes : Mutex[AndroidStrikes]
+  // The ends of its views' captures, counted for the device, not for each view (`capture_strike`).
+  strikes : Mutex[CaptureStrikes]
 }
 
 fn AndroidScreen::serial_now(self : AndroidScreen) -> String {

@@ -12,6 +12,7 @@ import { TestClock } from "effect/testing";
 import { StationBrowser, IDLE_MS, USER_TAB_IDLE_MS } from "../src/browser/browser.ts";
 import { addressOrSearch, extractFirstHttpUrl, normalizeBrowserUrl, siteOfBrowserUrl } from "../src/browser/url.ts";
 import { ScreenHub } from "../src/screens/hub.ts";
+import { RESTARTS_MOST } from "../src/screens/strikes.ts";
 import { described, letGo } from "../src/tools/screen.ts";
 import { Admin } from "../src/api/admin.ts";
 import type { Viewer } from "../src/mesh/credential.ts";
@@ -25,6 +26,7 @@ import { type ChromeHost, type Running, chromeArgs, headfulAgent, parseActivePor
 import { Owners } from "../src/browser/owners.ts";
 import { browserDoor, sessionOfPath, sessionPath } from "../src/browser/proxy.ts";
 import { Tabs } from "../src/browser/tabs.ts";
+import { UserTabs } from "../src/browser/user-tabs.ts";
 import { openAgentsDoor } from "../src/tools/http.ts";
 import { McpEndpoint } from "../src/tools/mcp.ts";
 import WebSocket, { WebSocketServer } from "ws";
@@ -2008,4 +2010,230 @@ test("TabView first-frame fallback caps retries at 3 attempts while keeping scre
   const frame = await pending;
   assert.ok(frame !== null && frame.data.length === pushed.length, "late Page.screencastFrame delivers after fallback retries exhaust");
   v.close();
+});
+
+test("persistent UserTab sleep, page self-close, and Chrome exit finish without gone; discard and popup send gone", async () => {
+  const dir = scratch();
+  const hub = new ScreenHub();
+  let nextId = 0;
+  let browserCdp!: FakeCdp;
+  const viewCdps: FakeCdp[] = [];
+  let chromeKills = 0;
+  let mainServed = false;
+  const chrome: ChromeHost = {
+    find: async () => null,
+    launch: async () => {
+      mainServed = false;
+      browserCdp = new FakeCdp();
+      return { port: 9222, ws: "ws://127.0.0.1/devtools/browser/test", binary: "fake", headless: true, pid: 100, started: 0, userAgent: "fake" };
+    },
+    connect: async () => {
+      if (!mainServed) {
+        mainServed = true;
+        browserCdp.answers["Target.createTarget"] = ({ url }) => {
+          const targetId = `UT-${++nextId}`;
+          browserCdp.emit("Target.targetCreated", { targetInfo: { targetId, type: "page", url, title: "User" } });
+          return { targetId };
+        };
+        browserCdp.answers["Target.closeTarget"] = ({ targetId }) => {
+          browserCdp.emit("Target.targetDestroyed", { targetId });
+          return { success: true };
+        };
+        browserCdp.answers["Target.getTargetInfo"] = ({ targetId }) => ({ targetInfo: { targetId } });
+        return browserCdp;
+      }
+      const c = new FakeCdp();
+      c.answers["Target.attachToTarget"] = () => ({ sessionId: `VS-${viewCdps.length}` });
+      viewCdps.push(c);
+      return c;
+    },
+    kill: async () => { chromeKills++; },
+  };
+  const sb = new StationBrowser({ dir, chrome, screens: hub });
+  try {
+    // 1. Explicit sleep: source stays in ScreenHub (sleeping=true), view reports reopen() === "finished".
+    const id1 = await sb.openUserTab("https://example.com/1");
+    const v1 = await hub.get(id1)!.open({ maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"] });
+    const p1 = v1.next();
+    await hub.sleepScreen(id1);
+    assert.equal(await p1, null);
+    assert.ok(hub.get(id1), "sleeping UserTab remains in ScreenHub");
+    assert.equal(hub.get(id1)!.sleeping?.(), true);
+    assert.equal(v1.reopen?.(), "finished");
+
+    // 2. Page self-close (Target.targetDestroyed) on persistent UserTab: stays in ScreenHub, view finishes cleanly.
+    const v2 = await hub.get(id1)!.open({ maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"] });
+    const p2 = v2.next();
+    browserCdp.emit("Target.targetDestroyed", { targetId: "UT-2" });
+    assert.equal(await p2, null);
+    assert.ok(hub.get(id1));
+    assert.equal(hub.get(id1)!.sleeping?.(), true);
+    assert.equal(v2.reopen?.(), "finished");
+
+    // 3. Explicit discard on persistent UserTab: removed from ScreenHub (view sees source missing -> gone).
+    const id3 = await sb.openUserTab("https://example.com/3");
+    const v3 = await hub.get(id3)!.open({ maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"] });
+    const p3 = v3.next();
+    await hub.closeScreen(id3);
+    assert.equal(await p3, null);
+    assert.equal(hub.get(id3), undefined, "discarded UserTab is removed from ScreenHub");
+
+    // 4. Chrome exit: persistent UserTab stays and finishes cleanly; popup UserTab is removed (gone).
+    const id4 = await sb.openUserTab("https://example.com/4");
+    const v4 = await hub.get(id4)!.open({ maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"] });
+    const p4 = v4.next();
+    browserCdp.emit("Target.targetCreated", { targetInfo: { targetId: "POP-1", type: "page", url: "https://example.com/pop", title: "Pop", openerId: "UT-4" } });
+    const popup = hub.list().find((s) => s.id.startsWith("browser:u_p_"));
+    assert.ok(popup, "popup UserTab added");
+    const vPop = await popup!.open({ maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"] });
+    const pPop = vPop.next();
+    browserCdp.close();
+    await turn();
+    assert.equal(await p4, null);
+    assert.equal(await pPop, null);
+    assert.ok(hub.get(id4), "persistent UserTab remains in ScreenHub after Chrome exit");
+    assert.equal(v4.reopen?.(), "finished");
+    assert.equal(hub.get(popup!.id), undefined, "popup UserTab is removed on Chrome exit");
+    assert.ok(chromeKills >= 1);
+
+    // 5. Chrome crash where view WS breaks BEFORE main WS (and main send fails immediately with connection closed):
+    //    must wait for Tabs.close()/browserStopped() so persistent UserTab finishes ("finished", no Chrome relaunch)
+    //    and station tab is removed ("gone").
+    const id5 = await sb.openUserTab("https://example.com/5");
+    const v5 = await hub.get(id5)!.open({ maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"] });
+    const p5 = v5.next();
+    const viewCdp5 = viewCdps.at(-1)!;
+    // Simulate main CDP send failing immediately before close event arrives on main connection.
+    browserCdp.answers["Target.getTargetInfo"] = () => Promise.reject(new Error("the browser's DevTools connection closed"));
+    viewCdp5.close();
+    await turn();
+    assert.equal(v5.reopen?.(), undefined, "must not immediately return reopen=true on transport error before Tabs.close()");
+    browserCdp.close();
+    await turn();
+    assert.equal(await p5, null);
+    assert.ok(hub.get(id5), "persistent UserTab stays listed after view-first Chrome crash");
+    assert.equal(v5.reopen?.(), "finished", "view-first Chrome crash must finish cleanly without relaunching Chrome");
+  } finally {
+    await sb.close();
+  }
+});
+
+test("runtime close paths (single tab close, Chrome stop, Chrome crash) never call screens.close()", async () => {
+  const dir = scratch();
+  const hub = new ScreenHub();
+  let closeCalls = 0;
+  const origClose = hub.close.bind(hub);
+  hub.close = () => {
+    closeCalls++;
+    origClose();
+  };
+  let stoppedNotified = 0;
+  const unstop = hub.whenStopping(() => stoppedNotified++);
+  let browserCdp!: FakeCdp;
+  const viewCdps: FakeCdp[] = [];
+  let seq = 0;
+  let mainServed = false;
+  const chrome: ChromeHost = {
+    find: async () => null,
+    launch: async () => {
+      mainServed = false;
+      browserCdp = new FakeCdp();
+      return { port: 9223, ws: "ws://127.0.0.1/devtools/browser/runtime", binary: "fake", headless: true, pid: 101, started: 0, userAgent: "fake" };
+    },
+    connect: async () => {
+      if (!mainServed) {
+        mainServed = true;
+        browserCdp.answers["Target.createTarget"] = ({ url }) => {
+          const targetId = `RT-${++seq}`;
+          browserCdp.emit("Target.targetCreated", { targetInfo: { targetId, type: "page", url, title: "Tab" } });
+          return { targetId };
+        };
+        browserCdp.answers["Target.closeTarget"] = ({ targetId }) => {
+          browserCdp.emit("Target.targetDestroyed", { targetId });
+          return { success: true };
+        };
+        return browserCdp;
+      }
+      const c = new FakeCdp();
+      c.answers["Target.attachToTarget"] = () => ({ sessionId: `RS-${viewCdps.length}` });
+      viewCdps.push(c);
+      return c;
+    },
+    kill: async () => {},
+  };
+  const sb = new StationBrowser({ dir, chrome, screens: hub });
+  try {
+    const id = await sb.openUserTab("https://example.com");
+    await hub.closeScreen(id);
+    await sb.openUserTab("https://example.com/2");
+    await sb.stop();
+    assert.equal(closeCalls, 0);
+    assert.equal(stoppedNotified, 0);
+  } finally {
+    unstop();
+    await sb.close();
+    assert.equal(closeCalls, 0, "StationBrowser.close() itself must not call screens.close()");
+  }
+});
+
+test("N4: UserTab peek views use separate CaptureStrikes from regular views", async () => {
+  const dir = scratch();
+  const hub = new ScreenHub();
+  let now = 10_000;
+  let nextId = 0;
+  const browserCdp = new FakeCdp();
+  const viewCdps: { cdp: FakeCdp; sid: string }[] = [];
+  browserCdp.answers["Target.getTargetInfo"] = ({ targetId }) => ({ targetInfo: { targetId } });
+  let tabs!: Tabs;
+  const userTabs = new UserTabs({
+    dir,
+    screens: hub,
+    createTarget: async (url, claim, claimed) => {
+      claim();
+      const targetId = `UTP-${++nextId}`;
+      browserCdp.emit("Target.targetCreated", { targetInfo: { targetId, type: "page", url, title: "UserPeek" } });
+      claimed(targetId, tabs);
+      return { targetId, tabs };
+    },
+  });
+  tabs = new Tabs({
+    cdp: browserCdp,
+    screens: hub,
+    userTabs,
+    connect: async () => {
+      const c = new FakeCdp();
+      const sid = `VSP-${viewCdps.length}`;
+      c.answers["Target.attachToTarget"] = () => ({ sessionId: sid });
+      viewCdps.push({ cdp: c, sid });
+      return c;
+    },
+    now: () => now,
+    activity: () => {},
+  });
+  userTabs.attaching(tabs);
+  await tabs.start();
+  userTabs.attached(tabs);
+  try {
+    const id = await userTabs.openNew("https://example.com/peek");
+    const dropOnce = async (peek: boolean) => {
+      now += 10;
+      const view = await hub.get(id)!.open({ maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"], ...(peek ? { peek: true } : {}) });
+      const pending = view.next();
+      const { cdp, sid } = viewCdps.at(-1)!;
+      now += 1_000;
+      cdp.emit("Target.detachedFromTarget", { sessionId: sid });
+      assert.equal(await pending, null);
+      const reopen = view.reopen?.();
+      view.close();
+      return reopen;
+    };
+
+    for (let i = 0; i < RESTARTS_MOST; i++) assert.equal(await dropOnce(true), true, `UserTab peek quick end #${i + 1} reopens`);
+    for (let i = 0; i < RESTARTS_MOST; i++) assert.equal(await dropOnce(false), true, `UserTab regular quick end #${i + 1} must still reopen`);
+    assert.equal(await dropOnce(true), false, "4th UserTab peek quick end stops reopening");
+    assert.equal(await dropOnce(false), false, "4th UserTab regular quick end stops reopening");
+  } finally {
+    tabs.close();
+    await userTabs.close();
+  }
 });

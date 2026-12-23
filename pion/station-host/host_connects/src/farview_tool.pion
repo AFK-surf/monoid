@@ -5,6 +5,7 @@ import "station_sys"
 
 fn FarviewTabProc::active(self : FarviewTabProc) -> Bool {
   if self.exited.load() != 0 || host_runtime::cancelled(self.token) { return false }
+  if self.pid > 1 && !proc_here(self.pid) { return false }
   match self.inherited { Some(host) => host.state() == 1; None => true }
 }
 
@@ -107,9 +108,12 @@ fn BrowserManager::start_farview(self : BrowserManager, w : World, s : Scope, in
   let done : Channel[Bool] = Channel::new(1)
   let profile_id = match window { Some(window) => window.id; None => id }
   let retain = AtomicInt::new(0)
-  let process = spawn_farview_worker(w,s,install.host,chat_dir,tab_dir,profile_id,url,token,exited,done,self.stop,20000,window=window,retain=Some(retain),data=self.data_dir)?
+  let started_box : Mutex[Int64] = Mutex::new(0L)
+  let process = spawn_farview_worker(w,s,install.host,chat_dir,tab_dir,profile_id,url,token,exited,done,self.stop,20000,window=window,retain=Some(retain),data=self.data_dir,views=Some(self.views),started_out=Some(started_box))?
+  let started = started_box.lock()
+  started_box.unlock()
   let latest_page = Mutex::new(FarviewPageState::{url:"",title:""})
-  let tab = FarviewTabProc::{id,number,profile_id,tab_dir,url,latest_page,has_passkeys:None,agent_port:process.agent,frame_port:process.frame,token,exited,done,retain,inherited:None}
+  let tab = FarviewTabProc::{id,number,profile_id,tab_dir,url,latest_page,has_passkeys:None,agent_port:process.agent,frame_port:process.frame,pid:process.pid,started,token,exited,done,retain,inherited:None}
   let live : Array[FarviewTabProc] = []
   if number == 0 { live.push(tab) }
   for old in self.tabs.get(session).unwrap_or([]) { if old.active() && old.number != number { live.push(old) } }

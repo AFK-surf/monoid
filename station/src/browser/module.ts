@@ -101,7 +101,7 @@ export const BrowserLive = Layer.effectDiscard(
     });
     const farview = yield* Effect.acquireRelease(
       Effect.sync(() => new FarviewTabs({ dir: join(data, "browser", "farview"), config: () => farviewConfig(config.raw()), screens })),
-      (f) => Effect.sync(() => f.close()),
+      (f) => Effect.sync(() => { screens.close(); f.close(); }),
     );
     browser.useFarview(farview);
     // (the chats' tabs an earlier station process left running stay among the screens)

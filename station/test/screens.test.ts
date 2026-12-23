@@ -32,7 +32,7 @@ import { described, letGo, screenTools } from "../src/tools/screen.ts";
 import { CLICK_MS, FLAGS, KEYCODES, MacInput } from "../src/screens/mac-input.ts";
 import { USAGES, SimInput } from "../src/screens/sim-input.ts";
 import type { SimDebug } from "../src/screens/sim-debug.ts";
-import { OPEN_TIMEOUT_MS, SIMCTL, Simulator, Simulators, bootedOf, deviceTypeName, runtimeName, screenOf } from "../src/screens/simulator.ts";
+import { FIRST_LOOK_MOST, OPEN_TIMEOUT_MS, SIMCTL, SIMCTL_RETRY_FIRST_MS, SIMCTL_RETRY_MAX_MS, Simulator, Simulators, bootedOf, deviceTypeName, runSimctlCommand, runtimeName, screenOf } from "../src/screens/simulator.ts";
 import { WindowsDesktop, screenBinary } from "../src/screens/win-desktop.ts";
 import { CaptureStrikes } from "../src/screens/android.ts";
 import { KEYS, WinInput } from "../src/screens/win-input.ts";
@@ -5129,4 +5129,1419 @@ test("a viewer can request desktop thumbnails without driving the screen", async
   assert.deepEqual(await until(v.frames, KIND.preview), packet);
   await v.stream.finish();
   await v.served;
+});
+
+async function statesUntilEnd(frames: FrameIn): Promise<Record<string, unknown>[]> {
+  const states: Record<string, unknown>[] = [];
+  for (;;) {
+    const got = await frames.next();
+    if (!got) break;
+    if (got.kind === KIND.state) states.push(JSON.parse(got.payload.toString("utf8")));
+  }
+  return states;
+}
+
+function makeFakeTimer(start = 1_000) {
+  let now = start;
+  const armed: { at: number; fire: () => void; off: boolean }[] = [];
+  return {
+    now: () => now,
+    after: (ms: number, fire: () => void) => {
+      const entry = { at: now + ms, fire, off: false };
+      armed.push(entry);
+      return () => { entry.off = true; };
+    },
+    advance(ms: number) {
+      const end = now + ms;
+      for (;;) {
+        const next = armed.filter((a) => !a.off && a.at <= end).sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        next.off = true;
+        now = next.at;
+        next.fire();
+      }
+      now = end;
+    },
+    pending: () => armed.filter((a) => !a.off).length,
+  };
+}
+
+async function openScreenId(hub: ScreenHub, id: string) {
+  const mesh = memoryMesh();
+  const station = await mesh.bind({ secretKey: randomBytes(32), alpns: [ALPN], relayUrls: [] });
+  const device = await mesh.bind({ secretKey: randomBytes(32), alpns: [ALPN], relayUrls: [] });
+  const accepting = station.accept();
+  const conn = await device.connect({ id: station.id() }, ALPN);
+  const theirs = (await accepting)!;
+  const stream = await conn.openBi();
+  await writeLine(stream, {
+    method: "POST",
+    path: `/admin/api/screens/${encodeURIComponent(id)}/view`,
+    headers: { "stillfail-lang": "en", "stillfail-build": "0.1.0" },
+    screen: { maxWidth: 1280, maxHeight: 720, codecs: ["h264", "jpeg"], control: true },
+  });
+  const incoming = (await theirs.acceptBi())!;
+  const heard = new Reader(incoming);
+  const head = await heard.line();
+  const served = answerScreen(hub, incoming, heard.carry, head, member, () => true);
+  const client = new Reader(stream);
+  const answer = await client.line();
+  return { stream, served, answer, frames: new FrameIn(stream, client.carry) };
+}
+
+test("browser tab view transient end while still in hub sends clean EOF instead of gone; reopen='finished' sends finished", async () => {
+  const oneFrameThenNull = (reopen: () => boolean | "finished" | undefined, why?: () => string | undefined): ScreenView => {
+    let asked = 0;
+    return {
+      next: async () => (++asked === 1 ? { config: { codec: "h264", width: 64, height: 36, description: new Uint8Array([1, 100, 0, 31]) }, key: true, ts: 1000, data: new Uint8Array([0, 0, 0, 1, 1]) } : null),
+      keyframe() {},
+      async input() {},
+      reopen,
+      ...(why ? { why } : {}),
+      close() {},
+    };
+  };
+  const hub = new ScreenHub();
+  let mode: boolean | "finished" = true;
+  hub.add({
+    id: "browser:T1",
+    kind: "browser",
+    title: () => "Example",
+    size: () => ({ width: 1280, height: 720 }),
+    open: async () => oneFrameThenNull(() => mode, () => "the browser tab connection closed"),
+  });
+
+  // Transient end: clean EOF with no ended state frame.
+  const first = await openScreenId(hub, "browser:T1");
+  assert.equal(first.answer.status, 200);
+  const firstStates = await statesUntilEnd(first.frames);
+  await first.served;
+  assert.equal(firstStates.find((s) => "ended" in s), undefined);
+
+  // Over RESTARTS_MOST: ended with station.screen.failed containing why (never "gone").
+  mode = false;
+  const over = await openScreenId(hub, "browser:T1");
+  assert.equal(over.answer.status, 200);
+  const overStates = await statesUntilEnd(over.frames);
+  await over.served;
+  const overEnded = String(overStates.find((s) => typeof s.ended === "string")?.ended ?? "");
+  assert.notEqual(overEnded, "gone");
+  assert.match(overEnded, /the browser tab connection closed/);
+
+  // Persistent user tab sleep: ended="finished" (never "gone", not clean EOF).
+  mode = "finished";
+  const slept = await openScreenId(hub, "browser:T1");
+  assert.equal(slept.answer.status, 200);
+  const sleptStates = await statesUntilEnd(slept.frames);
+  await slept.served;
+  assert.equal(sleptStates.find((s) => typeof s.ended === "string")?.ended, "finished");
+});
+
+test("Simulator HelperView crash sends clean EOF for first 3 quick ends and station.screen.failed on 4th (never gone); steady >= 30s resets", async () => {
+  const timer = makeFakeTimer(10_000);
+  const hub = new ScreenHub();
+  const udid = "CCCCCCCC-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  const sockets: net.Socket[] = [];
+  const server = net.createServer((sock) => {
+    sockets.push(sock);
+    let handshaked = false;
+    let sentFrame = false;
+    sock.on("data", (chunk) => {
+      if (!handshaked && chunk.includes(10)) {
+        handshaked = true;
+        sock.write(helperMessage(1, Buffer.from(JSON.stringify({ width: 64, height: 36, codec: "jpeg", encoder: "fake" }))));
+        return;
+      }
+      if (handshaked && !sentFrame) {
+        sentFrame = true;
+        sock.write(helperMessage(3, Buffer.concat([Buffer.from([1, 0, 0, 0, 0, 0, 0, 3, 232]), Buffer.from([0xff, 0xd8, 0xff, 0xd9])])));
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  const helper = {
+    connect: async (req: unknown) => {
+      const s = net.connect(port, "127.0.0.1");
+      await new Promise<void>((resolve, reject) => { s.once("connect", resolve); s.once("error", reject); });
+      s.write(`${JSON.stringify(req)}\n`);
+      return s;
+    },
+  } as unknown as HelperApp;
+  let booted = true;
+  const sims = new Simulators({
+    screens: hub,
+    helper,
+    timer,
+    devices: "/nonexistent-coresim-test",
+    run: async (_file, args) =>
+      args.includes("devices")
+        ? JSON.stringify({ devices: { "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [{ udid, name: "Sim", state: booted ? "Booted" : "Shutdown", deviceTypeIdentifier: "t" }] } })
+        : JSON.stringify({ devicetypes: [] }),
+  });
+  try {
+    await sims.refresh();
+    const simId = `simulator:${udid}`;
+    const crashAndCollect = async (livedMs: number) => {
+      timer.advance(10);
+      const before = sockets.length;
+      const v = await openScreenId(hub, simId);
+      assert.equal(v.answer.status, 200);
+      const states: Record<string, unknown>[] = [];
+      for (;;) {
+        const got = await v.frames.next();
+        assert.ok(got);
+        if (got.kind === KIND.state) states.push(JSON.parse(got.payload.toString("utf8")));
+        if (got.kind === KIND.video) break;
+      }
+      timer.advance(livedMs);
+      sockets[before]!.destroy();
+      const rest = await statesUntilEnd(v.frames);
+      await v.served;
+      return [...states, ...rest].find((s) => typeof s.ended === "string")?.ended;
+    };
+
+    // RESTARTS_MOST = 3: first 3 quick ends send clean EOF (no ended state), 4th ends with station.screen.failed.
+    assert.equal(await crashAndCollect(1_000), undefined);
+    assert.equal(await crashAndCollect(1_000), undefined);
+    assert.equal(await crashAndCollect(1_000), undefined);
+    const fourth = String((await crashAndCollect(1_000)) ?? "");
+    assert.notEqual(fourth, "gone");
+    assert.match(fourth, /helper/i);
+
+    // Steady view (>= 30s) resets the strike row so the next quick crash reopens cleanly.
+    assert.equal(await crashAndCollect(30_000), undefined);
+    assert.equal(await crashAndCollect(1_000), undefined);
+
+    // Real shutdown sends ended="gone".
+    const v = await openScreenId(hub, simId);
+    assert.equal(v.answer.status, 200);
+    for (;;) {
+      const got = await v.frames.next();
+      assert.ok(got);
+      if (got.kind === KIND.video) break;
+    }
+    booted = false;
+    await sims.refresh();
+    const ended = (await statesUntilEnd(v.frames)).find((s) => typeof s.ended === "string")?.ended;
+    await v.served;
+    assert.equal(ended, "gone");
+  } finally {
+    sims.close();
+    for (const s of sockets) s.destroy();
+    server.close();
+  }
+});
+
+test("Simulators.close() with stopping fires hub stopping before removing sources", async () => {
+  const hub = new ScreenHub();
+  const udid = "DDDDDDDD-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  const sockets: net.Socket[] = [];
+  const server = net.createServer((sock) => {
+    sockets.push(sock);
+    let handshaked = false;
+    let sentFrame = false;
+    sock.on("data", (chunk) => {
+      if (!handshaked && chunk.includes(10)) {
+        handshaked = true;
+        sock.write(helperMessage(1, Buffer.from(JSON.stringify({ width: 64, height: 36, codec: "jpeg", encoder: "fake" }))));
+        return;
+      }
+      if (handshaked && !sentFrame) {
+        sentFrame = true;
+        sock.write(helperMessage(3, Buffer.concat([Buffer.from([1, 0, 0, 0, 0, 0, 0, 3, 232]), Buffer.from([0xff, 0xd8, 0xff, 0xd9])])));
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  const helper = {
+    connect: async (req: unknown) => {
+      const s = net.connect(port, "127.0.0.1");
+      await new Promise<void>((resolve, reject) => { s.once("connect", resolve); s.once("error", reject); });
+      s.write(`${JSON.stringify(req)}\n`);
+      return s;
+    },
+  } as unknown as HelperApp;
+  const sims = new Simulators({
+    screens: hub,
+    helper,
+    stopping: () => hub.close(),
+    devices: "/nonexistent-coresim-test",
+    run: async (_file, args) =>
+      args.includes("devices")
+        ? JSON.stringify({ devices: { "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [{ udid, name: "SimStop", state: "Booted", deviceTypeIdentifier: "t" }] } })
+        : JSON.stringify({ devicetypes: [] }),
+  });
+  try {
+    await sims.refresh();
+    const v = await openScreenId(hub, `simulator:${udid}`);
+    assert.equal(v.answer.status, 200);
+    for (;;) {
+      const got = await v.frames.next();
+      assert.ok(got);
+      if (got.kind === KIND.video) break;
+    }
+    sims.close();
+    const ended = (await statesUntilEnd(v.frames)).find((s) => typeof s.ended === "string")?.ended;
+    await v.served;
+    assert.equal(ended, "stopping");
+  } finally {
+    sims.close();
+    for (const s of sockets) s.destroy();
+    server.close();
+  }
+});
+
+test("Simulators cold start waits up to FIRST_LOOK_MOST on tellScreens, refreshForList, and ready; unknown answers 503 not 404", async () => {
+  const udid = "EEEEEEEE-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  const helper = {} as HelperApp;
+  const fakeStore = { sessionWs: () => null, getSession: () => null } as never;
+  const simPayload = JSON.stringify({
+    devices: { "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [{ udid, name: "ColdSim", state: "Booted", deviceTypeIdentifier: "t" }] },
+  });
+
+  // 1. Slow initial simctl: tellScreens holds the list until simctl responds, then later changes push immediately.
+  {
+    const timer = makeFakeTimer(0);
+    const hub = new ScreenHub();
+    let releaseSimctl!: (out: string) => void;
+    let calls = 0;
+    const sims = new Simulators({
+      screens: hub,
+      helper,
+      timer,
+      devices: "/nonexistent-coresim-test",
+      run: async (_file, args) => {
+        if (!args.includes("devices")) return JSON.stringify({ devicetypes: [] });
+        calls++;
+        return new Promise<string>((resolve) => { releaseSimctl = resolve; });
+      },
+    });
+    const untell = hub.teller(sims);
+    const pushes: string[][] = [];
+    const fakeEvents = {
+      tellsScreens: () => true,
+      screens: (build: (lang: "en") => (v: InWorkspace) => { screens: { id: string }[] }) => {
+        pushes.push(build("en")({ workspace: "ws-a", home: true }).screens.map((s) => s.id));
+      },
+    } as unknown as Events;
+    const off = tellScreens(fakeEvents, hub, fakeStore);
+    void sims.start();
+    hub.changed();
+    await settle();
+    assert.equal(pushes.length, 0, "must not push a simulator-less list while first simctl list is pending");
+    releaseSimctl(simPayload);
+    await settle();
+    assert.equal(pushes.length, 1);
+    assert.deepEqual(pushes[0], [`simulator:${udid}`]);
+    // Warm subsequent refreshForList waits for a read started after the ask (up to FIRST_LOOK_MOST).
+    let listDone = false;
+    const warm = sims.refreshForList().then(() => { listDone = true; });
+    await settle();
+    assert.equal(listDone, false, "warm refreshForList waits for a fresh read");
+    assert.equal(calls, 2);
+    releaseSimctl(simPayload);
+    await warm;
+    assert.equal(listDone, true);
+    // Pushes (tellScreens) use the cache and do not trigger a new simctl read.
+    hub.changed();
+    assert.equal(calls, 2, "tellScreens push uses cache without triggering simctl");
+    assert.equal(pushes.length, 2, "warm push sends immediately without waiting");
+    off();
+    untell();
+    sims.close();
+  }
+
+  // 1b. Active ask while an older read is already in flight waits for a read started AFTER the ask; warm open gets 503 on failure/timeout, 404 only after clean read.
+  {
+    const timer = makeFakeTimer(0);
+    const hub = new ScreenHub();
+    const pending: ((out: string) => void)[] = [];
+    const newUdid = "99999999-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+    const newSimPayload = JSON.stringify({
+      devices: { "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [{ udid: newUdid, name: "NewSim", state: "Booted", deviceTypeIdentifier: "t" }] },
+    });
+    const sims = new Simulators({
+      screens: hub,
+      helper,
+      timer,
+      devices: "/nonexistent-coresim-test",
+      run: async (_file, args) => {
+        if (!args.includes("devices")) return JSON.stringify({ devicetypes: [] });
+        return new Promise<string>((resolve) => { pending.push(resolve); });
+      },
+    });
+    const unfind = hub.finder((id, o) => (id.startsWith("simulator:") ? sims.ready(id, o) : undefined));
+    // Initial read succeeds with empty list.
+    const startP = sims.start();
+    await settle();
+    pending.shift()!(JSON.stringify({ devices: {} }));
+    await startP;
+
+    // Start an older background read (pre-boot), then actively ask for the list: must trigger and wait for a newer read.
+    const oldRead = sims.refresh();
+    await settle();
+    assert.equal(pending.length, 1);
+    let listDone = false;
+    const activeList = sims.refreshForList().then(() => { listDone = true; });
+    await settle();
+    // Completing the older read alone must NOT satisfy the active ask.
+    pending.shift()!(JSON.stringify({ devices: {} }));
+    await oldRead;
+    await settle();
+    assert.equal(listDone, false, "must wait for the read that started after the ask");
+    assert.equal(pending.length, 1, "follow-up read started after older read");
+    pending.shift()!(newSimPayload);
+    await activeList;
+    assert.ok(hub.get(`simulator:${newUdid}`), "fresh read sees newly booted simulator");
+
+    // Opening an unlisted simulator when the fresh read hangs -> 503 (never 404).
+    const openHang = openScreenId(hub, `simulator:${udid}`);
+    await settle();
+    timer.advance(FIRST_LOOK_MOST);
+    const vHang = await openHang;
+    assert.equal(vHang.answer.status, 503);
+    await vHang.served;
+    pending.shift()!(newSimPayload);
+    await settle();
+
+    // Opening an unlisted simulator when the fresh read completes cleanly without it -> 404.
+    const openMiss = openScreenId(hub, `simulator:${udid}`);
+    await settle();
+    pending.shift()!(newSimPayload);
+    const vMiss = await openMiss;
+    assert.equal(vMiss.answer.status, 404);
+    await vMiss.served;
+
+    unfind();
+    sims.close();
+  }
+
+  // 2. Hung initial simctl: tellScreens/refreshForList cap at FIRST_LOOK_MOST; opening returns 503 (never 404).
+  {
+    const timer = makeFakeTimer(0);
+    const hub = new ScreenHub();
+    const sims = new Simulators({
+      screens: hub,
+      helper,
+      timer,
+      devices: "/nonexistent-coresim-test",
+      run: () => new Promise<string>(() => {}),
+    });
+    const unfind = hub.finder((id, o) => (id.startsWith("simulator:") ? sims.ready(id, o) : undefined));
+    const untell = hub.teller(sims);
+    void sims.start();
+    let listDone = false;
+    const listing = sims.refreshForList().then(() => { listDone = true; });
+    const opening = openScreenId(hub, `simulator:${udid}`);
+    await settle();
+    assert.equal(listDone, false);
+    timer.advance(FIRST_LOOK_MOST - 1);
+    await settle();
+    assert.equal(listDone, false);
+    timer.advance(1);
+    await listing;
+    assert.equal(listDone, true);
+    const v = await opening;
+    assert.equal(v.answer.status, 503);
+    await v.served;
+    unfind();
+    untell();
+    sims.close();
+  }
+
+  // 3. Failing initial simctl (non-ENOENT): opening returns 503, never 404.
+  {
+    const timer = makeFakeTimer(0);
+    const hub = new ScreenHub();
+    const sims = new Simulators({
+      screens: hub,
+      helper,
+      timer,
+      devices: "/nonexistent-coresim-test",
+      run: async () => { throw new Error("CoreSimulator busy"); },
+    });
+    const unfind = hub.finder((id, o) => (id.startsWith("simulator:") ? sims.ready(id, o) : undefined));
+    await sims.start();
+    const v = await openScreenId(hub, `simulator:${udid}`);
+    assert.equal(v.answer.status, 503);
+    await v.served;
+    unfind();
+    sims.close();
+  }
+
+  // 4. Missing simctl: 0 ms wait and 404 while absent; once installed later, active asks discover it and list simulators.
+  {
+    const timer = makeFakeTimer(0);
+    const hub = new ScreenHub();
+    let installed = false;
+    let ran = 0;
+    const sims = new Simulators({
+      screens: hub,
+      helper,
+      timer,
+      hasSimctl: async () => installed,
+      devices: "/nonexistent-coresim-test",
+      run: async (_file, args) => {
+        ran++;
+        if (!args.includes("devices")) return JSON.stringify({ devicetypes: [] });
+        return simPayload;
+      },
+    });
+    const unfind = hub.finder((id, o) => (id.startsWith("simulator:") ? sims.ready(id, o) : undefined));
+    await sims.start();
+    assert.equal(ran, 0);
+    assert.equal(sims.first(new AbortController().signal), null);
+    const v = await openScreenId(hub, `simulator:${udid}`);
+    assert.equal(v.answer.status, 404);
+    await v.served;
+    assert.equal(ran, 0, "still missing: no process spawned");
+
+    // Xcode installed later: active ask re-checks file existence, reads simctl, and lists the simulator.
+    installed = true;
+    await sims.refreshForList();
+    assert.ok(ran >= 1);
+    assert.ok(hub.get(`simulator:${udid}`), "simulator discovered after simctl appears later");
+    unfind();
+    sims.close();
+  }
+});
+
+test("desktop HelperView keeps why() undefined so captureEnded uses localized captureEndedUnsaid", async () => {
+  class FakePipe extends EventEmitter {
+    write() { return true; }
+    destroy() { this.emit("close"); }
+  }
+  const pipe = new FakePipe();
+  // No strikes passed -> desktop view.
+  const view = new HelperView("jpeg", pipe, () => {});
+  pipe.emit("data", helperMessage(1, Buffer.from(JSON.stringify({ width: 64, height: 36, codec: "jpeg", encoder: "fake" }))));
+  await view.ready;
+  const pending = view.next();
+  pipe.destroy();
+  assert.equal(await pending, null);
+  assert.equal(view.reopen(), undefined);
+  assert.equal(view.why(), undefined, "desktop HelperView must not embed raw English error in localized captureEnded");
+});
+
+test("Simulators retries simctl failures with 2s..60s backoff, treats invalid JSON and missing devices as failures, clears on success, and cancels on close", async () => {
+  const udid = "FFFFFFFF-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  const timer = makeFakeTimer(0);
+  const hub = new ScreenHub();
+  let mode: "bad-json" | "no-devices" | "fail" | "ok" = "bad-json";
+  let listCalls = 0;
+  const good = JSON.stringify({
+    devices: { "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [{ udid, name: "RetrySim", state: "Booted", deviceTypeIdentifier: "t" }] },
+  });
+  const sims = new Simulators({
+    screens: hub,
+    helper: {} as HelperApp,
+    timer,
+    devices: "/nonexistent-coresim-test",
+    run: async (_file, args) => {
+      if (!args.includes("devices")) return JSON.stringify({ devicetypes: [] });
+      listCalls++;
+      if (mode === "bad-json") return "{not-json";
+      if (mode === "no-devices") return JSON.stringify({ ok: true });
+      if (mode === "fail") throw new Error("CoreSimulator busy");
+      return good;
+    },
+  });
+  const unfind = hub.finder((id, o) => (id.startsWith("simulator:") ? sims.ready(id, o) : undefined));
+  try {
+    // 1. Invalid JSON counts as failure and arms the first 2s retry.
+    await sims.start();
+    assert.equal(listCalls, 1);
+
+    // 2. At 2s, retry runs with missing `devices` object -> treated as failure, doubles to 4s.
+    mode = "no-devices";
+    timer.advance(SIMCTL_RETRY_FIRST_MS - 1);
+    await settle();
+    assert.equal(listCalls, 1, "must not retry before 2000 ms");
+    timer.advance(1);
+    await settle();
+    assert.equal(listCalls, 2, "retries at 2000 ms");
+
+    // 3. Step through doubling backoff until capped at SIMCTL_RETRY_MAX_MS.
+    mode = "fail";
+    const expectedDelays = [4_000, 8_000, 16_000, 32_000, 60_000, 60_000];
+    for (const delay of expectedDelays) {
+      const n: number = listCalls;
+      timer.advance(delay - 1);
+      await settle();
+      assert.equal(listCalls, n, `must not retry before ${delay} ms`);
+      timer.advance(1);
+      await settle();
+      assert.equal(listCalls, n + 1, `retries at ${delay} ms`);
+    }
+
+    // Before any success, opening still answers 503 (never 404).
+    const vBad = await openScreenId(hub, `simulator:${udid}`);
+    assert.equal(vBad.answer.status, 503);
+    await vBad.served;
+
+    // 4. Success clears backoff and populates simulator.
+    mode = "ok";
+    timer.advance(SIMCTL_RETRY_MAX_MS);
+    await settle();
+    assert.ok(hub.get(`simulator:${udid}`));
+    const afterOk = listCalls;
+    timer.advance(SIMCTL_RETRY_MAX_MS * 2);
+    await settle();
+    assert.equal(listCalls, afterOk, "no retry scheduled after success");
+
+    // 5. Subsequent failure restarts at 2s (not 60s), keeps cached list, and close() cancels pending retry.
+    mode = "fail";
+    await sims.refresh();
+    assert.ok(hub.get(`simulator:${udid}`), "cached simulator stays listed on transient failure");
+    const afterFail = listCalls;
+    assert.equal(timer.pending(), 1);
+    timer.advance(SIMCTL_RETRY_FIRST_MS - 1);
+    await settle();
+    assert.equal(listCalls, afterFail, "restarts backoff at 2000 ms after success");
+    sims.close();
+    assert.equal(timer.pending(), 0, "close cancels pending retry timer");
+  } finally {
+    unfind();
+    sims.close();
+  }
+});
+
+test("Simulators discard rejects stale in-flight simctl read started before shutdown and re-reads", async () => {
+  const udid = "12121212-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  const udid2 = "23232323-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  const timer = makeFakeTimer(0);
+  const hub = new ScreenHub();
+  const bootedJson = JSON.stringify({
+    devices: { "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [{ udid, name: "DropSim", state: "Booted", deviceTypeIdentifier: "t1" }] },
+  });
+  const twoBootedJson = JSON.stringify({
+    devices: {
+      "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [
+        { udid, name: "DropSim", state: "Booted", deviceTypeIdentifier: "t1" },
+        { udid: udid2, name: "DropSim2", state: "Booted", deviceTypeIdentifier: "t2" },
+      ],
+    },
+  });
+  const shutdownJson = JSON.stringify({
+    devices: { "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [{ udid, name: "DropSim", state: "Shutdown", deviceTypeIdentifier: "t1" }] },
+  });
+
+  // Part 1: discard during in-flight `simctl list -j devices` — before the follow-up re-read returns, the shut-down simulator must never reappear even briefly.
+  {
+    let listCalls = 0;
+    const held: ((v: string) => void)[] = [];
+    let holdReads = false;
+    const sims = new Simulators({
+      screens: hub,
+      helper: {} as HelperApp,
+      timer,
+      devices: "/nonexistent-coresim-test",
+      run: async (_file, args) => {
+        if (args[0] === "shutdown") return "";
+        if (!args.includes("devices")) return JSON.stringify({ devicetypes: [] });
+        listCalls++;
+        if (holdReads) {
+          return new Promise<string>((resolve) => held.push(resolve));
+        }
+        return bootedJson;
+      },
+    });
+    try {
+      await sims.refresh();
+      assert.ok(hub.get(`simulator:${udid}`));
+
+      // Hold both the stale in-flight read (#2) and the follow-up re-read (#3).
+      holdReads = true;
+      const staleRefresh = sims.refresh();
+      await settle();
+      assert.equal(held.length, 1);
+
+      // Shutdown finishes while the stale read is still in flight.
+      await hub.closeScreen(`simulator:${udid}`);
+      assert.equal(hub.get(`simulator:${udid}`), undefined, "discard removes simulator immediately");
+
+      let reappeared = false;
+      const unwatch = hub.watch((sources) => {
+        if (sources.some((s) => s.id === `simulator:${udid}`)) reappeared = true;
+      });
+      try {
+        // Release stale read #2 with pre-shutdown Booted snapshot while follow-up re-read #3 is still held.
+        held.shift()!(bootedJson);
+        await staleRefresh;
+        await settle();
+        assert.equal(reappeared, false, "shut-down simulator must never be re-added by stale read even momentarily");
+        assert.equal(hub.get(`simulator:${udid}`), undefined, "shut-down simulator stays absent before follow-up re-read returns");
+        assert.equal(listCalls, 3, "follow-up re-read started");
+        assert.equal(held.length, 1, "follow-up re-read is in flight");
+
+        held.shift()!(shutdownJson);
+        await settle();
+        assert.equal(reappeared, false);
+        assert.equal(hub.get(`simulator:${udid}`), undefined);
+      } finally {
+        unwatch();
+      }
+    } finally {
+      sims.close();
+    }
+  }
+
+  // Part 2: discard during in-flight `#typed` (`simctl list -j devicetypes`) — stale scan must not add new devices before the follow-up re-read completes.
+  {
+    const hub2 = new ScreenHub();
+    let listCalls = 0;
+    let holdDevices = false;
+    let holdDevicetypes = false;
+    const heldDevices: ((v: string) => void)[] = [];
+    const heldTypes: ((v: string) => void)[] = [];
+    const sims = new Simulators({
+      screens: hub2,
+      helper: {} as HelperApp,
+      timer,
+      devices: "/nonexistent-coresim-test",
+      run: async (_file, args) => {
+        if (args[0] === "shutdown") return "";
+        if (args.includes("devicetypes")) {
+          if (holdDevicetypes) return new Promise<string>((resolve) => heldTypes.push(resolve));
+          return JSON.stringify({ devicetypes: [] });
+        }
+        listCalls++;
+        if (holdDevices) return new Promise<string>((resolve) => heldDevices.push(resolve));
+        return listCalls === 1 ? bootedJson : twoBootedJson;
+      },
+    });
+    try {
+      await sims.refresh();
+      assert.ok(hub2.get(`simulator:${udid}`));
+
+      // Start read #2 which sees udid + udid2 and pauses inside #typed("t2") (`devicetypes`).
+      holdDevicetypes = true;
+      const scan2 = sims.refresh();
+      await settle();
+      assert.equal(heldTypes.length, 1, "paused inside #typed devicetypes");
+
+      // Discard udid while scan #2 is inside #typed, and hold follow-up read #3.
+      holdDevices = true;
+      await hub2.closeScreen(`simulator:${udid}`);
+      assert.equal(hub2.get(`simulator:${udid}`), undefined);
+
+      let addedFromStale = false;
+      const unwatch = hub2.watch((sources) => {
+        if (sources.some((s) => s.id === `simulator:${udid2}`)) addedFromStale = true;
+      });
+      try {
+        // Finish #typed for stale scan #2 while read #3 is held: second `#staleBefore` guard must reject adding udid2.
+        heldTypes.shift()!(JSON.stringify({ devicetypes: [] }));
+        await scan2;
+        await settle();
+        assert.equal(addedFromStale, false, "stale scan must not publish sources after discard during #typed");
+        assert.equal(hub2.get(`simulator:${udid2}`), undefined, "udid2 must not appear before follow-up re-read completes");
+        assert.equal(heldDevices.length, 1, "follow-up re-read started");
+
+        heldDevices.shift()!(JSON.stringify({ devices: {} }));
+        await settle();
+        assert.equal(hub2.list().length, 0);
+      } finally {
+        unwatch();
+      }
+    } finally {
+      sims.close();
+    }
+  }
+});
+
+test("N1: Simulators cold-start ready and refreshForList wait for a read started after the ask and keep full FIRST_LOOK_MOST budget after firstBy", async () => {
+  const udidA = "A1A1A1A1-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  const udidB = "B2B2B2B2-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  const udidC = "C3C3C3C3-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  const payloadOf = (udid: string) =>
+    JSON.stringify({ devices: { "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [{ udid, name: "Sim", state: "Booted", deviceTypeIdentifier: "t" }] } });
+
+  // 1. Cold start: in-flight read #1 started BEFORE ready()/refreshForList() and misses newly booted udidA; must wait for read #2 instead of answering 404.
+  {
+    const timer = makeFakeTimer(0);
+    const hub = new ScreenHub();
+    const pending: ((out: string) => void)[] = [];
+    const sims = new Simulators({
+      screens: hub,
+      helper: {} as HelperApp,
+      timer,
+      devices: "/nonexistent-coresim-test",
+      run: async (_file, args) => {
+        if (!args.includes("devices")) return JSON.stringify({ devicetypes: [] });
+        return new Promise<string>((resolve) => pending.push(resolve));
+      },
+    });
+    const unfind = hub.finder((id, o) => (id.startsWith("simulator:") ? sims.ready(id, o) : undefined));
+    try {
+      void sims.start();
+      await settle();
+      assert.equal(pending.length, 1, "cold-start read #1 is in flight");
+
+      let listDone = false;
+      const listP = sims.refreshForList().then(() => { listDone = true; });
+      let readyDone = false;
+      let readyErr: unknown = null;
+      const readyP = sims.ready(`simulator:${udidA}`).then(() => { readyDone = true; }, (e) => { readyDone = true; readyErr = e; });
+      await settle();
+
+      // Read #1 returns empty (started before udidA booted): must NOT satisfy active asks.
+      pending.shift()!(JSON.stringify({ devices: {} }));
+      await settle();
+      assert.equal(listDone, false, "cold-start refreshForList must not accept read started before the ask");
+      assert.equal(readyDone, false, "cold-start ready must not accept stale empty read and answer 404");
+      assert.equal(pending.length, 1, "follow-up read #2 started after the ask");
+
+      // Read #2 sees udidA: both resolve cleanly with udidA present.
+      pending.shift()!(payloadOf(udidA));
+      await Promise.all([listP, readyP]);
+      assert.equal(readyErr, null);
+      assert.ok(hub.get(`simulator:${udidA}`), "udidA found by read #2");
+    } finally {
+      unfind();
+      sims.close();
+    }
+  }
+
+  // 2. Ready returns immediately once target appears from an in-flight read without waiting for the follow-up read.
+  {
+    const timer = makeFakeTimer(0);
+    const hub = new ScreenHub();
+    const pending: ((out: string) => void)[] = [];
+    const sims = new Simulators({
+      screens: hub,
+      helper: {} as HelperApp,
+      timer,
+      devices: "/nonexistent-coresim-test",
+      run: async (_file, args) => {
+        if (!args.includes("devices")) return JSON.stringify({ devicetypes: [] });
+        return new Promise<string>((resolve) => pending.push(resolve));
+      },
+    });
+    try {
+      void sims.start();
+      await settle();
+      let readyDone = false;
+      const readyP = sims.ready(`simulator:${udidB}`).then(() => { readyDone = true; });
+      await settle();
+      // Read #1 already contains udidB; read #2 stays held.
+      pending.shift()!(payloadOf(udidB));
+      await readyP;
+      assert.equal(readyDone, true, "ready returns immediately once target is listed");
+      assert.ok(hub.get(`simulator:${udidB}`));
+      // Follow-up read #2 runs in the background without blocking ready().
+      await settle();
+      assert.equal(pending.length, 1, "did not wait for follow-up read #2");
+      pending.shift()!(payloadOf(udidB));
+    } finally {
+      sims.close();
+    }
+  }
+
+  // 3. After cold-start firstBy expires, active asks still wait up to FIRST_LOOK_MOST from the ask time (never 0 ms / instant 503).
+  {
+    const timer = makeFakeTimer(0);
+    const hub = new ScreenHub();
+    const pending: ((out: string) => void)[] = [];
+    const sims = new Simulators({
+      screens: hub,
+      helper: {} as HelperApp,
+      timer,
+      devices: "/nonexistent-coresim-test",
+      run: async (_file, args) => {
+        if (!args.includes("devices")) return JSON.stringify({ devicetypes: [] });
+        return new Promise<string>((resolve) => pending.push(resolve));
+      },
+    });
+    try {
+      void sims.start();
+      await settle();
+      // Advance past cold-start firstBy while initial read #1 is still hung.
+      timer.advance(FIRST_LOOK_MOST + 1_000);
+      assert.equal(sims.first(new AbortController().signal), null, "push first() still returns null after firstBy");
+
+      let readySettled = false;
+      let readyErr: unknown = null;
+      const readyP = sims.ready(`simulator:${udidC}`).then(() => { readySettled = true; }, (e) => { readySettled = true; readyErr = e; });
+      let listSettled = false;
+      const listP = sims.refreshForList().then(() => { listSettled = true; });
+      await settle();
+      assert.equal(readySettled, false, "ready after firstBy must still wait, not fail with 503 immediately");
+      assert.equal(listSettled, false, "refreshForList after firstBy must still wait");
+
+      // Advance almost to the new ask's FIRST_LOOK_MOST budget: still waiting.
+      timer.advance(FIRST_LOOK_MOST - 1);
+      await settle();
+      assert.equal(readySettled, false);
+      assert.equal(listSettled, false);
+
+      // Complete read #1 (empty) and read #2 (with udidC) right before the budget expires: both succeed.
+      pending.shift()!(JSON.stringify({ devices: {} }));
+      await settle();
+      pending.shift()!(payloadOf(udidC));
+      await Promise.all([readyP, listP]);
+      assert.equal(readyErr, null);
+      assert.ok(hub.get(`simulator:${udidC}`));
+    } finally {
+      sims.close();
+    }
+  }
+});
+
+test("N2: station shutdown during mediaDatagrams or 200 header write never emits gone", async () => {
+  // 1. Shutdown during await stream.mediaDatagrams: closes view, writes nothing (no 200, no gone).
+  {
+    const hub = new ScreenHub();
+    const viewClosed: boolean[] = [];
+    const source: ScreenSource = {
+      id: "browser:N2-DG",
+      kind: "browser",
+      peek: true,
+      title: () => "DG",
+      size: () => ({ width: 64, height: 36 }),
+      open: async () => ({
+        next: async () => null,
+        keyframe() {},
+        async input() {},
+        close() { viewClosed.push(true); },
+      }),
+    };
+    const remove = hub.add(source);
+    const mesh = memoryMesh();
+    const station = await mesh.bind({ secretKey: randomBytes(32), alpns: [ALPN], relayUrls: [] });
+    const device = await mesh.bind({ secretKey: randomBytes(32), alpns: [ALPN], relayUrls: [] });
+    const accepting = station.accept();
+    const conn = await device.connect({ id: station.id() }, ALPN);
+    const theirs = (await accepting)!;
+    const stream = await conn.openBi();
+    await writeLine(stream, {
+      method: "POST",
+      path: "/admin/api/screens/browser%3AN2-DG/view",
+      headers: { "stillfail-lang": "en", "stillfail-build": "0.1.0" },
+      screen: { maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"], control: true, datagrams: 42 },
+    });
+    const incoming = (await theirs.acceptBi())!;
+    const heard = new Reader(incoming);
+    const head = await heard.line();
+    let releaseDg!: (ok: boolean) => void;
+    let dgCalled!: () => void;
+    const dgWaiting = new Promise<void>((r) => (dgCalled = r));
+    const writes: Buffer[] = [];
+    const wrapped: Stream = {
+      read: () => incoming.read(),
+      write: (b) => { writes.push(b); return incoming.write(b); },
+      finish: () => incoming.finish(),
+      stopped: () => incoming.stopped(),
+      reset: (c) => incoming.reset(c),
+      mediaDatagrams: () => {
+        dgCalled();
+        return new Promise<boolean>((r) => (releaseDg = r));
+      },
+    };
+    const served = answerScreen(hub, wrapped, heard.carry, head, member, () => true);
+    await dgWaiting;
+    // Station shuts down (hub.close() then source removed) while mediaDatagrams is in flight.
+    hub.close();
+    remove();
+    releaseDg(true);
+    await served;
+    assert.equal(viewClosed.length, 1, "opened view closed on shutdown during mediaDatagrams");
+    assert.equal(writes.length, 0, "must not write 200 or gone after shutdown during mediaDatagrams");
+  }
+
+  // 2. Shutdown during await writeLine(200) (both regular and peek views): emits stopping, never gone.
+  for (const peek of [false, true]) {
+    const hub = new ScreenHub();
+    const id = peek ? "browser:N2-HDR-PEEK" : "browser:N2-HDR";
+    let closeView = () => {};
+    const source: ScreenSource = {
+      id,
+      kind: "browser",
+      peek: true,
+      title: () => "HDR",
+      size: () => ({ width: 64, height: 36 }),
+      open: async () => {
+        let endWait: ((v: null) => void) | null = null;
+        let closed = false;
+        closeView = () => {
+          closed = true;
+          endWait?.(null);
+        };
+        return {
+          next: () => (closed ? Promise.resolve(null) : new Promise<null>((r) => (endWait = r))),
+          keyframe() {},
+          async input() {},
+          close() { closeView(); },
+        };
+      },
+    };
+    const remove = hub.add(source);
+    const mesh = memoryMesh();
+    const station = await mesh.bind({ secretKey: randomBytes(32), alpns: [ALPN], relayUrls: [] });
+    const device = await mesh.bind({ secretKey: randomBytes(32), alpns: [ALPN], relayUrls: [] });
+    const accepting = station.accept();
+    const conn = await device.connect({ id: station.id() }, ALPN);
+    const theirs = (await accepting)!;
+    const stream = await conn.openBi();
+    await writeLine(stream, {
+      method: "POST",
+      path: `/admin/api/screens/${encodeURIComponent(id)}/view`,
+      headers: { "stillfail-lang": "en", "stillfail-build": "0.1.0" },
+      screen: { maxWidth: 1280, maxHeight: 720, codecs: ["jpeg"], control: !peek, ...(peek ? { peek: true } : {}) },
+    });
+    const incoming = (await theirs.acceptBi())!;
+    const heard = new Reader(incoming);
+    const head = await heard.line();
+    let releaseHeader!: () => void;
+    let headerStarted!: () => void;
+    const headerWaiting = new Promise<void>((r) => (headerStarted = r));
+    let firstWrite = true;
+    const wrapped: Stream = {
+      read: () => incoming.read(),
+      write: async (b) => {
+        await incoming.write(b);
+        if (firstWrite) {
+          firstWrite = false;
+          headerStarted();
+          await new Promise<void>((r) => (releaseHeader = r));
+        }
+      },
+      finish: () => incoming.finish(),
+      stopped: () => incoming.stopped(),
+      reset: (c) => incoming.reset(c),
+    };
+    const served = answerScreen(hub, wrapped, heard.carry, head, member, () => true);
+    await headerWaiting;
+    // Station shuts down and removes source while writeLine(200) is awaiting completion.
+    hub.close();
+    remove();
+    closeView();
+    releaseHeader();
+
+    const client = new Reader(stream);
+    const answer = await client.line();
+    assert.equal(answer.status, 200);
+    const states = await statesUntilEnd(new FrameIn(stream, client.carry));
+    await served;
+    const ended = states.find((s) => typeof s.ended === "string")?.ended;
+    assert.equal(ended, "stopping", `peek=${peek}: shutdown during 200 write must emit stopping, never gone`);
+  }
+});
+
+test("N3: HelperView close() guards against re-entrant socket error without double-cleanup or spurious strike", async () => {
+  const strikes = new CaptureStrikes();
+  let goneCalls = 0;
+  let destroyCalls = 0;
+  class ReentrantPipe extends EventEmitter {
+    write() {
+      this.emit("error", new Error("EPIPE"));
+      return false;
+    }
+    destroy() {
+      destroyCalls++;
+      this.emit("close");
+    }
+  }
+  const pipe = new ReentrantPipe();
+  const input = { ops: () => [], release: () => [{ op: "key", type: "up", usage: 4 }] };
+  const view = new HelperView("jpeg", pipe, () => goneCalls++, input, "CoreSimulator", false, false, strikes, () => 1_000);
+  pipe.emit("data", helperMessage(1, Buffer.from(JSON.stringify({ width: 64, height: 36, codec: "jpeg", encoder: "fake" }))));
+  await view.ready;
+  view.close();
+  assert.equal(goneCalls, 1, "gone callback runs once");
+  assert.equal(destroyCalls, 1, "socket.destroy runs once");
+  assert.equal(view.reopen(), undefined, "explicit close must not record a strike");
+});
+
+test("N4: Simulator peek views use separate CaptureStrikes from regular views", async () => {
+  const timer = makeFakeTimer(10_000);
+  const hub = new ScreenHub();
+  const udid = "44444444-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  const sockets: net.Socket[] = [];
+  const server = net.createServer((sock) => {
+    sockets.push(sock);
+    sock.on("data", (chunk) => {
+      if (chunk.includes(10)) {
+        sock.write(helperMessage(1, Buffer.from(JSON.stringify({ width: 64, height: 36, codec: "jpeg", encoder: "fake" }))));
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  const helper = {
+    connect: async (req: unknown) => {
+      const s = net.connect(port, "127.0.0.1");
+      await new Promise<void>((resolve, reject) => { s.once("connect", resolve); s.once("error", reject); });
+      s.write(`${JSON.stringify(req)}\n`);
+      return s;
+    },
+  } as unknown as HelperApp;
+  const sims = new Simulators({
+    screens: hub,
+    helper,
+    timer,
+    devices: "/nonexistent-coresim-test",
+    run: async (_file, args) =>
+      args.includes("devices")
+        ? JSON.stringify({ devices: { "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [{ udid, name: "SimPeek", state: "Booted", deviceTypeIdentifier: "t" }] } })
+        : JSON.stringify({ devicetypes: [] }),
+  });
+  try {
+    await sims.refresh();
+    const source = hub.get(`simulator:${udid}`)!;
+    const dropOnce = async (peek: boolean) => {
+      timer.advance(10);
+      const before = sockets.length;
+      const view = await source.open({ maxWidth: 640, maxHeight: 480, codecs: ["jpeg"], ...(peek ? { peek: true } : {}) });
+      const pending = view.next();
+      timer.advance(1_000);
+      sockets[before]!.destroy();
+      assert.equal(await pending, null);
+      const reopen = view.reopen?.();
+      view.close();
+      return reopen;
+    };
+
+    for (let i = 0; i < 3; i++) assert.equal(await dropOnce(true), true, `Simulator peek quick end #${i + 1} reopens`);
+    for (let i = 0; i < 3; i++) assert.equal(await dropOnce(false), true, `Simulator regular quick end #${i + 1} must still reopen`);
+    assert.equal(await dropOnce(true), false, "4th Simulator peek quick end stops reopening");
+    assert.equal(await dropOnce(false), false, "4th Simulator regular quick end stops reopening");
+  } finally {
+    sims.close();
+    for (const s of sockets) s.destroy();
+    server.close();
+  }
+});
+
+test("N6: Simulators treats non-array runtime value in devices as read failure and keeps cached list", async () => {
+  const udid = "66666666-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  const timer = makeFakeTimer(0);
+  const hub = new ScreenHub();
+  let payload = JSON.stringify({
+    devices: { "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [{ udid, name: "KeepMe", state: "Booted", deviceTypeIdentifier: "t" }] },
+  });
+  const sims = new Simulators({
+    screens: hub,
+    helper: {} as HelperApp,
+    timer,
+    devices: "/nonexistent-coresim-test",
+    run: async (_file, args) => (args.includes("devices") ? payload : JSON.stringify({ devicetypes: [] })),
+  });
+  const unfind = hub.finder((id, o) => (id.startsWith("simulator:") ? sims.ready(id, o) : undefined));
+  try {
+    await sims.start();
+    assert.ok(hub.get(`simulator:${udid}`));
+
+    for (const bad of ["broken", null, { bad: true }, 42]) {
+      payload = JSON.stringify({ devices: { "com.apple.CoreSimulator.SimRuntime.iOS-27-0": bad } });
+      await sims.refresh();
+      assert.ok(hub.get(`simulator:${udid}`), `non-array runtime (${JSON.stringify(bad)}) must keep cached simulator`);
+      assert.ok(timer.pending() >= 1, `non-array runtime (${JSON.stringify(bad)}) must arm retry timer`);
+      const v = await openScreenId(hub, "simulator:00000000-0000-0000-0000-000000000000");
+      assert.equal(v.answer.status, 503, `unlisted open during bad runtime (${JSON.stringify(bad)}) must answer 503, not 404`);
+      await v.served;
+    }
+  } finally {
+    unfind();
+    sims.close();
+  }
+});
+
+test("N8: Simulators.close() aborts in-flight simctl/plutil subprocesses and launches none after close", async () => {
+  const udid = "88888888-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  const bootedJson = JSON.stringify({
+    devices: { "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [{ udid, name: "CloseSim", state: "Booted", deviceTypeIdentifier: "t8" }] },
+  });
+
+  // 1. close() while awaiting hasSimctl(): must never invoke run().
+  {
+    const hub = new ScreenHub();
+    let releaseProbe!: (ok: boolean) => void;
+    let runs = 0;
+    const sims = new Simulators({
+      screens: hub,
+      helper: {} as HelperApp,
+      devices: "/nonexistent-coresim-test",
+      hasSimctl: () => new Promise<boolean>((r) => (releaseProbe = r)),
+      run: async () => {
+        runs++;
+        return bootedJson;
+      },
+    });
+    const p = sims.refresh();
+    await settle();
+    sims.close();
+    releaseProbe(true);
+    await p;
+    assert.equal(runs, 0, "must not launch simctl after close() during hasSimctl()");
+  }
+
+  // 2. close() while simctl list devices is in flight: aborts signal and never calls #typed or schedules retry.
+  {
+    const timer = makeFakeTimer(0);
+    const hub = new ScreenHub();
+    const calls: { file: string; args: string[]; signal?: AbortSignal }[] = [];
+    let releaseList!: (v: string) => void;
+    const sims = new Simulators({
+      screens: hub,
+      helper: {} as HelperApp,
+      timer,
+      devices: "/nonexistent-coresim-test",
+      run: async (file, args, signal) => {
+        calls.push({ file, args, signal });
+        return new Promise<string>((resolve) => (releaseList = resolve));
+      },
+    });
+    const p = sims.refresh();
+    await settle();
+    assert.equal(calls.length, 1);
+    sims.close();
+    assert.equal(calls[0]!.signal?.aborted, true, "in-flight simctl list signal aborted on close()");
+    releaseList(bootedJson);
+    await p;
+    assert.equal(calls.length, 1, "must not call devicetypes/plutil after close()");
+    assert.equal(timer.pending(), 0);
+  }
+
+  // 3. close() while #typed awaits devicetypes: aborts signal and never invokes plutil.
+  {
+    const hub = new ScreenHub();
+    const calls: { file: string; args: string[]; signal?: AbortSignal }[] = [];
+    let releaseTypes!: (v: string) => void;
+    const sims = new Simulators({
+      screens: hub,
+      helper: {} as HelperApp,
+      devices: "/nonexistent-coresim-test",
+      run: async (file, args, signal) => {
+        calls.push({ file, args, signal });
+        if (args.includes("devices")) return bootedJson;
+        if (args.includes("devicetypes")) return new Promise<string>((resolve) => (releaseTypes = resolve));
+        return "{}";
+      },
+    });
+    const p = sims.refresh();
+    await settle();
+    assert.equal(calls.length, 2);
+    sims.close();
+    assert.equal(calls[1]!.signal?.aborted, true, "in-flight devicetypes signal aborted on close()");
+    releaseTypes(JSON.stringify({ devicetypes: [{ identifier: "t8", name: "iPhone", bundlePath: "/fake.simdevicetype" }] }));
+    await p;
+    assert.equal(calls.length, 2, "must not launch plutil after close() during devicetypes");
+  }
+
+  // 4. close() while #typed awaits capabilities plutil: aborts signal and never invokes profile plutil.
+  {
+    const dir = mkdtempSync(join(tmpdir(), "sim-n8-bundle-"));
+    try {
+      mkdirSync(join(dir, "Contents", "Resources"), { recursive: true });
+      const hub = new ScreenHub();
+      const calls: { file: string; args: string[]; signal?: AbortSignal }[] = [];
+      let releasePlutil!: (v: string) => void;
+      const sims = new Simulators({
+        screens: hub,
+        helper: {} as HelperApp,
+        devices: "/nonexistent-coresim-test",
+        run: async (file, args, signal) => {
+          calls.push({ file, args, signal });
+          if (args.includes("devices")) return bootedJson;
+          if (args.includes("devicetypes")) return JSON.stringify({ devicetypes: [{ identifier: "t8", name: "iPhone", bundlePath: dir }] });
+          return new Promise<string>((resolve) => (releasePlutil = resolve));
+        },
+      });
+      const p = sims.refresh();
+      await settle();
+      assert.equal(calls.length, 3);
+      assert.equal(calls[2]!.file, "plutil");
+      sims.close();
+      assert.equal(calls[2]!.signal?.aborted, true, "in-flight plutil signal aborted on close()");
+      releasePlutil(JSON.stringify({ capabilities: {} }));
+      await p;
+      assert.equal(calls.length, 3, "must not launch second plutil after close()");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // 5. Real execFile default runner terminates an in-flight child process when AbortSignal aborts.
+  {
+    const ac = new AbortController();
+    const running = runSimctlCommand(process.execPath, ["-e", "process.stdin.resume()"], ac.signal);
+    ac.abort();
+    await assert.rejects(running, /ABORT_ERR|SIGTERM|abort/i);
+  }
+});
+
+test("N9: Simulators ready and refreshForList wait for a fresh read after simctl recovers from missing", async () => {
+  const udid1 = "91919191-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  const udid2 = "92929292-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  const timer = makeFakeTimer(0);
+  const hub = new ScreenHub();
+  let installed = true;
+  let holdRead = false;
+  const heldReads: ((v: string) => void)[] = [];
+  const oneSim = JSON.stringify({
+    devices: { "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [{ udid: udid1, name: "Sim1", state: "Booted", deviceTypeIdentifier: "t" }] },
+  });
+  const twoSims = JSON.stringify({
+    devices: {
+      "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [
+        { udid: udid1, name: "Sim1", state: "Booted", deviceTypeIdentifier: "t" },
+        { udid: udid2, name: "Sim2", state: "Booted", deviceTypeIdentifier: "t" },
+      ],
+    },
+  });
+  const sims = new Simulators({
+    screens: hub,
+    helper: {} as HelperApp,
+    timer,
+    devices: "/nonexistent-coresim-test",
+    hasSimctl: async () => installed,
+    run: async (_file, args) => {
+      if (!args.includes("devices")) return JSON.stringify({ devicetypes: [] });
+      if (holdRead) return new Promise<string>((resolve) => heldReads.push(resolve));
+      return oneSim;
+    },
+  });
+  const unfind = hub.finder((id, o) => (id.startsWith("simulator:") ? sims.ready(id, o) : undefined));
+  try {
+    // 1. Initial clean read succeeds (#firstState === "done").
+    await sims.start();
+    assert.ok(hub.get(`simulator:${udid1}`));
+
+    // 2. simctl disappears temporarily (e.g. Xcode update) -> #lastResult becomes "missing", cache kept.
+    installed = false;
+    await sims.refresh();
+    assert.ok(hub.get(`simulator:${udid1}`), "cached simulator stays while simctl is missing");
+    await assert.rejects(sims.ready(`simulator:${udid2}`), { status: 503 }, "a missing simctl says nothing of a simulator not listed");
+
+    // 3. simctl recovers and udid2 is booted; hold the fresh read and open udid2 + call refreshForList.
+    installed = true;
+    holdRead = true;
+    let listDone = false;
+    const listP = sims.refreshForList().then(() => { listDone = true; });
+    let readyDone = false;
+    const readyP = sims.ready(`simulator:${udid2}`).then(() => { readyDone = true; });
+    await settle();
+    assert.equal(listDone, false, "refreshForList must wait for the fresh read instead of accepting stale missing");
+    assert.equal(readyDone, false, "ready must wait for the fresh read instead of returning 404 on stale missing");
+    assert.equal(heldReads.length, 1, "fresh read started");
+
+    heldReads.shift()!(twoSims);
+    await Promise.all([listP, readyP]);
+    assert.ok(hub.get(`simulator:${udid2}`), "udid2 discovered once fresh read finishes");
+  } finally {
+    unfind();
+    sims.close();
+  }
+});
+
+test("N7: Simulators retries failed or errored directory watches with backoff and re-reads, skipping deleted dirs", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sim-n7-watch-"));
+  const udid1 = "71717171-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  const udid2 = "72727272-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  const udid1Dir = join(dir, udid1);
+  mkdirSync(udid1Dir, { recursive: true });
+  type FakeWatcher = EventEmitter & { close: () => void; closed: boolean; fire: (ev: string, name: string | null) => void };
+  const watchers = new Map<string, FakeWatcher[]>();
+  let failUdid1Attach = 2;
+  const fakeWatch = (path: string, listener: (event: string, filename: string | null) => void) => {
+    if (path === udid1Dir && failUdid1Attach > 0) {
+      failUdid1Attach--;
+      throw Object.assign(new Error("EMFILE"), { code: "EMFILE" });
+    }
+    const ee = new EventEmitter() as FakeWatcher;
+    ee.closed = false;
+    ee.close = () => { ee.closed = true; };
+    ee.fire = (ev, name) => { if (!ee.closed) listener(ev, name); };
+    const list = watchers.get(path) ?? [];
+    list.push(ee);
+    watchers.set(path, list);
+    return ee as never;
+  };
+  const timer = makeFakeTimer(0);
+  const hub = new ScreenHub();
+  let listCalls = 0;
+  let bootedIds: string[] = [];
+  const sims = new Simulators({
+    screens: hub,
+    helper: {} as HelperApp,
+    timer,
+    devices: dir,
+    watch: fakeWatch as never,
+    run: async (_file, args) => {
+      if (!args.includes("devices")) return JSON.stringify({ devicetypes: [] });
+      listCalls++;
+      return JSON.stringify({
+        devices: {
+          "com.apple.CoreSimulator.SimRuntime.iOS-27-0": bootedIds.map((id) => ({ udid: id, name: "Sim", state: "Booted", deviceTypeIdentifier: "t" })),
+        },
+      });
+    },
+  });
+  try {
+    // 1. Initial watch attach for udid1Dir fails twice with EMFILE (start() calls #follow, then #look calls #follow).
+    //    After start() finishes, udid1Dir is NOT watched and backoff retry must be scheduled at SIMCTL_RETRY_FIRST_MS.
+    await sims.start();
+    assert.equal(watchers.get(udid1Dir)?.length ?? 0, 0, "failed watch attach is not recorded as active");
+    assert.equal(timer.pending(), 1, "attach failure must arm backoff retry");
+
+    // 2. First retry at 2s fails attach again -> backoff doubles to 4s (if we force one more failure).
+    failUdid1Attach = 1;
+    const callsBeforeRetry1 = listCalls;
+    timer.advance(SIMCTL_RETRY_FIRST_MS - 1);
+    await settle();
+    assert.equal(listCalls, callsBeforeRetry1, "must not retry before 2000 ms");
+    timer.advance(1);
+    await settle();
+    assert.equal(listCalls, callsBeforeRetry1 + 1, "2s retry re-reads simctl");
+    assert.equal(watchers.get(udid1Dir)?.length ?? 0, 0);
+    assert.equal(timer.pending(), 1, "repeated watch failure doubles backoff");
+
+    // 3. Second retry at 4s succeeds: re-reads simctl (seeing udid1 booted) and attaches watch, clearing retry.
+    bootedIds = [udid1];
+    const callsBeforeRetry2 = listCalls;
+    timer.advance(SIMCTL_RETRY_FIRST_MS * 2 - 1);
+    await settle();
+    assert.equal(listCalls, callsBeforeRetry2, "must not retry before 4000 ms");
+    timer.advance(1);
+    await settle();
+    assert.equal(listCalls, callsBeforeRetry2 + 1, "4s retry re-reads simctl");
+    assert.ok(hub.get(`simulator:${udid1}`), "re-read during watch retry discovered udid1");
+    assert.equal(watchers.get(udid1Dir)?.length, 1, "watch for udid1Dir attached on retry");
+    assert.equal(timer.pending(), 0, "backoff cleared once watch attaches");
+
+    // 4. Active watcher emits 'error' while udid1Dir still exists: schedules 2s retry, re-reads (seeing udid2), re-attaches.
+    bootedIds = [udid1, udid2];
+    const activeW = watchers.get(udid1Dir)!.at(-1)!;
+    activeW.emit("error", new Error("kqueue error"));
+    await settle();
+    assert.equal(activeW.closed, true, "errored watcher is closed");
+    assert.equal(timer.pending(), 1, "watcher error on existing dir arms backoff retry");
+    const callsBeforeErrRetry = listCalls;
+    timer.advance(SIMCTL_RETRY_FIRST_MS);
+    await settle();
+    assert.equal(listCalls, callsBeforeErrRetry + 1, "watch error retry re-reads simctl");
+    assert.ok(hub.get(`simulator:${udid2}`), "missed simulator boot discovered by watch-error re-read");
+    assert.equal(watchers.get(udid1Dir)?.length, 2, "watcher re-attached after error");
+    assert.equal(timer.pending(), 0);
+
+    // 5. Re-attached watcher works for device.plist events.
+    const reattached = watchers.get(udid1Dir)!.at(-1)!;
+    const callsBeforeEvent = listCalls;
+    reattached.fire("change", "device.plist");
+    timer.advance(300);
+    await settle();
+    assert.equal(listCalls, callsBeforeEvent + 1, "re-attached watcher delivers device.plist changes");
+
+    // 6. Deleted directory emitting 'error' must NOT schedule any retry.
+    rmSync(udid1Dir, { recursive: true, force: true });
+    reattached.emit("error", new Error("directory gone"));
+    await settle();
+    assert.equal(timer.pending(), 0, "deleted directory must not schedule watch retry");
+  } finally {
+    sims.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

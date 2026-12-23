@@ -11,6 +11,7 @@ import { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { ScreenRefused } from "../screens/hub.ts";
 import type { ClipType, ScreenSource, ScreenView, Screens, ViewOptions } from "../screens/source.ts";
+import { CaptureStrikes } from "../screens/strikes.ts";
 import type { TargetSnapshot, Tabs } from "./tabs.ts";
 import { addressOrSearch, BLANK_PAGE, persistableBrowserUrl, siteOfBrowserUrl } from "./url.ts";
 
@@ -43,6 +44,8 @@ class UserTab implements ScreenSource {
   readonly kind = "browser" as const;
   readonly userTab = true;
   readonly popup: boolean;
+  readonly strikes = new CaptureStrikes();
+  readonly peekStrikes = new CaptureStrikes();
   url: string;
   savedTitle: string;
   targetId: string | null = null;
@@ -213,6 +216,7 @@ export class UserTabs {
     }
     try {
       return await tabs.openTarget(targetId, options, {
+        strikes: options.peek === true ? tab.peekStrikes : tab.strikes,
         sized: (size) => tab.sized(size),
         ended: () => {
           if (!counted) return;
@@ -303,7 +307,7 @@ export class UserTabs {
     this.notifyScreens();
     const tabs = this.#tabs;
     if (tabs !== null) {
-      tabs.closeViewsOf(targetId);
+      tabs.closeViewsOf(targetId, "sleep");
       await tabs.closeTarget(targetId).catch(() => {});
     }
     tab.hibernating = false;
@@ -350,6 +354,7 @@ export class UserTabs {
 
   /// Chrome stopped or died: live user pages become sleeping entries; transient popups are removed.
   browserStopped() {
+    const tabs = this.#tabs;
     this.#tabs = null;
     this.#claiming = null;
     this.#byTarget.clear();
@@ -368,11 +373,13 @@ export class UserTabs {
         continue;
       }
       if (tab.targetId !== null || tab.resumeTargetId !== undefined) {
+        const live = tab.targetId;
         tab.targetId = null;
         tab.resumeTargetId = undefined;
         tab.resetSize();
         changed = true;
         screensChanged = true;
+        if (live !== null && tabs !== null) tabs.closeViewsOf(live, "sleep");
       }
     }
     if (changed) this.#save();
@@ -458,6 +465,7 @@ export class UserTabs {
     tab.resumeTargetId = undefined;
     tab.hibernating = false;
     tab.resetSize();
+    this.#tabs?.closeViewsOf(targetId, "sleep");
     this.#save();
     this.notifyScreens();
     return true;

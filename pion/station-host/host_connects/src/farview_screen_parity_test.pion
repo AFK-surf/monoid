@@ -133,6 +133,8 @@ test "parity(farview): PageChanged single-writer and farview_remove_clean_dir fa
     has_passkeys: None,
     agent_port: 1,
     frame_port: 2,
+    pid: 0,
+    started: 0L,
     token: host_runtime::CancelToken::new(),
     exited: AtomicInt::new(0),
     done: Channel::new(1),

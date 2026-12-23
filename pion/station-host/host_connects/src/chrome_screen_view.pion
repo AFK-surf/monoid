@@ -294,10 +294,11 @@ fn ChromeMouseCoalescer::hear(self : ChromeMouseCoalescer, event : base_codec::J
   }
 }
 
-fn chrome_drain_cdp_events(conn : Int64, wake : Int, heard : (base_codec::Json) -> Unit, first_wait_ms : Int, max_frames : Int) -> Result[Bool,String] {
+fn chrome_drain_cdp_events(conn : Int64, wake : Int, heard : (base_codec::Json) -> Unit, first_wait_ms : Int, max_frames : Int, detached : Option[AtomicInt] = None) -> Result[Bool,String] {
   let mut saw = false
   let mut i = 0
   while i < max_frames {
+    if detached is Some(flag) && flag.load() != 0 { return Err("Chrome tab detached") }
     let timeout = if i == 0 { first_wait_ms } else { 1 }
     let (opcode,body) = ws_read_once(conn,wake,timeout)
     if opcode == -1 { break }
@@ -305,6 +306,7 @@ fn chrome_drain_cdp_events(conn : Int64, wake : Int, heard : (base_codec::Json) 
     if opcode == 1 {
       if let Ok(doc) = base_codec::json_parse(body.to_string()) {
         heard(doc)
+        if detached is Some(flag) && flag.load() != 0 { return Err("Chrome tab detached") }
         saw = true
       }
     }
@@ -322,12 +324,14 @@ fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_c
     let mic = ChromeScreenMic::new(station_sys::random_hex(16)?)
     let screencast = ChromeScreencast::new()
     let mouse = ChromeMouseCoalescer::new()
+    let detached = AtomicInt::new(0)
     let enqueue = fn(method : String, params : Array[(String,base_codec::Json)]) -> Int {
       call += 1
       if chrome_cdp_write(conn,method,base_codec::json_obj(params),call,sid) { call } else { 0 }
     }
     let is_fitted = fit.is_some()
     let heard = fn(event : base_codec::Json) -> Unit {
+      if chrome_is_detach_event(sid,event) { detached.store(1); return }
       if screencast.hear(sid,event,enqueue,is_fitted) { return }
       mouse.hear(event,enqueue)
       chrome_clipboard_event(clipboard,sid,event,enqueue=Some(enqueue))
@@ -337,10 +341,10 @@ fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_c
     }
     let request = fn(method : String, params : Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String] {
       call += 1
-      chrome_cdp_exchange(conn,wake,method,base_codec::json_obj(params),call_id=call,session=sid,heard=heard)
+      chrome_cdp_exchange(conn,wake,method,base_codec::json_obj(params),call_id=call,session=sid,heard=heard,detached=Some(detached))
     }
     let drain = fn(wait_ms : Int, max_frames : Int) -> Result[Bool,String] {
-      chrome_drain_cdp_events(conn,wake,heard,wait_ms,max_frames)
+      chrome_drain_cdp_events(conn,wake,heard,wait_ms,max_frames,detached=Some(detached))
     }
     let mut fit_token = 0
     if let Some(size) = fit {
@@ -365,7 +369,7 @@ fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_c
     let result = chrome_capture_frames(request,source,id,doc,fit,h264,chrome_clipboard(clipboard,request),chrome_mic_port(mic,request,enqueue),chrome_screen_login(login,request),signer,use,meta=meta,enqueue=Some(enqueue),screencast=Some(screencast),drain=Some(drain),mouse=Some(mouse))
     if fit.is_some() {
       let should_clear = match views { Some(v) => v.release_browser_fit(source.target,fit_token); None => true }
-      if should_clear { let _ = request("Emulation.clearDeviceMetricsOverride",[]) }
+      if should_clear && detached.load() == 0 { let _ = request("Emulation.clearDeviceMetricsOverride",[]) }
     }
     result
   })
@@ -417,7 +421,7 @@ fn chrome_read_dpr(request : (String,Array[(String,base_codec::Json)]) -> Result
 }
 
 fn chrome_is_closed_err(err : String) -> Bool {
-  err == "screen closed" || err == "Chrome tab connection closed" || err.contains("connection closed") || err.contains("cannot send")
+  err == "screen closed" || err == "Chrome tab connection closed" || err == "Chrome tab detached" || err.contains("connection closed") || err.contains("cannot send")
 }
 
 fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], h264 : Bool, clipboard : BrowserClipboardPort, mic : ChromeScreenMicPort, login : ChromeScreenLoginPort, passkeys : BrowserScreenPasskeys, use : (ScreenCapture) -> Result[Unit,String], meta : Option[() -> (String,String)] = None, enqueue : Option[(String,Array[(String,base_codec::Json)]) -> Int] = None, screencast : Option[ChromeScreencast] = None, drain : Option[(Int,Int) -> Result[Bool,String]] = None, mouse : Option[ChromeMouseCoalescer] = None, wait : Option[(host_runtime::CancelToken,Int64) -> Bool] = None) -> Result[Unit,String] {
@@ -929,6 +933,10 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
     return screen_failure(link,w,404,"This screen is no longer on this station")
   }
   let mut started = false
+  let mut opened_at = 0L
+  let fail_stamp = CaptureEndStamp::new()
+  let writer_failed = AtomicInt::new(0)
+  let words = host_upkeep::config_lang(w,data)
   let stats = ScreenLinkStats::new(paths)
   let start_rate = stats.start_browser(video,screen_clock_ms())
   let views = connects.screen_views
@@ -938,6 +946,7 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
     let first = capture.first_picture()?
     screen_reply(link,w,datagrams)?
     started = true
+    opened_at = clock_monotonic_us()
     let input = fn(mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit,String] {
       capture.send(mac,linux,portal)?
       if deliberate_browser_input(portal) {
@@ -946,12 +955,13 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
       Ok(())
     }
     let pace = if peek { 500 } else { 1000/browser_encoder_fps(video) }
-    run_screen_stream(w,link,views,viewer,ScreenCapture::{..capture,input},first,video,pace,host_upkeep::config_lang(w,data),stats)
+    let stamped = stamp_capture_errors(ScreenCapture::{..capture,input}, fail_stamp)
+    run_screen_stream(w,link,views,viewer,stamped,first,video,pace,words,stats,writer_failed=Some(writer_failed),fail_stamp=Some(fail_stamp))
   }
   let use = fn(capture : ScreenCapture) -> Result[Unit,String] {
     if h264 {
       let mut capture_failed = false
-      let encoded = browser_h264(w,link.stop,data,assets,video,start_rate,capture,serve,on_capture_error=Some(fn() { capture_failed = true }))
+      let encoded = browser_h264(w,link.stop,data,assets,video,start_rate,capture,serve,on_capture_error=Some(fn() { capture_failed = true; if started { fail_stamp.mark() } }))
       if started || !jpeg || encoded.is_ok() || capture_failed { return encoded }
     }
     serve(capture)
@@ -981,13 +991,19 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
   } else { None }
   let capture_source = BrowserViewOpen::{..source,stop:host_runtime::CancelToken::any(source.stop,link.stop)}
   let result = if capture_source.frame_port == 0 { chrome_capture(w,capture_source,id,doc,fit,use,h264=h264,views=Some(views),controls=controls,meta=meta) } else { farview_capture(w,capture_source,id,doc,fit,use,h264=h264) }
+  // Use the timestamp stamped at the moment capture errored (before teardown/clearDeviceMetricsOverride/socket close).
+  let ended_at = fail_stamp.read_or_now()
+  let view_end : Option[(Bool, String)] = match viewer {
+    Some(view) if view.ended.load() == 1 => Some((view.end_gone.load() == 1, views.changed_by(view.id)))
+    _ => None
+  }
   if let Some(view) = viewer {
     views.leave(view.id)
     if valid_user_screen(key) { let _ = connects.browser.try_send(BrowserUserViewClosed(key)) }
   }
   match result {
     Err(e) if !started => screen_failure(link,w,503,"The screen could not be opened: "+e)
-    Err(_) if !host_runtime::cancelled(link.stop) => link.write(w,screen_ended("gone"))
+    Err(e) => finish_browser_screen_stream(w,link,views,words,id,key,writer_failed.load() > 0,opened_at,ended_at,e,fn(k : String) -> BrowserScreenState { connects.browser_screen_state(w,k,link.stop) },view_end~,peek~)
     _ => Ok(())
   }
 }

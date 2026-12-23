@@ -781,8 +781,8 @@ export class StationBrowser implements ScreenBrowser {
     this.#up = null;
     this.#activeLoginContexts = null;
     up.unlisten();
-    up.tabs.close();
     this.#userTabs.browserStopped();
+    up.tabs.close();
     up.keys.close();
     this.#idle();
     if (this.#leaving || this.#closed) return;
@@ -832,8 +832,8 @@ export class StationBrowser implements ScreenBrowser {
     }
     await this.flushed();
     up.unlisten();
-    up.tabs.close();
     this.#userTabs.browserStopped();
+    up.tabs.close();
     up.keys.close();
     await up.cdp.send("Browser.close").catch(() => {});
     up.cdp.close();

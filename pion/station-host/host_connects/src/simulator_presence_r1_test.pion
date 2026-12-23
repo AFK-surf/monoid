@@ -1,0 +1,338 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+import "station_sys"
+
+// ── P8: non-array runtime value fails read + temporary missing simctl keeps known cache and retries ──
+
+test "r1(P8): non-array runtime fails decode; temporary missing simctl keeps known cache, views, and retries" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  // 1. Non-array runtime entry must fail decoding (never silently Ok([])).
+  let bad_rt = "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-27-0\":\"corrupt\"}}"
+  debug_assert(decode_simulator_screens_checked(bad_rt, 0L).is_err(), "P8: non-array runtime value must return Err")
+
+  // 2. Temporary missing simctl after known==true preserves cache, keeps live views, and retries until simctl returns.
+  let root = r1_temp_dir("p8-missing")
+  let devices = root + "/Devices"
+  let udid = "01234567-89AB-CDEF-0000-123456789ABC"
+  let id = "simulator:" + udid
+  let missing_id = "simulator:FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"
+  debug_assert(station_sys::mkdir_p(devices + "/" + udid), "mkdir udid")
+  let state_file = root + "/state.json"
+  let simctl = root + "/fake-simctl.sh"
+  let simctl_body = "#!/bin/sh\n/bin/cat \"" + state_file + "\"\n"
+  screen_end_write_exec(simctl, simctl_body)
+  debug_assert(write_atomic_bytes(state_file, screen_end_sim_json(udid, "Booted").to_bytes()), "write booted")
+
+  let views = ScreenViews::new()
+  let sims = match SimulatorScreens::new(w, views, None, simctl=simctl, devices_dir=devices, list_timeout_ms=5000, first_look_ms=3000L, retry_base_ms=50, check_darwin=false) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { sims.run(w, stop) })
+    let init = sims.cached(w, stop, fresh=false)
+    debug_assert(init.length() == 1 && init[0].id == id, "initial scan populates sim")
+    let live_view = views.join(id, r1_reader(), true, false, 1L)
+
+    // Remove simctl temporarily (simulating Xcode update).
+    debug_assert(station_sys::unlink(simctl), "unlink fake simctl")
+    sims.request_refresh()
+    sims.wait_for(w, stop, 2000L, fn() -> Bool { sims.warned.load() > 0 })
+    debug_assert(sims.warned.load() > 0, "P8: missing simctl after known must record failure, not Ok([])")
+    debug_assert(live_view.ended.load() == 0, "P8: live view must stay up while simctl is temporarily gone")
+    debug_assert(sims.cached(w, stop, fresh=false).length() == 1, "P8: cached(fresh=false) must keep known simulator")
+    debug_assert(sims.cached(w, stop, fresh=true).length() == 1, "P8: cached(fresh=true) must keep known simulator")
+    debug_assert(sims.find(w, stop, id) is Found(_), "P8: find(known id) must return Found while simctl is temporarily gone")
+    debug_assert(sims.find(w, stop, missing_id) is Unknown, "P8: find(unlisted id) must return Unknown (503) while simctl is temporarily gone")
+
+    // Restore simctl with Shutdown state (no dir write): backoff retry must catch it.
+    debug_assert(write_atomic_bytes(state_file, screen_end_sim_json(udid, "Shutdown").to_bytes()), "write shutdown")
+    screen_end_write_exec(simctl, simctl_body)
+    sims.wait_for(w, stop, 3000L, fn() -> Bool { live_view.ended.load() == 1 })
+    debug_assert(live_view.ended.load() == 1 && live_view.end_gone.load() == 1, "P8: backoff retry must recover once simctl returns")
+    host_runtime::cancel(stop)
+  })
+  sims.release(w)
+  helper_rm_tree(root)
+}
+
+// ── P9: simulator_listing reads snapshot only; device types load in background and retry with backoff ──
+
+test "r1(P9): simulator_listing reads cached snapshot without synchronous simctl/plutil and backfills types asynchronously" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = r1_temp_dir("p9-types")
+  let devices = root + "/Devices"
+  let udid = "01234567-89AB-CDEF-0000-123456789ABC"
+  let id = "simulator:" + udid
+  let bundle_res = root + "/bundle/Contents/Resources"
+  debug_assert(station_sys::mkdir_p(devices + "/" + udid), "mkdir udid")
+  debug_assert(station_sys::mkdir_p(bundle_res), "mkdir bundle resources")
+  debug_assert(write_atomic_bytes(bundle_res + "/capabilities.plist", "stub".to_bytes()), "write capabilities.plist")
+
+  let views = ScreenViews::new()
+  let users = UserBrowserScreens::load(root, false)
+  let b_open : Result[host_runtime::Mailbox[BrowserCmd], String] = host_runtime::Mailbox::new(4)
+  let b_box = match b_open { Ok(b) => b; Err(e) => panic(e) }
+  let simctl = root + "/fake-simctl.sh"
+  let fake_plutil = root + "/fake-plutil.sh"
+  let state_file = root + "/devices.json"
+  let dt_count = root + "/dt-count"
+  let pl_count = root + "/pl-count"
+  let dt_fail = root + "/dt-fail"
+  let dt_fifo = root + "/dt.fifo"
+  let dt_started = root + "/dt-started.fifo"
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["/usr/bin/mkfifo", dt_fifo], 2000)
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["/usr/bin/mkfifo", dt_started], 2000)
+  let pl_script = "#!/bin/sh\necho x >> \"" + pl_count + "\"\n" +
+  "case \"$5\" in *capabilities.plist) /bin/echo '{\"capabilities\":{\"ScreenDimensionsCapability\":{\"main-screen-width\":393,\"main-screen-height\":852}}}' ;; *) /bin/echo '{}' ;; esac\n"
+  screen_end_write_exec(fake_plutil, pl_script)
+  let script = "#!/bin/sh\n" +
+  "if [ \"$3\" = \"devicetypes\" ]; then\n" +
+  "  echo x >> \"" + dt_count + "\"\n" +
+  "  if [ -f \"" + dt_fail + "\" ]; then\n" +
+  "    if [ ! -f \"" + root + "/dt-gated\" ]; then\n" +
+  "      printf '1' > \"" + root + "/dt-gated\"\n" +
+  "      printf 'go\\n' > \"" + dt_started + "\"\n" +
+  "      read _gate < \"" + dt_fifo + "\"\n" +
+  "    fi\n" +
+  "    exit 1\n" +
+  "  fi\n" +
+  "  /bin/echo '{\"devicetypes\":[{\"identifier\":\"com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro\",\"name\":\"iPhone 17 Pro Custom\",\"bundlePath\":\"" + root + "/bundle\"}]}'\n" +
+  "  exit 0\n" +
+  "fi\n" +
+  "/bin/cat \"" + state_file + "\"\n"
+  screen_end_write_exec(simctl, script)
+  debug_assert(write_atomic_bytes(state_file, screen_end_sim_json(udid, "Booted").to_bytes()), "write booted")
+  debug_assert(write_atomic_bytes(dt_fail, "1".to_bytes()), "fail devicetypes initially")
+
+  let sims = match SimulatorScreens::new(w, views, None, simctl=simctl, devices_dir=devices, list_timeout_ms=5000, first_look_ms=3000L, retry_base_ms=50, check_darwin=false, plutil=fake_plutil) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let (connects, c_box) = r1_connects_handle(root, views, users, b_box, sims=Some(sims))
+  let stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { sims.run(w, stop) })
+    // Barrier: background devicetypes #1 is blocked on dt_fifo, yet simulator_listing must return immediately!
+    let _ = host_upkeep::command(w, stop, ["/bin/sh", "-c", "read _s < \"$1\"", "sh", dt_started], 2000)
+    let listed1 = connects.simulator_listing(w, stop, fresh=false)
+    debug_assert(listed1.length() == 1 && listed1[0].id == id, "simulator listed immediately while devicetypes is in flight")
+    debug_assert(listed1[0].details.is_none(), "P9: simulator_listing must NOT synchronously fill empty SimDeviceType on failure")
+    let pl_before = station_sys::read_file_under_nofollow_capped(root, "pl-count", 4096L).unwrap_or(Bytes::new(0)).length()
+    debug_assert(pl_before == 0, "P9: simulator_listing must NOT invoke plutil synchronously")
+
+    // Unblock devicetypes #1 (fails), then allow retry to succeed and backfill model + dimensions.
+    let v_before = views.version()
+    r1_release_fifo(w, dt_fifo)
+    let _ = station_sys::unlink(dt_fail)
+    sims.wait_for(w, stop, 3000L, fn() -> Bool {
+      let r = sims.roster_now()
+      r.entries.length() == 1 && r.entries[0].screen.model == "iPhone 17 Pro Custom"
+    })
+    let listed2 = connects.simulator_listing(w, stop, fresh=false)
+    debug_assert(listed2.length() == 1 && listed2[0].model == "iPhone 17 Pro Custom", "P9: background retry backfilled device type model")
+    debug_assert(listed2[0].details is Some(d) && d.width == 393 && d.height == 852, "P9: background plutil backfilled dimensions")
+    debug_assert(views.version() > v_before, "P9: backfilled device type must push views.changed()")
+
+    // Repeated push listings must read the cached snapshot with zero extra simctl/plutil calls.
+    let dt_after_ok = station_sys::read_file_under_nofollow_capped(root, "dt-count", 4096L).unwrap_or(Bytes::new(0)).length()
+    let pl_after_ok = station_sys::read_file_under_nofollow_capped(root, "pl-count", 4096L).unwrap_or(Bytes::new(0)).length()
+    let _ = connects.simulator_listing(w, stop, fresh=false)
+    let _ = connects.simulator_listing(w, stop, fresh=false)
+    let dt_final = station_sys::read_file_under_nofollow_capped(root, "dt-count", 4096L).unwrap_or(Bytes::new(0)).length()
+    let pl_final = station_sys::read_file_under_nofollow_capped(root, "pl-count", 4096L).unwrap_or(Bytes::new(0)).length()
+    debug_assert(dt_final == dt_after_ok && pl_final == pl_after_ok, "P9: push listing must only read snapshot")
+    host_runtime::cancel(stop)
+  })
+  b_box.stop()
+  b_box.release(w)
+  c_box.stop()
+  c_box.release(w)
+  sims.release(w)
+  helper_rm_tree(root)
+}
+
+test "r1(P9): a device type the list lacks is not kept, and is asked for again" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = r1_temp_dir("p9-lacks")
+  let simctl = root + "/fake-simctl.sh"
+  screen_end_write_exec(simctl, "#!/bin/sh\n/bin/echo '{\"devicetypes\":[]}'\n")
+  let types : Mutex[Map[String, SimDeviceType]] = Mutex::new(Map::new())
+  let again = sim_load_missing_types(w, host_runtime::CancelToken::new(), simctl, "/nonexistent", types, ["type.new"])
+  debug_assert(again, "looked for again")
+  debug_assert(types.with_lock(fn(kept) { kept.length() }) == 0, "nothing kept for it")
+  helper_rm_tree(root)
+}
+
+// ── P10: failed hc_watch_add is not recorded as watched, retries with backoff, deleted dir not retried ──
+
+test "r1(P10): simulator_rearm_watch does not mark unwatched dir as watched when hc_watch_add fails" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = r1_temp_dir("p10-watch")
+  let locked = root + "/locked"
+  let devices = locked + "/Devices"
+  debug_assert(station_sys::mkdir_p(devices), "mkdir locked/Devices")
+  // Revoke search permission on parent so open(devices, O_EVTONLY) fails with EACCES.
+  debug_assert(station_sys::chmod(locked, 0), "chmod 000 parent")
+
+  let rstop = host_runtime::CancelToken::new()
+  let ropen : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, rstop)
+  let reactor = match ropen { Ok(r) => r; Err(e) => panic(e) }
+  let (fd1, dirs1, _, inc1) = simulator_rearm_watch(w, reactor, -1, [], devices)
+  debug_assert(!dirs1.contains(devices) && inc1, "P10: dir whose hc_watch_add failed must NOT be recorded in watched dirs and must flag incomplete")
+  if fd1 >= 0 {
+    reactor.remove(w, fd1)
+    hc_watch_close(fd1)
+  }
+
+  // 2. Partial failure: Devices succeeds, one existing <UDID> fails -> <UDID> omitted & incomplete=true;
+  //    concurrently deleted <UDID> fails with ENOENT -> omitted & incomplete=false (no retry loop).
+  let _ = station_sys::chmod(locked, 493)
+  let udid_a = "01234567-89AB-CDEF-0000-111111111111"
+  let udid_b = "01234567-89AB-CDEF-0000-222222222222"
+  let dir_a = devices + "/" + udid_a
+  let dir_b = devices + "/" + udid_b
+  debug_assert(station_sys::mkdir_p(dir_a), "mkdir udid_a")
+  debug_assert(station_sys::mkdir_p(dir_b), "mkdir udid_b")
+  let (fd2, dirs2, changed2, inc2) = simulator_rearm_watch(w, reactor, -1, [], devices, watch_add=fn(fd : Int, dir : String) -> Int {
+    if dir == dir_a { return -1 }
+    let rc = hc_watch_add(fd, dir.as_cstr())
+    let _ = dir.length()
+    rc
+  })
+  debug_assert(fd2 >= 0 && changed2 && inc2, "P10: failed existing UDID must keep incomplete=true")
+  debug_assert(dirs2.contains(devices) && dirs2.contains(dir_b) && !dirs2.contains(dir_a), "P10: failed UDID excluded from watched dirs")
+
+  // Now simulate concurrent deletion of dir_a while adding watch: must NOT set incomplete=true.
+  let (fd3, dirs3, changed3, inc3) = simulator_rearm_watch(w, reactor, fd2, dirs2, devices, watch_add=fn(fd : Int, dir : String) -> Int {
+    if dir == dir_a {
+      let _ = station_sys::rmdir_under_nofollow(devices, udid_a)
+      return -1
+    }
+    let rc = hc_watch_add(fd, dir.as_cstr())
+    let _ = dir.length()
+    rc
+  })
+  debug_assert(fd3 >= 0 && !changed3 && !inc3, "P10: concurrently deleted UDID must NOT set incomplete=true or churn watch fd")
+  debug_assert(!dirs3.contains(dir_a) && dirs3.contains(dir_b), "P10: deleted UDID not watched, remaining UDID stays watched")
+  // Deleting devices_dir itself (ENOENT) must clear watch and NOT set incomplete=true.
+  let gone_dev = root + "/gone-devices"
+  let (fd4, dirs4, _, inc4) = simulator_rearm_watch(w, reactor, fd3, dirs3, gone_dev)
+  debug_assert(fd4 < 0 && dirs4.length() == 0 && !inc4, "P10: deleted devices_dir (ENOENT) must close watch and NOT retry")
+  reactor.close(w)
+
+  // 3. End-to-end SimulatorScreens::run: watch failure after activation keeps watch_incomplete=1
+  //    even when simctl succeeds, then backoff retry recovers watch and catches missed boot.
+  let e2e_root = r1_temp_dir("p10-e2e")
+  let e2e_locked = e2e_root + "/locked"
+  let e2e_dev = e2e_locked + "/Devices"
+  let e2e_udid = "01234567-89AB-CDEF-0000-333333333333"
+  debug_assert(station_sys::mkdir_p(e2e_dev + "/" + e2e_udid), "mkdir e2e udid")
+  let e2e_state = e2e_root + "/state.json"
+  let e2e_simctl = e2e_root + "/simctl.sh"
+  screen_end_write_exec(e2e_simctl, "#!/bin/sh\nif [ \"$3\" = \"devicetypes\" ]; then /bin/echo '{\"devicetypes\":[]}'; exit 0; fi\n/bin/cat \"" + e2e_state + "\"\n")
+  debug_assert(write_atomic_bytes(e2e_state, "{\"devices\":{}}".to_bytes()), "write empty initially")
+  let e2e_views = ScreenViews::new()
+  let e2e_sims = match SimulatorScreens::new(w, e2e_views, None, simctl=e2e_simctl, devices_dir=e2e_dev, list_timeout_ms=5000, first_look_ms=3000L, retry_base_ms=50, check_darwin=false) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let e2e_stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { e2e_sims.run(w, e2e_stop) })
+    let _ = e2e_sims.cached(w, e2e_stop, fresh=false)
+    debug_assert(e2e_sims.watch_incomplete.load() == 0, "initial watch complete")
+    // Now add a new UDID dir, then lock parent so watch rearm fails while simctl still succeeds.
+    let e2e_udid2 = "01234567-89AB-CDEF-0000-444444444444"
+    debug_assert(station_sys::mkdir_p(e2e_dev + "/" + e2e_udid2), "mkdir e2e udid2")
+    debug_assert(station_sys::chmod(e2e_locked, 0), "lock parent")
+    e2e_sims.request_refresh()
+    e2e_sims.wait_for(w, e2e_stop, 2000L, fn() -> Bool { e2e_sims.watch_incomplete.load() == 1 })
+    // Restore permissions and publish boot without touching device.plist: backoff retry must clear watch_incomplete and catch boot!
+    debug_assert(write_atomic_bytes(e2e_state, screen_end_sim_json(e2e_udid2, "Booted").to_bytes()), "write booted udid2")
+    let _ = station_sys::chmod(e2e_locked, 493)
+    e2e_sims.wait_for(w, e2e_stop, 3000L, fn() -> Bool {
+      e2e_sims.watch_incomplete.load() == 0 && e2e_sims.roster_now().entries.length() == 1
+    })
+    debug_assert(e2e_sims.watch_incomplete.load() == 0, "P10: backoff retry recovered watch_incomplete")
+    debug_assert(e2e_sims.roster_now().entries.length() == 1 && e2e_sims.roster_now().entries[0].screen.udid == e2e_udid2, "P10: recovery scan caught missed boot")
+    host_runtime::cancel(e2e_stop)
+  })
+  e2e_sims.release(w)
+  let _ = station_sys::chmod(e2e_locked, 493)
+  helper_rm_tree(e2e_root)
+  helper_rm_tree(root)
+}
+
+// ── P11: find returns immediately once target appears in cache without waiting for post-ask scan ──
+
+test "r1(P11): find returns Found as soon as in-flight scan populates target while post-ask scan is blocked" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = r1_temp_dir("p11-find")
+  let devices = root + "/Devices"
+  let udid = "01234567-89AB-CDEF-0000-123456789ABC"
+  let id = "simulator:" + udid
+  debug_assert(station_sys::mkdir_p(devices), "mkdir devices")
+  let started_fifo = root + "/started1.fifo"
+  let fifo1 = root + "/scan1.fifo"
+  let fifo2 = root + "/scan2.fifo"
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["/usr/bin/mkfifo", started_fifo], 2000)
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["/usr/bin/mkfifo", fifo1], 2000)
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["/usr/bin/mkfifo", fifo2], 2000)
+  let seq_file = root + "/seq"
+  let simctl = root + "/two-scan-simctl.sh"
+  let script = "#!/bin/sh\n" +
+  "if [ \"$3\" = \"devicetypes\" ]; then exit 1; fi\n" +
+  "if [ ! -f \"" + seq_file + "\" ]; then\n" +
+  "  printf '1' > \"" + seq_file + "\"\n" +
+  "  printf 'started\\n' > \"" + started_fifo + "\"\n" +
+  "  read _a < \"" + fifo1 + "\"\n" +
+  "  /bin/echo '" + screen_end_sim_json(udid, "Booted") + "'\n" +
+  "else\n" +
+  "  read _b < \"" + fifo2 + "\"\n" +
+  "  /bin/echo '" + screen_end_sim_json(udid, "Booted") + "'\n" +
+  "fi\n"
+  screen_end_write_exec(simctl, script)
+
+  let views = ScreenViews::new()
+  let sims = match SimulatorScreens::new(w, views, None, simctl=simctl, devices_dir=devices, list_timeout_ms=5000, first_look_ms=5000L, retry_base_ms=5000, check_darwin=false) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let stop = host_runtime::CancelToken::new()
+  let got : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { sims.run(w, stop) })
+    // Barrier: wait until scan #1 is running inside fake simctl and blocked on fifo1.
+    let _ = host_upkeep::command(w, stop, ["/bin/sh", "-c", "read _s < \"$1\"", "sh", started_fifo], 2000)
+    // Spawn find(id): it queues post-ask scan #2 (wanted_gen == 2) and parks in wait_for.
+    spawn(s, fn() -> Unit {
+      let ok = sims.find(w, stop, id) is Found(_)
+      let _ = got.send(ok)
+    })
+    let wait_parked = fn() -> Bool {
+      let parked = sims.waiters.with_lock(fn(xs) { xs.length() > 0 })
+      sims.roster_now().wanted_gen >= 2 && parked
+    }
+    let park_until = clock_monotonic_us() + 2000000L
+    while !wait_parked() && clock_monotonic_us() < park_until { () }
+    debug_assert(wait_parked(), "find must be parked waiting with wanted_gen >= 2")
+    // Release ONLY scan #1 (scan #2 stays blocked on fifo2!).
+    r1_release_fifo(w, fifo1)
+    let found = match got.recv_timeout(1000L) { Ok(Some(v)) => v; _ => false }
+    // Release scan #2 so worker exits cleanly.
+    r1_release_fifo(w, fifo2)
+    host_runtime::cancel(stop)
+    debug_assert(found, "P11: find must return Found as soon as scan #1 populates target without waiting for blocked scan #2")
+  })
+  sims.release(w)
+  helper_rm_tree(root)
+}

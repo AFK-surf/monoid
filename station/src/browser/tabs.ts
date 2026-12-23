@@ -4,6 +4,7 @@
 import { ScreenRefused } from "../screens/hub.ts";
 import type { HelperApp } from "../helper/app.ts";
 import type { ClipType, ScreenSource, ScreenView, Screens, ViewOptions } from "../screens/source.ts";
+import { CaptureStrikes } from "../screens/strikes.ts";
 import { wall } from "../ops/fibers.ts";
 import type { Cdp, CdpEvent } from "./cdp.ts";
 import type { Owners } from "./owners.ts";
@@ -73,6 +74,8 @@ export type TabsParts = {
 const TITLES_AFTER_MS = [1000, 5000];
 /// How long a tab just created is waited for (`arrived`).
 const ARRIVE_MS = 3000;
+/// How long detach verification waits (connect and reply combined) before treating the tab as still alive.
+export const DETACH_CHECK_MS = 2_000;
 
 type ActiveView = {
   targetId: string;
@@ -85,6 +88,8 @@ class Tab implements ScreenSource {
   readonly id: string;
   readonly kind = "browser" as const;
   readonly peek = true;
+  readonly strikes = new CaptureStrikes();
+  readonly peekStrikes = new CaptureStrikes();
   info: { targetId: string; title: string; url: string; attached: boolean };
   #size = { width: 0, height: 0 };
   readonly #tabs: Tabs;
@@ -178,6 +183,8 @@ export class Tabs {
   #rereads: (() => void)[] = [];
   /// Who waits for a tab to come (`arrived`), by its target id.
   readonly #awaited = new Map<string, (() => void)[]>();
+  /// Detach verifications waiting for `Tabs.close()` when the browser-level CDP send failed.
+  readonly #closeWaiters = new Set<() => void>();
   #helper: HelperApp | null;
 
   constructor(p: TabsParts) {
@@ -277,10 +284,13 @@ export class Tabs {
     await this.#p.cdp.send("Target.closeTarget", { targetId });
   }
 
-  /// Closes any open `ScreenView`s attached to `targetId`.
-  closeViewsOf(targetId: string) {
+  /// Closes any open `ScreenView`s attached to `targetId`. With `"sleep"`, views end cleanly as `"finished"` without
+  /// removing their source or asking the client to reopen them.
+  closeViewsOf(targetId: string, reason?: "sleep") {
     for (const active of [...this.#views]) {
-      if (active.targetId === targetId) active.view.close();
+      if (active.targetId !== targetId) continue;
+      if (reason === "sleep") active.view.finish();
+      else active.view.close();
     }
   }
 
@@ -390,6 +400,8 @@ export class Tabs {
     this.#tabs.clear();
     this.#liveTargets.clear();
     for (const waiters of [...this.#awaited.values()]) for (const done of waiters) done();
+    for (const done of [...this.#closeWaiters]) done();
+    this.#closeWaiters.clear();
   }
 
   open(tab: Tab, options: ViewOptions): Promise<ScreenView> {
@@ -397,6 +409,7 @@ export class Tabs {
     const ctx = this.#contexts.get(tab.info.targetId);
     if (ctx !== undefined && this.#isolatedContexts.has(ctx)) return Promise.reject(new ScreenRefused(503, "station.screen.isolated"));
     return this.openTarget(tab.info.targetId, options, {
+      strikes: options.peek === true ? tab.peekStrikes : tab.strikes,
       sized: (size) => tab.sized(size),
       used: () => {
         const owner = this.ownerOf(tab.info.targetId);
@@ -408,7 +421,7 @@ export class Tabs {
   async openTarget(
     targetId: string,
     options: ViewOptions,
-    hooks: { sized(size: { width: number; height: number }): void; used?(): void; ended?(): void },
+    hooks: { strikes?: CaptureStrikes; sized(size: { width: number; height: number }): void; used?(): void; ended?(): void },
   ): Promise<ScreenView> {
     if (!options.codecs.includes("jpeg") && !options.codecs.includes("h264")) throw new Error("A tab of the station's browser is seen as H.264 or JPEG frames, which this viewer does not take.");
     if (this.#closed) throw new Error("This tab is closed.");
@@ -422,6 +435,9 @@ export class Tabs {
       const view: TabView = new TabView({
         cdp, session: sessionId, targetId, now: () => this.#p.now(),
         helper: this.#helper,
+        ...(hooks.strikes ? { strikes: hooks.strikes } : {}),
+        verifyTarget: () => this.#verifyTarget(targetId),
+        ...(this.#p.later ? { later: this.#p.later } : {}),
         fitSlot: {
           claim: () => {
             const token = ++this.#fitSeq;
@@ -522,23 +538,59 @@ export class Tabs {
       }
       case "Target.targetDestroyed": {
         const targetId = e.params?.targetId;
-        if (typeof targetId === "string") this.#liveTargets.delete(targetId);
-        if (typeof targetId === "string" && this.#p.userTabs?.targetDestroyed(targetId)) {
-          this.#contexts.delete(targetId);
-          activity();
-          return;
-        }
-        const known = this.#tabs.get(targetId);
-        if (known === undefined) return;
-        this.#tabs.delete(targetId);
-        this.#contexts.delete(targetId);
-        this.#inheritedWorkspaces.delete(targetId);
-        this.#p.owners?.drop(targetId);
-        known.remove();
-        activity();
+        if (typeof targetId === "string") this.#dropMissingTarget(targetId);
         return;
       }
     }
+  }
+
+  async #verifyTarget(targetId: string): Promise<"alive" | "gone" | "unknown"> {
+    if (this.#closed) return "gone";
+    if (!this.#tabs.has(targetId) && !this.#liveTargets.has(targetId)) return "gone";
+    const later = this.#p.later ?? wall.after;
+    let cancel = () => {};
+    let wakeClose = () => {};
+    // On transport errors, wait until Tabs.close() runs (so Chrome exit finishes persistent UserTabs and drops others
+    // instead of reopening Chrome) or DETACH_CHECK_MS expires.
+    const waitCloseOrTimeout = new Promise<"gone" | "unknown">((resolve) => {
+      wakeClose = () => resolve("gone");
+      this.#closeWaiters.add(wakeClose);
+      cancel = later(DETACH_CHECK_MS, () => resolve("unknown")); // timer: deadline to verify detached Chrome target
+    });
+    try {
+      const check = this.#p.cdp.send("Target.getTargetInfo", { targetId }).then(
+        (res: any) => (res?.targetInfo?.targetId === targetId ? ("alive" as const) : ("unknown" as const)),
+        (err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          // Only explicit target-missing responses prove the tab is gone right away.
+          return /no target with given id|target not found|no such target/i.test(msg) ? ("gone" as const) : waitCloseOrTimeout;
+        },
+      );
+      const result = await Promise.race([check, waitCloseOrTimeout]);
+      if (result === "gone" && !this.#closed) this.#dropMissingTarget(targetId);
+      return result;
+    } finally {
+      cancel();
+      this.#closeWaiters.delete(wakeClose);
+    }
+  }
+
+  #dropMissingTarget(targetId: string) {
+    this.#liveTargets.delete(targetId);
+    this.#fitOwners.delete(targetId);
+    if (this.#p.userTabs?.targetDestroyed(targetId)) {
+      this.#contexts.delete(targetId);
+      this.#p.activity();
+      return;
+    }
+    const known = this.#tabs.get(targetId);
+    if (known === undefined) return;
+    this.#tabs.delete(targetId);
+    this.#contexts.delete(targetId);
+    this.#inheritedWorkspaces.delete(targetId);
+    this.#p.owners?.drop(targetId);
+    known.remove();
+    this.#p.activity();
   }
 
   #notifyChild(openerTargetId: string, childScreenId: string) {

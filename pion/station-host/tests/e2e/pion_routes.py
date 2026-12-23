@@ -57,7 +57,7 @@ SCREEN_MOUNTS = [
     {"fn": "simulator_actions", "file": CONNECTS + "simulator_screens.pion", "prefix": "", "strip": "", "methods": None,
      "segments": (("screens",), 3, "verb"), "evidence": SCREEN_MEMBER, "chain": [SCREEN_POOL, SCREEN_REPLY, SIM_CALL,
          (CONNECTS + "simulator_screens.pion", ['let verb = parts[3]', 'if parts.length() != 4',
-             "simulator_actions(w,stop,device,views,words,method,verb,args,recording)"])],
+             "simulator_actions(w,stop,device,views,words,method,verb,args,recording,self.simulator_screens)"])],
     },
     {"fn": "ConnectsHandle::desktop_screen_route", "file": CONNECTS + "screen_routes.pion", "prefix": "", "strip": "", "methods": None,
      "evidence": (SESSIONS + "members.pion", ["if let Some(response) = connects.desktop_screen_route(", "return Some(response)"])},

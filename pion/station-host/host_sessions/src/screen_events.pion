@@ -36,7 +36,7 @@ fn ScreenSnapshot::run(self : ScreenSnapshot, w : World, stop : host_runtime::Ca
   let store = if self.viewers.length() == 0 { None } else { Some(sql_db::Db::attach(self.data+"/stillfail.db")) }
   if let Some(Ok(db)) = store {
     if let Ok(live) = self.connects.agent_browser_screens() {
-      let simulators = if self.simulators { self.connects.simulator_listing(w,stop) } else { [] }
+      let simulators = if self.simulators { self.connects.simulator_listing(w,stop,fresh=false) } else { [] }
       let drop_folder = host_connects::screen_drop_folder(host_connects::screen_home_dir(w))
       let snapshots : Map[String,String] = Map::new()
       for audience in self.viewers {

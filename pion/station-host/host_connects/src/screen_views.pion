@@ -13,6 +13,8 @@ pub struct ScreenView {
   pub id : String
   pub control : AtomicInt
   pub ended : AtomicInt
+  /// 1 when the view ended because its screen is gone (`change_view(..., "gone", "")`), 0 otherwise.
+  pub end_gone : AtomicInt
   /// The curtain's serial a view of its person's that ended handed on to this one (screen_curtain.pion `adopt`); 0 none.
   pub curtain_handed : AtomicInt
   /// 1 once its stream has the curtain (its helper has one: `helper_screen_curtain`), before its client is answered:
@@ -63,6 +65,8 @@ pub struct ScreenViews {
   human_control : Mutex[Map[String,(Int,String)]]
   /// Globally monotonic human-control epoch so `forget_screen` + re-add never reuses an old generation.
   human_control_epoch : AtomicInt
+  /// Per-screen quick-end strike counters for browser tabs (cleared in `forget_screen`).
+  strikes : ScreenStrikeBook
 }
 
 pub enum ScreenReleaseTarget {
@@ -79,7 +83,7 @@ struct ScreenInputGate {
 }
 
 pub fn ScreenViews::new() -> ScreenViews {
-  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0),wake_changed:AtomicInt::new(0),linux_mic:Mutex::new(None),curtain_holder:AtomicInt::new(0),curtain_serial:AtomicInt::new(0),curtain_downs:AtomicInt::new(0),curtain_gone:AtomicInt::new(0),curtain_escaped:AtomicInt::new(0),watch_wake:Mutex::new(None),modes_before:Mutex::new(Map::new()),browser_fit:Mutex::new(Map::new()),browser_fit_seq:AtomicInt::new(0),input_gates:Mutex::new(Map::new()),input_epoch:AtomicInt::new(1),human_control:Mutex::new(Map::new()),human_control_epoch:AtomicInt::new(0)}
+  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0),wake_changed:AtomicInt::new(0),linux_mic:Mutex::new(None),curtain_holder:AtomicInt::new(0),curtain_serial:AtomicInt::new(0),curtain_downs:AtomicInt::new(0),curtain_gone:AtomicInt::new(0),curtain_escaped:AtomicInt::new(0),watch_wake:Mutex::new(None),modes_before:Mutex::new(Map::new()),browser_fit:Mutex::new(Map::new()),browser_fit_seq:AtomicInt::new(0),input_gates:Mutex::new(Map::new()),input_epoch:AtomicInt::new(1),human_control:Mutex::new(Map::new()),human_control_epoch:AtomicInt::new(0),strikes:ScreenStrikeBook::new()}
 }
 
 fn ScreenViews::claim_browser_fit(self : ScreenViews, target : String) -> Int {
@@ -222,8 +226,9 @@ fn ScreenViews::bump_human_control_locked(
   })
 }
 
-/// Clears human-control tracking and evicts (or marks forgotten) the input gate for a permanently closed screen.
+/// Clears human-control tracking, quick-end strikes, and evicts (or marks forgotten) the input gate for a permanently closed screen.
 pub fn ScreenViews::forget_screen(self : ScreenViews, screen : String) -> Unit {
+  self.strikes.forget(screen)
   self.views.with_lock(fn(views) {
     self.human_control.with_lock(fn(hc) { let _ = hc.remove(screen) })
     let mut live = false
@@ -492,7 +497,7 @@ fn yield_screen_view(views : Map[String,OpenScreenView], held : Map[String,Int64
 pub fn ScreenViews::join(self : ScreenViews, screen : String, viewer : ScreenReader, asked : Bool, taken : Bool, at : Int64, agent : Bool = false) -> ScreenView {
   // (made before the lock; its control set under it, before it is kept)
   let id = "v"+self.next.fetch_add(1).to_string()
-  let current = ScreenView::{id,control:AtomicInt::new(0),ended:AtomicInt::new(0),curtain_handed:AtomicInt::new(0),curtain_ready:AtomicInt::new(0),children:Mutex::new([])}
+  let current = ScreenView::{id,control:AtomicInt::new(0),ended:AtomicInt::new(0),end_gone:AtomicInt::new(0),curtain_handed:AtomicInt::new(0),curtain_ready:AtomicInt::new(0),children:Mutex::new([])}
   self.views.with_lock(fn(views) {
     self.held.with_lock(fn(held) {
       let now = clock_monotonic_us()
@@ -698,7 +703,12 @@ pub fn ScreenViews::change_view(self : ScreenViews, screen : String, id : String
         match views.get(id) {
           Some(v) if v.screen == screen && !v.agent && v.view.ended.load() == 0 => {
             if op == "watch" { if yield_screen_view(views,held,v,"") { changed = 1 } }
-            else { views.set(id,OpenScreenView::{ ..v, changed_by:by }); v.view.ended.store(1); changed = 1 }
+            else {
+              views.set(id,OpenScreenView::{ ..v, changed_by:by })
+              if op == "gone" { v.view.end_gone.store(1) }
+              v.view.ended.store(1)
+              changed = 1
+            }
           }
           Some(v) if v.screen == screen && v.agent => error = Some((405,"an agent's view is not ended from here"))
           _ => error = Some((404,"no such view"))
@@ -711,6 +721,7 @@ pub fn ScreenViews::change_view(self : ScreenViews, screen : String, id : String
               if yield_screen_view(views,held,view,by) { changed += 1 }
             } else {
               views.set(key,OpenScreenView::{ ..view, changed_by:by })
+              if op == "gone" { view.view.end_gone.store(1) }
               view.view.ended.store(1)
               changed += 1
             }

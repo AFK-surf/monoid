@@ -10,6 +10,7 @@ import "sql_db"
 enum BrowserCmd {
   BrowserScreenRequest(String,String,host_http::Pending)
   OpenBrowserView(String,Bool,Bool,Channel[Result[BrowserViewOpen,(Int,String)]])
+  ScreenState(String,Channel[BrowserScreenPlan])
   AgentBrowserScreens(Channel[Result[ImmArray[BrowserScreenInfo],String]])
   OpenChrome(String,Channel[Result[ChromeProxyInfo,String]])
   SigninTabFor(String,String,String,Channel[Result[SigninTab,String]])
@@ -143,6 +144,7 @@ fn dispatch_browser_cmd(w : World, proc_scope : Scope, browser : BrowserManager,
       if !peek && result is Ok(view) && view.frame_port == 0 { browser.chrome.note_use() }
       let _ = reply.send(result)
     }
+    ScreenState(key,reply) => { let _ = reply.send(browser.screen_plan(key)) }
     AgentBrowserScreens(reply) => {
       let _ = reply.send(match browser.agent_screens(w) { Ok(rows) => Ok(rows.to_imm()); Err(e) => Err(e) })
     }
@@ -183,9 +185,7 @@ fn dispatch_browser_cmd(w : World, proc_scope : Scope, browser : BrowserManager,
     LoginScreens(workspace,reply) => { let _ = reply.send(browser.chrome.login_screens(w,workspace)) }
     CloseLoginScreen(target,workspace,reply) => { let _ = reply.send(browser.chrome.close_login_screen(w,target,workspace)) }
     CloseAgentScreen(target,owner,reply) => {
-      let result = browser.chrome.close_agent_screen(w,target,owner)
-      if result.is_ok() { let _ = browser.views.change_view(target,"","end","") }
-      let _ = reply.send(result)
+      let _ = reply.send(browser.chrome.close_agent_screen(w,target,owner))
     }
     LoginScreenAction(target,workspace,action,raw_url,reply) => { let _ = reply.send(browser.chrome.login_screen_action(w,target,workspace,action,raw_url)) }
     OpenLoginSibling(from_target,workspace,raw_url,reply) => { let _ = reply.send(browser.chrome.open_login_sibling(w,from_target,workspace,raw_url)) }
@@ -225,6 +225,7 @@ fn reject_browser_cmd(cmd : BrowserCmd) -> Unit {
     FarviewNotice(_,_,_) => ()
     BrowserScreenRequest(_,_,done) => { let _ = done.send(screen_admin_error(503,error)) }
     OpenBrowserView(_,_,_,reply) => { let _ = reply.send(Err((503,error))) }
+    ScreenState(_,reply) => { let _ = reply.send(BrowserScreenPlan::PlanKnown(BrowserScreenState::Unknown)) }
     AgentBrowserScreens(reply) => { let _ = reply.send(Err(error)) }
     OpenChrome(_,reply) => { let _ = reply.send(Err(error)) }
     SigninTabFor(_,_,_,reply) => { let _ = reply.send(Err(error)) }

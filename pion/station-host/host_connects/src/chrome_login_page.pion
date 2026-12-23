@@ -339,8 +339,18 @@ fn ChromeHost::take_closed_login_tab(self : ChromeHost, key : String) -> Option[
 
 fn ChromeHost::drop_login_tab(self : ChromeHost, w : World, key : String, home : String) -> Unit {
   let tab = match self.take_closed_login_tab(key) { Some(tab) => tab; None => return }
+  let _ = self.views.change_view("browser:"+tab.target,"","gone","")
   self.views.forget_screen("browser:"+tab.target)
   if let Some(chrome) = self.running() {
+    if let Ok(rows) = chrome_tabs(w,chrome,tab.context) {
+      for row in rows {
+        let tid = tab_string(row,"targetId")
+        if valid_chrome_target(tid) && tid != tab.target {
+          let _ = self.views.change_view("browser:"+tid,"","gone","")
+          self.views.forget_screen("browser:"+tid)
+        }
+      }
+    }
     let params = base_codec::json_obj([input_word("browserContextId",tab.context)])
     if home != "" {
       if let Ok(doc) = chrome_cdp_call(w,chrome,"Storage.getCookies",params) {
@@ -492,8 +502,17 @@ fn ChromeHost::close_login_screen(self : ChromeHost, w : World, target : String,
     // (a tab of an account's own Chrome: its sign-in's own tab ends that Chrome, as Node's does (logins/pages.ts); a
     // sibling is closed alone)
     return match self.account_tab_of(w,target,workspace) {
-      Some((acct,tid,_)) if tid == acct.target => { acct.ended = true; Ok(()) }
-      Some((acct,tid,_)) => { let _ = chrome_cdp_call(w,acct.process,"Target.closeTarget",base_codec::json_obj([input_word("targetId",tid)]))?; self.views.forget_screen("browser:"+target); Ok(()) }
+      Some((acct,tid,_)) if tid == acct.target => {
+        acct.ended = true
+        self.views.end_prefix_gone("browser:"+account_screen_prefix(acct.seq),acct.target)
+        Ok(())
+      }
+      Some((acct,tid,_)) => {
+        let _ = self.views.change_view("browser:"+target,"","gone","")
+        self.views.forget_screen("browser:"+target)
+        let _ = chrome_cdp_call(w,acct.process,"Target.closeTarget",base_codec::json_obj([input_word("targetId",tid)]))?
+        Ok(())
+      }
       None => Err("This screen is no longer on this station")
     }
   }
@@ -506,8 +525,9 @@ fn ChromeHost::close_login_screen(self : ChromeHost, w : World, target : String,
   }
   if let Some(process) = self.running() {
     if self.find_login_tab_target(w,process,target,workspace).is_some() {
-      let _ = chrome_cdp_call(w,process,"Target.closeTarget",base_codec::json_obj([input_word("targetId",target)]))?
+      let _ = self.views.change_view("browser:"+target,"","gone","")
       self.views.forget_screen("browser:"+target)
+      let _ = chrome_cdp_call(w,process,"Target.closeTarget",base_codec::json_obj([input_word("targetId",target)]))?
       return Ok(())
     }
   }

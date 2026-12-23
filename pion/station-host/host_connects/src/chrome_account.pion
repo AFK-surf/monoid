@@ -408,6 +408,7 @@ fn ChromeHost::end_account(self : ChromeHost, w : World, s : Scope, acct : Accou
   clear_login_target(acct.life.shown,acct.target)
   acct.life.end_pool_browser("cancelled")
   if acct.pool { let _ = self.pool_browsers.remove(acct.key) }
+  if !acct.pool { self.views.end_prefix_gone("browser:"+account_screen_prefix(acct.seq),acct.target) }
   host_runtime::cancel(acct.stop)
   let life = acct.life
   let epoch = acct.epoch
@@ -479,6 +480,7 @@ fn wait_account_end(w : World, process : ChromeProcess) -> Result[Unit,String] {
     while host_proc_is_live(pid) == 1 && clock_monotonic_us() < killed { let _ = sleep_ms(w,25) }
   }
   if host_proc_is_live(pid) == 1 { return Err("the sign-in browser (pid "+pid.to_string()+") did not end") }
+  host_runtime::cancel(process.stop)
   if let Some(child) = process.child { let _ = child.close() }
   Ok(())
 }
@@ -554,7 +556,7 @@ fn ChromeHost::account_of(self : ChromeHost, key : String) -> Option[(AccountChr
   let (seq,target) = account_screen_parts(key)?
   for home in self.accounts.keys() {
     let acct = self.accounts[home]
-    if acct.seq == seq && !acct.closing && !acct.pool && !host_runtime::cancelled(acct.life.stop) && !acct.startup.contains(target) { return Some((acct,target)) }
+    if acct.seq == seq && !acct.closing && !acct.ended && !acct.pool && !host_runtime::cancelled(acct.life.stop) && !host_runtime::cancelled(acct.stop) && !host_runtime::cancelled(acct.process.stop) && acct.process.same_process() && !acct.startup.contains(target) { return Some((acct,target)) }
   }
   None
 }
@@ -579,7 +581,7 @@ fn ChromeHost::account_view(self : ChromeHost, w : World, key : String) -> Optio
 fn ChromeHost::account_screens(self : ChromeHost, w : World, workspace : String, rows : Array[BrowserScreenInfo]) -> Unit {
   for home in self.accounts.keys() {
     let acct = self.accounts[home]
-    if acct.workspace != workspace || acct.closing || acct.pool || host_runtime::cancelled(acct.life.stop) { continue }
+    if acct.workspace != workspace || acct.closing || acct.ended || acct.pool || host_runtime::cancelled(acct.life.stop) || host_runtime::cancelled(acct.stop) || host_runtime::cancelled(acct.process.stop) || !acct.process.same_process() { continue }
     if let Ok(tabs) = chrome_tabs(w,acct.process,acct.context) {
       for row in tabs {
         let tid = tab_string(row,"targetId")

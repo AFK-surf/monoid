@@ -62,16 +62,20 @@ fn chrome_user_history(conn : Int64, wake : Int, sid : String, delta : Int) -> R
 
 fn ChromeHost::apply_user(self : ChromeHost, w : World, s : Scope, tab : UserBrowserTab, action : String, address : String) -> Result[Unit,String] {
   if action == "sleep" || action == "close" {
-    if tab.target != "" {
-      if let Some(p) = self.running() {
-        let _ = chrome_cdp_call(w,p,"Target.closeTarget",base_codec::json_obj([input_word("targetId",tab.target)]))
-      }
-    }
+    let target = tab.target
     if action == "close" || tab.popup {
       self.users.tabs.with_lock(fn(rows) { let _ = rows.remove(tab.id) })
-    } else { self.users.put(UserBrowserTab::{ ..tab,target:"" }) }
-    let _ = self.views.change_view("browser:"+tab.id,"","end","")
-    if action == "close" || tab.popup { self.views.forget_screen("browser:"+tab.id) }
+      let _ = self.views.change_view("browser:"+tab.id,"","gone","")
+      self.views.forget_screen("browser:"+tab.id)
+    } else {
+      self.users.put(UserBrowserTab::{ ..tab,target:"" })
+      let _ = self.views.change_view("browser:"+tab.id,"","end","")
+    }
+    if target != "" {
+      if let Some(p) = self.running() {
+        let _ = chrome_cdp_call(w,p,"Target.closeTarget",base_codec::json_obj([input_word("targetId",target)]))
+      }
+    }
     return if tab.popup { Ok(()) } else { self.users.save(self.data) }
   }
   let (p,active) = self.wake_user(w,s,tab)?

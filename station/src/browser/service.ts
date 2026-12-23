@@ -26,7 +26,7 @@ export class Browser extends Context.Service<Browser, Browsers>()("stillfail/Bro
           void browser.resume();
           return browser;
         }),
-        (browser) => Effect.promise(() => browser.close()),
+        (browser) => Effect.promise(async () => { screens.close(); await browser.close(); }),
       );
     }),
   );

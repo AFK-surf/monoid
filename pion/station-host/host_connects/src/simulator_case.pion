@@ -127,11 +127,18 @@ fn sim_displays(caps : base_codec::Json, profile : base_codec::Json) -> Array[Si
   displays
 }
 
-fn sim_case_types(w : World, stop : host_runtime::CancelToken) -> Array[base_codec::Json] {
-  match host_upkeep::command(w,stop,[SIMCTL,"list","-j","devicetypes"],5000) {
-    Ok(raw) => match base_codec::json_parse(raw) { Ok(doc) => sim_rows(doc,"devicetypes"); Err(_) => [] }
-    Err(_) => []
+fn sim_case_types_checked(w : World, stop : host_runtime::CancelToken, simctl : String) -> Result[Array[base_codec::Json],String] {
+  if !fs_exists(w,simctl) { return Err("CoreSimulator simctl is not available") }
+  let raw = host_upkeep::command(w,stop,[simctl,"list","-j","devicetypes"],5000)?
+  let doc = match base_codec::json_parse(raw) { Ok(doc) => doc; Err(_) => return Err("CoreSimulator devicetypes returned invalid JSON") }
+  match base_codec::json_get(doc,"devicetypes") {
+    Some(Arr(rows)) => Ok(rows)
+    _ => Err("CoreSimulator devicetypes output has no devicetypes array")
   }
+}
+
+fn sim_case_types(w : World, stop : host_runtime::CancelToken) -> Array[base_codec::Json] {
+  sim_case_types_checked(w,stop,SIMCTL).unwrap_or([])
 }
 
 fn ConnectsHandle::simulator_type(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, id : String) -> SimDeviceType {
@@ -146,15 +153,73 @@ fn ConnectsHandle::simulator_type(self : ConnectsHandle, w : World, stop : host_
   typed
 }
 
-fn sim_plist(w : World, stop : host_runtime::CancelToken, file : String) -> base_codec::Json {
-  match host_upkeep::command(w,stop,["/usr/bin/plutil","-convert","json","-o","-",file],5000) {
-    Ok(raw) => match base_codec::json_parse(raw) { Ok(doc) => doc; Err(_) => base_codec::json_null() }
-    Err(_) => base_codec::json_null()
+fn sim_plist_with(w : World, stop : host_runtime::CancelToken, plutil : String, file : String) -> Result[base_codec::Json,String] {
+  if !fs_exists(w,file) { return Ok(base_codec::json_null()) }
+  let raw = host_upkeep::command(w,stop,[plutil,"-convert","json","-o","-",file],5000)?
+  match base_codec::json_parse(raw) {
+    Ok(doc) => Ok(doc)
+    Err(_) => Err("plutil returned invalid JSON")
   }
+}
+
+fn sim_plist(w : World, stop : host_runtime::CancelToken, file : String) -> base_codec::Json {
+  sim_plist_with(w,stop,"/usr/bin/plutil",file).unwrap_or(base_codec::json_null())
 }
 
 fn sim_device_type(w : World, stop : host_runtime::CancelToken, types : Array[base_codec::Json], id : String) -> SimDeviceType {
   sim_device_type_from(types,id,fn(file : String) -> base_codec::Json { sim_plist(w,stop,file) })
+}
+
+// Attaches already-cached SimDeviceType metadata in memory without running subprocesses.
+fn sim_apply_cached_types(cache : Mutex[Map[String,SimDeviceType]], screens : Array[SimulatorScreen]) -> Array[SimulatorScreen] {
+  let out : Array[SimulatorScreen] = []
+  cache.with_lock(fn(types) {
+    for screen in screens {
+      match types.get(screen.type_id) {
+        Some(typed) => out.push(SimulatorScreen::{..screen,details:Some(typed),model:if typed.name == "" { screen.model } else { typed.name }})
+        None => out.push(screen)
+      }
+    }
+  })
+  out
+}
+
+// Loads missing SimDeviceType entries in the background worker, populating `cache`.
+// Returns `true` where `devicetypes` or `plutil` failed, or the list lacks the type, so the caller
+// schedules exponential backoff retry without delaying device-list publication.
+fn sim_load_missing_types(
+  w : World,
+  stop : host_runtime::CancelToken,
+  simctl : String,
+  plutil : String,
+  cache : Mutex[Map[String,SimDeviceType]],
+  missing : Array[String],
+) -> Bool {
+  if missing.length() == 0 || host_runtime::cancelled(stop) { return false }
+  match sim_case_types_checked(w,stop,simctl) {
+    Err(_) => true
+    Ok(rows) => {
+      let mut incomplete = false
+      for tid in missing {
+        if host_runtime::cancelled(stop) { incomplete = true; break }
+        let mut plist_failed = false
+        let typed = sim_device_type_from(rows,tid,fn(file : String) -> base_codec::Json {
+          match sim_plist_with(w,stop,plutil,file) {
+            Ok(doc) => doc
+            Err(_) => { plist_failed = true; base_codec::json_null() }
+          }
+        })
+        if plist_failed || typed.name == "" {
+          incomplete = true
+        } else {
+          cache.with_lock(fn(types) {
+            if types.length() < 128 { types.set(tid,typed) }
+          })
+        }
+      }
+      incomplete
+    }
+  }
 }
 
 fn sim_device_type_from(types : Array[base_codec::Json], id : String, read_plist : (String) -> base_codec::Json) -> SimDeviceType {

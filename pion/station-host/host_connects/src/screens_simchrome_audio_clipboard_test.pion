@@ -276,6 +276,7 @@ test "desktop clipboard, Windows wire options, and real desktop_screen_route ent
     drive: DriveHttpState::open(data, 0L),
     screen_views: ScreenViews::new(),
     simulator_debug: None,
+    simulator_screens: None,
     simulator_types: Mutex::new(Map::new()),
     simulator_chrome_cache: Mutex::new(Map::new()),
     android_screens: None,

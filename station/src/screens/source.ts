@@ -147,9 +147,11 @@ export interface ScreenView {
   /// closed, or does not say.
   why?(): string | undefined;
   /// Asked once, after `next` gave null with its source still listed, of a view whose source tells why it ended by
-  /// itself (an Android device's capture): true, it is opened again by its client (it is ended with no word, as a link
-  /// is); false, it is said with `why` (a run of quick ends). A view without it is ended as `gone`.
-  reopen?(): boolean | undefined;
+  /// itself (an Android device's capture, a simulator's helper, a browser tab's CDP or encoder): true, it is opened
+  /// again by its client (it is ended with no word, as a link is); false, it is said with `why` (past RESTARTS_MOST
+  /// quick ends); "finished", it ended cleanly without removing its source (a persistent user tab put to sleep) so the
+  /// client neither treats it as gone nor reopens it automatically. A view without it is ended as `gone`.
+  reopen?(): boolean | "finished" | undefined;
   /// Stops capturing; a pending `next` resolves null.
   close(): void;
   /// Whether this view has already ended (so callers do not treat a no-op `input` as confirmed).

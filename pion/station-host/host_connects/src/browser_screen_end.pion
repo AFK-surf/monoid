@@ -1,0 +1,401 @@
+// Browser screen detachment detection, non-blocking target existence verification
+// (actor returns an in-memory plan; CDP I/O runs on the view's own thread under a
+// single combined deadline), and stream-end classification shared by Chrome, user
+// tabs, account Chromes, and Farview.
+
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_common"
+import "station_sys"
+
+extern "C" fn hc_proc_exited(pid : Int) -> Int
+extern "C" fn hc_proc_exit_open(pid : Int) -> Int
+extern "C" fn hc_proc_exit_wait(watch_fd : Int, wake_fd : Int, timeout_ms : Int) -> Int
+extern "C" fn hc_proc_exit_close(watch_fd : Int) -> Unit
+
+// Combined deadline for verifying whether a detached/errored browser target still exists
+// (actor lookup + WebSocket connect + Target.getTargetInfo reply). On timeout or transport
+// failure we treat the target as Unknown (alive) so the view reconnects with strike
+// accounting instead of stalling or emitting a false `gone`.
+let BROWSER_EXIST_TIMEOUT_MS : Int64 = 2000L
+
+enum BrowserScreenState {
+  Live
+  Sleeping
+  Gone
+  Unknown
+}
+
+// Returned by the browser actor without doing network I/O on the actor thread.
+enum BrowserScreenPlan {
+  PlanKnown(BrowserScreenState)
+  // (ws, process_stop, pid, started, target_id, state_if_refused)
+  PlanCheckCdp(String, host_runtime::CancelToken, Int, Int64, String, BrowserScreenState)
+  // (tab_token, tab_exited, pid, frame_port, inherited)
+  PlanCheckFarview(host_runtime::CancelToken, AtomicInt, Int, Int, Option[InheritedFarview])
+}
+
+// Enough for a Farview host: this station's own child keeps its pid until it is reaped, and an adopted one is known by
+// its files. Its start time is not asked, as Linux says that by a clock that can be set while it runs.
+fn proc_here(pid : Int) -> Bool {
+  host_proc_is_live(pid) == 1 && hc_proc_exited(pid) == 0
+}
+
+fn proc_same_alive(pid : Int, started : Int64) -> Bool {
+  if pid <= 1 || !proc_here(pid) { return false }
+  match station_sys::proc_start_time_ms(pid) {
+    Some(now) => now - started < 5000L && started - now < 5000L
+    None => false
+  }
+}
+
+fn chrome_cdp_target_missing_err(words : String) -> Bool {
+  let lower = station_common::ascii_lower(words)
+  lower.contains("no target with given id") || lower.contains("target not found") || lower.contains("no such target")
+}
+
+fn chrome_is_detach_event(sid : String, event : base_codec::Json) -> Bool {
+  let method = tab_string(event, "method")
+  if method == "Target.detachedFromTarget" {
+    if let Some(params) = base_codec::json_get(event, "params") {
+      return tab_string(params, "sessionId") == sid
+    }
+    return false
+  }
+  if method == "Inspector.detached" {
+    return tab_string(event, "sessionId") == sid
+  }
+  false
+}
+
+// Waits on the view's own thread for `proc_stop`, `exited_flag`, `inherited`, or OS-level exit
+// of `pid`, the one `started` then where that is said (via non-reaping kqueue EVFILT_PROC / Linux pidfd) up to `deadline_us`.
+fn wait_proc_or_stop(
+  w : World,
+  proc_stop : host_runtime::CancelToken,
+  link_stop : host_runtime::CancelToken,
+  pid : Int,
+  started : Option[Int64],
+  exited_flag : Option[AtomicInt],
+  inherited : Option[InheritedFarview],
+  deadline_us : Int64,
+) -> Bool {
+  let has_proc = pid > 1 && !(started is Some(at) && at <= 0L)
+  let is_dead = fn() -> Bool {
+    if host_runtime::cancelled(proc_stop) { return true }
+    if exited_flag is Some(flag) && flag.load() != 0 { return true }
+    if inherited is Some(host) && host.state() == 0 { return true }
+    has_proc && !(match started { Some(at) => proc_same_alive(pid, at); None => proc_here(pid) })
+  }
+  if is_dead() { return true }
+  if host_runtime::cancelled(link_stop) { return false }
+  let left_ms = ((deadline_us - clock_monotonic_us() + 999L) / 1000L).to_int()
+  if left_ms <= 0 { return false }
+  let both = host_runtime::CancelToken::any(proc_stop, link_stop)
+  if has_proc {
+    let watch = hc_proc_exit_open(pid)
+    if watch == -2 { return true }
+    if watch >= 0 {
+      // Re-verify process identity after arming OS exit watch to close PID-reuse TOCTOU.
+      if is_dead() {
+        hc_proc_exit_close(watch)
+        return true
+      }
+      let wake = host_runtime::subscribe(both)
+      if wake >= 0 {
+        let rem = ((deadline_us - clock_monotonic_us() + 999L) / 1000L).to_int()
+        let rc = if rem > 0 { hc_proc_exit_wait(watch, wake, rem) } else { 0 }
+        host_runtime::unsubscribe(w, both, wake)
+        hc_proc_exit_close(watch)
+        if rc == 1 || is_dead() { return true }
+        if rc == 0 { return false }
+      } else {
+        hc_proc_exit_close(watch)
+        if is_dead() { return true }
+      }
+    }
+  }
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, both)
+  if let Ok(reactor) = opened {
+    // timer: fallback poll for external process exit when OS kqueue/pidfd exit watch is unavailable.
+    while !is_dead() && !host_runtime::cancelled(link_stop) {
+      let rem = ((deadline_us - clock_monotonic_us() + 999L) / 1000L).to_int()
+      if rem <= 0 { break }
+      let step = if has_proc || exited_flag.is_some() || inherited.is_some() {
+        if rem < 25 { rem } else { 25 }
+      } else { rem }
+      if reactor.wait(w, step).is_err() { break }
+    }
+    reactor.close(w)
+  }
+  is_dead()
+}
+
+// When Chrome's DevTools socket fails or times out, wait for `proc_stop` or OS process exit
+// before returning Unknown so a crashing Chrome does not trigger a clean EOF reconnect
+// that would wake a sleeping tab or misreport a closed browser.
+fn wait_browser_process_stop(
+  w : World,
+  proc_stop : host_runtime::CancelToken,
+  link_stop : host_runtime::CancelToken,
+  pid : Int,
+  started : Int64,
+  refused_state : BrowserScreenState,
+  deadline_us : Int64,
+) -> BrowserScreenState {
+  if wait_proc_or_stop(w, proc_stop, link_stop, pid, Some(started), None, None, deadline_us) {
+    host_runtime::cancel(proc_stop)
+    refused_state
+  } else {
+    BrowserScreenState::Unknown
+  }
+}
+
+fn chrome_cdp_target_state_by(
+  w : World,
+  ws : String,
+  proc_stop : host_runtime::CancelToken,
+  link_stop : host_runtime::CancelToken,
+  target : String,
+  refused_state : BrowserScreenState,
+  deadline_us : Int64,
+  pid~ : Int = 0,
+  started~ : Int64 = 0L,
+) -> BrowserScreenState {
+  if host_runtime::cancelled(proc_stop) || (pid > 1 && started > 0L && !proc_same_alive(pid, started)) {
+    host_runtime::cancel(proc_stop)
+    return refused_state
+  }
+  if host_runtime::cancelled(link_stop) { return BrowserScreenState::Unknown }
+  let ws_stop = host_runtime::CancelToken::any(proc_stop, link_stop)
+  let connect_ms = ((deadline_us - clock_monotonic_us() + 999L) / 1000L).to_int()
+  if connect_ms <= 0 { return BrowserScreenState::Unknown }
+  let con = hc_ws_connect(ws.as_cstr(), connect_ms)
+  let _ = ws.length()
+  if con == 0L {
+    return wait_browser_process_stop(w, proc_stop, link_stop, pid, started, refused_state, deadline_us)
+  }
+  let wake = host_runtime::subscribe(ws_stop)
+  if wake < 0 {
+    hc_ws_close(con)
+    return wait_browser_process_stop(w, proc_stop, link_stop, pid, started, refused_state, deadline_us)
+  }
+  let ask_ms = (deadline_us - clock_monotonic_us() + 999L) / 1000L
+  let res = if ask_ms <= 0L || host_runtime::cancelled(ws_stop) {
+    Err(ChromeCdpFail::Unanswered)
+  } else {
+    let params = base_codec::json_obj([input_word("targetId", target)])
+    chrome_cdp_ask(con, wake, "Target.getTargetInfo", params, timeout_ms=ask_ms)
+  }
+  host_runtime::unsubscribe(w, ws_stop, wake)
+  hc_ws_close(con)
+  match res {
+    Ok(doc) => match base_codec::json_get(doc, "targetInfo") {
+      Some(info) if tab_string(info, "targetId") == target => BrowserScreenState::Live
+      _ => BrowserScreenState::Unknown
+    }
+    Err(Refused(words)) => if chrome_cdp_target_missing_err(words) { refused_state } else { BrowserScreenState::Unknown }
+    Err(_) => wait_browser_process_stop(w, proc_stop, link_stop, pid, started, refused_state, deadline_us)
+  }
+}
+
+fn BrowserManager::farview_tab_any(self : BrowserManager, id : String) -> Option[FarviewTabProc] {
+  for session in self.tabs.keys() {
+    for tab in self.tabs.get(session).unwrap_or([]) {
+      if tab.id == id { return Some(tab) }
+    }
+  }
+  None
+}
+
+// Pure in-memory lookup on the browser actor: never opens a socket or waits on CDP.
+fn BrowserManager::screen_plan(self : BrowserManager, key : String) -> BrowserScreenPlan {
+  if valid_farview_target(key) {
+    return match self.farview_tab_any(key) {
+      None => BrowserScreenPlan::PlanKnown(BrowserScreenState::Gone)
+      Some(tab) => {
+        if host_runtime::cancelled(tab.token) || tab.exited.load() != 0 {
+          return BrowserScreenPlan::PlanKnown(BrowserScreenState::Gone)
+        }
+        if tab.inherited is Some(host) && host.state() == 0 {
+          return BrowserScreenPlan::PlanKnown(BrowserScreenState::Gone)
+        }
+        if tab.pid > 1 && !proc_here(tab.pid) {
+          return BrowserScreenPlan::PlanKnown(BrowserScreenState::Gone)
+        }
+        if tab.pid > 1 || tab.inherited.is_some() {
+          BrowserScreenPlan::PlanCheckFarview(tab.token, tab.exited, tab.pid, tab.frame_port, tab.inherited)
+        } else {
+          BrowserScreenPlan::PlanKnown(BrowserScreenState::Live)
+        }
+      }
+    }
+  }
+  if account_screen_parts(key).is_some() {
+    return match self.chrome.account_of(key) {
+      None => BrowserScreenPlan::PlanKnown(BrowserScreenState::Gone)
+      Some((acct, target)) => {
+        let stop = host_runtime::CancelToken::any(acct.stop, acct.process.stop)
+        BrowserScreenPlan::PlanCheckCdp(acct.process.ws, stop, acct.process.pid, acct.process.started, target, BrowserScreenState::Gone)
+      }
+    }
+  }
+  if valid_chrome_target(key) {
+    for lk in self.chrome.login_tabs.keys() {
+      let tab = self.chrome.login_tabs[lk]
+      if tab.target == key && host_runtime::cancelled(tab.life.stop) {
+        return BrowserScreenPlan::PlanKnown(BrowserScreenState::Gone)
+      }
+    }
+    return match self.chrome.running() {
+      None => BrowserScreenPlan::PlanKnown(BrowserScreenState::Gone)
+      Some(process) => BrowserScreenPlan::PlanCheckCdp(process.ws, process.stop, process.pid, process.started, key, BrowserScreenState::Gone)
+    }
+  }
+  match self.chrome.users.get(key) {
+    None => BrowserScreenPlan::PlanKnown(BrowserScreenState::Gone)
+    Some(tab) => {
+      let absent = if tab.popup { BrowserScreenState::Gone } else { BrowserScreenState::Sleeping }
+      if tab.target == "" {
+        return BrowserScreenPlan::PlanKnown(absent)
+      }
+      match self.chrome.running() {
+        None => BrowserScreenPlan::PlanKnown(absent)
+        Some(process) => BrowserScreenPlan::PlanCheckCdp(process.ws, process.stop, process.pid, process.started, tab.target, absent)
+      }
+    }
+  }
+}
+
+fn BrowserManager::screen_state(self : BrowserManager, key : String) -> BrowserScreenState {
+  match self.screen_plan(key) {
+    PlanKnown(state) => state
+    PlanCheckCdp(_, _, _, _, _, _) | PlanCheckFarview(_, _, _, _, _) => BrowserScreenState::Unknown
+  }
+}
+
+fn farview_state_by(
+  w : World,
+  tab_token : host_runtime::CancelToken,
+  tab_exited : AtomicInt,
+  pid : Int,
+  frame_port : Int,
+  inherited : Option[InheritedFarview],
+  link_stop : host_runtime::CancelToken,
+  deadline_us : Int64,
+) -> BrowserScreenState {
+  let is_dead = fn() -> Bool {
+    host_runtime::cancelled(tab_token) || tab_exited.load() != 0 ||
+    (inherited is Some(h) && h.state() == 0) ||
+    (pid > 1 && !proc_here(pid))
+  }
+  if is_dead() { return BrowserScreenState::Gone }
+  if host_runtime::cancelled(link_stop) { return BrowserScreenState::Unknown }
+  if frame_port > 0 {
+    let fd = tcp_connect(w, "127.0.0.1", frame_port)
+    if fd >= 0 {
+      tcp_close(w, fd)
+      return if is_dead() { BrowserScreenState::Gone } else { BrowserScreenState::Live }
+    }
+    return if wait_proc_or_stop(w, tab_token, link_stop, pid, None, Some(tab_exited), inherited, deadline_us) {
+      BrowserScreenState::Gone
+    } else {
+      BrowserScreenState::Unknown
+    }
+  }
+  BrowserScreenState::Live
+}
+
+fn resolve_browser_screen_plan(w : World, plan : BrowserScreenPlan, link_stop : host_runtime::CancelToken, deadline_us : Int64) -> BrowserScreenState {
+  match plan {
+    PlanKnown(state) => state
+    PlanCheckCdp(ws, proc_stop, pid, started, target, refused_state) => {
+      chrome_cdp_target_state_by(w, ws, proc_stop, link_stop, target, refused_state, deadline_us, pid~, started~)
+    }
+    PlanCheckFarview(tab_token, tab_exited, pid, frame_port, inherited) => {
+      farview_state_by(w, tab_token, tab_exited, pid, frame_port, inherited, link_stop, deadline_us)
+    }
+  }
+}
+
+fn ScreenViews::end_prefix_gone(self : ScreenViews, prefix : String, main_target : String) -> Unit {
+  let screens : Array[String] = []
+  self.views.with_lock(fn(rows) {
+    for id in rows.keys() {
+      let screen = rows[id].screen
+      if screen.starts_with(prefix) && !screens.contains(screen) { screens.push(screen) }
+    }
+  })
+  if main_target != "" {
+    let main_screen = prefix + main_target
+    if !screens.contains(main_screen) { screens.push(main_screen) }
+  }
+  for screen in screens {
+    let _ = self.change_view(screen, "", "gone", "")
+    self.forget_screen(screen)
+  }
+}
+
+fn ConnectsHandle::browser_screen_state(self : ConnectsHandle, w : World, key : String, link_stop : host_runtime::CancelToken) -> BrowserScreenState {
+  if valid_user_screen(key) {
+    match self.user_screens.get(key) {
+      None => return BrowserScreenState::Gone
+      Some(tab) if tab.target == "" => return if tab.popup { BrowserScreenState::Gone } else { BrowserScreenState::Sleeping }
+      Some(_) => ()
+    }
+  }
+  let deadline = clock_monotonic_us() + BROWSER_EXIST_TIMEOUT_MS * 1000L
+  let reply : Channel[BrowserScreenPlan] = Channel::new(1)
+  if !self.browser.try_send(BrowserCmd::ScreenState(key, reply)) {
+    return BrowserScreenState::Unknown
+  }
+  let wait_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
+  if wait_ms <= 0L || host_runtime::cancelled(link_stop) {
+    return BrowserScreenState::Unknown
+  }
+  let plan = match reply.recv_timeout(wait_ms) {
+    Ok(Some(plan)) => plan
+    _ => return BrowserScreenState::Unknown
+  }
+  resolve_browser_screen_plan(w, plan, link_stop, deadline)
+}
+
+fn finish_browser_screen_stream(
+  w : World,
+  link : SocketStream,
+  views : ScreenViews,
+  words : host_upkeep::Words,
+  id : String,
+  key : String,
+  writer_failed : Bool,
+  opened_at : Int64,
+  ended_at : Int64,
+  err : String,
+  check_state : (String) -> BrowserScreenState,
+  view_end~ : Option[(Bool, String)] = None,
+  peek~ : Bool = false,
+) -> Result[Unit, String] {
+  if host_runtime::cancelled(link.stop) || link.eof || writer_failed {
+    return Ok(())
+  }
+  if let Some((end_gone, by)) = view_end {
+    let why = if end_gone { "gone" } else if by == "" { "finished" } else { words.tr("station.screen.endedBy", [("by", by)]) }
+    return link.write(w, screen_ended(why))
+  }
+  match check_state(key) {
+    Gone => link.write(w, screen_ended("gone"))
+    Sleeping => link.write(w, screen_ended("finished"))
+    Live | Unknown => {
+      let again = views.strikes.strike(id, ended_at, opened_at, ended_at - opened_at, peek=peek)
+      let said = if err == "" { words.tr("station.screen.captureEndedUnsaid", []) } else { err }
+      if again {
+        host_upkeep::station_log_info(w, "screens", "a browser view's capture ended; the client opens it again", [("screen", base_codec::json_str(id)), ("why", base_codec::json_str(said))])
+        Ok(())
+      } else {
+        host_upkeep::station_log_warn(w, "screens", "a browser view's capture ended again and again", [("screen", base_codec::json_str(id)), ("why", base_codec::json_str(said))])
+        link.write(w, screen_ended(words.tr("station.screen.failed", [("said", said)])))
+      }
+    }
+  }
+}

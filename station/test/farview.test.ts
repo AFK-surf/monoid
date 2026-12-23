@@ -12,8 +12,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { groupAlive } from "../src/ops/group.ts";
 import type { Frame, ScreenSource, Screens } from "../src/screens/source.ts";
+import { RESTARTS_MOST } from "../src/screens/strikes.ts";
 import type { BrowserVideoEncoder } from "../src/browser/video-encode.ts";
-import { FarviewTabs, chatDir, farviewConfig, farviewFor, farviewHowTo, hostFileOf } from "../src/browser/farview.ts";
+import { FarviewTabs, HostStart, chatDir, farviewConfig, farviewFor, farviewHowTo, hostFileOf } from "../src/browser/farview.ts";
 import { DEFAULT_SIZE, FarviewScreen, FrameLink, inputOf, openTabOf, sizeFor } from "../src/browser/farview-screen.ts";
 import { decodeAnswer, encodeAsk } from "../src/browser/farview-agent.ts";
 import { browserTools, type ToolBrowsers } from "../src/browser/tool.ts";
@@ -1046,5 +1047,233 @@ test("FarviewView returns null if close() is called synchronously while next() a
     view.close();
     screen.close();
     port.close();
+  }
+});
+
+test("Farview live host transient frame-link drop sends clean EOF up to RESTARTS_MOST then failed; dead host removes source and sends gone", async () => {
+  const picture = Buffer.from([0xff, 0xd8, 0x52, 0xff, 0xd9]);
+  const sockets: Socket[] = [];
+  const server = createServer((s) => {
+    sockets.push(s);
+    let buf = "";
+    s.on("data", (d) => {
+      buf += d.toString("latin1");
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const m = JSON.parse(buf.slice(0, nl));
+        buf = buf.slice(nl + 1);
+        if (m.frame) {
+          s.write(`${JSON.stringify({ frame: { seq: 1, width: 64, height: 36, format: "jpeg", bytes: picture.length } })}\n`);
+          s.write(picture);
+        }
+      }
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  let now = 1_000;
+  let alive = true;
+  let removed = 0;
+  const listed = new Map<string, ScreenSource>();
+  const screens: Screens = {
+    add(source) {
+      listed.set(source.id, source);
+      return () => { if (listed.get(source.id) === source) listed.delete(source.id); };
+    },
+    list: () => [...listed.values()],
+    get: (id) => listed.get(id),
+    watch: () => () => {},
+  };
+  let removeScreen = () => {};
+  const screen = new FarviewScreen({
+    session: "chat:c-fv-strikes",
+    port,
+    now: () => now,
+    createEncoder: async () => null,
+    hostAlive: () => alive,
+    onHostDead: () => {
+      removed++;
+      removeScreen();
+      screen.close();
+    },
+  });
+  removeScreen = screens.add(screen);
+  try {
+    const dropView = async (livedMs: number) => {
+      now += 10;
+      const before = sockets.length;
+      const view = await screen.open({ maxWidth: 1280, maxHeight: 800, codecs: ["jpeg"] });
+      assert.ok(await view.next());
+      now += livedMs;
+      sockets[before]!.destroy();
+      assert.equal(await view.next(), null);
+      return { reopen: view.reopen?.(), why: view.why?.() };
+    };
+
+    // RESTARTS_MOST = 3: first 3 quick drops reopen cleanly; 4th ends with failed reason.
+    assert.equal((await dropView(1_000)).reopen, true);
+    assert.equal((await dropView(1_000)).reopen, true);
+    assert.equal((await dropView(1_000)).reopen, true);
+    const fourth = await dropView(1_000);
+    assert.equal(fourth.reopen, false);
+    assert.match(fourth.why ?? "", /Farview frame link closed/);
+
+    // Steady >= 30s resets strike counter.
+    assert.equal((await dropView(30_000)).reopen, true);
+    assert.equal((await dropView(1_000)).reopen, true);
+
+    // Dead host removes the screen from registry (no ghost entry, caller emits gone).
+    const beforeDead = sockets.length;
+    const view = await screen.open({ maxWidth: 1280, maxHeight: 800, codecs: ["jpeg"] });
+    assert.ok(await view.next());
+    alive = false;
+    sockets[beforeDead]!.destroy();
+    assert.equal(await view.next(), null);
+    assert.equal(removed, 1);
+    assert.equal(screens.get(screen.id), undefined);
+  } finally {
+    removeScreen();
+    screen.close();
+    for (const s of sockets) s.destroy();
+    server.close();
+  }
+});
+
+test("Farview host that exits after its frame socket broke is removed on reconnect (404) and on child exit", async () => {
+  const picture = Buffer.from([0xff, 0xd8, 0x53, 0xff, 0xd9]);
+  const sockets: Socket[] = [];
+  const server = createServer((s) => {
+    sockets.push(s);
+    let buf = "";
+    s.on("data", (d) => {
+      buf += d.toString("latin1");
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const m = JSON.parse(buf.slice(0, nl));
+        buf = buf.slice(nl + 1);
+        if (m.frame) {
+          s.write(`${JSON.stringify({ frame: { seq: 1, width: 64, height: 36, format: "jpeg", bytes: picture.length } })}\n`);
+          s.write(picture);
+        }
+      }
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  let alive = true;
+  let removed = 0;
+  const listed = new Map<string, ScreenSource>();
+  const screens: Screens = {
+    add(source) {
+      listed.set(source.id, source);
+      return () => { if (listed.get(source.id) === source) listed.delete(source.id); };
+    },
+    list: () => [...listed.values()],
+    get: (id) => listed.get(id),
+    watch: () => () => {},
+  };
+  let removeScreen = () => {};
+  const screen = new FarviewScreen({
+    session: "chat:c-fv-late-exit",
+    port,
+    createEncoder: async () => null,
+    hostAlive: () => alive,
+    onHostDead: () => {
+      removed++;
+      removeScreen();
+      screen.close();
+    },
+  });
+  removeScreen = screens.add(screen);
+  try {
+    // 1. Frame socket breaks while hostAlive() is STILL true (process has not exited yet).
+    const view = await screen.open({ maxWidth: 1280, maxHeight: 800, codecs: ["jpeg"] });
+    assert.ok(await view.next());
+    sockets[0]!.destroy();
+    assert.equal(await view.next(), null);
+    assert.equal(removed, 0, "still alive at socket drop moment");
+    assert.ok(screens.get(screen.id));
+
+    // 2. Host exits moments later before the client reconnects: open() calls checkDead(), removes tab, throws 404.
+    server.close();
+    alive = false;
+    await assert.rejects(
+      () => screen.open({ maxWidth: 1280, maxHeight: 800, codecs: ["jpeg"] }),
+      (e: unknown) => (e as { status?: number }).status === 404,
+    );
+    assert.equal(removed, 1);
+    assert.equal(screens.get(screen.id), undefined);
+
+    // 3. HostStart.onExit fires when the spawned child exits.
+    const tmpDir = await mkdtemp(join(tmpdir(), "fv-exit-"));
+    try {
+      const exited = new Promise<void>((resolve) => {
+        const hs = new HostStart(process.execPath, ["-e", "process.exit(0)"], tmpDir, process.env);
+        hs.onExit(() => {
+          void hs.done();
+          resolve();
+        });
+      });
+      await exited;
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  } finally {
+    removeScreen();
+    screen.close();
+    for (const s of sockets) s.destroy();
+    server.close();
+  }
+});
+
+test("N4: FarviewScreen peek views use separate CaptureStrikes from regular views", async () => {
+  const picture = Buffer.from([0xff, 0xd8, 0x54, 0xff, 0xd9]);
+  const sockets: Socket[] = [];
+  const server = createServer((s) => {
+    sockets.push(s);
+    let buf = "";
+    s.on("data", (d) => {
+      buf += d.toString("latin1");
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const m = JSON.parse(buf.slice(0, nl));
+        buf = buf.slice(nl + 1);
+        if (m.frame) {
+          s.write(`${JSON.stringify({ frame: { seq: 1, width: 64, height: 36, format: "jpeg", bytes: picture.length } })}\n`);
+          s.write(picture);
+        }
+      }
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  let now = 1_000;
+  const screen = new FarviewScreen({
+    session: "chat:c-fv-peek-strikes",
+    port,
+    now: () => now,
+    createEncoder: async () => null,
+    hostAlive: () => true,
+  });
+  try {
+    const dropView = async (peek: boolean) => {
+      now += 10;
+      const before = sockets.length;
+      const view = await screen.open({ maxWidth: 1280, maxHeight: 800, codecs: ["jpeg"], ...(peek ? { peek: true } : {}) });
+      assert.ok(await view.next());
+      now += 1_000;
+      sockets[before]!.destroy();
+      assert.equal(await view.next(), null);
+      return view.reopen?.();
+    };
+
+    for (let i = 0; i < RESTARTS_MOST; i++) assert.equal(await dropView(true), true, `Farview peek quick end #${i + 1} reopens`);
+    for (let i = 0; i < RESTARTS_MOST; i++) assert.equal(await dropView(false), true, `Farview regular quick end #${i + 1} must still reopen`);
+    assert.equal(await dropView(true), false, "4th Farview peek quick end stops reopening");
+    assert.equal(await dropView(false), false, "4th Farview regular quick end stops reopening");
+  } finally {
+    screen.close();
+    for (const s of sockets) s.destroy();
+    server.close();
   }
 });

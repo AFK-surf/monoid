@@ -59,11 +59,10 @@ fn ChromeHost::close_agent_screen(self : ChromeHost, w : World, target : String,
     if tab_string(tab,"targetId") == raw { found = true; break }
   }
   if !found { return Err((404,"This screen is no longer on this station")) }
+  let _ = self.views.change_view("browser:"+raw,"","gone","")
+  self.views.forget_screen("browser:"+raw)
   match chrome_cdp_call(w,process,"Target.closeTarget",base_codec::json_obj([input_word("targetId",raw)])) {
-    Ok(_) => {
-      self.views.forget_screen("browser:"+raw)
-      Ok(())
-    }
+    Ok(_) => Ok(())
     Err(e) => Err((502,e))
   }
 }

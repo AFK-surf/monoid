@@ -1,0 +1,753 @@
+// Cached iOS Simulator roster backed by CoreSimulator directory watches (hc_watch_*)
+// and a background `simctl list -j devices booted` worker.
+//
+// CoreSimulator atomically replaces `device.plist` (changing its inode) and writes to the
+// `<UDID>` directory on boot/shutdown and to `Devices` on create/delete. So we only watch
+// `Devices` and each `<UDID>` directory — never `device.plist` itself — and rearm by
+// opening the new watch fd before draining and closing the old one, then rescanning on
+// any watch-set change.
+//
+// Cold start: before the first `simctl` result arrives, `known` is false. Listing calls
+// wait at most until `first_by` (SIMULATOR_FIRST_LOOK_MS from watcher start or when
+// CoreSimulator first appears) so desktop, browser, and Android listings never stall;
+// machines without CoreSimulator sleep idle on `refresh_bell` with no watches or `simctl`
+// calls and wake automatically if Xcode/Devices appears later. Opening a `simulator:<udid>`
+// screen while `known` is false answers 503 (retryable), never 404.
+
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+import "station_sys"
+
+let SIMULATOR_LIST_TIMEOUT_MS : Int = 60000
+let SIMULATOR_FIRST_LOOK_MS : Int64 = 5000L
+let SIMULATOR_DEBOUNCE_MS : Int = 300
+let SIMULATOR_RETRY_BASE_MS : Int = 2000
+let SIMULATOR_RETRY_MAX_MS : Int = 60000
+
+struct SimulatorEntry {
+  screen : SimulatorScreen
+  stop : host_runtime::CancelToken
+  strikes : Mutex[CaptureStrikes]
+  peek_strikes : Mutex[CaptureStrikes]
+}
+
+enum SimulatorLookup {
+  Found(SimulatorEntry)
+  NotFound
+  Unknown
+}
+
+enum SimulatorApply {
+  AppliedOk
+  AppliedErr
+  Stale
+}
+
+struct SimulatorWaiter {
+  id : Int
+  bell : host_runtime::Mailbox[Unit]
+}
+
+struct SimulatorRoster {
+  entries : ImmArray[SimulatorEntry]
+  known : Bool
+  settled : Bool
+  first_by : Int64
+  epoch : Int
+  started_gen : Int
+  done_gen : Int
+  wanted_gen : Int
+  last_scan_ok : Bool
+}
+
+pub struct SimulatorScreens {
+  views : ScreenViews
+  debug : Option[SimulatorDebug]
+  simctl : String
+  plutil : String
+  devices_dir : String
+  list_timeout_ms : Int
+  first_look_ms : Int64
+  retry_base_ms : Int
+  check_darwin : Bool
+  types : Mutex[Map[String, SimDeviceType]]
+  state : Mutex[SimulatorRoster]
+  refresh_bell : host_runtime::Mailbox[Unit]
+  done_bell : host_runtime::Mailbox[Unit]
+  types_done_bell : host_runtime::Mailbox[Unit]
+  scan_done : Mutex[Option[(Int, Int, Result[ImmArray[SimulatorScreen], String])]]
+  types_done : Mutex[Option[Bool]]
+  waiters : Mutex[ImmArray[SimulatorWaiter]]
+  next_waiter : AtomicInt
+  warned : AtomicInt
+  started : AtomicInt
+  stopped : AtomicInt
+  idle_waiting : AtomicInt
+  watch_incomplete : AtomicInt
+}
+
+fn simulator_next_retry_ms(current_ms : Int, base_ms : Int = SIMULATOR_RETRY_BASE_MS) -> Int {
+  if current_ms <= 0 { return base_ms }
+  let doubled = current_ms * 2
+  if doubled > SIMULATOR_RETRY_MAX_MS { SIMULATOR_RETRY_MAX_MS } else { doubled }
+}
+
+fn simulator_devices_dir() -> String {
+  let home = station_sys::env_homedir()
+  if home == "" { "" } else { home + "/Library/Developer/CoreSimulator/Devices" }
+}
+
+fn SimulatorScreens::available(self : SimulatorScreens, w : World) -> Bool {
+  if self.check_darwin && station_sys::os_name() != "darwin" { return false }
+  if self.simctl == "" || self.devices_dir == "" { return false }
+  fs_exists(w, self.simctl) && fs_exists(w, self.devices_dir)
+}
+
+fn SimulatorScreens::new(
+  w : World,
+  views : ScreenViews,
+  debug : Option[SimulatorDebug],
+  simctl : String = SIMCTL,
+  devices_dir : String = "",
+  list_timeout_ms : Int = SIMULATOR_LIST_TIMEOUT_MS,
+  first_look_ms : Int64 = SIMULATOR_FIRST_LOOK_MS,
+  retry_base_ms : Int = SIMULATOR_RETRY_BASE_MS,
+  check_darwin : Bool = true,
+  plutil : String = "/usr/bin/plutil",
+  types : Option[Mutex[Map[String, SimDeviceType]]] = None,
+) -> Result[SimulatorScreens, String] {
+  let refresh_bell : host_runtime::Mailbox[Unit] = host_runtime::Mailbox::new(1)?
+  let done_open : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(1)
+  let done_bell = match done_open {
+    Ok(b) => b
+    Err(e) => { refresh_bell.release(w); return Err(e) }
+  }
+  let types_open : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(1)
+  let types_done_bell = match types_open {
+    Ok(b) => b
+    Err(e) => { refresh_bell.release(w); done_bell.release(w); return Err(e) }
+  }
+  let dir = if devices_dir != "" { devices_dir } else { simulator_devices_dir() }
+  let has_sim = (!check_darwin || station_sys::os_name() == "darwin") && simctl != "" && dir != "" && fs_exists(w, simctl) && fs_exists(w, dir)
+  let initial = SimulatorRoster::{
+    entries: [],
+    known: false,
+    settled: !has_sim,
+    first_by: if has_sim { clock_monotonic_us() + first_look_ms * 1000L } else { 0L },
+    epoch: 0,
+    started_gen: 0,
+    done_gen: 0,
+    wanted_gen: 0,
+    last_scan_ok: false,
+  }
+  let type_cache = match types { Some(t) => t; None => Mutex::new(Map::new()) }
+  Ok(SimulatorScreens::{
+    views,
+    debug,
+    simctl,
+    plutil,
+    devices_dir: dir,
+    list_timeout_ms,
+    first_look_ms,
+    retry_base_ms,
+    check_darwin,
+    types: type_cache,
+    state: Mutex::new(initial),
+    refresh_bell,
+    done_bell,
+    types_done_bell,
+    scan_done: Mutex::new(None),
+    types_done: Mutex::new(None),
+    waiters: Mutex::new([]),
+    next_waiter: AtomicInt::new(1),
+    warned: AtomicInt::new(0),
+    started: AtomicInt::new(0),
+    stopped: AtomicInt::new(0),
+    idle_waiting: AtomicInt::new(0),
+    watch_incomplete: AtomicInt::new(0),
+  })
+}
+
+fn SimulatorScreens::release(self : SimulatorScreens, w : World) -> Unit {
+  self.refresh_bell.release(w)
+  self.done_bell.release(w)
+  self.types_done_bell.release(w)
+}
+
+fn SimulatorScreens::roster_now(self : SimulatorScreens) -> SimulatorRoster {
+  let r = self.state.lock()
+  self.state.unlock()
+  r
+}
+
+fn SimulatorScreens::wake_waiters(self : SimulatorScreens) -> Unit {
+  let waiters = self.waiters.lock()
+  for waiter in waiters { let _ = waiter.bell.try_send(()) }
+  self.waiters.unlock()
+}
+
+fn SimulatorScreens::wait_for(self : SimulatorScreens, w : World, stop : host_runtime::CancelToken, ms : Int64, done : () -> Bool) -> Unit {
+  if done() || ms <= 0L || host_runtime::cancelled(stop) { return }
+  let made : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(1)
+  let bell = match made { Ok(b) => b; Err(_) => return }
+  let id = self.next_waiter.fetch_add(1)
+  let waiters = self.waiters.lock()
+  let next : Array[SimulatorWaiter] = []
+  for item in waiters { next.push(item) }
+  next.push(SimulatorWaiter::{ id, bell })
+  self.waiters.set(next.to_imm())
+  self.waiters.unlock()
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+  if let Ok(reactor) = opened {
+    if reactor.add(w, bell.fd, 0, net::EV_READ) {
+      // timer: deadline for cold-start first CoreSimulator list read.
+      let until = clock_monotonic_us() + ms * 1000L
+      while !done() && !host_runtime::cancelled(stop) {
+        let left = (until - clock_monotonic_us() + 999L) / 1000L
+        if left <= 0L { break }
+        if reactor.wait(w, left.to_int()).is_err() { break }
+        let _ = bell.try_recv()
+      }
+    }
+    reactor.close(w)
+  }
+  let waiting = self.waiters.lock()
+  let rest : Array[SimulatorWaiter] = []
+  for item in waiting { if item.id != id { rest.push(item) } }
+  self.waiters.set(rest.to_imm())
+  self.waiters.unlock()
+  bell.stop()
+  bell.release(w)
+}
+
+fn SimulatorScreens::wait_first(self : SimulatorScreens, w : World, stop : host_runtime::CancelToken) -> Unit {
+  if self.stopped.load() != 0 { return }
+  let r = self.roster_now()
+  if r.settled || r.first_by == 0L { return }
+  let left = (r.first_by - clock_monotonic_us() + 999L) / 1000L
+  if left <= 0L { return }
+  self.wait_for(w, stop, left, fn() -> Bool {
+    let cur = self.roster_now()
+    cur.settled || cur.first_by == 0L || self.stopped.load() != 0
+  })
+}
+
+fn SimulatorScreens::wait_fresh(self : SimulatorScreens, w : World, stop : host_runtime::CancelToken, found_id : String = "") -> (Bool, Bool) {
+  let r0 = self.roster_now()
+  if self.stopped.load() != 0 || (!r0.known && !self.available(w)) { return (false, false) }
+  // Share one fresh scan among callers arriving before it actually starts.
+  let cur = self.state.lock()
+  let target = if cur.wanted_gen > cur.started_gen { cur.wanted_gen } else { cur.started_gen + 1 }
+  self.state.set(SimulatorRoster::{ ..cur, wanted_gen: target })
+  self.state.unlock()
+  let _ = self.refresh_bell.try_send(())
+  self.wait_for(w, stop, self.first_look_ms, fn() -> Bool {
+    let r = self.roster_now()
+    if r.done_gen >= target || self.stopped.load() != 0 { return true }
+    if found_id != "" {
+      for entry in r.entries {
+        if entry.screen.id == found_id { return true }
+      }
+    }
+    false
+  })
+  let after = self.roster_now()
+  (after.done_gen >= target, after.last_scan_ok)
+}
+
+fn SimulatorScreens::request_refresh(self : SimulatorScreens) -> Unit {
+  if self.stopped.load() != 0 { return }
+  let _ = self.refresh_bell.try_send(())
+}
+
+fn simulator_shown_key(entries : ImmArray[SimulatorEntry]) -> Array[String] {
+  let keys : Array[String] = []
+  for entry in entries {
+    let s = entry.screen
+    let meta = match s.details {
+      Some(d) => {
+        let mut ck = ""
+        for c in d.cases { ck = ck + "," + c.key }
+        d.width.to_string() + "x" + d.height.to_string() + ":" + d.panels.length().to_string() + ":" + d.cases.length().to_string() + ck
+      }
+      None => ""
+    }
+    keys.push(s.id + "\n" + s.title + "\n" + s.model + "\n" + s.since.to_string() + "\n" + meta)
+  }
+  keys
+}
+
+fn SimulatorScreens::forget_debug(self : SimulatorScreens, udid : String) -> Unit {
+  if let Some(dbg) = self.debug {
+    dbg.forget_logs(udid)
+    dbg.forget_recording(udid)
+  }
+}
+
+fn SimulatorScreens::apply_list(self : SimulatorScreens, w : World, scan_gen : Int, scan_seq : Int, res : Result[ImmArray[SimulatorScreen], String]) -> SimulatorApply {
+  match res {
+    Err(err) => {
+      let cur = self.state.lock()
+      if scan_gen != cur.epoch {
+        self.state.unlock()
+        return SimulatorApply::Stale
+      }
+      let next_done = if scan_seq > cur.done_gen { scan_seq } else { cur.done_gen }
+      self.state.set(SimulatorRoster::{ ..cur, settled: true, first_by: 0L, done_gen: next_done, last_scan_ok: false })
+      self.state.unlock()
+      if self.warned.fetch_add(1) == 0 {
+        host_upkeep::station_log_info(w, "screens", "CoreSimulator list failed; keeping cached simulators", [("error", base_codec::json_str(err))])
+      }
+      self.wake_waiters()
+      SimulatorApply::AppliedErr
+    }
+    Ok(found) => {
+      let prev = self.state.lock()
+      if scan_gen != prev.epoch {
+        self.state.unlock()
+        return SimulatorApply::Stale
+      }
+      self.warned.store(0)
+      let was_key = simulator_shown_key(prev.entries)
+      let kept_map : Map[String, SimulatorEntry] = Map::new()
+      for entry in prev.entries { kept_map.set(entry.screen.id, entry) }
+      let next_entries : Array[SimulatorEntry] = []
+      let seen_ids : Map[String, Bool] = Map::new()
+      let observed_ms = clock_now_ms(w)
+      for screen in found {
+        if seen_ids.contains(screen.id) { continue }
+        seen_ids.set(screen.id, true)
+        match kept_map.get(screen.id) {
+          Some(existing) => {
+            // Preserve the first-observed `since` when CoreSimulator omits `lastUsedAt`.
+            let kept_since = if screen.since > 0L { screen.since } else { existing.screen.since }
+            let merged = SimulatorScreen::{ ..screen, since: kept_since }
+            next_entries.push(SimulatorEntry::{ ..existing, screen: merged })
+          }
+          None => {
+            let initial_since = if screen.since > 0L { screen.since } else { observed_ms }
+            let fresh = SimulatorScreen::{ ..screen, since: initial_since }
+            next_entries.push(SimulatorEntry::{ screen: fresh, stop: host_runtime::CancelToken::new(), strikes: Mutex::new(capture_strikes_new()), peek_strikes: Mutex::new(capture_strikes_new()) })
+          }
+        }
+      }
+      let next_imm = next_entries.to_imm()
+      let next_key = simulator_shown_key(next_imm)
+      let next_done = if scan_seq > prev.done_gen { scan_seq } else { prev.done_gen }
+      self.state.set(SimulatorRoster::{ ..prev, entries: next_imm, known: true, settled: true, first_by: 0L, done_gen: next_done, last_scan_ok: true })
+      self.state.unlock()
+      let removed : Array[SimulatorEntry] = []
+      for old in prev.entries {
+        if !seen_ids.contains(old.screen.id) { removed.push(old) }
+      }
+      for old in removed {
+        host_runtime::cancel(old.stop)
+        let _ = self.views.change_view(old.screen.id, "", "gone", "")
+        self.views.forget_screen(old.screen.id)
+        self.forget_debug(old.screen.udid)
+      }
+      if was_key != next_key {
+        self.views.changed()
+      }
+      self.wake_waiters()
+      SimulatorApply::AppliedOk
+    }
+  }
+}
+
+fn SimulatorScreens::mark_closed(self : SimulatorScreens, id : String) -> Unit {
+  let prev = self.state.lock()
+  let kept : Array[SimulatorEntry] = []
+  let mut removed : Option[SimulatorEntry] = None
+  for entry in prev.entries {
+    if entry.screen.id == id { removed = Some(entry) } else { kept.push(entry) }
+  }
+  // Bump epoch so any scan started before shutdown cannot re-add the closed simulator.
+  self.state.set(SimulatorRoster::{ ..prev, entries: kept.to_imm(), epoch: prev.epoch + 1 })
+  self.state.unlock()
+  if let Some(entry) = removed {
+    host_runtime::cancel(entry.stop)
+    let _ = self.views.change_view(id, "", "gone", "")
+    self.views.forget_screen(id)
+    self.forget_debug(entry.screen.udid)
+    self.views.changed()
+    self.wake_waiters()
+  } else {
+    let _ = self.views.change_view(id, "", "gone", "")
+    self.views.forget_screen(id)
+    self.views.changed()
+  }
+}
+
+fn SimulatorScreens::cached(self : SimulatorScreens, w : World, stop : host_runtime::CancelToken, fresh : Bool = false) -> Array[SimulatorScreen] {
+  let r0 = self.roster_now()
+  if !r0.known && !self.available(w) { return [] }
+  if fresh {
+    let _ = self.wait_fresh(w, stop)
+  } else {
+    self.wait_first(w, stop)
+  }
+  let r = self.roster_now()
+  let out : Array[SimulatorScreen] = []
+  for entry in r.entries { out.push(entry.screen) }
+  out
+}
+
+fn SimulatorScreens::find(self : SimulatorScreens, w : World, stop : host_runtime::CancelToken, id : String) -> SimulatorLookup {
+  let r0 = self.roster_now()
+  if !r0.known && !self.available(w) { return SimulatorLookup::NotFound }
+  for entry in r0.entries {
+    if entry.screen.id == id { return SimulatorLookup::Found(entry) }
+  }
+  let (completed, ok) = self.wait_fresh(w, stop, found_id=id)
+  let r = self.roster_now()
+  for entry in r.entries {
+    if entry.screen.id == id { return SimulatorLookup::Found(entry) }
+  }
+  if completed && ok && r.known { SimulatorLookup::NotFound } else { SimulatorLookup::Unknown }
+}
+
+fn simulator_watch_dirs(devices_dir : String) -> Array[String] {
+  let dirs : Array[String] = [devices_dir]
+  if let Some(entries) = station_sys::read_dir_under_nofollow(devices_dir, "") {
+    let sub : Array[String] = []
+    for entry in entries {
+      if entry.1 == "dir" && simulator_screen_id("simulator:" + entry.0).is_some() {
+        sub.push(devices_dir + "/" + entry.0)
+      }
+    }
+    sub.sort()
+    for p in sub { dirs.push(p) }
+  }
+  dirs
+}
+
+// Opens and registers the new watch fd before draining and closing the old one so
+// events arriving across the switch are not lost. Returns `(fd, watched_dirs, changed, incomplete)`.
+// A dir whose `watch_add` fails is never recorded in `watched_dirs`; if it still exists (not ENOENT),
+// `incomplete` is true so the caller schedules a retry and catch-up scan.
+fn simulator_rearm_watch(
+  w : World,
+  r : host_runtime::Reactor[Int],
+  ifd : Int,
+  old_dirs : Array[String],
+  devices_dir : String,
+  watch_add : (Int, String) -> Int = fn(fd : Int, dir : String) -> Int {
+    let rc = hc_watch_add(fd, dir.as_cstr())
+    let _ = dir.length()
+    rc
+  },
+) -> (Int, Array[String], Bool, Bool) {
+  let want = simulator_watch_dirs(devices_dir)
+  if ifd >= 0 && want == old_dirs { return (ifd, old_dirs, false, false) }
+  let next_fd = hc_watch_open()
+  if next_fd < 0 {
+    return (ifd, old_dirs, false, true)
+  }
+  let watched : Array[String] = []
+  let mut incomplete = false
+  for dir in want {
+    if watch_add(next_fd, dir) >= 0 {
+      watched.push(dir)
+    } else if station_sys::lstat_raw_err(dir) != Err(-2) {
+      incomplete = true
+    }
+  }
+  if watched.length() == 0 {
+    hc_watch_close(next_fd)
+    if !incomplete && ifd >= 0 {
+      let _ = hc_watch_drain(ifd)
+      r.remove(w, ifd)
+      hc_watch_close(ifd)
+      return (-1, [], false, false)
+    }
+    return (ifd, old_dirs, false, incomplete)
+  }
+  if ifd >= 0 && watched == old_dirs {
+    hc_watch_close(next_fd)
+    return (ifd, old_dirs, false, incomplete)
+  }
+  if !r.add(w, next_fd, 2, net::EV_READ) {
+    hc_watch_close(next_fd)
+    return (ifd, old_dirs, false, true)
+  }
+  if ifd >= 0 {
+    let _ = hc_watch_drain(ifd)
+    r.remove(w, ifd)
+    hc_watch_close(ifd)
+  }
+  (next_fd, watched, true, incomplete)
+}
+
+fn SimulatorScreens::missing_type_ids(self : SimulatorScreens) -> Array[String] {
+  let r = self.roster_now()
+  let missing : Array[String] = []
+  self.types.with_lock(fn(cache) {
+    if cache.length() >= 128 { return }
+    for entry in r.entries {
+      let tid = entry.screen.type_id
+      if tid != "" && entry.screen.details.is_none() && !cache.contains(tid) && !missing.contains(tid) {
+        missing.push(tid)
+      }
+    }
+  })
+  missing
+}
+
+fn SimulatorScreens::apply_types(self : SimulatorScreens) -> Unit {
+  let prev = self.state.lock()
+  let was_key = simulator_shown_key(prev.entries)
+  let next_entries : Array[SimulatorEntry] = []
+  let mut updated = false
+  self.types.with_lock(fn(cache) {
+    for entry in prev.entries {
+      let s = entry.screen
+      if s.details.is_none() && s.type_id != "" {
+        if let Some(typed) = cache.get(s.type_id) {
+          let model = if typed.name == "" { s.model } else { typed.name }
+          next_entries.push(SimulatorEntry::{ ..entry, screen: SimulatorScreen::{ ..s, details: Some(typed), model } })
+          updated = true
+          continue
+        }
+      }
+      next_entries.push(entry)
+    }
+  })
+  if !updated {
+    self.state.unlock()
+    return
+  }
+  let next_imm = next_entries.to_imm()
+  let next_key = simulator_shown_key(next_imm)
+  self.state.set(SimulatorRoster::{ ..prev, entries: next_imm })
+  self.state.unlock()
+  if was_key != next_key { self.views.changed() }
+  self.wake_waiters()
+}
+
+fn SimulatorScreens::run(self : SimulatorScreens, w : World, stop : host_runtime::CancelToken) -> Unit {
+  if self.started.fetch_add(1) != 0 { return }
+  let devices_dir = self.devices_dir
+  let simctl = self.simctl
+  let plutil = self.plutil
+  let types = self.types
+  let timeout_ms = self.list_timeout_ms
+  let check_darwin = self.check_darwin
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+  if let Ok(reactor) = opened {
+    let _ = reactor.add(w, self.refresh_bell.fd, 0, net::EV_READ)
+    let _ = reactor.add(w, self.done_bell.fd, 1, net::EV_READ)
+    let _ = reactor.add(w, self.types_done_bell.fd, 3, net::EV_READ)
+    let mut watch_fd = -1
+    let mut watch_dirs : Array[String] = []
+    let mut watch_incomplete = false
+    let mut active = false
+    scope(w, fn(s : Scope) -> Unit {
+      let mut in_flight = false
+      let mut type_in_flight = false
+      let mut dirty = false
+      let mut debounce_at = 0L
+      let mut retry_at = 0L
+      let mut retry_ms = 0
+      let mut type_retry_at = 0L
+      let mut type_retry_ms = 0
+      let schedule_retry = fn() -> Unit {
+        retry_ms = simulator_next_retry_ms(retry_ms, base_ms=self.retry_base_ms)
+        // timer: retry failed CoreSimulator list or incomplete watch with backoff (2 s doubling to 60 s).
+        retry_at = clock_monotonic_us() + retry_ms.to_int64() * 1000L
+      }
+      let schedule_type_retry = fn() -> Unit {
+        type_retry_ms = simulator_next_retry_ms(type_retry_ms, base_ms=self.retry_base_ms)
+        // timer: retry failed CoreSimulator devicetypes/plutil read with backoff (2 s doubling to 60 s).
+        type_retry_at = clock_monotonic_us() + type_retry_ms.to_int64() * 1000L
+      }
+      let rearm = fn() -> Bool {
+        let (nfd, ndirs, rearmed, inc) = simulator_rearm_watch(w, reactor, watch_fd, watch_dirs, devices_dir)
+        watch_fd = nfd
+        watch_dirs = ndirs
+        watch_incomplete = inc
+        self.watch_incomplete.store(if watch_incomplete { 1 } else { 0 })
+        rearmed
+      }
+      let maybe_kick_types = fn() -> Unit {
+        if type_in_flight || type_retry_at > 0L { return }
+        let missing = self.missing_type_ids()
+        if missing.length() == 0 { return }
+        type_in_flight = true
+        let wanted = missing.to_imm()
+        let out_box = self.types_done
+        let bell = self.types_done_bell
+        spawn(s, fn() -> Unit {
+          let ids : Array[String] = []
+          for tid in wanted { ids.push(tid) }
+          let inc = sim_load_missing_types(w, stop, simctl, plutil, types, ids)
+          let _ = out_box.lock()
+          out_box.set(Some(inc))
+          out_box.unlock()
+          let _ = bell.try_send(())
+        })
+      }
+      let kick_scan = fn() -> Unit {
+        in_flight = true
+        dirty = false
+        let cur = self.state.lock()
+        let scan_gen = cur.epoch
+        let scan_seq = cur.started_gen + 1
+        let wanted = if cur.wanted_gen > scan_seq { cur.wanted_gen } else { scan_seq }
+        self.state.set(SimulatorRoster::{ ..cur, started_gen: scan_seq, wanted_gen: wanted })
+        self.state.unlock()
+        let result_box = self.scan_done
+        let bell = self.done_bell
+        spawn(s, fn() -> Unit {
+          let res = match simulator_screens_list(w, stop, simctl, timeout_ms, check_darwin=check_darwin) {
+            Ok(list) => Ok(sim_apply_cached_types(types, list).to_imm())
+            Err(e) => Err(e)
+          }
+          let _ = result_box.lock()
+          result_box.set(Some((scan_gen, scan_seq, res)))
+          result_box.unlock()
+          let _ = bell.try_send(())
+        })
+      }
+      let activate = fn() -> Unit {
+        active = true
+        self.idle_waiting.store(0)
+        let cur = self.state.lock()
+        let first_by = if cur.known { 0L } else if cur.first_by > 0L { cur.first_by } else { clock_monotonic_us() + self.first_look_ms * 1000L }
+        self.state.set(SimulatorRoster::{ ..cur, settled: cur.known, first_by })
+        self.state.unlock()
+        let _ = rearm()
+        if watch_incomplete { schedule_retry() }
+        kick_scan()
+      }
+      if self.available(w) {
+        activate()
+      } else {
+        self.idle_waiting.store(1)
+        self.wake_waiters()
+      }
+      while !host_runtime::cancelled(stop) {
+        let now = clock_monotonic_us()
+        let mut wait_ms = -1
+        for due in [debounce_at, retry_at, type_retry_at] {
+          if due > 0L {
+            let left = ((due - now + 999L) / 1000L).to_int()
+            let clamped = if left <= 0 { 0 } else { left }
+            if wait_ms < 0 || clamped < wait_ms { wait_ms = clamped }
+          }
+        }
+        let batch = match reactor.wait(w, wait_ms) { Ok(xs) => xs; Err(_) => break }
+        let mut saw_watch = false
+        let mut saw_refresh = false
+        let mut saw_done = false
+        let mut saw_types = false
+        for ev in batch {
+          match ev {
+            Cancelled => break
+            Source(0, _) => { let _ = self.refresh_bell.try_recv(); saw_refresh = true }
+            Source(1, _) => { let _ = self.done_bell.try_recv(); saw_done = true }
+            Source(2, _) => { if watch_fd >= 0 { let _ = hc_watch_drain(watch_fd) }; saw_watch = true }
+            Source(3, _) => { let _ = self.types_done_bell.try_recv(); saw_types = true }
+            _ => ()
+          }
+        }
+        if host_runtime::cancelled(stop) { break }
+        if !active {
+          if saw_refresh && self.available(w) { activate() }
+          continue
+        }
+        if saw_done {
+          let res = self.scan_done.lock()
+          self.scan_done.set(None)
+          self.scan_done.unlock()
+          in_flight = false
+          let rearmed = rearm()
+          if rearmed {
+            // timer: debounce CoreSimulator rescan after watch set changed (300 ms, same as Node simulator.ts).
+            debounce_at = clock_monotonic_us() + SIMULATOR_DEBOUNCE_MS.to_int64() * 1000L
+          }
+          match res {
+            Some((scan_gen, scan_seq, got)) => {
+              match self.apply_list(w, scan_gen, scan_seq, got) {
+                AppliedOk => {
+                  if !watch_incomplete {
+                    retry_ms = 0
+                    retry_at = 0L
+                  } else if retry_at == 0L {
+                    schedule_retry()
+                  }
+                  self.apply_types()
+                  maybe_kick_types()
+                }
+                AppliedErr => { schedule_retry() }
+                Stale => { dirty = true }
+              }
+            }
+            None => if watch_incomplete && retry_at == 0L { schedule_retry() }
+          }
+          if dirty && !in_flight { kick_scan() }
+        }
+        if saw_types {
+          let tres = self.types_done.lock()
+          self.types_done.set(None)
+          self.types_done.unlock()
+          type_in_flight = false
+          self.apply_types()
+          if tres == Some(true) {
+            schedule_type_retry()
+          } else {
+            type_retry_ms = 0
+            type_retry_at = 0L
+            maybe_kick_types()
+          }
+        }
+        if saw_watch {
+          // timer: debounce CoreSimulator device.plist bursts (300 ms, same as Node simulator.ts).
+          debounce_at = clock_monotonic_us() + SIMULATOR_DEBOUNCE_MS.to_int64() * 1000L
+          let _ = rearm()
+          if watch_incomplete && retry_at == 0L { schedule_retry() }
+        }
+        if saw_refresh {
+          if in_flight { dirty = true } else { kick_scan() }
+        }
+        let rnow = self.roster_now()
+        if rnow.wanted_gen > rnow.started_gen {
+          if in_flight { dirty = true } else { kick_scan() }
+        }
+        let after = clock_monotonic_us()
+        if debounce_at > 0L && after >= debounce_at {
+          debounce_at = 0L
+          if in_flight { dirty = true } else { kick_scan() }
+        }
+        if retry_at > 0L && after >= retry_at {
+          retry_at = 0L
+          if watch_incomplete {
+            let _ = rearm()
+            if watch_incomplete { schedule_retry() }
+          }
+          if in_flight { dirty = true } else { kick_scan() }
+        }
+        if type_retry_at > 0L && after >= type_retry_at {
+          type_retry_at = 0L
+          maybe_kick_types()
+        }
+      }
+    })
+    if watch_fd >= 0 {
+      reactor.remove(w, watch_fd)
+      hc_watch_close(watch_fd)
+    }
+    reactor.close(w)
+  }
+  self.stopped.store(1)
+  self.refresh_bell.stop()
+  self.done_bell.stop()
+  self.types_done_bell.stop()
+  self.wake_waiters()
+}
+
+pub fn ConnectsHandle::simulator_refresh(self : ConnectsHandle) -> Unit {
+  if let Some(cache) = self.simulator_screens { cache.request_refresh() }
+}

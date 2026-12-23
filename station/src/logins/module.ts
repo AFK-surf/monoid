@@ -50,6 +50,7 @@ export const LoginsLive = Layer.effectDiscard(
       }),
       (made) =>
         Effect.promise(async () => {
+          screens.close();
           screens.setAccountBrowsers(null);
           await made.closeAll();
         }),

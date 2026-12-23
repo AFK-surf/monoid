@@ -11,6 +11,7 @@
 // is acknowledged only when the one after it is asked for (`next`), so a slow viewer slows the casting rather than
 // having frames pile up. Of two waiting, the newer is given and the older let go.
 import { type Clip, type Frame, type FrameConfig, type LoginField, type LoginFill, type PasskeyAnswer, type PasskeyAsk, type ScreenInput, type ScreenMic, type ScreenVideo, type ScreenView, type ViewOptions, CLIP_TEXT_MAX, gamepadReleased } from "../screens/source.ts";
+import type { CaptureStrikes } from "../screens/strikes.ts";
 import type { HelperApp } from "../helper/app.ts";
 import { wall } from "../ops/fibers.ts";
 import type { Cdp, CdpEvent } from "./cdp.ts";
@@ -692,6 +693,10 @@ export type ViewParts = {
   helper?: HelperApp | null;
   /// Optional H.264 encoder factory override for tests.
   createEncoder?: BrowserVideoEncoderFactory;
+  /// Optional fast-end accounting shared by views of the same tab while it stays alive.
+  strikes?: CaptureStrikes;
+  /// Optional target-existence check invoked when a view detaches or its CDP socket closes unexpectedly.
+  verifyTarget?: () => Promise<"alive" | "gone" | "unknown">;
   /// Optional one-shot timer override for deterministic JPEG throttle tests (defaults to `wall.after`).
   later?: (ms: number, f: () => void) => () => void;
 };
@@ -702,6 +707,13 @@ export class TabView implements ScreenView {
   #received: Cast[] = [];
   #waiter: ((frame: Frame | null) => void) | null = null;
   #ended = false;
+  #cdpClosed = false;
+  #sessionDetached = false;
+  #detaching = false;
+  #detachDone: Promise<void> | null = null;
+  #why = "";
+  #openedAt = 0;
+  #reopen: boolean | "finished" | undefined;
   /// The passkey sign-in a page asked last and not yet answered: its id, the origin it was asked on, the client data
   /// made of it, and the execution context that issued the binding call.
   #asked: { id: string; origin: string; clientData: string; contextId?: number } | null = null;
@@ -776,7 +788,10 @@ export class TabView implements ScreenView {
   constructor(p: ViewParts) {
     this.#p = p;
     this.#unlisten = p.cdp.on((e) => this.#heard(e));
-    void p.cdp.closed.then(() => this.#end());
+    void p.cdp.closed.then(() => {
+      this.#cdpClosed = true;
+      this.#endFromDetach("the browser tab connection closed");
+    });
   }
 
   /// Starts casting; `viewport`: the page's size before the first frame says it. Laid out for the viewer's phone
@@ -843,6 +858,7 @@ export class TabView implements ScreenView {
       session,
     );
     this.#started = true;
+    this.#openedAt = this.#p.now();
     this.#lastRecast = -Infinity;
     this.#lastDpr = null;
   }
@@ -898,7 +914,15 @@ export class TabView implements ScreenView {
     }
     if (this.#encoder !== null) {
       const frame = await this.#encoder.next();
-      if (frame !== null || this.#ended || !this.#allowJpeg) return frame;
+      if (frame !== null || this.#ended) return frame;
+      if (this.#detaching && this.#detachDone !== null) {
+        await this.#detachDone;
+        return null;
+      }
+      if (!this.#allowJpeg) {
+        this.#endCapture("the browser H.264 encoder stopped");
+        return null;
+      }
       // Encoder died unexpectedly mid-stream while CDP screencast is still alive: fall back to JPEG seamlessly.
       this.#encoder = null;
       this.#config = null;
@@ -1498,26 +1522,35 @@ export class TabView implements ScreenView {
   #micOff() {
     const mic = this.#mic;
     this.#mic = null;
-    mic?.close();
+    try {
+      mic?.close();
+    } catch {}
+  }
+
+  #safeSend(method: string, params: object, sessionId?: string): Promise<void> {
+    try {
+      return Promise.resolve(this.#p.cdp.send(method, params, sessionId)).then(() => {}, () => {});
+    } catch {
+      return Promise.resolve();
+    }
+  }
+
+  why(): string | undefined {
+    return this.#why === "" ? undefined : this.#why;
+  }
+
+  reopen(): boolean | "finished" | undefined {
+    return this.#reopen;
+  }
+
+  /// Ends the view cleanly without removing its source (a persistent user tab put to sleep).
+  finish() {
+    if (this.#ended) return;
+    this.#reopen = "finished";
+    this.close();
   }
 
   close() {
-    if (this.#ended) return;
-    const { cdp, session } = this.#p;
-    // (its page's virtual tracks ended and its hook taken out, before its session goes)
-    this.#micOff();
-    void cdp.send("Page.stopScreencast", {}, session).catch(() => {});
-    // As it was laid out before (only if no newer fitted view has taken over this tab's override).
-    if (this.#fitted && (!this.#p.fitSlot || this.#p.fitSlot.releaseIfOwner(this.#fitToken))) {
-      void cdp.send("Emulation.clearDeviceMetricsOverride", {}, session).catch(() => {});
-    }
-    // Its controllers let go of in its pages, before its session goes (else navigator.getGamepads keeps them).
-    for (const index of this.#padSlots) {
-      const { t: _, ...state } = gamepadReleased(index);
-      void cdp.send("Runtime.evaluate", { expression: `window.__stillfailPad && window.__stillfailPad(${JSON.stringify(state)})` }, session).catch(() => {});
-    }
-    this.#padSlots.clear();
-    void cdp.send("Target.detachFromTarget", { sessionId: session }).catch(() => {}).finally(() => cdp.close());
     this.#end();
   }
 
@@ -1540,7 +1573,8 @@ export class TabView implements ScreenView {
     } else if (e.method === "Page.frameNavigated" && e.sessionId === session && e.params?.frame?.parentId === undefined) {
       this.#lastHumanActionAt = null;
     } else if ((e.method === "Target.detachedFromTarget" && e.params.sessionId === session) || (e.method === "Inspector.detached" && e.sessionId === session)) {
-      this.#end();
+      this.#sessionDetached = true;
+      this.#endFromDetach("the browser tab detached");
     }
   }
 
@@ -1714,6 +1748,47 @@ export class TabView implements ScreenView {
     void cdp.send("Page.screencastFrameAck", { sessionId: ack }, session).catch(() => {});
   }
 
+  #recordStrike(at = this.#p.now()) {
+    if (this.#reopen !== undefined || this.#p.strikes === undefined || this.#openedAt <= 0) return;
+    this.#reopen = this.#p.strikes.strike(at, this.#openedAt, at - this.#openedAt);
+  }
+
+  #endCapture(why: string) {
+    if (this.#ended) return;
+    this.#why = why;
+    this.#recordStrike();
+    this.#end();
+  }
+
+  #endFromDetach(why: string) {
+    if (this.#ended || this.#detaching) return;
+    if (!this.#started || this.#p.verifyTarget === undefined) {
+      if (this.#started) this.#endCapture(why);
+      else this.#end();
+      return;
+    }
+    this.#detaching = true;
+    this.#why = why;
+    // Record failure time when capture actually ended, not after detach verification finishes.
+    const failedAt = this.#p.now();
+    this.#detachDone = (async () => {
+      let state: "alive" | "gone" | "unknown" = "unknown";
+      try {
+        state = await this.#p.verifyTarget!();
+      } catch {
+        state = "unknown";
+      }
+      if (this.#ended) return;
+      if (state === "gone") {
+        this.#end();
+        return;
+      }
+      // Target is still alive or could not be checked before the deadline: count a strike at failedAt and reconnect.
+      this.#recordStrike(failedAt);
+      this.#end();
+    })();
+  }
+
   #end() {
     if (this.#ended) return;
     this.#ended = true;
@@ -1722,10 +1797,36 @@ export class TabView implements ScreenView {
     this.#loginOrigin = null;
     this.#clearFirstFrameTimer();
     this.#clearThrottleTimer();
+    // (its page's virtual tracks ended and its hook taken out, before its session goes)
     this.#micOff();
     this.#unlisten();
     this.#encoder?.close();
     this.#encoder = null;
+    const { cdp, session } = this.#p;
+    // Always release per-tab viewport override ownership so `#fitOwners` never leaks when ending on its own.
+    const clearFit = this.#fitted && (!this.#p.fitSlot || this.#p.fitSlot.releaseIfOwner(this.#fitToken));
+    const pads = [...this.#padSlots];
+    this.#padSlots.clear();
+    const closeCdp = () => {
+      try {
+        cdp.close();
+      } catch {}
+    };
+    if (this.#cdpClosed || this.#sessionDetached) {
+      closeCdp();
+    } else {
+      void this.#safeSend("Page.stopScreencast", {}, session);
+      if (clearFit) void this.#safeSend("Emulation.clearDeviceMetricsOverride", {}, session);
+      // Its controllers let go of in its pages, before its session goes (else navigator.getGamepads keeps them).
+      for (const index of pads) {
+        const { t: _, ...state } = gamepadReleased(index);
+        void this.#safeSend("Runtime.evaluate", { expression: `window.__stillfailPad && window.__stillfailPad(${JSON.stringify(state)})` }, session);
+      }
+      void Promise.race([
+        this.#safeSend("Target.detachFromTarget", { sessionId: session }),
+        Promise.resolve(cdp.closed).catch(() => {}),
+      ]).finally(closeCdp);
+    }
     const w = this.#waiter;
     this.#waiter = null;
     w?.(null);

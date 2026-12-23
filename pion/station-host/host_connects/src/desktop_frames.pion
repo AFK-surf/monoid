@@ -48,6 +48,14 @@ pub struct DesktopFrames {
   linux_keys : Map[Int,Bool]
   mut x11_releaser : Option[LinuxX11Releaser]
   mut on_close : Option[() -> Unit]
+  mut fail_stamp : Option[CaptureEndStamp]
+}
+
+fn DesktopFrames::mark_err[T](self : DesktopFrames, res : Result[T,String]) -> Result[T,String] {
+  if res.is_err() {
+    if let Some(st) = self.fail_stamp { st.mark() }
+  }
+  res
 }
 
 pub fn DesktopFrames::release_target(self : DesktopFrames) -> ScreenReleaseTarget {
@@ -183,6 +191,10 @@ fn DesktopFrames::metadata(self : DesktopFrames, bytes : Bytes) -> Result[Unit,S
 }
 
 fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_picture : Bool = true) -> Result[Option[ScreenVideo],String] {
+  self.mark_err(self.video_inner(first, force, ask_picture=ask_picture))
+}
+
+fn DesktopFrames::video_inner(self : DesktopFrames, first : Bool, force : Bool, ask_picture : Bool = true) -> Result[Option[ScreenVideo],String] {
   if self.wire is LinuxPortal {
     if !first && force && self.last_jpeg.length() > 0 && self.config != "" {
       let now = clock_monotonic_us()
@@ -350,27 +362,38 @@ fn linux_portal_events(held : Map[Int,Bool], portal : base_codec::Json) -> Array
 }
 
 pub fn DesktopFrames::input(self : DesktopFrames, mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit,String] {
-  match self.wire {
+  let res = match self.wire {
     Helper => self.write(screen_packet(3,base_codec::json_stringify(mac)))
     Simulator(input) => {
-      for op in input.convert(portal) { self.write(screen_packet(3,base_codec::json_stringify(op)))? }
-      Ok(())
+      let mut out : Result[Unit,String] = Ok(())
+      for op in input.convert(portal) {
+        if let Err(e) = self.write(screen_packet(3,base_codec::json_stringify(op))) { out = Err(e); break }
+      }
+      out
     }
     LinuxNative => {
-      for op in linux_native_ops(self.linux_keys,linux,portal) { self.write(screen_packet(3,base_codec::json_stringify(op)))? }
-      Ok(())
+      let mut out : Result[Unit,String] = Ok(())
+      for op in linux_native_ops(self.linux_keys,linux,portal) {
+        if let Err(e) = self.write(screen_packet(3,base_codec::json_stringify(op))) { out = Err(e); break }
+      }
+      out
     }
     WinNative(win) => {
-      for op in win.convert(portal,mac) { self.write(screen_packet(3,base_codec::json_stringify(op)))? }
-      Ok(())
+      let mut out : Result[Unit,String] = Ok(())
+      for op in win.convert(portal,mac) {
+        if let Err(e) = self.write(screen_packet(3,base_codec::json_stringify(op))) { out = Err(e); break }
+      }
+      out
     }
     LinuxPortal => {
+      let mut out : Result[Unit,String] = Ok(())
       for ev in linux_portal_events(self.linux_keys,portal) {
-        self.write(base_codec::json_stringify(base_codec::json_obj([("op",base_codec::json_str("input")),("event",ev)]))+"\n")?
+        if let Err(e) = self.write(base_codec::json_stringify(base_codec::json_obj([("op",base_codec::json_str("input")),("event",ev)]))+"\n") { out = Err(e); break }
       }
-      Ok(())
+      out
     }
   }
+  self.mark_err(res)
 }
 
 fn desktop_pipe(stop : host_runtime::CancelToken, wire : DesktopWire, options : DesktopVideoOptions, codec : String, read : (Int) -> Result[Option[Bytes],String], write : (String) -> Result[Unit,String], lang : station_ops::Lang = station_ops::Lang::En) -> DesktopFrames {
@@ -380,7 +403,7 @@ fn desktop_pipe(stop : host_runtime::CancelToken, wire : DesktopWire, options : 
   let cursor = DesktopCursor::new(options.binary_cursor,options.custom_cursor)
   let mic = if native_helper && !options.peek { Some(DesktopMic::new()) } else { None }
   let pads = if native_helper && !options.peek { Some(DesktopPads::new()) } else { None }
-  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,last_jpeg:Bytes::new(0),last_ts:0L,lang,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),x11_releaser:None,on_close:None}
+  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,last_jpeg:Bytes::new(0),last_ts:0L,lang,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),x11_releaser:None,on_close:None,fail_stamp:None}
 }
 
 pub fn[T] with_desktop_frames(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], data : String, assets : String, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {

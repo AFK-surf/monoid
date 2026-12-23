@@ -147,8 +147,9 @@ fn BrowserManager::adopt_farview_tabs(self : BrowserManager, w : World, children
       let profile_id = inherited_farview_window_id(host.pid).unwrap_or(id)
       if host.state() != 1 { continue }
       let latest_page = Mutex::new(FarviewPageState::{url:"",title:""})
+      let started = station_sys::proc_start_time_ms(host.pid).unwrap_or(0L)
       let tab = FarviewTabProc::{id,number:number.to_int(),profile_id,tab_dir:host.directory,url:BLANK_PAGE,latest_page,has_passkeys:None,
-        agent_port:record.agent,frame_port:record.frame,token:host_runtime::CancelToken::new(),exited:AtomicInt::new(0),done:Channel::new(1),retain:AtomicInt::new(0),inherited:Some(host)}
+        agent_port:record.agent,frame_port:record.frame,pid:host.pid,started,token:host_runtime::CancelToken::new(),exited:AtomicInt::new(0),done:Channel::new(1),retain:AtomicInt::new(0),inherited:Some(host)}
       tabs.push(tab)
       self.tabs.set(session,tabs)
       if let Some(box) = self.notices {

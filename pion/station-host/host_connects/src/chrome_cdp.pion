@@ -47,17 +47,19 @@ fn chrome_cdp_fail_words(method : String, fail : ChromeCdpFail) -> String {
   }
 }
 
-fn chrome_cdp_exchange(conn : Int64, wake : Int, method : String, params : base_codec::Json, call_id : Int = 1, session : String = "", heard : (base_codec::Json) -> Unit = fn(_ : base_codec::Json) -> Unit { () }) -> Result[base_codec::Json,String] {
-  match chrome_cdp_ask(conn,wake,method,params,call_id~,session~,heard~) {
+fn chrome_cdp_exchange(conn : Int64, wake : Int, method : String, params : base_codec::Json, call_id : Int = 1, session : String = "", heard : (base_codec::Json) -> Unit = fn(_ : base_codec::Json) -> Unit { () }, timeout_ms : Int64 = 5000L, detached : Option[AtomicInt] = None) -> Result[base_codec::Json,String] {
+  match chrome_cdp_ask(conn,wake,method,params,call_id~,session~,heard~,timeout_ms~,detached~) {
     Ok(result) => Ok(result)
     Err(fail) => Err(chrome_cdp_fail_words(method,fail))
   }
 }
 
-fn chrome_cdp_ask(conn : Int64, wake : Int, method : String, params : base_codec::Json, call_id~ : Int = 1, session~ : String = "", heard~ : (base_codec::Json) -> Unit = fn(_ : base_codec::Json) -> Unit { () }) -> Result[base_codec::Json,ChromeCdpFail] {
+fn chrome_cdp_ask(conn : Int64, wake : Int, method : String, params : base_codec::Json, call_id~ : Int = 1, session~ : String = "", heard~ : (base_codec::Json) -> Unit = fn(_ : base_codec::Json) -> Unit { () }, timeout_ms~ : Int64 = 5000L, detached~ : Option[AtomicInt] = None) -> Result[base_codec::Json,ChromeCdpFail] {
+  if detached is Some(flag) && flag.load() != 0 { return Err(ChromeCdpFail::Closed) }
   if !chrome_cdp_write(conn,method,params,call_id,session) { return Err(ChromeCdpFail::Unsent) }
-  let end = clock_monotonic_us()+5000000L
+  let end = clock_monotonic_us()+timeout_ms*1000L
   while clock_monotonic_us() < end {
+    if detached is Some(flag) && flag.load() != 0 { return Err(ChromeCdpFail::Closed) }
     let left = ((end-clock_monotonic_us()+999L)/1000L).to_int()
     if left <= 0 { break }
     let (opcode,body) = ws_read_once(conn,wake,left)
@@ -73,6 +75,7 @@ fn chrome_cdp_ask(conn : Int64, wake : Int, method : String, params : base_codec
         return Ok(base_codec::json_get(doc,"result").unwrap_or(base_codec::json_obj([])))
       }
       heard(doc)
+      if detached is Some(flag) && flag.load() != 0 { return Err(ChromeCdpFail::Closed) }
     }
   }
   Err(ChromeCdpFail::Unanswered)
@@ -151,8 +154,9 @@ fn ChromeHost::close_tabs(self : ChromeHost, w : World, session : String) -> Res
   if let (Some(p),Some(context)) = (self.running(),self.contexts.get(session)) {
     for item in chrome_tabs(w,p,context)? {
       if let Some(id) = station_common::json_str_field(item,"targetId") {
-        let _ = chrome_cdp_call(w,p,"Target.closeTarget",base_codec::json_obj([("targetId",base_codec::json_str(id))]))?
+        let _ = self.views.change_view("browser:"+id,"","gone","")
         self.views.forget_screen("browser:"+id)
+        let _ = chrome_cdp_call(w,p,"Target.closeTarget",base_codec::json_obj([("targetId",base_codec::json_str(id))]))?
       }
     }
   }

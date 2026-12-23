@@ -187,7 +187,9 @@ export class ScreenHub implements Screens {
   /// `o.signal`: it aborts when the one who asked is gone (nothing is waited for then); `o.by`: the wall time the opening
   /// it is part of gives up at.
   async find(id: string, o: FindOptions = {}): Promise<void> {
-    await Promise.all([...this.#finders].map((f) => f(id, o)?.catch(() => {})));
+    await Promise.all([...this.#finders].map((f) => f(id, o)?.catch((error) => {
+      if (error instanceof ScreenRefused) throw error;
+    })));
   }
 
   /// What members are told changed: a source came, went or changed, or someone opened or left a view.

@@ -21,6 +21,8 @@ import type { HelperApp } from "../helper/app.ts";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Clip, type ClipType, type Frame, type FrameConfig, type ScreenInput, type ScreenSource, type ScreenVideo, type ScreenView, type ViewOptions, CLIP_TEXT_MAX } from "../screens/source.ts";
+import { ScreenRefused } from "../screens/hub.ts";
+import { CaptureStrikes } from "../screens/strikes.ts";
 import { chatDir } from "./farview.ts";
 import { type BrowserVideoEncoder, type BrowserVideoEncoderFactory, createBrowserVideoEncoder } from "./video-encode.ts";
 
@@ -64,12 +66,30 @@ export class FrameLink {
   #pending: { header: any; bytes: number; left: number; parts: Buffer[]; url: string; resolve: (f: { header: any; data: Buffer; url: string } | null) => void } | null = null;
   readonly #asked: ((f: { header: any; data: Buffer; url: string } | null) => void)[] = [];
   #closed = false;
+  /// Resolves true once the TCP socket connects, false if it fails or closes before connecting.
+  readonly connected: Promise<boolean>;
   heard: (message: any) => void = () => {};
   ended: () => void = () => {};
   pageUrl: () => string = () => "";
 
   constructor(port: number, socket: Socket = connect({ host: "127.0.0.1", port, noDelay: true })) {
     this.#socket = socket;
+    if (socket.connecting) {
+      this.connected = new Promise<boolean>((resolve) => {
+        const onConnect = () => { off(); resolve(true); };
+        const onFail = () => { off(); resolve(false); };
+        const off = () => {
+          socket.off("connect", onConnect);
+          socket.off("error", onFail);
+          socket.off("close", onFail);
+        };
+        socket.once("connect", onConnect);
+        socket.once("error", onFail);
+        socket.once("close", onFail);
+      });
+    } else {
+      this.connected = Promise.resolve(!socket.destroyed && !socket.writableEnded);
+    }
     this.#socket.on("data", (chunk) => this.#data(chunk));
     this.#socket.once("close", () => this.#end());
     this.#socket.once("error", () => this.#end());
@@ -251,6 +271,10 @@ export class FarviewScreen implements ScreenSource {
   readonly #helper: HelperApp | null | undefined;
   readonly #createEncoder: BrowserVideoEncoderFactory | undefined;
   readonly #now: () => number;
+  readonly #strikes: CaptureStrikes;
+  readonly #peekStrikes: CaptureStrikes;
+  readonly #hostAlive: (() => boolean) | undefined;
+  readonly #onHostDead: (() => void) | undefined;
   #page: FramePage = { url: "", title: "" };
   #size: Size = DEFAULT_SIZE;
   #watch: FrameLink | null = null;
@@ -263,13 +287,31 @@ export class FarviewScreen implements ScreenSource {
   closedByPage: () => void = () => {};
 
   /// `n`: which of its chat's tabs (0 its first, whose id is the chat's alone).
-  constructor(o: { session: string; port: number; n?: number; helper?: HelperApp | null; createEncoder?: BrowserVideoEncoderFactory; now?: () => number }) {
+  constructor(o: { session: string; port: number; n?: number; helper?: HelperApp | null; createEncoder?: BrowserVideoEncoderFactory; now?: () => number; strikes?: CaptureStrikes; peekStrikes?: CaptureStrikes; hostAlive?: () => boolean; onHostDead?: () => void }) {
     this.#session = o.session;
     this.#port = o.port;
     this.#helper = o.helper;
     this.#createEncoder = o.createEncoder;
     this.#now = o.now ?? (() => wall.now());
+    this.#strikes = o.strikes ?? new CaptureStrikes();
+    this.#peekStrikes = o.peekStrikes ?? new CaptureStrikes();
+    this.#hostAlive = o.hostAlive;
+    this.#onHostDead = o.onHostDead;
     this.id = `browser:fv_${chatDir(o.session)}${o.n ? `_${o.n}` : ""}`;
+  }
+
+  /// Checks whether the backing Farview host died; if so, removes this screen via `onHostDead` and returns true.
+  checkDead(): boolean {
+    if (this.#closed) return true;
+    if (this.#hostAlive !== undefined && !this.#hostAlive()) {
+      this.#onHostDead?.();
+      return true;
+    }
+    return false;
+  }
+
+  strike(at: number, openedAt: number, peek = false): boolean {
+    return (peek ? this.#peekStrikes : this.#strikes).strike(at, openedAt, at - openedAt);
   }
 
   /// Hears the tab's page and size on a connection of its own while the host runs.
@@ -284,6 +326,7 @@ export class FarviewScreen implements ScreenSource {
     };
     link.ended = () => {
       if (this.#watch === link) this.#watch = null;
+      this.checkDead();
     };
     this.#watch = link;
   }
@@ -337,7 +380,7 @@ export class FarviewScreen implements ScreenSource {
   }
 
   async open(options: ViewOptions): Promise<ScreenView> {
-    if (this.#closed) throw new Error("This chat's browser was closed.");
+    if (this.#closed || this.checkDead()) throw new ScreenRefused(404, "station.screen.notFound");
     if (!options.codecs.includes("jpeg") && !options.codecs.includes("h264")) throw new Error("This tab is sent as H.264 or JPEG, which this app does not take.");
     let encoder: BrowserVideoEncoder | null = null;
     if (!options.peek && options.codecs.includes("h264")) {
@@ -354,7 +397,14 @@ export class FarviewScreen implements ScreenSource {
     if (encoder === null && !options.codecs.includes("jpeg")) {
       throw new Error("This tab needs H.264 or JPEG, and no H.264 encoder is available.");
     }
-    const view = new FarviewView(this, new FrameLink(this.#port), options, encoder, this.#now, () => this.#views.delete(view));
+    const link = new FrameLink(this.#port);
+    if (!(await link.connected) || this.#closed) {
+      try { encoder?.close(); } catch {}
+      link.close();
+      if (this.#closed || this.checkDead()) throw new ScreenRefused(404, "station.screen.notFound");
+      throw new Error("Farview frame link could not connect");
+    }
+    const view = new FarviewView(this, link, options, encoder, this.#now, () => this.#views.delete(view));
     this.#views.add(view);
     return view;
   }
@@ -386,6 +436,9 @@ class FarviewView implements ScreenView {
   #config: FrameConfig | null = null;
   #wake: (() => void) | null = null;
   #closed = false;
+  readonly #openedAt: number;
+  #why = "";
+  #again: boolean | undefined;
   #ts = 0;
   #buttons = 0;
   #at: { x: number; y: number } | null = null;
@@ -396,6 +449,7 @@ class FarviewView implements ScreenView {
     this.#allowJpeg = o.codecs.includes("jpeg");
     this.#encoder = encoder;
     this.#now = now;
+    this.#openedAt = now();
     this.#gone = gone;
     this.peek = o.peek === true;
     this.#size = sizeFor(o);
@@ -423,7 +477,7 @@ class FarviewView implements ScreenView {
       if (m?.size && typeof m.size === "object" && m.size.width > 0 && m.size.height > 0) this.#size = { width: m.size.width, height: m.size.height, scale: this.#size.scale };
       this.#poke();
     };
-    link.ended = () => this.close();
+    link.ended = () => this.#endUnexpected("the Farview frame link closed");
     link.pageUrl = () => this.#lastUrl || screen.address();
     // A preview looks at the tab as it is laid out; a view lays it out for its viewer.
     if (!this.peek) link.send({ size: this.#size });
@@ -455,7 +509,11 @@ class FarviewView implements ScreenView {
       if (this.#closed || this.#encoder !== encoder) break;
       const asked = this.#seq;
       const got = await this.#link.picture("jpeg", H264_JPEG_QUALITY);
-      if (got === null || this.#closed || this.#encoder !== encoder) break;
+      if (got === null) {
+        this.#endUnexpected("the Farview frame link closed");
+        return;
+      }
+      if (this.#closed || this.#encoder !== encoder) break;
       this.#sent = Math.max(asked, Number(got.header.seq) || asked);
       this.#ts = Math.max(this.#ts + 1, Math.round(wall.now() * 1000));
       try {
@@ -466,12 +524,12 @@ class FarviewView implements ScreenView {
             this.#fallbackToJpeg(encoder);
             return;
           }
-          this.close();
+          this.#endUnexpected("the Farview H.264 encoder failed");
         }
         return;
       }
     }
-    if (!this.#closed && this.#encoder === encoder) this.close();
+    if (!this.#closed && this.#encoder === encoder) this.#endUnexpected("the Farview H.264 encoder stopped");
   }
 
   async next(): Promise<Frame | null> {
@@ -490,7 +548,7 @@ class FarviewView implements ScreenView {
         return frame;
       }
       if (!this.#allowJpeg) {
-        this.close();
+        this.#endUnexpected("the Farview H.264 encoder stopped");
         return null;
       }
       this.#fallbackToJpeg(encoder);
@@ -499,7 +557,11 @@ class FarviewView implements ScreenView {
     if (this.#closed) return null;
     const asked = this.#seq;
     const got = await this.#link.picture();
-    if (got === null || this.#closed) return null;
+    if (got === null) {
+      this.#endUnexpected("the Farview frame link closed");
+      return null;
+    }
+    if (this.#closed) return null;
     const delivered = Number(got.header.seq) || asked;
     if (delivered > this.#sent) this.#sent = delivered;
     const width = Number(got.header.width) || 0, height = Number(got.header.height) || 0;
@@ -613,10 +675,30 @@ class FarviewView implements ScreenView {
     return { capture: "Farview" };
   }
 
+  why(): string | undefined {
+    return this.#why === "" ? undefined : this.#why;
+  }
+
+  reopen(): boolean | undefined {
+    return this.#again;
+  }
+
+  #endUnexpected(why: string) {
+    if (this.#closed) return;
+    if (this.#screen.checkDead()) {
+      this.close();
+      return;
+    }
+    this.#why = why;
+    this.#again = this.#screen.strike(this.#now(), this.#openedAt, this.peek);
+    this.close();
+  }
+
   close() {
     if (this.#closed) return;
     this.#closed = true;
     this.#lastHumanActionAt = null;
+    this.#copied = null;
     const encoder = this.#encoder;
     this.#encoder = null;
     try {

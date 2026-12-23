@@ -106,6 +106,7 @@ test "close_agent_screen rejects invalid target, stopped Chrome, and missing own
     drive: DriveHttpState::open(data, 0L),
     screen_views: ScreenViews::new(),
     simulator_debug: None,
+    simulator_screens: None,
     simulator_types: Mutex::new(Map::new()),
     simulator_chrome_cache: Mutex::new(Map::new()),
     android_screens: None,

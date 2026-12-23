@@ -166,6 +166,8 @@ test "BrowserManager::stop_session triggers forget_screen and clears human_contr
     has_passkeys: None,
     agent_port: 0,
     frame_port: 0,
+    pid: 0,
+    started: 0L,
     token: host_runtime::CancelToken::new(),
     exited: AtomicInt::new(1),
     done,
