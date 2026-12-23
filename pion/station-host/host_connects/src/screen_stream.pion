@@ -525,6 +525,7 @@ fn screen_frames_loop(w : World, link : SocketStream, writer : ScreenWriter, vie
         return screen_write(writer,screen_ended(if by == "" { "finished" } else { words.tr("station.screen.endedBy",[("by",by)]) }),stall)
       }
     }
+    if let Some(gone) = pipe.gone { if host_runtime::cancelled(gone) { return screen_write(writer,screen_ended("gone"),stall) } }
     let current = views.version()
     if current != version {
       // The curtain went by itself (the Mac's Esc twice, its last view): said to the view that drove, before it only
@@ -701,19 +702,19 @@ fn screen_frames_loop(w : World, link : SocketStream, writer : ScreenWriter, vie
   if host_runtime::cancelled(link.stop) { Ok(()) } else { screen_write(writer,screen_ended("finished"),stall) }
 }
 
-pub fn serve_desktop_screen(w : World, stop : host_runtime::CancelToken, fd : Int, data : String, assets : String, views : ScreenViews, reader : ScreenReader, ask : String, read_only : Bool, simulator : String = "", datagrams : Int64 = 0L, paths : Option[host_mesh::MemberScreenPaths] = None, helper : Option[DesktopHelper] = None) -> Unit {
+pub fn serve_desktop_screen(w : World, stop : host_runtime::CancelToken, fd : Int, data : String, assets : String, views : ScreenViews, reader : ScreenReader, ask : String, read_only : Bool, simulator : String = "", datagrams : Int64 = 0L, paths : Option[host_mesh::MemberScreenPaths] = None, helper : Option[DesktopHelper] = None, simulators : Option[SimulatorScreens] = None) -> Unit {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   if let Ok(reactor) = opened {
     if tcp_set_nonblock(w,fd,true) && reactor.add(w,fd,0,net::EV_READ) {
       let link = SocketStream::{fd,reactor,stream:host_runtime::Stream::new(fd),stop,received:"",eof:false}
-      let _ = desktop_screen_link(w,link,data,assets,views,reader,ask,read_only,simulator,datagrams,paths,helper)
+      let _ = desktop_screen_link(w,link,data,assets,views,reader,ask,read_only,simulator,datagrams,paths,helper,simulators)
     }
     reactor.close(w)
   }
   tcp_close(w,fd)
 }
 
-fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : String, views : ScreenViews, reader : ScreenReader, ask : String, read_only : Bool, simulator : String, datagrams : Int64, paths : Option[host_mesh::MemberScreenPaths], shared_helper : Option[DesktopHelper]) -> Result[Unit,String] {
+fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : String, views : ScreenViews, reader : ScreenReader, ask : String, read_only : Bool, simulator : String, datagrams : Int64, paths : Option[host_mesh::MemberScreenPaths], shared_helper : Option[DesktopHelper], simulators : Option[SimulatorScreens]) -> Result[Unit,String] {
   let doc = match base_codec::json_parse(ask) { Ok(doc) => doc; Err(_) => base_codec::json_null() }
   let options = desktop_video_options(doc)
   if options.codecs.length() == 0 { return screen_failure(link,w,400,"screen.codecs: one of h265, h264, jpeg") }
@@ -721,21 +722,22 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
   let asked = !read_only && !preview && station_common::json_bool_field(doc,"control").unwrap_or(false)
   let taken = station_common::json_bool_field(doc,"taken").unwrap_or(false)
   let helper = match shared_helper { Some(h) => Some(h); None => DesktopHelper::new(w,data,assets) }
-  let device = if simulator == "" { None } else { simulator_screen(w,link.stop,simulator) }
-  if simulator != "" && device.is_none() { return screen_failure(link,w,404,"no such screen") }
+  let entry = match (simulator != "",simulators) { (true,Some(sims)) => sims.lookup_or_refresh(w,link.stop,simulator); _ => None }
+  // (a 404 is final to a client: a list that could not be read is no word of that)
+  if simulator != "" && entry.is_none() { return if match simulators { Some(sims) => sims.unread(); None => false } { screen_failure(link,w,503,"The screen could not be opened: simctl did not list the simulators") } else { screen_failure(link,w,404,"no such screen") } }
   let allowed = if asked {
-    if device.is_some() { true } else { match helper {
+    if entry.is_some() { true } else { match helper {
       Some(helper) => desktop_grant_state(helper.status(w,link.stop).unwrap_or(base_codec::json_null()),"control") == "granted"
       None => station_sys::os_name() == "linux" || station_sys::os_name() == "win32"
     } }
   } else { false }
-  let title = match device { Some(sim) => sim.title; None => station_sys::hostname() }
+  let title = match entry { Some(sim) => sim.screen.title; None => station_sys::hostname() }
   let drop_folder = fn() -> String { screen_drop_folder(screen_home_dir(w)) }
   let mut started = false
   let words = host_upkeep::config_lang(w,data)
   let run_view = fn(desktop : DesktopFrames) -> Result[Unit,String] {
     let desktop_pipe = desktop_screen_capture(desktop,title)
-    let pipe = if simulator == "" { desktop_pipe } else { ScreenCapture::{..desktop_pipe,screen:simulator} }
+    let pipe = if simulator == "" { desktop_pipe } else { ScreenCapture::{..desktop_pipe,screen:simulator,gone:match entry { Some(sim) => Some(sim.stop); None => None }} }
     let first = pipe.first_picture()?
     // (joined, and its curtain had, before its client is answered: one it replaces, closed as soon as this one is
     // answered, finds it to hand its curtain on to)
@@ -780,8 +782,8 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
     })
     result
   }
-  let result = match device {
-    Some(device) => match helper { Some(helper) => with_simulator_frames(w,link.stop,helper,options,device,use); None => Err("still.fail Helper is not installed on this Mac") }
+  let result = match entry {
+    Some(sim) => match helper { Some(helper) => with_simulator_frames(w,link.stop,helper,options,sim.screen,use); None => Err("still.fail Helper is not installed on this Mac") }
     None => with_desktop_video(w,link.stop,helper,data,assets,options,use)
   }
   match result {
@@ -791,10 +793,7 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
       let (reason, msg) = linux_split_reason(e)
       screen_failure(link,w,503,"The screen could not be opened: "+msg,reason=reason)
     }
-    Err(e) if started && !host_runtime::cancelled(link.stop) => {
-      let (_, msg) = linux_split_reason(e)
-      link.write(w,screen_ended(if msg == "" { "gone" } else { msg }))
-    }
+    Err(e) if started && !host_runtime::cancelled(link.stop) => { let gone = simulator_confirmed_gone(w,link.stop,simulators,entry); if host_runtime::cancelled(link.stop) { return Err(e) }; link.write(w,screen_ended(if gone { "gone" } else { let (_, msg) = linux_split_reason(e); if msg == "" { "gone" } else { msg } })) }
     Err(e) => Err(e)
   }
 }

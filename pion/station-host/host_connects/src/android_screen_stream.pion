@@ -134,7 +134,7 @@ fn android_frames(w : World, video : SocketStream, control : SocketStream, devic
         Err(e) => Err(fail(e))
       }
     },volume:Some(fn(level : Option[Int]) -> Option[base_codec::Json] { device.media_volume(w,video.stop,level) }),
-    desktop:None,browser_clip:None,browser_mic:None,browser_login:None,browser_passkeys:None,rate:None,screen:device.id,title:device.title,address:"",owner:"",farview:false,meta:None,
+    desktop:None,browser_clip:None,browser_mic:None,browser_login:None,browser_passkeys:None,rate:None,screen:device.id,title:device.title,address:"",owner:"",farview:false,meta:None,gone:None,
   }
   use(capture)
 }

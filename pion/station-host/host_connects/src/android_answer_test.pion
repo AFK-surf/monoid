@@ -14,6 +14,7 @@ fn android_answer_handle(w : World, screens : AndroidScreens, use : (ConnectsHan
   let browser = match browser_res { Ok(m) => m; Err(e) => panic(e) }
   let data = station_sys::tmpdir()+"/android-answer-"+getpid().to_string()+"-"+station_sys::random_hex(4).unwrap_or("0")+"-"+clock_monotonic_us().to_string()
   let _ = station_sys::mkdir_p(data)
+  let simulator_types : Mutex[Map[String,SimDeviceType]] = Mutex::new(Map::new())
   use(ConnectsHandle::{
     box,
     browser,
@@ -25,8 +26,9 @@ fn android_answer_handle(w : World, screens : AndroidScreens, use : (ConnectsHan
     drive: DriveHttpState::open(data, 0L),
     screen_views: screens.views,
     simulator_debug: None,
-    simulator_types: Mutex::new(Map::new()),
+    simulator_types,
     simulator_chrome_cache: Mutex::new(Map::new()),
+    simulators: SimulatorScreens::new(screens.views, None, simulator_types),
     android_screens: Some(screens),
     user_screens: UserBrowserScreens::load(data, false),
     open_terminals: AtomicInt::new(0),
