@@ -418,3 +418,47 @@ test "parse_acp: agy closed account notice with its appeal link fails the turn o
     "only the appeal link may follow the notice",
   )
 }
+
+test "parse_acp: agy HTTP 400 INVALID_ARGUMENT notice fails the turn instead of completing silently" {
+  let multi = "⚠ INVALID_ARGUMENT (code 400): * GenerateContentRequest.tools[0].function_declarations[49].parameters.properties[quota].enum[0]: cannot be empty\n* GenerateContentRequest.tools[0].function_declarations[50].parameters.properties[timeout].enum[0]: cannot be empty\n"
+  lr_assert_opt_eq(notice_failure("\n" + multi), Some("other"), "multi-line tool schema invalid argument stays other")
+  lr_assert_opt_eq(notice_failure("Checked the tools.\n" + multi), Some("other"), "multi-line invalid argument after text")
+  let want_msg = "⚠ INVALID_ARGUMENT (code 400): * GenerateContentRequest.tools[0].function_declarations[49].parameters.properties[quota].enum[0]: cannot be empty\n* GenerateContentRequest.tools[0].function_declarations[50].parameters.properties[timeout].enum[0]: cannot be empty"
+  lr_assert(notice_message("Checked the tools.\n" + multi) == want_msg, "notice_message keeps full invalid argument notice: " + notice_message("Checked the tools.\n" + multi))
+  lr_assert_opt_eq(notice_failure("⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument."), Some("other"), "single-line invalid argument")
+  lr_assert_opt_eq(notice_failure("⚠\u{fe0f} INVALID_ARGUMENT (code 400): Request contains an invalid argument."), Some("other"), "VS16 invalid argument")
+  lr_assert_opt_eq(notice_failure("⚠ INVALID_ARGUMENT (code 400): Prompt is too long: exceeds maximum context length."), Some("context"), "context-length invalid argument classifies as context")
+  lr_assert_opt_eq(notice_failure(multi + "\nThen I fixed the schema."), None, "trailing model prose is not a notice")
+  lr_assert_opt_eq(notice_failure("⚠ INVALID_ARGUMENT (code 400): bad schema\nsomething else"), None, "only bullet lines may follow invalid argument")
+  lr_assert_opt_eq(notice_failure("I saw ⚠ INVALID_ARGUMENT (code 400): in the log."), None, "mid-line mention is not a notice")
+
+  // End-to-end Session::line_with: agy streams multi-line INVALID_ARGUMENT and returns end_turn -> failed outcome.
+  let now = fn() -> Double { 1000.0 }
+  let s = Session::new("agy", true)
+  s.session = js_json::utf16_units("conv-400")
+  s.opened(resumed=false)
+  let _ = s.prompted(js_json::utf16_units("prompt:p1"), js_json::utf16_units("hi"), now=Some(now))
+  let _ = s.line_with(
+    lr_j("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"conv-400\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"\\n\\u26a0 INVALID_ARGUMENT (code 400): * GenerateContentRequest.tools[0].function_declarations[49].parameters.properties[role].enum[0]: cannot be empty\\n* GenerateContentRequest.tools[0].function_declarations[50].parameters.properties[role].enum[0]: cannot be empty\\n\"}}}}"),
+    now,
+    lr_fmt_num,
+  )
+  let ended = s.line_with(
+    lr_j("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:p1\",\"result\":{\"stopReason\":\"end_turn\"}}"),
+    now,
+    lr_fmt_num,
+  )
+  let mut saw_failed = false
+  for i in 0..<ended.events.length() {
+    let ev = ended.events[i]
+    if live_wire::is_str(ev.get("type"), "turnEnded") {
+      let out = ev.get("outcome")
+      lr_assert(live_wire::is_str(live_wire::field(out, "kind"), "failed"), "turnEnded kind is failed")
+      lr_assert(live_wire::is_str(live_wire::field(out, "reason"), "other"), "turnEnded reason is other")
+      let msg = live_wire::str(live_wire::field(out, "message")).unwrap_or("")
+      lr_assert(msg.starts_with("⚠ INVALID_ARGUMENT (code 400): * GenerateContentRequest.tools[0]") && msg.contains("function_declarations[50]"), "turnEnded preserves full bullet list: " + msg)
+      saw_failed = true
+    }
+  }
+  lr_assert(saw_failed, "saw failed turnEnded event")
+}

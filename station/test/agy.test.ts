@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { after, describe, test } from "node:test";
-import { AGY_SKILL_BUDGET, AgyUnreached, agyUnreached, agyUnopenedLines, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_TERMINAL_NOTICE_GRACE_MS, agyExperimentsFailed, agyLogFile, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, AgyNoExperiments, SESSIONS, AGY_BRING_TRIES, agyAccountFile, agyBringIn, agyIsConsumerToken, agyRunnerIsProxied, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile, serviceDisabled } from "../src/agents/agy.ts";
+import { AGY_SKILL_BUDGET, AgyUnreached, agyUnreached, agyUnopenedLines, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_TERMINAL_NOTICE_GRACE_MS, agyExperimentsFailed, agyLogFile, agyNoticeMessage, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, AgyNoExperiments, SESSIONS, AGY_BRING_TRIES, agyAccountFile, agyBringIn, agyIsConsumerToken, agyRunnerIsProxied, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, invalidArgument, noticeFailure, readBoundedRegularFile, serviceDisabled } from "../src/agents/agy.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
 import { ACP_STALL_MS, MCP_SCOPE_HEADER, splitMcpServers } from "../src/agents/acp.ts";
 import { STOP_GRACE_MS } from "../src/agents/own-process.ts";
@@ -1136,6 +1136,21 @@ test("cancel, a signed-out account, an expired sign-in and a spent quota", async
   assert.equal(noticeFailure("⚠ There was a network issue connecting to the server, but it is fixed now."), null);
   assert.equal(noticeFailure("⚠ There was a network issue connecting to the server, please try again. Fixed."), null);
   assert.equal(noticeFailure("⚠ There was a network issue: 401 unauthorized"), "auth");
+  // HTTP 400 INVALID_ARGUMENT (single-line or multi-line `* GenerateContentRequest...` bullets, even after text).
+  const badSchema = [
+    "⚠ INVALID_ARGUMENT (code 400): * GenerateContentRequest.tools[0].function_declarations[49].parameters.properties[quota].enum[0]: cannot be empty",
+    "* GenerateContentRequest.tools[0].function_declarations[50].parameters.properties[timeout].enum[0]: cannot be empty",
+  ].join("\n");
+  assert.equal(noticeFailure(`\n${badSchema}\n`), "other");
+  assert.equal(noticeFailure(`Checked the tools.\n${badSchema}\n`), "other");
+  assert.deepEqual(invalidArgument(`Checked the tools.\n${badSchema}\n`), badSchema.split("\n"));
+  assert.equal(agyNoticeMessage(`Checked the tools.\n${badSchema}\n`), badSchema);
+  assert.equal(noticeFailure("⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument."), "other");
+  assert.equal(noticeFailure("⚠\ufe0f INVALID_ARGUMENT (code 400): Request contains an invalid argument."), "other");
+  assert.equal(noticeFailure("⚠ INVALID_ARGUMENT (code 400): Prompt is too long: exceeds maximum context length."), "context");
+  assert.equal(noticeFailure(`${badSchema}\nThen I fixed the schema.`), null);
+  assert.equal(noticeFailure("⚠ INVALID_ARGUMENT (code 400): bad schema\nsomething else"), null);
+  assert.equal(noticeFailure("I saw ⚠ INVALID_ARGUMENT (code 400): in the log."), null);
 });
 
 // FB-80: `agy acp` stuck in a request upstream (46 minutes on streamGenerateContent at 0% CPU) never read 停止, and its

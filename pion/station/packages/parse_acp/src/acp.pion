@@ -653,12 +653,43 @@ pub fn service_disabled(said : String) -> Option[Array[String]] {
   Some(rest)
 }
 
+/// agy.ts `invalidArgument`: Antigravity CLI reporting a Gemini HTTP 400 INVALID_ARGUMENT response
+/// ("⚠ INVALID_ARGUMENT (code 400): …", optionally followed by `* …` field-violation bullet lines).
+pub fn invalid_argument(said : String) -> Option[Array[String]] {
+  let lines : Array[String] = []
+  for line in said.split("\n") {
+    let t = line.trim()
+    if t != "" { lines.push(t) }
+  }
+  let mut at = lines.length() - 1
+  while at >= 0 && !lines[at].starts_with("⚠") {
+    at = at - 1
+  }
+  if at < 0 {
+    return None
+  }
+  let head = jscase::lower(lines[at])
+  if !head.starts_with("⚠ invalid_argument (code 400):") &&
+  !head.starts_with("⚠\u{fe0f} invalid_argument (code 400):") {
+    return None
+  }
+  let rest : Array[String] = []
+  for i in at..<lines.length() {
+    if i > at && !lines[i].starts_with("* ") { return None }
+    rest.push(lines[i])
+  }
+  Some(rest)
+}
+
 /// agy.ts `agyNoticeMessage`: what a turn failed by its notice is said to have failed with: the notice of a closed
-/// account whole (`service_disabled`), else its last line.
+/// account whole (`service_disabled`), a full HTTP 400 INVALID_ARGUMENT notice (`invalid_argument`), else its last line.
 pub fn notice_message(said : String) -> String {
   match service_disabled(said) {
     Some(lines) => lines.join(" ")
-    None => js_json::sanitize_str(u16_last_line(u16_trim(js_json::utf16_units(said))))
+    None => match invalid_argument(said) {
+      Some(lines) => lines.join("\n")
+      None => js_json::sanitize_str(u16_last_line(u16_trim(js_json::utf16_units(said))))
+    }
   }
 }
 
@@ -696,6 +727,16 @@ pub fn notice_failure(said : String) -> Option[String] {
   }
   if service_disabled(text).is_some() {
     return Some("auth")
+  }
+  match invalid_argument(text) {
+    Some(lines) => {
+      let joined = lines.join("\n")
+      if !jscase::lower(joined).contains("generatecontentrequest.tools") && classify("agy", joined) == "context" {
+        return Some("context")
+      }
+      return Some("other")
+    }
+    None => ()
   }
   if u[0] != 0x26A0 || text.contains("\n") {
     return None

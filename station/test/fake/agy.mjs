@@ -397,18 +397,29 @@ const writeUnreachedLog = () => {
 const writeStartupLog = () => {
   if (!logFile) return;
   const noExpMost = Number(process.env.FAKE_AGY_NO_EXPERIMENTS ?? 0);
-  if (noExpMost === 0) return;
-  const counter = dump + '.noexp';
-  const seen = existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0;
-  writeFileSync(counter, String(seen + 1));
+  const mcpStateMost = Number(process.env.FAKE_AGY_MCP_STATE_FAILED ?? 0);
+  if (noExpMost === 0 && mcpStateMost === 0) return;
   const lines = [
     'E1206 14:10:52.355311 86 errorreport.go:282] Failed to poll ListExperiments: error getting token source: You are not logged into Antigravity.',
     'I1206 14:10:52.397504 39 server_oauth.go:226] OAuth: authenticated successfully as test@example.com',
   ];
-  if (seen < noExpMost) {
-    lines.push('E1206 14:10:52.849818 39 errorreport.go:282] Failed to poll ListExperiments: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:listExperiments": EOF');
-  } else {
-    lines.push('I1206 14:10:53.000000 86 http_helpers.go:109] UseAICodeMendel routing switch changed: false -> true');
+  if (noExpMost > 0) {
+    const counter = dump + '.noexp';
+    const seen = existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0;
+    writeFileSync(counter, String(seen + 1));
+    if (seen < noExpMost) {
+      lines.push('E1206 14:10:52.849818 39 errorreport.go:282] Failed to poll ListExperiments: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:listExperiments": EOF');
+    } else {
+      lines.push('I1206 14:10:53.000000 86 http_helpers.go:109] UseAICodeMendel routing switch changed: false -> true');
+    }
+  }
+  if (mcpStateMost > 0) {
+    const counter = dump + '.mcpstate';
+    const seen = existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0;
+    writeFileSync(counter, String(seen + 1));
+    if (seen < mcpStateMost) {
+      lines.push('E1223 14:13:08.111222 47232 mcp_manager.go:2482] Failed to write server states, eagerly loading all tools: rename /home/.gemini/antigravity-cli/mcp/kb/fetch.json.tmp /home/.gemini/antigravity-cli/mcp/kb/fetch.json: no such file or directory');
+    }
   }
   mkdirSync(dirname(logFile), { recursive: true });
   writeFileSync(logFile, lines.join('\n') + '\n');

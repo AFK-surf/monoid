@@ -23,6 +23,7 @@ struct AcpAsk {
 
 let AGY_NO_CATALOG_ERR : String = "Antigravity CLI could not load its model catalog: connection failed"
 let AGY_NO_EXPERIMENTS_ERR : String = "Antigravity CLI could not load its experiments: connection failed"
+let AGY_MCP_STATE_FAILED_ERR : String = "Antigravity CLI failed to write MCP server states: connection failed"
 let AGY_UNREACHED_ERR : String = "Antigravity CLI could not reach its model service: connection failed"
 // How much of an Antigravity CLI startup log is read for an opening that ended before it opened (its end: agy.ts
 // `AGY_STARTUP_LOG_MAX`).
@@ -336,12 +337,17 @@ fn AcpRun::opened(self : AcpRun, sid : String, res : base_codec::Json, caps : ba
     "agy" => {
       // (its backend not reached as it started: no model it would take, agy.ts `ready` AgyNoCatalog)
       if agy_offered(prop(res,"models")).length() == 0 { return Err(AGY_NO_CATALOG_ERR) }
-      // (consumer subscription: startup ListExperiments failed while models recovered; retry through
-      // AGY_CATALOG_RETRY_MS while retries remain, else open anyway and rely on `toolsUnheard` at turn end, agy.ts `AgyNoExperiments`)
-      if self.agy_consumer && self.agy_retry_experiments {
+      // (startup log checks while retries remain: eager MCP fallback applies to every subscription profile with
+      // `--log-file`, ListExperiments applies to consumer subscriptions; once retries exhaust with models loaded,
+      // open anyway rather than hard-failing, agy.ts `AgyMcpStateFailed` / `AgyNoExperiments`)
+      if self.agy_retry_experiments {
         match self.agy_log {
           Some(path) => match station_sys::read_file_strict_capped(path,2097152L) {
-            Ok(b) => if station_drivers::agy_experiments_failed(b.to_string()) { return Err(AGY_NO_EXPERIMENTS_ERR) }
+            Ok(b) => {
+              let log_text = b.to_string()
+              if station_drivers::agy_mcp_state_failed(log_text) { return Err(AGY_MCP_STATE_FAILED_ERR) }
+              if self.agy_consumer && station_drivers::agy_experiments_failed(log_text) { return Err(AGY_NO_EXPERIMENTS_ERR) }
+            }
             Err(_) => ()
           }
           None => ()

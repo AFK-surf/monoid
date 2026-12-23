@@ -1644,6 +1644,19 @@ test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal r
     !agy_experiments_failed("E1206 14:10:52.849 39 errorreport.go:282] Failed to poll ListExperiments: EOF\nI1206 14:11:53.858 86 http_helpers.go:109] UseAICodeMendel routing switch changed: false -> true\n"),
     "recovered Mendel switch clears ListExperiments failure",
   )
+  expect(!agy_mcp_state_failed(""), "empty log fails open for MCP state check")
+  expect(
+    !agy_mcp_state_failed("I1223 14:13:08.000 100 mcp_manager.go:100] MCP lazy loading enabled\n"),
+    "normal MCP log does not trigger eager fallback",
+  )
+  expect(
+    agy_mcp_state_failed("E1223 14:13:08.111 47232 mcp_manager.go:2482] Failed to write server states, eagerly loading all tools: rename /a/b.json.tmp /a/b.json: no such file or directory\n"),
+    "rename race eager MCP fallback detected",
+  )
+  expect(
+    agy_mcp_state_failed("E1223 12:10:01.000 12345 mcp_manager.go:2482] Failed to write server states, eagerly loading all tools: open /a/b.json.tmp: too many open files in system\n"),
+    "FD exhaustion eager MCP fallback detected",
+  )
   // agy_unreached / agy_unopened_lines: one rule with agy.ts `agyUnreached` / `agyUnopenedLines`.
   let boot = "I1210 17:31:30.818812      51 boot.go:65] Booting backend (overlay=false)"
   let signed_out = "E1210 17:31:30.834655      98 errorreport.go:282] error getting token source: You are not logged into Antigravity."
