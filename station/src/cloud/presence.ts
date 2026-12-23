@@ -766,7 +766,12 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
         for (const k of ["workspace", "workspace_name", "name", "origin", "relay_url"] as const) {
           if (locked && (k === "origin" || (k === "workspace" && !took))) continue;
           if (wrongHome && (k === "workspace_name" || k === "name")) continue;
-          if (typeof body[k] === "string") st[k] = body[k];
+          if (typeof body[k] === "string") {
+            if (k === "workspace" && st.workspace !== "" && body[k] !== "" && body[k] !== st.workspace) {
+              st.home_move = { from: st.workspace, to: body[k], kind: "promote" };
+            }
+            st[k] = body[k];
+          }
         }
         if (!wrongHome) {
           if (typeof body.workspace_emoji === "string" && body.workspace_emoji !== "") st.workspace_emoji = body.workspace_emoji;

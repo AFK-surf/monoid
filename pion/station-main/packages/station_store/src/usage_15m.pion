@@ -379,3 +379,128 @@ pub fn set_sessions_ws(
   }
   Ok(keys)
 }
+
+/// Atomically reconciles `station_home_ws` and rewrites `sessions.ws` on home workspace transitions.
+/// Authoritative fail-closed rule:
+/// - Missing initial row + explicit `promote` (`move_from -> curr_home`): pins old NULL sessions to `move_from`
+///   before recording `curr_home` so a first-boot busy-retry across a promotion never leaks old chats.
+/// - Workspace switch (`prev_home != curr_home`): only explicit local re-enrollment (`move_kind == "enroll"` and
+///   `move_from == prev_home`) carries old home sessions (`ws = prev_home -> NULL`); any promotion or unknown switch
+///   fails closed by pinning `ws IS NULL -> prev_home`.
+/// - Late explicit `enroll` (`prev_home == curr_home`, `move_kind == "enroll"`, `last_move != move_tag`):
+///   recovers sessions pinned by a raced presence `promote` frame back to NULL (`ws = move_from -> NULL`).
+pub fn reconcile_home_workspace(
+  db : sql_db::Db,
+  curr_home : String,
+  move_from : String,
+  move_kind : String,
+) -> Result[Bool, sql_db::SqlError] {
+  if curr_home == "" { return Ok(false) }
+  let move_tag = if move_kind != "" && move_from != "" && move_from != curr_home {
+    move_kind + ":" + move_from + "->" + curr_home
+  } else {
+    ""
+  }
+  db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let _ = t.exec(STATION_HOME_WS_DDL)?
+    match t.first("SELECT home, last_move FROM station_home_ws WHERE id = 1", [])? {
+      None => {
+        let mut changed = false
+        if move_kind == "promote" && move_from != "" && move_from != curr_home {
+          let _ = set_sessions_ws(t, None, Some(move_from))?
+          changed = true
+        }
+        let _ = t.run(
+          "INSERT INTO station_home_ws (id, home, last_move) VALUES (1, ?1, ?2)",
+          [base_codec::json_str(curr_home), base_codec::json_str(move_tag)],
+        )?
+        Ok(changed)
+      }
+      Some(row) => {
+        let prev_home = match sql_db::row_val(row, "home") { Str(s) => s; _ => "" }
+        let last_move = match sql_db::row_val(row, "last_move") { Str(s) => s; _ => "" }
+        if prev_home != "" && prev_home != curr_home {
+          if move_kind == "enroll" && move_from == prev_home {
+            let _ = set_sessions_ws(t, Some(prev_home), None)?
+          } else {
+            let _ = set_sessions_ws(t, None, Some(prev_home))?
+          }
+          let _ = t.run(
+            "UPDATE station_home_ws SET home = ?1, last_move = ?2 WHERE id = 1",
+            [base_codec::json_str(curr_home), base_codec::json_str(move_tag)],
+          )?
+          Ok(true)
+        } else if prev_home != curr_home {
+          let _ = t.run(
+            "UPDATE station_home_ws SET home = ?1, last_move = ?2 WHERE id = 1",
+            [base_codec::json_str(curr_home), base_codec::json_str(move_tag)],
+          )?
+          Ok(false)
+        } else if move_kind == "enroll" && move_from != "" && move_from != curr_home && last_move != move_tag {
+          let _ = set_sessions_ws(t, Some(move_from), None)?
+          let _ = t.run(
+            "UPDATE station_home_ws SET last_move = ?1 WHERE id = 1",
+            [base_codec::json_str(move_tag)],
+          )?
+          Ok(true)
+        } else {
+          Ok(false)
+        }
+      }
+    }
+  })
+}
+
+/// Lazily installs `turn_sync_seq` (if missing) and advances historical `turns` backfill by at most
+/// `batch_size` rows in a single short write transaction. Returns `Ok(true)` once `complete = 1`.
+pub fn step_turn_sync_seq_backfill(
+  db : sql_db::Db,
+  batch_size : Int = 1000,
+) -> Result[Bool, sql_db::SqlError] {
+  let cap = if batch_size < 1 { 1 } else { batch_size }
+  db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let _ = t.exec(TURN_SYNC_SEQ_DDL)?
+    let row = match t.first("SELECT complete, last_rowid, end_rowid FROM turn_sync_seq_meta WHERE id = 1", [])? {
+      Some(r) => r
+      None => return Ok(false)
+    }
+    let complete = json_i64(sql_db::row_val(row, "complete")).unwrap_or(0L)
+    if complete != 0L { return Ok(true) }
+    let last_rowid = json_i64(sql_db::row_val(row, "last_rowid")).unwrap_or(0L)
+    let end_rowid = json_i64(sql_db::row_val(row, "end_rowid")).unwrap_or(0L)
+    let bounds = match t.first(
+      "SELECT COALESCE(MAX(rowid), 0) AS hi, COUNT(*) AS cnt FROM (SELECT rowid FROM turns WHERE rowid > ?1 AND rowid <= ?2 ORDER BY rowid ASC LIMIT ?3)",
+      [sql_db::int64_to_json(last_rowid), sql_db::int64_to_json(end_rowid), sql_db::int64_to_json(cap.to_int64())],
+    )? {
+      Some(r) => r
+      None => return Ok(true)
+    }
+    let hi = json_i64(sql_db::row_val(bounds, "hi")).unwrap_or(0L)
+    let cnt = json_i64(sql_db::row_val(bounds, "cnt")).unwrap_or(0L)
+    if cnt == 0L || hi <= last_rowid {
+      let _ = t.run(
+        "UPDATE turn_sync_seq_meta SET complete = 1, last_rowid = ?1 WHERE id = 1",
+        [sql_db::int64_to_json(end_rowid)],
+      )?
+      return Ok(true)
+    }
+    let _ = t.run(
+      "INSERT INTO turn_sync_seq (seq, turn_id, thread_id, session_key, ended_at) " +
+      "SELECT t.rowid, t.id, COALESCE(" +
+      "(SELECT th.id FROM threads th WHERE th.id = t.thread AND (th.home = t.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = th.id AND ts.session = t.session_key))), " +
+      "(SELECT th.id FROM threads th WHERE th.id = t.about_thread AND (th.home = t.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = th.id AND ts.session = t.session_key))), " +
+      "(SELECT id FROM threads WHERE home = t.session_key LIMIT 1), " +
+      "(SELECT thread FROM thread_sessions WHERE session = t.session_key ORDER BY joined_at ASC LIMIT 1), 0), " +
+      "t.session_key, t.ended_at FROM turns t " +
+      "WHERE t.rowid > ?1 AND t.rowid <= ?2 AND t.declared IS NOT NULL AND t.ended_at IS NOT NULL " +
+      "AND NOT EXISTS (SELECT 1 FROM turn_sync_seq WHERE turn_id = t.id) ORDER BY t.rowid ASC",
+      [sql_db::int64_to_json(last_rowid), sql_db::int64_to_json(hi)],
+    )?
+    let done = hi >= end_rowid || cnt < cap.to_int64()
+    let _ = t.run(
+      "UPDATE turn_sync_seq_meta SET last_rowid = ?1, complete = ?2 WHERE id = 1",
+      [sql_db::int64_to_json(hi), sql_db::int64_to_json(if done { 1L } else { 0L })],
+    )?
+    Ok(done)
+  })
+}

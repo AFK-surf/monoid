@@ -16,6 +16,10 @@ fn post_cloud(url : String, body : String) -> Result[(Int,String),String] {
 
 fn initial_enroll_with(data : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,origin : String,token : String,provider : String,lock : Option[String],rig : Option[String],ver : String,now : Int64,post : (String,String) -> Result[(Int,String),String]) -> Result[station_cloud::CloudState,String] {
   let plane = station_cloud::spec_of(station_cloud::provider_of(provider))
+  let prev_ws = match station_cloud::read_state(data, fs) {
+    Ok(Some(prev)) => prev.workspace
+    _ => ""
+  }
   let mut answer = obj([])
   for prefix in plane.enroll_prefixes {
     let sig = station_cloud::enroll_token_signature(prefix,origin,token,key.id,key)?
@@ -51,6 +55,9 @@ fn initial_enroll_with(data : String,fs : station_cloud::CloudFs,key : station_c
   }
   let s=station_cloud::parse_cloud_state(json::stringify(obj(fields)))?
   s.org = org
+  if prev_ws != "" && s.workspace != "" && prev_ws != s.workspace {
+    s.home_move = Some(station_cloud::HomeMove::{ from: prev_ws, to: s.workspace, kind: "enroll" })
+  }
   let pending=station_cloud::pending_lock_path(data)
   let pending_hash = if org.is_some() { None } else { lock }
   match pending_hash { Some(h) => (fs.write_private_text)(pending,json::stringify(obj([json::field("hash",json::JsonValue::JStr(h))])))?; None => () }

@@ -575,6 +575,10 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
         break;
       }
       case "turns": {
+        if (r.thread !== null && r.thread !== undefined) {
+          const rt = thread(r.thread);
+          r.thread = rt === undefined ? null : rt.id;
+        }
         const t = thread(r.about_thread);
         if (r.about_thread !== null && r.about_thread !== undefined) {
           if (t === undefined) (r.about_thread = null), (r.about_n = null);
@@ -852,10 +856,14 @@ export function dropImport(db: DatabaseSync, ctx: ImportCtx): string[] {
   const run = (sql: string, ...args: SQLInputValue[]) => db.prepare(sql).run(...args);
   for (const [thread, from, to] of ctx.made.entries) run("DELETE FROM entries WHERE thread = ? AND n BETWEEN ? AND ?", thread, from, to);
   for (const [thread, from, to] of ctx.made.letters) run("DELETE FROM letters WHERE thread = ? AND n BETWEEN ? AND ?", thread, from, to);
+  const hasTurnSyncSeq = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'turn_sync_seq'").get() !== undefined;
   for (const [table, keys] of Object.entries(ctx.made.rows)) {
     for (const key of keys) {
       const cols = Object.keys(key);
       run(`DELETE FROM ${table} WHERE ${cols.map((c) => `${c} = ?`).join(" AND ")}`, ...cols.map((c) => key[c] as SQLInputValue));
+      if (table === "turns" && hasTurnSyncSeq && key.id !== undefined) {
+        run("DELETE FROM turn_sync_seq WHERE turn_id = ?", key.id as SQLInputValue);
+      }
     }
   }
   for (const [thread, session] of ctx.made.members) run("DELETE FROM thread_sessions WHERE thread = ? AND session = ?", thread, session);
@@ -905,6 +913,9 @@ export function dropEmptyThreads(db: DatabaseSync, ctx: ImportCtx): number[] {
   for (const t of Object.values(ctx.threads)) {
     if (!t.fresh || db.prepare("SELECT 1 FROM thread_sessions WHERE thread = ? LIMIT 1").get(t.id) !== undefined) continue;
     for (const table of ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files", "deliveries"]) db.prepare(`DELETE FROM ${table} WHERE thread = ?`).run(t.id);
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'turn_sync_seq'").get() !== undefined) {
+      db.prepare("DELETE FROM turn_sync_seq WHERE thread_id = ?").run(t.id);
+    }
     db.prepare("DELETE FROM threads WHERE id = ?").run(t.id);
     gone.push(t.id);
   }

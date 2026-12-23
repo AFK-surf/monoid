@@ -318,6 +318,10 @@ fn open_schema_db_detail(
         ("table", "inbox_state"), ("table", "sidebar_orders"),
         ("table", "kept_sends"), ("index", "kept_sends_at"),
         ("table", "session_read_back"), ("table", "session_stations"),
+        ("table", "station_home_ws"), ("table", "turn_sync_seq"),
+        ("table", "turn_sync_seq_meta"),
+        ("index", "turn_sync_seq_thread"), ("index", "turn_sync_seq_session"),
+        ("index", "turn_sync_seq_hist"),
       ]
       // On a failed read, run all the original DDL.
       match db.has_schemas(objects) {
@@ -414,6 +418,16 @@ fn open_schema_db_detail(
       // `session_stations.pion`): on a store from before it)
       if !existing.contains("session_stations") {
         let _ = db.exec(station_store::SESSION_STATIONS_DDL)
+      }
+      if !existing.contains("station_home_ws") {
+        let _ = db.exec(station_store::STATION_HOME_WS_DDL)
+      }
+      if !existing.contains("turn_sync_seq") || !existing.contains("turn_sync_seq_meta") ||
+      !existing.contains("turn_sync_seq_thread") || !existing.contains("turn_sync_seq_hist") ||
+      !existing.contains("turn_sync_seq_session") {
+        let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+          t.exec(station_store::TURN_SYNC_SEQ_DDL)
+        })
       }
       // (a v13 store from before `usage_cache_dirty (since_at, rev)`: upgraded in place here when unlocked, and again by
       // host_sessions' usage maintenance while a hot handover holds the write lock; no write once current)

@@ -90,16 +90,26 @@ export function gardenPromptLine(garden: GardenPromptInfo): string {
   return `Monoid Garden is connected at ${garden.origin} (workspace ${garden.tenant_slug}, agent ${garden.handle}): use the sf-garden MCP tools directly; git and git-lfs are already authenticated for ${garden.origin}; fetch ${garden.origin}/SKILL.md when you need full Garden workflows.`;
 }
 
-/** Extracts active full-workspace Garden bindings from `CloudState` (ignoring rigs). */
+/** Extracts active full-workspace Garden bindings from `CloudState` (ignoring rigs and oneway nodes). */
 export function activeGardenBindings(state: CloudState | null): Map<string, CloudGarden> {
   const out = new Map<string, CloudGarden>();
   if (state === null || state.removed_at !== undefined) return out;
-  if (state.workspace && state.rig === undefined && state.garden !== undefined) {
+  if (
+    state.workspace &&
+    state.rig === undefined &&
+    (state as { access?: string }).access !== "oneway" &&
+    state.garden !== undefined
+  ) {
     const g = parseCloudGarden(state.garden);
     if (g !== null) out.set(state.workspace, g);
   }
   for (const j of state.joined ?? []) {
-    if (j.workspace && j.rig === undefined && j.garden !== undefined) {
+    if (
+      j.workspace &&
+      j.rig === undefined &&
+      (j as { access?: string }).access !== "oneway" &&
+      j.garden !== undefined
+    ) {
       const g = parseCloudGarden(j.garden);
       if (g !== null) out.set(j.workspace, g);
     }
@@ -107,20 +117,29 @@ export function activeGardenBindings(state: CloudState | null): Map<string, Clou
   return out;
 }
 
+export type GardenChatSyncTarget = {
+  syncBindings(homeWs: string, bindings: ReadonlyMap<string, CloudGarden>): void;
+};
+
 /** Reconciles `<data>/garden/*.gitconfig` files and `ManagedMcp` dynamic `garden:<ws>` servers from `CloudState`. */
 export class GardenSync {
   readonly #data: string;
   readonly #mcp: GardenMcpTarget | null;
+  readonly #chatSync: GardenChatSyncTarget | null;
   readonly #applied = new Map<string, string>();
   #chain: Promise<void> = Promise.resolve();
 
-  constructor(data: string, mcp: GardenMcpTarget | null = null) {
+  constructor(data: string, mcp: GardenMcpTarget | null = null, chatSync: GardenChatSyncTarget | null = null) {
     this.#data = data;
     this.#mcp = mcp;
+    this.#chatSync = chatSync;
   }
 
   /** Serialized, idempotent reconciliation called at startup and on every `Cloud` state change. */
   sync(state: CloudState | null): Promise<void> {
+    // Forward active bindings synchronously so disconnects abort in-flight HTTP immediately
+    // without waiting behind gitconfig I/O or MCP reconnects queued on #chain.
+    this.#chatSync?.syncBindings(state?.workspace ?? "", activeGardenBindings(state));
     const next = this.#chain.then(() => this.#reconcile(state));
     this.#chain = next.catch(() => {});
     return next;
@@ -169,39 +188,40 @@ export class GardenSync {
     }
 
     // 3. Reconcile ManagedMcp dynamic servers (`garden:<ws>`).
-    if (this.#mcp === null) return;
-    for (const [ws, g] of active) {
-      const sig = `${g.origin}\0${g.token}`;
-      if (this.#applied.get(ws) === sig) continue;
-      const spec: DynamicMcpSpec = {
-        name: "garden",
-        workspace: ws,
-        cfg: {
-          type: "http",
-          url: `${g.origin}/mcp`,
-          headers: { Authorization: `Bearer ${g.token}` },
-          enabled: true,
-          shared: false,
-        },
-      };
-      await this.#mcp.setDynamicServer(`garden:${ws}`, spec);
-      this.#applied.set(ws, sig);
-    }
-
-    // Clear previously registered or currently known unbound workspaces (prunes any persisted snapshot).
-    const toClear = new Set<string>();
-    for (const ws of this.#applied.keys()) {
-      if (!active.has(ws)) toClear.add(ws);
-    }
-    if (state !== null) {
-      if (state.workspace && !active.has(state.workspace)) toClear.add(state.workspace);
-      for (const j of state.joined ?? []) {
-        if (j.workspace && !active.has(j.workspace)) toClear.add(j.workspace);
+    if (this.#mcp !== null) {
+      for (const [ws, g] of active) {
+        const sig = `${g.origin}\0${g.token}`;
+        if (this.#applied.get(ws) === sig) continue;
+        const spec: DynamicMcpSpec = {
+          name: "garden",
+          workspace: ws,
+          cfg: {
+            type: "http",
+            url: `${g.origin}/mcp`,
+            headers: { Authorization: `Bearer ${g.token}` },
+            enabled: true,
+            shared: false,
+          },
+        };
+        await this.#mcp.setDynamicServer(`garden:${ws}`, spec);
+        this.#applied.set(ws, sig);
       }
-    }
-    for (const ws of toClear) {
-      this.#applied.delete(ws);
-      await this.#mcp.clearDynamicServer(`garden:${ws}`);
+
+      // Clear previously registered or currently known unbound workspaces (prunes any persisted snapshot).
+      const toClear = new Set<string>();
+      for (const ws of this.#applied.keys()) {
+        if (!active.has(ws)) toClear.add(ws);
+      }
+      if (state !== null) {
+        if (state.workspace && !active.has(state.workspace)) toClear.add(state.workspace);
+        for (const j of state.joined ?? []) {
+          if (j.workspace && !active.has(j.workspace)) toClear.add(j.workspace);
+        }
+      }
+      for (const ws of toClear) {
+        this.#applied.delete(ws);
+        await this.#mcp.clearDynamicServer(`garden:${ws}`);
+      }
     }
   }
 }

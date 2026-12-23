@@ -873,7 +873,12 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
         }
         if !locked || took {
           match body_ws {
-            Some(w) => st.workspace = w
+            Some(w) => {
+              if st.workspace != "" && w != "" && w != st.workspace {
+                st.home_move = Some(HomeMove::{ from: st.workspace, to: w, kind: "promote" })
+              }
+              st.workspace = w
+            }
             None => ()
           }
         }

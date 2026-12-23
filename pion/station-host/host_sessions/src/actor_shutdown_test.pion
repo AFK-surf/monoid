@@ -58,6 +58,11 @@ test "actor-shutdown: refuse_stopping wakes all newly covered Request variants w
   refuse_stopping(Request::RigDowngrade("ws1", "ws1", false, "{}", rig_ch))
   debug_assert(rig_ch.try_recv() == Ok(Some(Err("station stopping"))), "RigDowngrade refused with station stopping")
 
+  // 4b) ReconcileHomeWorkspace
+  let home_ch : Channel[Result[Bool, String]] = Channel::new(1)
+  refuse_stopping(Request::ReconcileHomeWorkspace("ws2", "", "", home_ch))
+  debug_assert(home_ch.try_recv() == Ok(Some(Err("station stopping"))), "ReconcileHomeWorkspace refused with station stopping")
+
   // 5) ConnectsPause
   let pause_ch : Channel[Bool] = Channel::new(1)
   refuse_stopping(Request::ConnectsPause("c1", pause_ch))

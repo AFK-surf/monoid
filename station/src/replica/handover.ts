@@ -2554,7 +2554,13 @@ export class Handover {
     for (const [connect, key] of Object.entries(i.bindings ?? {})) if (this.#d.store.binding(connect) === null) this.#d.store.setBinding(connect, key);
     // (its usage as all its calls here say it, those it came with and any it had here before: told as it is shown)
     this.#usageOf(i.keys, true);
-    this.#d.store.showChat(i.keys, i.ws === home ? null : i.ws);
+    let allowUnseededNull = true;
+    try {
+      const rawCloud = await readFile(join(this.#d.data, "mesh", "cloud.json"), "utf8");
+      const parsed = JSON.parse(rawCloud) as { home_move?: { kind?: unknown } };
+      if (parsed?.home_move?.kind === "promote") allowUnseededNull = false;
+    } catch {}
+    this.#d.store.showChat(i.keys, i.ws, home, allowUnseededNull);
     if ((i.ctx.counts.rows.usage ?? 0) > 0) this.#d.store.usageChanged(i.keys);
     await this.#endOuts(i.keys);
     await this.#trimIns(i);

@@ -35,7 +35,7 @@ import {
 } from "./rows.ts";
 import { bindJobRuns, stopJobRuns, unbindJobRuns, inheritJobRuns, installJobRuns, jobRunsCutOff, jobRunsTurnEnded, openJobRun, reportJobRun, setJobSummary, fireSchedule, pauseSchedule, preparePausedSchedule, sessionHasPausedSchedule, scheduleOver, scheduleRunWaking, schedulesPausedOf, JOBS_HELD_MOST, scheduleRunsAdopt, scheduleRunsCarried, moveJobStopIn, moveJobStopSaid, scheduleWakesUntold, type CarriedRun, resumeSchedule, scheduleNextDue, scheduleRunExited, scheduleRunSkipped, scheduleRunsCutOff, scheduleUnreadable, schedulesDue, SCHEDULES_FIRED_MOST, setSchedule, stopSchedule, stopSchedulesOf, triggerSchedule, updateSchedule, type ScheduleFired } from "./job-runs.ts";
 import { dueSlot, scheduleOfJson } from "./job-schedule.ts";
-import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, addReadBack, addSessionStations, renameOwnChats } from "./schema.ts";
+import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, addReadBack, addSessionStations, addStationHomeWs, addTurnSyncSeq, renameOwnChats } from "./schema.ts";
 import { collectAttachmentPaths, type UploadTransfer } from "./attachment-paths.ts";
 import { type CloudReplay, type DeleteRoutes, type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteUnverified, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudLastEvictAt, cloudMaxTouchedAt, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
 import { OWNED_WS_SQL, activeConversationMembers, birthExternalThreadOf, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
@@ -925,6 +925,8 @@ export class Store {
       addCloudArchive(db);
       addReadBack(db);
       addSessionStations(db);
+      addStationHomeWs(db);
+      addTurnSyncSeq(db);
       addUsageColumns(db);
       installUsageSpan(db);
       addUsageTotals(db);
@@ -1410,20 +1412,81 @@ export class Store {
     return this.#one(ANY_RUNNING) !== undefined;
   }
 
+  /// Atomically rewrites `sessions.ws`, `usage_15m`, and usage cache for workspace `from` -> `to` inside an active tx.
+  #moveSessionsWsInTx(from: string | null, to: string | null): string[] {
+    const keys = (from === null ? this.#all("SELECT key FROM sessions WHERE ws IS NULL") : this.#all("SELECT key FROM sessions WHERE ws = ?", from)).map((r) => r.key as string);
+    if (from === null) this.#run("UPDATE sessions SET ws = ? WHERE ws IS NULL", to);
+    else this.#run("UPDATE sessions SET ws = ? WHERE ws = ?", to, from);
+    // The calls of the sessions gone before them were `from`'s as well: the whole workspace's go.
+    moveUsage15m(this.db, from ?? "", to ?? "");
+    moveUsageCache(this.db, from ?? "", to ?? "");
+    return keys;
+  }
+
   /// Says the sessions of workspace `from` (null: those that say none, the home one's) are `to`'s (null: the home
   /// one's): when the station's home workspace changes.
   setSessionsWs(from: string | null, to: string | null): void {
     this.#with((changes) => {
-      const keys = (from === null ? this.#all("SELECT key FROM sessions WHERE ws IS NULL") : this.#all("SELECT key FROM sessions WHERE ws = ?", from)).map((r) => r.key as string);
-      if (from === null) this.#run("UPDATE sessions SET ws = ? WHERE ws IS NULL", to);
-      else this.#run("UPDATE sessions SET ws = ? WHERE ws = ?", to, from);
+      const keys = this.#tx(() => this.#moveSessionsWsInTx(from, to));
       this.#wsOf.clear();
-      // The calls of the sessions gone before them were `from`'s as well: the whole workspace's go.
-      moveUsage15m(this.db, from ?? "", to ?? "");
-      moveUsageCache(this.db, from ?? "", to ?? "");
       for (const key of keys) changes.push({ type: "session", key });
       if (keys.length > 0 && from !== to) this.#sessionWorkspaceChanged();
     });
+  }
+
+  /// Atomically reconciles `station_home_ws` and rewrites `sessions.ws` on home workspace transitions.
+  /// Authoritative fail-closed rule:
+  /// - Missing initial row + explicit `promote` (`moveFrom -> currHome`): pins old NULL sessions to `moveFrom` first.
+  /// - Switch (`prevHome != currHome`): only `moveKind === "enroll" && moveFrom === prevHome` carries sessions; else pins NULL -> prevHome.
+  /// - Same home + late `enroll` (`last_move !== moveTag`): recovers sessions pinned by a raced presence `promote` frame.
+  reconcileHomeWorkspace(currHome: string | null, moveFrom?: string | null, moveKind?: string | null): boolean {
+    if (currHome === null || currHome === "") return false;
+    const fromWs = typeof moveFrom === "string" ? moveFrom : "";
+    const kind = typeof moveKind === "string" ? moveKind : "";
+    const moveTag = kind !== "" && fromWs !== "" && fromWs !== currHome ? `${kind}:${fromWs}->${currHome}` : "";
+    let changed = false;
+    this.#with((changes) => {
+      let movedKeys: string[] = [];
+      let movedDistinct = false;
+      this.#tx(() => {
+        const row = this.#one("SELECT home, last_move FROM station_home_ws WHERE id = 1") as
+          | { home?: string; last_move?: string }
+          | undefined;
+        if (row === undefined) {
+          if (kind === "promote" && fromWs !== "" && fromWs !== currHome) {
+            movedKeys = this.#moveSessionsWsInTx(null, fromWs);
+            movedDistinct = true;
+            changed = true;
+          }
+          this.#run("INSERT INTO station_home_ws (id, home, last_move) VALUES (1, ?, ?)", currHome, moveTag);
+          return;
+        }
+        const prevHome = typeof row.home === "string" ? row.home : "";
+        const lastMove = typeof row.last_move === "string" ? row.last_move : "";
+        if (prevHome !== "" && prevHome !== currHome) {
+          const isEnroll = kind === "enroll" && fromWs === prevHome;
+          const from = isEnroll ? prevHome : null;
+          const to = isEnroll ? null : prevHome;
+          movedKeys = this.#moveSessionsWsInTx(from, to);
+          movedDistinct = from !== to;
+          this.#run("UPDATE station_home_ws SET home = ?, last_move = ? WHERE id = 1", currHome, moveTag);
+          changed = true;
+        } else if (prevHome !== currHome) {
+          this.#run("UPDATE station_home_ws SET home = ?, last_move = ? WHERE id = 1", currHome, moveTag);
+        } else if (kind === "enroll" && fromWs !== "" && fromWs !== currHome && lastMove !== moveTag) {
+          movedKeys = this.#moveSessionsWsInTx(fromWs, null);
+          movedDistinct = true;
+          this.#run("UPDATE station_home_ws SET last_move = ? WHERE id = 1", moveTag);
+          changed = true;
+        }
+      });
+      if (changed) {
+        this.#wsOf.clear();
+        for (const key of movedKeys) changes.push({ type: "session", key });
+        if (movedKeys.length > 0 && movedDistinct) this.#sessionWorkspaceChanged();
+      }
+    });
+    return changed;
   }
 
   insertSession(s: NewSession, onCreated?: () => void): void {
@@ -3588,6 +3651,9 @@ export class Store {
         this.#run("DELETE FROM comma_router_once_targets WHERE session = ?", key);
         this.#run("DELETE FROM letter_deliveries WHERE session = ?", key);
         this.#run("DELETE FROM turns WHERE session_key = ?", key);
+        if (this.#one("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'turn_sync_seq'") !== undefined) {
+          this.#run("DELETE FROM turn_sync_seq WHERE session_key = ?", key);
+        }
         this.#run("DELETE FROM runtime_sessions WHERE session_key = ?", key);
         this.#run(sessionBindingsReady(this.db) ? SESSION_BINDINGS_DELETE : "DELETE FROM bindings WHERE session_key = ?", key);
         this.#run("DELETE FROM job_notices WHERE job_id IN (SELECT id FROM jobs WHERE session_key = ?)", key);
@@ -3741,14 +3807,30 @@ export class Store {
 
   /// Sessions `keys` put in from another station shown: of workspace `ws` (null: the home one) from now on; one handed
   /// from here before and back now is no longer said to be there (`handed_over`).
-  showChat(keys: readonly string[], ws: string | null): void {
+  /// When `meshHome` is supplied, collapses `ws -> null` only against the DB's persisted `station_home_ws` inside `#tx`
+  /// (falling back to `meshHome` only when `station_home_ws` is unseeded and `allowUnseededNull` is true).
+  showChat(keys: readonly string[], ws: string | null, meshHome?: string | null, allowUnseededNull = true): void {
     this.#with((changes) => {
       const settledSessions = new Set<string>();
       const settledThreads = new Set<number>();
       this.#tx(() => {
+        let effectiveWs = ws;
+        if (ws !== null && ws !== "" && meshHome !== undefined) {
+          const row = this.#one("SELECT home FROM station_home_ws WHERE id = 1") as { home?: string } | undefined;
+          const persistedHome = typeof row?.home === "string" ? row.home : "";
+          if (persistedHome !== "") {
+            effectiveWs = ws === persistedHome ? null : ws;
+          } else if (allowUnseededNull && meshHome !== null && ws === meshHome) {
+            effectiveWs = null;
+          } else {
+            effectiveWs = ws;
+          }
+        }
         for (const key of keys) {
-          this.#run("UPDATE sessions SET ws = ? WHERE key = ?", ws, key);
-          if (this.#run("DELETE FROM handed_over WHERE session = ?", key) > 0) changes.push({ type: "moved", key, station: null, ws, thread: null, there: null });
+          this.#run("UPDATE sessions SET ws = ? WHERE key = ?", effectiveWs, key);
+          if (this.#run("DELETE FROM handed_over WHERE session = ?", key) > 0) {
+            changes.push({ type: "moved", key, station: null, ws: effectiveWs, thread: null, there: null });
+          }
         }
         const birthIds = new Set<number>();
         for (const key of keys) for (const tid of birthThreadsOf(this.db, key)) birthIds.add(tid);

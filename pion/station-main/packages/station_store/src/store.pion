@@ -640,6 +640,9 @@ fn delete_session_in_tx(
   }
   if t.has_schema("table", "turns")? {
     let _ = t.run_outflow_session("DELETE FROM turns WHERE session_key = ?1", [key_j], key)?
+    if t.has_schema("table", "turn_sync_seq")? {
+      let _ = t.run("DELETE FROM turn_sync_seq WHERE session_key = ?1", [key_j])?
+    }
   }
   delete_tables_for_arg(t, sess_stmts, key_j)?
   delete_session_jobs_in_tx(t, key_j, deleted_jobs, saw_nameless)?

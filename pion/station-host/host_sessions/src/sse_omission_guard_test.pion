@@ -6,7 +6,7 @@ import "station_sys"
 
 // (file, the line's own words, why it may)
 let SSE_GUARD_ALLOWED : Array[(String, String, String)] = [
-  ("actor.pion", "remoting.events.on_rows = comma_sink(comma_bridge)", "the wiring: what `changed` tells goes to the index"),
+  ("actor.pion", "remoting.events.on_rows = rows_sink_with_garden(comma_sink(comma_bridge), garden_rows_sink(garden_chat))", "the wiring: what `changed` tells goes to the index and Garden chat sync"),
   ("actor.pion", "comma_bridge.nudge_rows([comma_session_row(key)])", "`StateWriteDone`: the state is told by `apply_state_write_post_commit`"),
   ("comma_changes.pion", "fn comma_sink(bridge : host_connects::CommaBridge) -> Option[(Array[base_codec::Json]) -> Unit] {", "the index's sink itself"),
   ("comma_changes.pion", "Some(fn(rows : Array[base_codec::Json]) -> Unit { bridge.nudge_rows(rows) })", "the index's sink itself"),

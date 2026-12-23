@@ -184,6 +184,11 @@ pub fn enroll_station(
     Some(o) => station_cloud::enrolled_org(cli_json_str(base_codec::json_get(o, "id"), ""))
     None => None
   }
+  let prior_home_move : Option[station_cloud::HomeMove] = match was_opt {
+    Some(prev) if prev.workspace != "" && ws_id != "" && prev.workspace != ws_id =>
+    Some(station_cloud::HomeMove::{ from: prev.workspace, to: ws_id, kind: "enroll" })
+    _ => None
+  }
   let state = station_cloud::CloudState::{ org, access: "full", vault_allow: false,
     hub: None,
     garden: None,
@@ -215,6 +220,7 @@ pub fn enroll_station(
     rig_due: [],
     full_pending: Map::new(),
     home_gen: 0L,
+    home_move: prior_home_move,
   }
 
   // (before the state, which the running station acts on as it is written)

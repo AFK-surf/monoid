@@ -1,0 +1,551 @@
+// Dedicated OS-thread worker loop for `GardenChatSync` (`pion/station-host/host_upkeep`).
+// Owns both SQLite handles, tracks per-binding generation numbers so rapid disconnect+reconnect
+// always reconciles, preserves dirty/moved marks on SQLite read failures, and schedules fair
+// dirty / retry / PK-batched backfill work.
+
+import "host_runtime"
+import "sql_db"
+
+fn gc_snapshot_bindings(self : GardenChatSync) -> (String, Array[GcBinding]) {
+  self.state.with_lock(fn(st) {
+    let list : Array[GcBinding] = []
+    for tk in st.bindings.keys() {
+      match st.bindings.get(tk) { Some(b) => list.push(b); None => () }
+    }
+    (st.home_ws, list)
+  })
+}
+
+fn gc_requeue_dirty_threads(self : GardenChatSync, tids : Array[Int64], immediate : Bool = false) -> Unit {
+  if tids.length() == 0 { return }
+  let now_mono = clock_monotonic_us() / 1000L
+  let target_since = if immediate {
+    let s = now_mono - self.debounce_ms
+    if s > 0L { s } else { 1L }
+  } else {
+    now_mono
+  }
+  self.state.with_lock(fn(st) {
+    for tid in tids { st.dirty_threads.set(tid, true) }
+    if immediate {
+      if st.dirty_since_ms == 0L || st.dirty_since_ms > target_since { st.dirty_since_ms = target_since }
+    } else if st.dirty_since_ms == 0L {
+      st.dirty_since_ms = target_since
+    }
+  })
+}
+
+fn gc_requeue_dirty_sessions(self : GardenChatSync, sids : Array[String], start_idx : Int) -> Unit {
+  if start_idx >= sids.length() { return }
+  let now_mono = clock_monotonic_us() / 1000L
+  self.state.with_lock(fn(st) {
+    for i in start_idx..<sids.length() { st.dirty_sessions.set(sids[i], true) }
+    if st.dirty_since_ms == 0L { st.dirty_since_ms = now_mono }
+  })
+}
+
+fn gc_requeue_moved(self : GardenChatSync, tids : Array[Int64], sids : Array[String], start_sid : Int) -> Unit {
+  self.state.with_lock(fn(st) {
+    for tid in tids { st.moved_threads.set(tid, true) }
+    for i in start_sid..<sids.length() { st.moved_sessions.set(sids[i], true) }
+  })
+}
+
+fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
+  let stop_ptr = Some(gc_stop_word_at(self.stop_word))
+  let mut station_opt : Option[sql_db::Db] = None
+  let mut sync_opt : Option[sql_db::Db] = None
+  let mut backfill_cache : Map[String, Array[Int64]] = Map::new()
+  let mut known_targets : Map[String, Int64] = Map::new()
+  let mut adopt_sessions : Map[String, Map[Int64, GcAdoptSession]] = Map::new()
+  let mut adopt_limits : Map[String, Map[Int64, Int]] = Map::new()
+  let mut turns_ready = false
+  let mut retry_rr_idx = 0
+  let mut backfill_rr_idx = 0
+  let close_dbs = fn() -> Unit {
+    match sync_opt { Some(d) => d.close(); None => () }
+    match station_opt { Some(d) => d.close(); None => () }
+    sync_opt = None
+    station_opt = None
+    backfill_cache = Map::new()
+    known_targets = Map::new()
+    adopt_sessions = Map::new()
+    adopt_limits = Map::new()
+    turns_ready = false
+  }
+  while !host_runtime::cancelled(self.stop) && self.stopped.load() == 0 {
+    let (home_ws, bindings) = gc_snapshot_bindings(self)
+    if bindings.length() == 0 {
+      let (moved_tids, moved_sids) = self.state.with_lock(fn(st) {
+        let mt = st.moved_threads.keys()
+        let ms = st.moved_sessions.keys()
+        st.moved_threads.clear()
+        st.moved_sessions.clear()
+        (mt, ms)
+      })
+      if (moved_tids.length() > 0 || moved_sids.length() > 0) && fs_exists(w, self.data + "/garden/chat-sync.db") {
+        let mut moved_err = false
+        match (gc_open_sync_db(self.data, stop_ptr), gc_open_station_db(self.data, stop_ptr)) {
+          (Ok(sdb), Ok(stdb)) => {
+            let mset : Map[Int64, Bool] = Map::new()
+            for tid in moved_tids { mset.set(tid, true) }
+            for i in 0..<moved_sids.length() {
+              match gc_threads_for_session(stdb, moved_sids[i]) {
+                Ok(tids) => { for tid in tids { mset.set(tid, true) } }
+                Err(_) => {
+                  gc_requeue_moved(self, mset.keys(), moved_sids, i)
+                  moved_err = true
+                  break
+                }
+              }
+            }
+            if !moved_err {
+              for tid in mset.keys() {
+                if gc_reset_cursor_for_readopt_all(sdb, tid).is_err() {
+                  gc_requeue_moved(self, [tid], [], 0)
+                  moved_err = true
+                }
+              }
+            }
+            sdb.close()
+            stdb.close()
+          }
+          (Ok(sdb), Err(_)) => { sdb.close(); gc_requeue_moved(self, moved_tids, moved_sids, 0); moved_err = true }
+          (Err(_), Ok(stdb)) => { stdb.close(); gc_requeue_moved(self, moved_tids, moved_sids, 0); moved_err = true }
+          (Err(_), Err(_)) => { gc_requeue_moved(self, moved_tids, moved_sids, 0); moved_err = true }
+        }
+        if moved_err {
+          // timer: retry unbound moved cursor invalidation after transient DB error.
+          let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
+          continue
+        }
+      }
+      close_dbs()
+      match self.wake.recv() { Some(_) => continue; None => break }
+    }
+    if sync_opt.is_none() {
+      match gc_open_sync_db(self.data, stop_ptr) {
+        Ok(d) => sync_opt = Some(d)
+        Err(_) => {
+          // timer: retry opening chat-sync.db after transient I/O error.
+          let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
+          continue
+        }
+      }
+    }
+    if station_opt.is_none() {
+      match gc_open_station_db(self.data, stop_ptr) {
+        Ok(d) => station_opt = Some(d)
+        Err(_) => {
+          // timer: retry opening stillfail.db before first station write creates it.
+          let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
+          continue
+        }
+      }
+    }
+    let sync_db = match sync_opt { Some(d) => d; None => continue }
+    let station_db = match station_opt { Some(d) => d; None => continue }
+    let caps = match gc_probe_station_caps(station_db) {
+      Ok(c) => c
+      Err(msg) => {
+        io_eprintln(w, "WARN: garden chat sync probe station schema failed: " + msg)
+        // timer: back off on transient schema probe error rather than caching missing tables.
+        let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
+        continue
+      }
+    }
+    // Lazily ensure `turn_sync_seq` is installed and historical backfill has completed (1000 rows/tx)
+    // before syncing any thread, so non-Garden stations pay zero startup cost and missing tables never return empty turns.
+    if !turns_ready {
+      match gc_turn_sync_seq_complete(station_db, caps) {
+        Ok(true) => turns_ready = true
+        Ok(false) => {
+          match gc_step_turn_sync_seq_backfill(self.data, stop_ptr) {
+            Ok(true) => {
+              turns_ready = true
+              continue
+            }
+            Ok(false) => {
+              // timer: yield briefly between batched historical turn_sync_seq backfill transactions.
+              let _ = self.wake.recv_timeout(10L)
+              continue
+            }
+            Err(msg) => {
+              io_eprintln(w, "WARN: garden chat sync turn_sync_seq backfill failed: " + msg)
+              // timer: back off on transient SQLite write lock during turn_sync_seq backfill.
+              let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
+              continue
+            }
+          }
+        }
+        Err(msg) => {
+          io_eprintln(w, "WARN: garden chat sync check turn_sync_seq_meta failed: " + msg)
+          let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
+          continue
+        }
+      }
+    }
+    let now_wall = clock_now_ms(w)
+    let now_mono = clock_monotonic_us() / 1000L
+    let mut local_db_err = false
+
+    // Synchronize worker-local `known_targets` by binding generation (handles rapid disconnect+reconnect).
+    let active_set : Map[String, Int64] = Map::new()
+    let active_tks : Array[String] = []
+    for b in bindings {
+      active_set.set(b.target_key, b.gen)
+      active_tks.push(b.target_key)
+    }
+    for k in known_targets.keys() {
+      if !active_set.contains(k) {
+        let _ = known_targets.remove(k)
+        let _ = backfill_cache.remove(k)
+        let _ = adopt_sessions.remove(k)
+        let _ = adopt_limits.remove(k)
+      }
+    }
+    for b in bindings {
+      if known_targets.get(b.target_key) != Some(b.gen) {
+        match gc_upsert_target(sync_db, b.target_key, b.ws, b.garden, now_wall, true) {
+          Ok(_) => {
+            known_targets.set(b.target_key, b.gen)
+            let _ = backfill_cache.remove(b.target_key)
+            let _ = adopt_sessions.remove(b.target_key)
+            let _ = adopt_limits.remove(b.target_key)
+          }
+          Err(msg) => {
+            io_eprintln(w, "WARN: garden chat sync upsert target failed: " + msg)
+            local_db_err = true
+          }
+        }
+      }
+    }
+    if local_db_err {
+      // timer: back off on local SQLite write failure instead of spinning.
+      let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
+      continue
+    }
+
+    // 0. Process cross-station `moved` invalidations (forces /raw re-adopt on cursor reset).
+    let (moved_tids, moved_sids) = self.state.with_lock(fn(st) {
+      let mt = st.moved_threads.keys()
+      let ms = st.moved_sessions.keys()
+      st.moved_threads.clear()
+      st.moved_sessions.clear()
+      (mt, ms)
+    })
+    if moved_tids.length() > 0 || moved_sids.length() > 0 {
+      let mset : Map[Int64, Bool] = Map::new()
+      for tid in moved_tids { mset.set(tid, true) }
+      for i in 0..<moved_sids.length() {
+        let sid = moved_sids[i]
+        match gc_threads_for_session(station_db, sid) {
+          Ok(tids) => { for tid in tids { mset.set(tid, true) } }
+          Err(msg) => {
+            io_eprintln(w, "WARN: garden chat sync resolve moved session failed: " + msg)
+            gc_requeue_moved(self, mset.keys(), moved_sids, i)
+            local_db_err = true
+            break
+          }
+        }
+      }
+      if !local_db_err {
+        for tid in mset.keys() {
+          for tk in adopt_sessions.keys() { gc_drop_adopt_session(adopt_sessions, tk, tid) }
+          if gc_reset_cursor_for_readopt_all(sync_db, tid).is_err() {
+            gc_requeue_moved(self, [tid], [], 0)
+            local_db_err = true
+          }
+        }
+      }
+    }
+    if local_db_err {
+      // timer: back off on local SQLite failure instead of spinning.
+      let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
+      continue
+    }
+
+    // 1. Live dirty threads (fair slice of at most 8 per round, debounced; never drop dirty_sessions on DB error).
+    let mut dirty_wait = -1L
+    let mut dirty_due = false
+    let mut pending_sids : Array[String] = []
+    self.state.with_lock(fn(st) {
+      let any = st.dirty_threads.length() > 0 || st.dirty_sessions.length() > 0
+      if any {
+        let due = st.dirty_since_ms + self.debounce_ms
+        if now_mono < due {
+          dirty_wait = due - now_mono
+        } else {
+          dirty_due = true
+          pending_sids = st.dirty_sessions.keys()
+          st.dirty_sessions.clear()
+        }
+      }
+    })
+    let dirty_batch : Array[Int64] = []
+    let mut dirty_has_more = false
+    if dirty_due {
+      let resolved_sids : Array[Int64] = []
+      for i in 0..<pending_sids.length() {
+        let sid = pending_sids[i]
+        match gc_threads_for_session(station_db, sid) {
+          Ok(tids) => { for tid in tids { resolved_sids.push(tid) } }
+          Err(msg) => {
+            io_eprintln(w, "WARN: garden chat sync resolve dirty session failed: " + msg)
+            gc_requeue_dirty_threads(self, resolved_sids)
+            gc_requeue_dirty_sessions(self, pending_sids, i)
+            local_db_err = true
+            break
+          }
+        }
+      }
+      if !local_db_err {
+        self.state.with_lock(fn(st) {
+          for tid in resolved_sids { st.dirty_threads.set(tid, true) }
+          let all_tids = st.dirty_threads.keys()
+          let take = if all_tids.length() > GARDEN_DIRTY_FAIR_LIMIT { GARDEN_DIRTY_FAIR_LIMIT } else { all_tids.length() }
+          for i in 0..<take {
+            let tid = all_tids[i]
+            dirty_batch.push(tid)
+            let _ = st.dirty_threads.remove(tid)
+          }
+          if st.dirty_threads.length() > 0 {
+            dirty_has_more = true
+          } else {
+            st.dirty_since_ms = 0L
+          }
+        })
+      }
+    }
+    for tid in dirty_batch {
+      if local_db_err {
+        gc_requeue_dirty_threads(self, [tid])
+        continue
+      }
+      for b in bindings {
+        if host_runtime::cancelled(b.cancel) { continue }
+        match gc_sync_one_thread(self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, tid, false, clock_now_ms(w)) {
+          GcSyncStep::More => {
+            gc_requeue_dirty_threads(self, [tid], immediate=true)
+            dirty_has_more = true
+          }
+          GcSyncStep::LocalDbErr => {
+            gc_requeue_dirty_threads(self, [tid])
+            local_db_err = true
+            break
+          }
+          _ => ()
+        }
+      }
+    }
+    if local_db_err {
+      // timer: back off on local SQLite read/write failure instead of spinning.
+      let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
+      continue
+    }
+
+    // 2. Pass 1: due retries across ALL active non-paused targets (round-robin; never starved by another target's backfill).
+    let mut did_work = dirty_has_more
+    let mut earliest_wait : Int64 = if dirty_wait > 0L { dirty_wait } else { -1L }
+    let mem_paused = match self.memory { Some(m) => m.paused(); None => false }
+    let n_bind = bindings.length()
+    let mut ran_retry = false
+    for step_i in 0..<n_bind {
+      if local_db_err { break }
+      let idx = (retry_rr_idx + step_i) % n_bind
+      let b = bindings[idx]
+      if host_runtime::cancelled(b.cancel) { continue }
+      if gc_target_pause_left(self, b.target_key, b.garden.token, now_wall) > 0L { continue }
+      match gc_due_retry_threads(sync_db, b.target_key, now_wall) {
+        Ok(tids) if tids.length() > 0 => {
+          let tid = tids[0]
+          match gc_sync_one_thread(self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, tid, true, clock_now_ms(w)) {
+            GcSyncStep::More => gc_requeue_dirty_threads(self, [tid], immediate=true)
+            GcSyncStep::LocalDbErr => { local_db_err = true }
+            _ => ()
+          }
+          retry_rr_idx = (idx + 1) % n_bind
+          if !local_db_err {
+            ran_retry = true
+            did_work = true
+          }
+          break
+        }
+        Err(_) => { local_db_err = true; break }
+        _ => ()
+      }
+    }
+    if local_db_err {
+      // timer: back off on local SQLite failure instead of spinning.
+      let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
+      continue
+    }
+
+    // 3. Pass 2: one PK-batched backfill step round-robin across ALL active non-paused targets.
+    if !ran_retry {
+      let mut outbox_used = match gc_outbox_total_bytes(sync_db) { Ok(n) => n; Err(_) => { local_db_err = true; 0L } }
+      if !local_db_err && outbox_used >= GARDEN_OUTBOX_MAX_BYTES {
+        let _ = gc_reclaim_inactive_outbox(sync_db, active_tks)
+        outbox_used = match gc_outbox_total_bytes(sync_db) { Ok(n) => n; Err(_) => { local_db_err = true; 0L } }
+      }
+      if !local_db_err && outbox_used < GARDEN_OUTBOX_MAX_BYTES {
+        for step_i in 0..<n_bind {
+          if local_db_err { break }
+          let idx = (backfill_rr_idx + step_i) % n_bind
+          let b = bindings[idx]
+          if host_runtime::cancelled(b.cancel) { continue }
+          if gc_target_pause_left(self, b.target_key, b.garden.token, now_wall) > 0L { continue }
+          let target = match gc_load_target(sync_db, b.target_key) { Ok(t) => t; Err(_) => { local_db_err = true; break } }
+          if target.backfill_done { continue }
+          if mem_paused {
+            if earliest_wait < 0L || GARDEN_RETRY_BASE_MS < earliest_wait { earliest_wait = GARDEN_RETRY_BASE_MS }
+            break
+          }
+          let mut queue = backfill_cache.get(b.target_key).unwrap_or([])
+          if queue.length() == 0 {
+            match gc_next_backfill_batch(station_db, target.last_backfill_thread, GARDEN_BACKFILL_BATCH) {
+              Ok(ids) => queue = ids
+              Err(_) => { local_db_err = true; break }
+            }
+          }
+          if queue.length() == 0 {
+            if gc_update_target_backfill(sync_db, b.target_key, true, 0L, target.last_backfill_thread, clock_now_ms(w)).is_err() {
+              local_db_err = true
+              break
+            }
+            let _ = backfill_cache.remove(b.target_key)
+            backfill_rr_idx = (idx + 1) % n_bind
+            did_work = true
+            break
+          }
+          // Skip up to one cached batch of threads belonging to other/skipped/evicted workspaces
+          // so target B is never starved behind target A's earlier thread IDs.
+          let mut q_idx = 0
+          let mut skipped_to = -1L
+          let mut found_tid = -1L
+          while q_idx < queue.length() {
+            let cand = queue[q_idx]
+            match gc_load_thread(station_db, caps.has_letters, home_ws, cand) {
+              Ok(Some(th)) => {
+                let tws = gc_str(th, "ws")
+                let evicted = gc_i64(th, "cloud_evicted_at") > 0L
+                if !evicted && tws == b.ws && garden_eligible_ws(tws) {
+                  found_tid = cand
+                  break
+                }
+                skipped_to = cand
+                q_idx = q_idx + 1
+              }
+              Ok(None) => {
+                skipped_to = cand
+                q_idx = q_idx + 1
+              }
+              Err(_) => {
+                local_db_err = true
+                break
+              }
+            }
+          }
+          if local_db_err { break }
+          let rem_from_found : Array[Int64] = []
+          for i in q_idx..<queue.length() { rem_from_found.push(queue[i]) }
+          if found_tid < 0L {
+            if skipped_to >= 0L {
+              if gc_update_target_backfill(sync_db, b.target_key, false, 0L, skipped_to, clock_now_ms(w)).is_err() {
+                backfill_cache.set(b.target_key, queue)
+                local_db_err = true
+                break
+              }
+            }
+            backfill_cache.set(b.target_key, [])
+            backfill_rr_idx = (idx + 1) % n_bind
+            did_work = true
+            break
+          }
+          if skipped_to >= 0L {
+            if gc_update_target_backfill(sync_db, b.target_key, false, 0L, skipped_to, clock_now_ms(w)).is_err() {
+              backfill_cache.set(b.target_key, queue)
+              local_db_err = true
+              break
+            }
+          }
+          let tid = found_tid
+          let rest : Array[Int64] = []
+          for i in (q_idx + 1)..<queue.length() { rest.push(queue[i]) }
+          let step = gc_sync_one_thread(self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, tid, false, clock_now_ms(w))
+          match step {
+            GcSyncStep::Settled => {
+              if gc_update_target_backfill(sync_db, b.target_key, false, 0L, tid, clock_now_ms(w)).is_err() {
+                backfill_cache.set(b.target_key, rem_from_found)
+                local_db_err = true
+                break
+              }
+              backfill_cache.set(b.target_key, rest)
+            }
+            GcSyncStep::More => {
+              // Keep `tid` at head of cache until remaining segments settle.
+              backfill_cache.set(b.target_key, rem_from_found)
+            }
+            GcSyncStep::LocalDbErr => {
+              backfill_cache.set(b.target_key, rem_from_found)
+              local_db_err = true
+              break
+            }
+            GcSyncStep::Deferred => {
+              if gc_target_pause_left(self, b.target_key, b.garden.token, clock_now_ms(w)) <= 0L && !host_runtime::cancelled(b.cancel) {
+                if gc_update_target_backfill(sync_db, b.target_key, false, 0L, tid, clock_now_ms(w)).is_err() {
+                  backfill_cache.set(b.target_key, rem_from_found)
+                  local_db_err = true
+                  break
+                }
+                backfill_cache.set(b.target_key, rest)
+              } else {
+                backfill_cache.set(b.target_key, rem_from_found)
+              }
+            }
+          }
+          backfill_rr_idx = (idx + 1) % n_bind
+          did_work = true
+          break
+        }
+      }
+    }
+    if local_db_err {
+      // timer: back off on local SQLite failure instead of spinning.
+      let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
+      continue
+    }
+    if did_work { continue }
+
+    // 4. Compute earliest wake across all targets when idle.
+    let now_idle = clock_now_ms(w)
+    for b in bindings {
+      if host_runtime::cancelled(b.cancel) { continue }
+      let pause_left = gc_target_pause_left(self, b.target_key, b.garden.token, now_idle)
+      if pause_left > 0L {
+        if earliest_wait < 0L || pause_left < earliest_wait { earliest_wait = pause_left }
+        continue
+      }
+      match gc_next_retry_at(sync_db, b.target_key) {
+        Ok(Some(ts)) => {
+          let d = if ts > now_idle { ts - now_idle } else { 0L }
+          if earliest_wait < 0L || d < earliest_wait { earliest_wait = d }
+        }
+        Ok(None) => ()
+        Err(_) => { local_db_err = true; break }
+      }
+    }
+    if local_db_err {
+      // timer: back off on local SQLite failure instead of spinning.
+      let _ = self.wake.recv_timeout(GARDEN_RETRY_BASE_MS)
+      continue
+    }
+    if earliest_wait < 0L {
+      match self.wake.recv() { Some(_) => (); None => break }
+    } else if earliest_wait > 0L {
+      // timer: wait until next retry backoff, quarantine, or target pause expires.
+      let _ = self.wake.recv_timeout(earliest_wait)
+    }
+  }
+  close_dbs()
+}

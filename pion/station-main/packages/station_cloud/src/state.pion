@@ -219,6 +219,12 @@ pub struct Membership {
   pub home : Bool
 }
 
+pub struct HomeMove {
+  pub from : String
+  pub to : String
+  pub kind : String
+}
+
 pub struct CloudState {
   pub mut org : Option[OrgPolicy]
   pub mut access : String
@@ -253,6 +259,7 @@ pub struct CloudState {
   pub mut rig_due : Array[String]
   pub mut full_pending : Map[String, Int64]
   pub mut home_gen : Int64
+  pub mut home_move : Option[HomeMove]
 }
 
 pub struct KeptLock {
@@ -992,7 +999,32 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
       Some(g) if g >= 0L => g
       _ => 0L
     },
+    home_move: parse_home_move(base_codec::json_obj_get(fields, "home_move")),
   })
+}
+
+fn parse_home_move(v : Option[base_codec::Json]) -> Option[HomeMove] {
+  match v {
+    Some(base_codec::Json::Obj(fs)) => {
+      let from = json_str_or(base_codec::json_obj_get(fs, "from"), "")
+      let to = json_str_or(base_codec::json_obj_get(fs, "to"), "")
+      let kind = json_str_or(base_codec::json_obj_get(fs, "kind"), "")
+      if from != "" && to != "" && (kind == "promote" || kind == "enroll") {
+        Some(HomeMove::{ from: from, to: to, kind: kind })
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}
+
+fn home_move_to_json(hm : HomeMove) -> base_codec::Json {
+  base_codec::json_obj([
+    ("from", base_codec::json_str(hm.from)),
+    ("to", base_codec::json_str(hm.to)),
+    ("kind", base_codec::json_str(hm.kind)),
+  ])
 }
 
 fn str_arr_to_json(xs : Array[String]) -> base_codec::Json {
@@ -1117,6 +1149,11 @@ pub fn serialize_cloud_state(s : CloudState) -> String {
   fields.push(("workspace", base_codec::json_str(s.workspace)))
   if s.home_gen > 0L {
     fields.push(("homeGen", base_codec::json_int64(s.home_gen)))
+  }
+  match s.home_move {
+    Some(hm) if hm.from != "" && hm.to != "" && (hm.kind == "promote" || hm.kind == "enroll") =>
+    fields.push(("home_move", home_move_to_json(hm)))
+    _ => ()
   }
   fields.push(("workspace_name", base_codec::json_str(s.workspace_name)))
   match s.workspace_emoji {
@@ -1299,6 +1336,24 @@ pub fn write_state(data : String, s : CloudState, fs : CloudFs, sep : String = "
       _ => base_gen
     }
     s.home_gen = next_gen
+    match prev_opt {
+      Some(p) if p.workspace != "" && p.workspace != s.workspace => {
+        let valid_explicit = match s.home_move {
+          Some(hm) => hm.to == s.workspace && hm.from != ""
+          None => false
+        }
+        if !valid_explicit {
+          s.home_move = Some(HomeMove::{ from: p.workspace, to: s.workspace, kind: "promote" })
+        }
+      }
+      Some(p) if p.workspace == s.workspace && s.home_move.is_none() => {
+        match p.home_move {
+          Some(hm) if hm.to == s.workspace => s.home_move = Some(hm)
+          _ => ()
+        }
+      }
+      _ => ()
+    }
     match (fs.write_private_text)(state_path(data, sep=sep), serialize_cloud_state(s)) {
       Ok(_) => {
         let _ = note_in_mem_home_ws(data, s.workspace, next_gen)
@@ -3753,6 +3808,24 @@ pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
           _ => base_gen
         }
         s.home_gen = next_gen
+        match prev_opt {
+          Some(p) if p.workspace != "" && p.workspace != s.workspace => {
+            let valid_explicit = match s.home_move {
+              Some(hm) => hm.to == s.workspace && hm.from != ""
+              None => false
+            }
+            if !valid_explicit {
+              s.home_move = Some(HomeMove::{ from: p.workspace, to: s.workspace, kind: "promote" })
+            }
+          }
+          Some(p) if p.workspace == s.workspace && s.home_move.is_none() => {
+            match p.home_move {
+              Some(hm) if hm.to == s.workspace => s.home_move = Some(hm)
+              _ => ()
+            }
+          }
+          _ => ()
+        }
         let body = serialize_cloud_state(s)
         match (self.fs.write_private_text)(state_path(self.data, sep=self.sep), body) {
           Ok(_) => {
@@ -4986,6 +5059,9 @@ pub fn apply_join_workspace_response(
         ji = ji + 1
       }
       now.joined = next_joined
+      if old_home != "" && old_home != joined_ws {
+        now.home_move = Some(HomeMove::{ from: old_home, to: joined_ws, kind: "promote" })
+      }
       now.workspace = joined_ws
       now.workspace_name = joined_ws_name
       now.name = joined_name

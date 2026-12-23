@@ -88,6 +88,7 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
     GroupRpc(rpc) => { let _ = rpc.reply.send(Err("station stopping")) }
     PoolBrowserAccess(_, _, _, ch) => { let _ = ch.send(Err(reply(503, "station stopping"))) }
     RigDowngrade(_, _, _, _, ch) => { let _ = ch.send(Err("station stopping")) }
+    ReconcileHomeWorkspace(_, _, _, ch) => { let _ = ch.send(Err("station stopping")) }
     ConnectsPause(_, ch) => { let _ = ch.send(false) }
     CommitShared(req) => if req.claimed.fetch_add(1) == 0 { let _ = req.answer.send(Err(reply(503, "station stopping"))) }
     Titled(done) => { done.expire(); let _ = done.reply.send(reply(503, "station stopping")) }
