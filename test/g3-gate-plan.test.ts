@@ -1412,7 +1412,8 @@ echo ${shellKey}
   const warmerMacosBlock = warmer.slice(warmer.indexOf("            macos)\n"), warmer.indexOf("            macos-sessions)\n"));
   const warmerSessionsBlock = warmer.slice(warmer.indexOf("            macos-sessions)\n"), warmer.indexOf("            macos-build)\n"));
   assert.deepEqual(extractExtList(warmerMacosBlock), extractExtList(macUnitJob), "station-host-macos ext_now list must stay synced between pipeline.yml and macos-pion-cache.yml");
-  assert.match(warmerMacosBlock, /--exclude host_sessions pion\/station-host --jobs 8 --write-reach "\$reach_out"/, "macos-pion-cache.yml must publish darwin-arm64 station-host-macos reach snapshot on main");
+  assert.match(warmerMacosBlock, /--exclude host_sessions pion\/station-host --jobs 8 --write-reach "\$reach_out" \$\{reach_args\[@\]\+"\$\{reach_args\[@\]\}"\}/, "macos-pion-cache.yml must publish darwin-arm64 station-host-macos reach snapshot on main with optional incremental --affected-from");
+  assert.match(warmerMacosBlock, /select_reach_args "station-host-macos" "\$prev_reach" "\$prev_ext" "\$ext_now"/);
   assert.match(macUnitJob, /--affected-from "\$reach_in"/, "station-host-macos must consume darwin-arm64 reach snapshot");
   assert.match(warmerMacosBlock, /pion-station-reach-station-host-macos-darwin-arm64-v2-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}/);
   assert.match(macUnitJob, /pion-station-reach-station-host-macos-darwin-arm64-v2-\$\{toolchain_rev\}-\$\{shell_key\}\$\{pionc_sha\}/);
@@ -1423,10 +1424,109 @@ echo ${shellKey}
   const macSessionsJob = pipeline.slice(macSessionsJobStart, macSessionsJobEnd < 0 ? undefined : macSessionsJobStart + 1 + macSessionsJobEnd);
   assert.deepEqual(extractExtList(warmerSessionsBlock), extractExtList(macSessionsJob), "host_sessions ext_now list must stay synced between pipeline.yml and macos-pion-cache.yml");
   assert.match(warmerSessionsBlock, /--write-reach "\$reach_out"/, "macos-pion-cache.yml must publish darwin-arm64 host_sessions reach snapshot on main");
-  assert.match(warmerSessionsBlock, /--package host_sessions pion\/station-host --jobs 8 --write-reach "\$reach_out"/, "macos-pion-cache.yml host_sessions warm must use --jobs 8 to cap CoW emit workers");
+  assert.match(warmerSessionsBlock, /--package host_sessions pion\/station-host --jobs 8 --write-reach "\$reach_out" \$\{reach_args\[@\]\+"\$\{reach_args\[@\]\}"\}/, "macos-pion-cache.yml host_sessions warm must use --jobs 8 and optional incremental --affected-from");
+  assert.match(warmerSessionsBlock, /select_reach_args "host_sessions" "\$prev_reach" "\$prev_ext" "\$ext_now"/);
   assert.match(macSessionsJob, /--affected-from "\$reach_in"/, "station-host-macos-sessions must consume darwin-arm64 reach snapshot");
   assert.match(warmerSessionsBlock, /pion-station-reach-host-sessions-darwin-arm64-v2-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}/);
   assert.match(macSessionsJob, /pion-station-reach-host-sessions-darwin-arm64-v2-\$\{toolchain_rev\}-\$\{shell_key\}\$\{pionc_sha\}/);
+
+  // Verify incremental reach-key and prev-reach restore wiring match the save path verbatim and align with pipeline.yml.
+  const reachKeyBlk = warmer.split("\n      - ").find((step) => step.includes("\n        id: reach-key\n"));
+  assert.ok(reachKeyBlk, "reach-key step present in macos-pion-cache.yml");
+  assert.match(reachKeyBlk, /if: github\.ref == 'refs\/heads\/main' && \(matrix\.name == 'macos' \|\| matrix\.name == 'macos-sessions'\) && steps\.install\.outputs\.ready == 'true'/);
+  assert.match(reachKeyBlk, /prefix="pion-station-reach-station-host-macos-darwin-arm64-v2-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}"/);
+  assert.match(reachKeyBlk, /prefix="pion-station-reach-host-sessions-darwin-arm64-v2-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}"/);
+  const prevReachBlk = warmer.split("\n      - ").find((step) => step.includes("\n        id: prev-reach\n"));
+  const saveReachBlk = warmer.split("\n      - ").find((step) => step.startsWith("name: Save darwin-arm64 reach cache (main)\n"));
+  assert.ok(prevReachBlk, "prev-reach step present in macos-pion-cache.yml");
+  assert.ok(saveReachBlk, "Save darwin-arm64 reach cache (main) step present in macos-pion-cache.yml");
+  assert.match(prevReachBlk, /if: github\.ref == 'refs\/heads\/main' && \(matrix\.name == 'macos' \|\| matrix\.name == 'macos-sessions'\) && steps\.install\.outputs\.ready == 'true' && steps\.reach-key\.outputs\.prefix != ''/);
+  assert.match(prevReachBlk, /uses: actions\/cache\/restore@v6/);
+  const prevReachPath = prevReachBlk.match(/^          path: (.+)$/m)?.[1]?.trim();
+  const saveReachPath = saveReachBlk.match(/^          path: (.+)$/m)?.[1]?.trim();
+  assert.ok(prevReachPath && saveReachPath, "both prev-reach and save-reach must declare path");
+  assert.equal(prevReachPath, saveReachPath, "prev-reach restore path must match Save darwin-arm64 reach cache (main) path verbatim");
+  assert.match(warmerMacosBlock, /prev_reach="\$HOME\/\.cache\/pion-reach\/station-host-macos-darwin-arm64\/reach\.json"/);
+  assert.match(warmerMacosBlock, /prev_ext="\$HOME\/\.cache\/pion-reach\/station-host-macos-darwin-arm64\/ext\.sha256"/);
+  assert.match(warmerSessionsBlock, /prev_reach="\$HOME\/\.cache\/pion-reach\/host-sessions-darwin-arm64\/reach\.json"/);
+  assert.match(warmerSessionsBlock, /prev_ext="\$HOME\/\.cache\/pion-reach\/host-sessions-darwin-arm64\/ext\.sha256"/);
+  assert.match(prevReachBlk, /key: \$\{\{ steps\.reach-key\.outputs\.prefix \}\}-prev-probe\n/);
+  assert.match(prevReachBlk, /restore-keys:\s*\|\s*\n\s*\$\{\{ steps\.reach-key\.outputs\.prefix \}\}-$/m);
+  assert.match(warmer, /PREV_REACH_KEY: \$\{\{ steps\.prev-reach\.outputs\.cache-matched-key \}\}/);
+
+  // Execute the extracted fail-closed select_reach_args helper under bash across invalid and valid baselines.
+  const warmRun = warmer.match(/id: warm[\s\S]*?run: \|\n((?: {10}.*\n)+)/)?.[1];
+  assert.ok(warmRun, "warm run script present in macos-pion-cache.yml");
+  const warmScript = warmRun.split("\n").map((l) => l.slice(10)).join("\n");
+  const helperMatch = /(select_reach_args\(\) \{[\s\S]*?\n\})/.exec(warmScript);
+  assert.ok(helperMatch, "select_reach_args helper present in warm script");
+  const selTmp = mkdtempSync(join(tmpdir(), "mac-reach-sel-"));
+  try {
+    const extNow = "c".repeat(64);
+    const validEfp = "d".repeat(64);
+    const probe = (name: string, reachBody: string | null, extBody: string | null, prevKey = "snap-1") => {
+      const dir = join(selTmp, name);
+      mkdirSync(dir, { recursive: true });
+      const rp = join(dir, "reach.json");
+      const ep = join(dir, "ext.sha256");
+      if (reachBody !== null) writeFileSync(rp, reachBody);
+      if (extBody !== null) writeFileSync(ep, extBody);
+      const res = spawnSync(
+        "bash",
+        [
+          "-c",
+          `set -euo pipefail\n${helperMatch[1]}\nreach_args=()\nselect_reach_args "station-host-macos" "$1" "$2" "$3" "$4"\nprintf 'ARGS=%s\\n' "\${reach_args[*]-}"`,
+          "--",
+          rp,
+          ep,
+          extNow,
+          prevKey,
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(res.status, 0, `${name}: ${res.stderr}`);
+      return { out: res.stdout, rp };
+    };
+    const validSnap = JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ package: "host_main", env_fp: validEfp }] });
+    let r = probe("missing-reach", null, `${extNow}\n`);
+    assert.match(r.out, /reason=missing_prev_reach/);
+    assert.match(r.out, /^ARGS=$/m);
+    r = probe("missing-ext", validSnap, null);
+    assert.match(r.out, /reason=missing_prev_ext/);
+    assert.match(r.out, /^ARGS=$/m);
+    r = probe("ext-mismatch", validSnap, `${"e".repeat(64)}\n`);
+    assert.match(r.out, /reason=ext_mismatch/);
+    assert.match(r.out, /^ARGS=$/m);
+    r = probe("ext-extra-nl", validSnap, `${extNow}\n\n`);
+    assert.match(r.out, /reason=ext_mismatch/);
+    assert.match(r.out, /^ARGS=$/m);
+    r = probe("ext-cr", validSnap, `${extNow}\r\n`);
+    assert.match(r.out, /reason=ext_mismatch/);
+    assert.match(r.out, /^ARGS=$/m);
+    r = probe("bad-json", "{not-json", `${extNow}\n`);
+    assert.match(r.out, /reason=invalid_prev_reach:invalid_json:/);
+    assert.match(r.out, /^ARGS=$/m);
+    r = probe("bad-format", JSON.stringify({ format: "other", verified: true, packages: [{ env_fp: validEfp }] }), `${extNow}\n`);
+    assert.match(r.out, /reason=invalid_prev_reach:bad_format:/);
+    assert.match(r.out, /^ARGS=$/m);
+    r = probe("unverified", JSON.stringify({ format: "reach-snap-v1", verified: false, packages: [{ env_fp: validEfp }] }), `${extNow}\n`);
+    assert.match(r.out, /reason=invalid_prev_reach:unverified:False/);
+    assert.match(r.out, /^ARGS=$/m);
+    r = probe("empty-packages", JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [] }), `${extNow}\n`);
+    assert.match(r.out, /reason=invalid_prev_reach:empty_packages/);
+    assert.match(r.out, /^ARGS=$/m);
+    r = probe("upper-env-fp", JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ env_fp: "D".repeat(64) }] }), `${extNow}\n`);
+    assert.match(r.out, /reason=invalid_prev_reach:bad_env_fp/);
+    assert.match(r.out, /^ARGS=$/m);
+    r = probe("short-env-fp", JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ env_fp: "d".repeat(63) }] }), `${extNow}\n`);
+    assert.match(r.out, /reason=invalid_prev_reach:bad_env_fp/);
+    assert.match(r.out, /^ARGS=$/m);
+    r = probe("valid", validSnap, `${extNow}\n`, "pion-station-reach-station-host-macos-darwin-arm64-v2-prev-1-1");
+    assert.match(r.out, /reach mode: incremental \(station-host-macos, prev=pion-station-reach-station-host-macos-darwin-arm64-v2-prev-1-1\)/);
+    assert.ok(r.out.includes(`ARGS=--affected-from ${r.rp}`), r.out);
+  } finally {
+    rmSync(selTmp, { recursive: true, force: true });
+  }
 
   // Every c_sources entry and transitive local #include "..." header in pion/station-host/**/pion.toml must be covered
   // by macos-pion-cache.yml on.push.paths so reach.json env_fp changes always trigger a main re-warm.
