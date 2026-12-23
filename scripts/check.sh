@@ -123,9 +123,31 @@ part() { [ -z "${STILLFAIL_CHECK_PART:-}" ] || case " $STILLFAIL_CHECK_PART " in
 failed=""
 n=0
 light=""
+check_jobs=${STILLFAIL_CHECK_JOBS:-0}
+case "$check_jobs" in ''|*[!0-9]*) check_jobs=0 ;; esac
+if [ "$check_jobs" -gt 0 ]; then
+  mkfifo "$tmp/slots.fifo"
+  exec 7<>"$tmp/slots.fifo"
+  _sj=0
+  while [ "$_sj" -lt "$check_jobs" ]; do
+    printf '\n' >&7
+    _sj=$((_sj + 1))
+  done
+fi
+acquire_slot() {
+  [ "$check_jobs" -gt 0 ] || return 0
+  IFS= read -r _ <&7
+  slot_held=1
+}
+release_slot() {
+  [ "${slot_held:-0}" = 1 ] || return 0
+  slot_held=0
+  printf '\n' >&7
+}
 # step [--inline] <name> [after <prep>…] [heavy] <command…>: started now, in the background, once the preps it names are done. A
 # heavy one (compiling: Rust, Android) waits for the light ones listed before it: those run in real time (the core's
 # mesh, the station's agents, cloud's workers) and on a machine all of whose cores compile they ran out of time.
+# With STILLFAIL_CHECK_JOBS=N (N>0), at most N steps run their commands at once; waits finish before taking a slot so preps never deadlock.
 step() {
   if [ "$1" = --inline ]; then shift; fi
   n=$((n + 1))
@@ -138,15 +160,27 @@ step() {
   record_root_tests "$@"
   (
     set +e
+    slot_held=0
+    trap 'release_slot' EXIT
+    trap 'release_slot; exit 130' INT TERM
     for k in $before; do until [ -e "$tmp/step.$k.done" ]; do sleep 0.1; done; done
-    start=$(date +%s)
-    echo "$start" > "$tmp/step.$n.start"
     {
       ok=1
       for w in $waits; do ready "$w" || { echo "preparing $w failed:"; cat "$tmp/prep.$w.log"; ok=0; break; }; done
-      [ $ok = 1 ] && "$@"
+      if [ $ok = 1 ]; then
+        acquire_slot
+        start=$(date +%s)
+        echo "$start" > "$tmp/step.$n.start"
+        if [ "$check_jobs" -gt 0 ]; then "$@" 7>&-; else "$@"; fi
+      else
+        start=$(date +%s)
+        echo "$start" > "$tmp/step.$n.start"
+        false
+      fi
     } > "$tmp/step.$n.log" 2>&1
-    echo "$? $(( $(date +%s) - start ))" > "$tmp/step.$n.part"
+    rc=$?
+    release_slot
+    echo "$rc $(( $(date +%s) - ${start:-$(date +%s)} ))" > "$tmp/step.$n.part"
     mv "$tmp/step.$n.part" "$tmp/step.$n.done"
   ) &
 }
@@ -156,7 +190,7 @@ prep() {
   [ -e "$tmp/prep.$1.log" ] && return 0
   : > "$tmp/prep.$1.log"
   name=$1; shift
-  ( set +e; "$@" > "$tmp/prep.$name.log" 2>&1; echo $? > "$tmp/prep.$name.part"; mv "$tmp/prep.$name.part" "$tmp/prep.$name.done" ) &
+  ( set +e; { if [ "$check_jobs" -gt 0 ]; then "$@" 7>&-; else "$@"; fi; } > "$tmp/prep.$name.log" 2>&1; echo $? > "$tmp/prep.$name.part"; mv "$tmp/prep.$name.part" "$tmp/prep.$name.done" ) &
 }
 ready() {
   until [ -e "$tmp/prep.$1.done" ]; do sleep 0.1; done

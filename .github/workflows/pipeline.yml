@@ -2968,6 +2968,8 @@ jobs:
       # Run 6 root test files at a time on 4 vCPUs (matching tests: cloud in scripts/check.sh): while files wait on
       # child processes (bash/git/node) and I/O, other files keep all 4 vCPUs busy (~92% vs ~75% at 4).
       STILLFAIL_NODE_TEST_JOBS: 6
+      # Run at most 4 check.sh steps at once on 4 vCPUs so ~78 backgrounded steps do not thrash CPU and memory.
+      STILLFAIL_CHECK_JOBS: 4
     steps:
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again)
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
