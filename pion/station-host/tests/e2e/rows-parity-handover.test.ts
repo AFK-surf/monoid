@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { mcp, script, settled, skip, until, type Made, type Station } from "./cross-engine-harness.ts";
 import { timesGiven } from "./rows-parity-compare.ts";
-import { COMPACTED, Pair, cardOf, endedAfter, givenAfter, lastEntry, noticedAfter, promptsOf, turnsOf } from "./rows-parity-stations.ts";
+import { COMPACTED, Pair, cardOf, endedAfter, givenAfter, lastEntry, noticedAfter, promptsOf, turnClosed, turnsOf } from "./rows-parity-stations.ts";
 
 /// The person's messages of the test, each said once, in order.
 const SAID = ["do: named first", "do: hi after-idle", "do: held mid-turn", "do: ask card", "do: hi after-card"];
@@ -118,17 +118,7 @@ describe("rows parity across hand-overs", { concurrency: 3 }, () => {
         const to = i === 0 ? "pion" : "node";
         await pair.handOver(s, to);
         writeFileSync(join(s.out, "release-hn"), "");
-        const turnClosed = () => {
-          const db = s.db();
-          try {
-            const open = (db.prepare("SELECT count(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NULL").get(m.key) as { n: number }).n;
-            const running = (db.prepare("SELECT running FROM sessions WHERE key = ?").get(m.key) as { running: number } | undefined)?.running ?? 1;
-            return open === 0 && running === 0;
-          } finally {
-            db.close();
-          }
-        };
-        await until(`${s.kind} → ${to}: the held turn stopped`, () => noticedAfter(s, m, after, ["station.notice.stopped"]) && turnClosed(), s.tail, 60_000, s.exited);
+        await until(`${s.kind} → ${to}: the held turn stopped`, () => noticedAfter(s, m, after, ["station.notice.stopped"]) && turnClosed(s, m.key), s.tail, 60_000, s.exited);
         const said = promptsOf(s, m.key).some((p) => p.includes("\n-stop\n"));
         const db = s.db();
         try {
