@@ -706,7 +706,7 @@ test("a connect on the main station itself keeps its chats there to the eighth s
     // offline alone. The chat is begun nowhere (never on the standby as though a session were short) and its thread
     // is told.
     const off = chat.mention("model-off-here");
-    await given("the thread of the model turned off is told", () => chat.said(off).some((t) => /can't be reached/.test(t)), state);
+    await given("the thread of the model turned off is told", () => chat.said(off).some((t) => /can't be reached/.test(t)), () => `${JSON.stringify(chat.said(off))}\n${state()}`);
     assert.deepEqual([sessions(w.a.data).length, sessions(w.b.data).length, started().length], [8, 2, 10], "no chat was begun for it, on either station");
   } finally {
     await w.stopAll();

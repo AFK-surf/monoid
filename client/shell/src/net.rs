@@ -284,21 +284,42 @@ impl Listener {
     }
 }
 
+/// Idle timeout for cleartext `http://` pools: strictly below Node.js `http.Server`'s default 5 s
+/// `keepAliveTimeout` (+1 s headers buffer) so non-idempotent POSTs do not race a server-initiated FIN
+/// (RFC 9112 §9.8), because `reqwest`/`hyper` ignores `Keep-Alive: timeout=5` response headers.
+const HTTP_PLAIN_POOL_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Idle timeout for HTTPS pools (which also carry HTTP/2 keep-alive pings).
+const HTTP_POOL_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// As the Rust core's native host had it: HTTP/2 pings and TCP keepalive find connections a sleep or a new network left dead.
 /// `follow`: redirects followed (up to ten, `redirect: "follow"`: a download's 302 to its storage); else none, its 3xx
 /// answered as it came (sign-ins, the vault's proxy and the rest read the redirect itself).
 pub(crate) fn http_client(tls: &rustls::ClientConfig, follow: bool) -> reqwest::Client {
-    http_builder(tls, follow).build().expect("reqwest client")
+    http_client_with_idle(tls, follow, HTTP_POOL_IDLE_TIMEOUT)
+}
+
+/// Cleartext `http://` counterpart to `http_client`, using `HTTP_PLAIN_POOL_IDLE_TIMEOUT`.
+pub(crate) fn http_plain_client(tls: &rustls::ClientConfig, follow: bool) -> reqwest::Client {
+    http_client_with_idle(tls, follow, HTTP_PLAIN_POOL_IDLE_TIMEOUT)
+}
+
+pub(crate) fn http_client_with_idle(tls: &rustls::ClientConfig, follow: bool, idle_timeout: std::time::Duration) -> reqwest::Client {
+    http_builder_with_idle(tls, follow, idle_timeout).build().expect("reqwest client")
 }
 
 fn http_builder(tls: &rustls::ClientConfig, follow: bool) -> reqwest::ClientBuilder {
+    http_builder_with_idle(tls, follow, HTTP_POOL_IDLE_TIMEOUT)
+}
+
+fn http_builder_with_idle(tls: &rustls::ClientConfig, follow: bool, idle_timeout: std::time::Duration) -> reqwest::ClientBuilder {
     use std::time::Duration;
     // Note: reqwest 0.13 delegates TCP dialing to hyper-util's HttpConnector, which enables
     // RFC 8305 Happy Eyeballs by default (300 ms stagger) and does not expose a ClientBuilder setter.
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls.clone())
         .connect_timeout(Duration::from_secs(15))
-        .pool_idle_timeout(Duration::from_secs(60))
+        .pool_idle_timeout(idle_timeout)
         .tcp_keepalive(Duration::from_secs(30))
         .http2_keep_alive_interval(Duration::from_secs(20))
         .http2_keep_alive_timeout(Duration::from_secs(5))
@@ -1476,8 +1497,15 @@ impl Inner {
             None => None,
         };
         let entry = entry_of(a)?;
+        let url_str = str_of(a, "url")?;
+        let is_plain_http = url_str
+            .as_bytes()
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"http://"));
         let client = if proxy.is_none() && ca_pem.is_none() && local_addr.is_none() {
             match entry {
+                None if is_plain_http && follow => self.http_plain_follow.lock().unwrap().clone(),
+                None if is_plain_http => self.http_plain.lock().unwrap().clone(),
                 None if follow => self.http_follow.lock().unwrap().clone(),
                 None => self.http.lock().unwrap().clone(),
                 Some((host, port)) => {
@@ -1495,7 +1523,6 @@ impl Inner {
         } else {
             custom_http_client(&self.tls, follow, proxy, ca_pem, entry, local_addr, dns_server)?
         };
-        let url_str = str_of(a, "url")?;
         if let Some(local_ip) = local_addr {
             let parsed = reqwest::Url::parse(url_str).map_err(err)?;
             if let Some(host) = parsed.host_str() {
@@ -2413,6 +2440,8 @@ impl Inner {
                 // Requests already on the old pool keep it until they end.
                 *self.http.lock().unwrap() = http_client(&self.tls, false);
                 *self.http_follow.lock().unwrap() = http_client(&self.tls, true);
+                *self.http_plain.lock().unwrap() = http_plain_client(&self.tls, false);
+                *self.http_plain_follow.lock().unwrap() = http_plain_client(&self.tls, true);
                 self.entries.lock().unwrap().clear();
                 Ok(Answer::json(json!({})))
             }
@@ -2693,5 +2722,189 @@ not-valid-base64!!!
         let default_tls = tls::tls_config();
         assert!(custom_http_client(&default_tls, false, Some("http://user:pass@127.0.0.1:8080"), Some(TEST_CA_PEM), None, None, None).is_ok());
         assert!(custom_http_client(&default_tls, true, None, Some(TEST_CA_PEM), None, None, None).is_ok());
+    }
+
+    async fn read_one_http_request(stream: &mut tokio::net::TcpStream) -> bool {
+        let mut buf = Vec::with_capacity(512);
+        let mut tmp = [0u8; 1024];
+        let header_end = loop {
+            match stream.read(&mut tmp).await {
+                Ok(0) | Err(_) => return false,
+                Ok(n) => {
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                }
+            }
+        };
+        let headers = String::from_utf8_lossy(&buf[..header_end]);
+        let content_len = headers
+            .lines()
+            .find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        let mut have = buf.len() - header_end;
+        while have < content_len {
+            match stream.read(&mut tmp).await {
+                Ok(0) | Err(_) => return false,
+                Ok(n) => have += n,
+            }
+        }
+        true
+    }
+
+    async fn spawn_keepalive_post_server(close_after_ms: Option<u64>) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_bg = accepts.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { break };
+                accepts_bg.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    loop {
+                        let read_ok = match close_after_ms {
+                            Some(ms) => match tokio::time::timeout(std::time::Duration::from_millis(ms), read_one_http_request(&mut stream)).await {
+                                Ok(ok) => ok,
+                                Err(_) => break,
+                            },
+                            None => read_one_http_request(&mut stream).await,
+                        };
+                        if !read_ok {
+                            break;
+                        }
+                        if stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok")
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        (format!("http://{addr}/api/chat.postMessage"), accepts, task)
+    }
+
+    #[test]
+    fn http_plain_pool_idle_timeout_is_below_node_default() {
+        assert!(HTTP_PLAIN_POOL_IDLE_TIMEOUT < std::time::Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn http_client_with_idle_reuses_then_evicts_expired_connection() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let (url, accepts, server) = spawn_keepalive_post_server(None).await;
+        let client = http_client_with_idle(&tls::tls_config(), false, std::time::Duration::from_millis(50));
+
+        let r1 = client.post(&url).body("{}").send().await.expect("post 1");
+        assert_eq!(r1.status().as_u16(), 200);
+        assert_eq!(r1.bytes().await.expect("body 1").as_ref(), b"ok");
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+
+        let r2 = client.post(&url).body("{}").send().await.expect("post 2");
+        assert_eq!(r2.status().as_u16(), 200);
+        assert_eq!(r2.bytes().await.expect("body 2").as_ref(), b"ok");
+        assert_eq!(accepts.load(Ordering::SeqCst), 1, "consecutive POSTs within idle timeout reuse connection");
+
+        // timer: wait past the 50 ms pool idle timeout while server keeps connection 1 open
+        tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+
+        let r3 = client.post(&url).body("{}").send().await.expect("post 3");
+        assert_eq!(r3.status().as_u16(), 200);
+        assert_eq!(r3.bytes().await.expect("body 3").as_ref(), b"ok");
+        assert_eq!(accepts.load(Ordering::SeqCst), 2, "expired idle connection is dropped and replaced");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn http_client_with_idle_succeeds_after_server_silent_close() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let (url, accepts, server) = spawn_keepalive_post_server(Some(60)).await;
+        let client = http_client_with_idle(&tls::tls_config(), false, std::time::Duration::from_millis(50));
+
+        let r1 = client.post(&url).body("{}").send().await.expect("post 1");
+        assert_eq!(r1.status().as_u16(), 200);
+        assert_eq!(r1.bytes().await.expect("body 1").as_ref(), b"ok");
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+
+        // timer: let client expire the idle connection before the server closes it silently at 60 ms
+        tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+
+        let r2 = client.post(&url).body("{}").send().await.expect("post 2");
+        assert_eq!(r2.status().as_u16(), 200);
+        assert_eq!(r2.bytes().await.expect("body 2").as_ref(), b"ok");
+        assert_eq!(accepts.load(Ordering::SeqCst), 2);
+        server.abort();
+    }
+
+    #[test]
+    fn shell_routes_plain_http_to_idle_pool_and_resets_it() {
+        extern "C" fn noop_complete(_: *mut std::ffi::c_void, _: u64, _: *const u8, _: usize, _: *const u8, _: usize, _: *const u8, _: usize, _: u8) {}
+        let dir = std::env::temp_dir().join(format!("sf-shell-http-plain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let shell = crate::Shell::start(dir.clone(), noop_complete, std::ptr::null_mut()).expect("shell start");
+        shell.runtime.block_on(async {
+            let (url, accepts, server) = spawn_keepalive_post_server(None).await;
+            let upper_url = url.replacen("http://", "HTTP://", 1);
+            *shell.inner.http_plain.lock().unwrap() = http_client_with_idle(&shell.inner.tls, false, std::time::Duration::from_millis(50));
+            *shell.inner.http_plain_follow.lock().unwrap() = http_client_with_idle(&shell.inner.tls, true, std::time::Duration::from_millis(50));
+
+            let send = |u: &str, follow: bool| {
+                let args = if follow {
+                    json!({ "method": "POST", "url": u, "redirect": "follow" })
+                } else {
+                    json!({ "method": "POST", "url": u })
+                };
+                let req = shell.inner.request(&args, Some(b"{}".to_vec())).expect("build request");
+                async move {
+                    let resp = req.send().await.expect("send");
+                    assert_eq!(resp.status().as_u16(), 200);
+                    assert_eq!(resp.bytes().await.expect("bytes").as_ref(), b"ok");
+                }
+            };
+
+            send(&url, false).await;
+            assert_eq!(accepts.load(Ordering::SeqCst), 1);
+            // timer: exceed the 50 ms test pool idle timeout to verify `http_plain` routing
+            tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+            send(&url, false).await;
+            assert_eq!(accepts.load(Ordering::SeqCst), 2, "http:// uses http_plain pool");
+
+            send(&upper_url, true).await;
+            assert_eq!(accepts.load(Ordering::SeqCst), 3);
+            // timer: exceed the 50 ms test pool idle timeout to verify `http_plain_follow` routing
+            tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+            send(&upper_url, true).await;
+            assert_eq!(accepts.load(Ordering::SeqCst), 4, "HTTP:// with redirect:follow uses http_plain_follow pool");
+
+            // Non-ASCII character straddling byte index 7 must not panic.
+            let _ = shell.inner.request(&json!({ "method": "POST", "url": "abé://example.invalid" }), None);
+
+            shell.inner.run("reset", json!({}), None).await.expect("reset");
+
+            send(&url, false).await;
+            assert_eq!(accepts.load(Ordering::SeqCst), 5);
+            // timer: verify reset restored the 3 s http_plain pool (90 ms idle reuses connection)
+            tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+            send(&url, false).await;
+            assert_eq!(accepts.load(Ordering::SeqCst), 5, "reset replaced http_plain pool");
+
+            send(&url, true).await;
+            assert_eq!(accepts.load(Ordering::SeqCst), 6);
+            // timer: verify reset restored the 3 s http_plain_follow pool (90 ms idle reuses connection)
+            tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+            send(&url, true).await;
+            assert_eq!(accepts.load(Ordering::SeqCst), 6, "reset replaced http_plain_follow pool");
+
+            server.abort();
+        });
+        drop(shell);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
