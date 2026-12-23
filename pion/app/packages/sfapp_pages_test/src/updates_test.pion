@@ -564,7 +564,7 @@ test "update_go: the wide rail's 重启更新 pressed with the mouse applies onc
   t.tap(x + w / 2.0, y + h / 2.0)
   if !(pending.length() == 1) { panic("expected the press to ask still.fail cloud once: \{pending.length()}") }
   if !sfbase::update.checking.get() { panic("checking while still.fail cloud is asked") }
-  // still.fail cloud answers a while later, as it does: the key, disabled while it asked, has let its focus go
+  // still.fail cloud answers a while later, as it does: the key was disabled while it asked
   t.run_for(300.0)
   (pending[0])(Ok(initial))
   t.frame()

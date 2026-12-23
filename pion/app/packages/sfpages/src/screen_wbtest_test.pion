@@ -1673,7 +1673,7 @@ test "the device's picture pasted as PNG; past 8 MB said, not sent; a text-only 
   if !(r.t.find("图片过大，上限 8 MB") is Some(_)) { panic("assertion failed at screen_wbtest.mbt:1705: expected true") }
   if !(r.told("screen.clipboard").length() == 1) { panic("assert_eq failed at screen_wbtest.mbt:1706") }
   r.t.run_for(sf::toast_ms)
-  r.t.clipboard_gives_clip(ui::Clipboard::{ text: "", picture: .TooLarge, files: [] })
+  r.t.clipboard_gives_clip(ui::Clipboard::{ text: "", picture: .TooLarge, files: [], folders: [] })
   r.tap_label("粘贴手机剪贴板")
   r.t.draw()
   if !(r.t.find("图片过大，上限 8 MB") is Some(_)) { panic("assertion failed at screen_wbtest.mbt:1711: expected true") }

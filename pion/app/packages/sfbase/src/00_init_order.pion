@@ -4035,6 +4035,7 @@ let words_keys : String =
 "web-main.composer.failedFiles\u{1e}" +
 "web-main.composer.filesLocked\u{1e}" +
 "web-main.composer.filesOffline\u{1e}" +
+"web-main.composer.folderUnreachable\u{1e}" +
 "web-main.composer.pasteAttachment\u{1e}" +
 "web-main.composer.pastedText\u{1e}" +
 "web-main.composer.placeholder\u{1e}" +
@@ -9491,6 +9492,7 @@ let en_packed : String =
 "An attachment failed to upload: retry or remove it to send\u{1e}" +
 "Choose a station and a runtime first, then add the files.\u{1e}" +
 "Can't reach the station, so the files weren't added. Add them again once it's back.\u{1e}" +
+"This Mac isn't a station in this workspace, so the agent can't open the folder. Add this Mac as a station, then paste again.\u{1e}" +
 "{count} characters\u{1e}" +
 "Pasted text\u{1e}" +
 "Message\u{1e}" +
@@ -14935,6 +14937,7 @@ let ja_packed : String =
 "アップロードに失敗した添付があります。再試行するか削除すると送信できます\u{1e}" +
 "先に station と実行環境を選択してから、ファイルを追加してください。\u{1e}" +
 "この station に接続できないため、ファイルは追加されませんでした。再接続後に追加し直してください。\u{1e}" +
+"この Mac は現在の workspace の station ではないため、agent はこのフォルダを開けません。この Mac を station として追加してから、もう一度貼り付けてください\u{1e}" +
 "{count} 文字\u{1e}" +
 "貼り付けたテキスト\u{1e}" +
 "メッセージを入力\u{1e}" +
@@ -20379,6 +20382,7 @@ let ko_packed : String =
 "업로드에 실패한 첨부 파일이 있습니다. 다시 시도하거나 제거해야 보낼 수 있습니다\u{1e}" +
 "먼저 station과 실행 환경을 선택한 다음 파일을 추가하세요.\u{1e}" +
 "station에 연결할 수 없어 파일이 추가되지 않았습니다. 다시 연결되면 파일을 추가하세요.\u{1e}" +
+"이 Mac은 현재 workspace의 station이 아니어서 agent가 폴더를 열 수 없습니다. 이 Mac을 station으로 추가한 뒤 다시 붙여넣으세요.\u{1e}" +
 "{count}자\u{1e}" +
 "붙여넣은 텍스트\u{1e}" +
 "메시지 입력\u{1e}" +
@@ -25823,6 +25827,7 @@ let zh_packed : String =
 "有附件上传失败：重试或移除后才能发送\u{1e}" +
 "先选好 station 和运行环境，再添加文件\u{1e}" +
 "无法连接此 station，文件没有添加。连上后再添加一次\u{1e}" +
+"这台 Mac 还没接入当前 workspace，agent 打不开这个文件夹。把这台 Mac 添加为 station 后再粘贴\u{1e}" +
 "{count} 字符\u{1e}" +
 "粘贴的文字\u{1e}" +
 "发消息\u{1e}" +
@@ -31267,6 +31272,7 @@ let zh_tw_packed : String =
 "有附件上傳失敗：重試或移除後才能傳送\u{1e}" +
 "先選好 station 和執行環境，再加入檔案\u{1e}" +
 "無法連線至此 station，檔案尚未加入。連上後再加入一次\u{1e}" +
+"這台 Mac 尚未加入目前的 workspace，agent 無法開啟此資料夾。將這台 Mac 新增為 station 後再貼上\u{1e}" +
 "{count} 字元\u{1e}" +
 "貼上的文字\u{1e}" +
 "傳送訊息\u{1e}" +

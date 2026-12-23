@@ -2412,6 +2412,14 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
     }
   }
   let had_pending_focus = signals::untracked(fn() { w.field.focused() })
+  let say_no_files = fn() {
+    let why = if signals::untracked(locked) {
+      no_files_reason(src, r)
+    } else {
+      sf::t("web-main.composer.filesOffline")
+    }
+    sfbase::toast_later(why)
+  }
   let typed = ui::field(words, w.field, placeholder_by=hint, font_size=wl.size, line=wl.line, size_by=fn() { wl_now().size }, line_by=fn() { wl_now().line }, trim=true, max_lines_by=live_max_lines, words=true, paste_limit_by=fn() { if no_files() || w.starting.get() { 0 } else { sfbase::paste_threshold_now(src) } }, look=sfbase::refs_look_by(w.key, fn() { sf::theme().p.accent }), colors_by=fn() {
     let p = sf::theme().p
     // (its caret away while what was sent from it leaves it: composer_box_node's `away`)
@@ -2458,16 +2466,21 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
     sfbase::writing_paste(src, w, station_at(), now)
   }, files=fn(files) {
     if signals::untracked(no_files) {
-      let why = if signals::untracked(locked) {
-        no_files_reason(src, r)
-      } else {
-        sf::t("web-main.composer.filesOffline")
-      }
-      sfbase::toast_later(why)
+      say_no_files()
     } else {
       for f in files {
         sfbase::writing_add(src, w, station_at(), f.0, f.1)
       }
+    }
+  }, folders=fn(paths) {
+    // (folders copied in the Finder: by where they are, as let go on it (paths_into, composer_box_node); where this
+    // machine is no station of the chat's workspace its agent cannot reach them, said so, no bare name left as words)
+    if signals::untracked(no_files) {
+      say_no_files()
+    } else if sfbase::finder_by_station_in(settings::workspace_of(station_at())) {
+      sfbase::files_into_many(w.key, sfbase::finder_dragged(src, paths))
+    } else {
+      sfbase::toast_later(sf::t("web-main.composer.folderUnreachable"))
     }
   })
   typed_ref.v = Some(typed)
@@ -3423,7 +3436,7 @@ fn composer_file_node(item : view::View, src : sfbase::Source, r : sfbase::ChatR
             WaitingAs::Pasted => waiting_meta(v())
             .AnyFile => name()
           }
-        }, dir=fn() { settings::field(ref_(), "dir") is Some(codec::Json::True) }, named=fn() { as_() is .ByPath }, fails=fn() { error() != "" }, spins=fn() { going_now(v()) && settings::field(v(), "sent") is Option::None && (match as_() { .AnyFile | WaitingAs::Pasted => true, _ => false }) }, retry=fn() { error() != "" && settings::flag(v(), "retryable") && (as_() is .AnyFile || as_() is WaitingAs::Pasted) }, restore=fn() { as_() is WaitingAs::Pasted && restorable(w, v()) }, opens=fn() { (match as_() { .ByPath | WaitingAs::Link => true, _ => false }) || (as_() is .AnyFile && (ref_() is Some(codec::Json::Object(_)) || waiting_preview(station_at(), id, name(), "", v()) is Some(_))) }, loc="src/sfpages/composer_node.pion@stillfail"),)
+        }, dir=fn() { settings::field(ref_(), "dir") is Some(codec::Json::True) }, fails=fn() { error() != "" }, spins=fn() { going_now(v()) && settings::field(v(), "sent") is Option::None && (match as_() { .AnyFile | WaitingAs::Pasted => true, _ => false }) }, retry=fn() { error() != "" && settings::flag(v(), "retryable") && (as_() is .AnyFile || as_() is WaitingAs::Pasted) }, restore=fn() { as_() is WaitingAs::Pasted && restorable(w, v()) }, opens=fn() { (match as_() { .ByPath | WaitingAs::Link => true, _ => false }) || (as_() is .AnyFile && (ref_() is Some(codec::Json::Object(_)) || waiting_preview(station_at(), id, name(), "", v()) is Some(_))) }, loc="src/sfpages/composer_node.pion@stillfail"),)
         match card.v {
           Some(c) => composer_sent_parts_kept(composer_node_key(c, w.key) + "\u{1}" + id, c)
           Option::None => ()
