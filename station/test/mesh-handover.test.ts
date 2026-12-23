@@ -7,6 +7,7 @@ import { test, type TestContext } from "node:test";
 import { Clock, Effect, Fiber, Layer, Stream, SubscriptionRef } from "effect";
 import { MeshLive } from "../src/mesh/mesh.ts";
 import { PeerBus } from "../src/mesh/bus.ts";
+import { ScreenHub } from "../src/screens/hub.ts";
 import { StationKey } from "../src/cloud/key.ts";
 import { Net } from "../src/jobs/load.ts";
 import { AdminApi, ControlPlane, DarkWake, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../src/services.ts";
@@ -18,7 +19,7 @@ import { StationParts } from "../src/parts.ts";
 import { Store as DbStore } from "../src/store/store.ts";
 import { given, settle, testClock } from "./hub-fakes.ts";
 
-function startup(t: TestContext, bindAddr: string | undefined, congestion?: "cubic" | "bbr", scenario: { front?: boolean; failures?: number; ended?: number; store?: DbStore; clock?: Clock.Clock; peers?: PeerBus; beforePeersClose?: () => Promise<void> } = {}) {
+function startup(t: TestContext, bindAddr: string | undefined, congestion?: "cubic" | "bbr", scenario: { front?: boolean; failures?: number; ended?: number; store?: DbStore; clock?: Clock.Clock; peers?: PeerBus; screens?: ScreenHub; beforePeersClose?: () => Promise<void> } = {}) {
   const original = process.env.STILLFAIL_MESH_BIND_ADDR;
   const originalFront = process.env.STILLFAIL_MESH_FRONT;
   if (bindAddr === undefined) delete process.env.STILLFAIL_MESH_BIND_ADDR;
@@ -84,7 +85,7 @@ function startup(t: TestContext, bindAddr: string | undefined, congestion?: "cub
       return endpoint;
     } } as unknown as Mesh),
     Layer.succeed(Store)(store), Layer.succeed(AdminApi)(null!), Layer.succeed(Events)({ tell: () => {} } as never),
-    DarkWake.layer, Layer.succeed(Up)(Effect.runSync(SubscriptionRef.make(true))), Layer.succeed(ScreenRegistry)(null!),
+    DarkWake.layer, Layer.succeed(Up)(Effect.runSync(SubscriptionRef.make(true))), Layer.succeed(ScreenRegistry)(scenario.screens ?? null!),
     RigSide.layer,
   );
   const run = Effect.scoped(Effect.gen(function* () {
@@ -345,6 +346,22 @@ test("MeshLive shutdown closes PeerBus so post-shutdown asks fail immediately in
     await assert.rejects(peers.ask("a".repeat(64), { method: "describe" }), /station stopping/);
     assert.equal(sleeps, 0, "post-shutdown ask rejected immediately without entering waitMs");
   } finally {
+    await Effect.runPromise(Fiber.interrupt(s.running));
+  }
+});
+
+test("MeshLive shutdown closes ScreenRegistry before tearing down the mesh", async (t) => {
+  const screens = new ScreenHub();
+  let stopped = 0;
+  const off = screens.whenStopping(() => { stopped++; });
+  const s = startup(t, undefined, undefined, { screens });
+  try {
+    await given(s.accepting.promise, "mesh accepts connections");
+    assert.equal(stopped, 0);
+    await Effect.runPromise(Fiber.interrupt(s.running));
+    assert.equal(stopped, 1);
+  } finally {
+    off();
     await Effect.runPromise(Fiber.interrupt(s.running));
   }
 });

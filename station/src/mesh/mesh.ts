@@ -427,6 +427,8 @@ export const MeshLive = Layer.effectDiscard(
       return yield* Effect.fail(new Error("mesh endpoint accept ended"));
     });
     yield* Effect.forkScoped(keptRunning(run));
+    // (LIFO: end active screen views with "stopping" while the mesh transport is open and before screen sources tear down)
+    yield* Effect.addFinalizer(() => Effect.sync(() => screens?.close()));
     // (LIFO: closes the bus before keptRunning is interrupted so shutdown never leaves peers detached waiting MESH_WAIT_MS)
     yield* Effect.addFinalizer(() => Effect.sync(() => peers.close()));
     // Run once on station shutdown, while the last transport is still attached.

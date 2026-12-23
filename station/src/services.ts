@@ -255,7 +255,7 @@ export class ScreenRegistry extends Context.Service<ScreenRegistry, ScreenHub>()
     Effect.gen(function* () {
       // (the Downloads looked at off the thread, before the screens are listed)
       const drop = yield* Effect.promise(() => droppedInto(homedir()));
-      const hub = yield* Effect.acquireRelease(Effect.sync(() => new ScreenHub({ drop })), (hub) => Effect.sync(() => hub.close()));
+      const hub = new ScreenHub({ drop });
       const helper = yield* Helper;
       const { data } = yield* Paths;
       const title = process.env.STILLFAIL_TEST_HOST === "1" ? () => "test-station" : undefined;
@@ -287,6 +287,8 @@ export class ScreenRegistry extends Context.Service<ScreenRegistry, ScreenHub>()
         }),
         (stop) => Effect.sync(stop),
       );
+      // (LIFO: end active views with "stopping" before desktop and simulators remove their screens)
+      yield* Effect.addFinalizer(() => Effect.sync(() => hub.close()));
       return hub;
     }),
   );

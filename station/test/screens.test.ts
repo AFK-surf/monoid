@@ -42,7 +42,8 @@ import { unix } from "../src/platform/unix.ts";
 import { windows } from "../src/platform/windows.ts";
 import { settle, testClock } from "./hub-fakes.ts";
 import { ACK_LOST_MS, LOSS_EVERY_MS, LOSS_WINDOW_MS, LinkLoss, type LinkPath, MAX_UNACKED, MOVING_SHARPEN_MS, QUEUE_MS, SEVERE_QUEUE_MS, SHARPEN_COOLDOWN_MS, START_RATE, START_UNACKED, STILL_MS, UP_AFTER_MS, UP_EVERY_MS, rateCeiling } from "../src/mesh/screen-pace.ts";
-import { type Clock, Effect } from "effect";
+import { type Clock, Effect, Layer } from "effect";
+import { Grants, Helper, Paths, ScreenRegistry } from "../src/services.ts";
 import { memoryMesh, vanish } from "./memory-mesh.ts";
 import { Superseded } from "../src/mesh/superseded.ts";
 
@@ -2391,6 +2392,83 @@ test("a view ends when the client finishes, the source goes or has no more, the 
   await f.stream.write(frame(KIND.input, Buffer.alloc(MAX_IN + 1)));
   await f.served;
   assert.equal(source.views[5]!.closed, true);
+});
+
+test("a sleeping user tab ends its open view as finished while a discarded tab still ends as gone", async () => {
+  const hub = new ScreenHub();
+  let asleep = false;
+  const source = Object.assign(new FakeSource("browser:u_0123456789ab"), {
+    userTab: true as const,
+    sleeping: () => asleep,
+  });
+  source.make = () => new StillView();
+  const remove = hub.add(source);
+
+  // Sleep triggers hub.changed() and closes the live view: ends cleanly as finished, not gone.
+  const a = await open(hub, member, undefined, "/admin/api/screens/browser%3Au_0123456789ab/view");
+  await until(a.frames, KIND.video);
+  asleep = true;
+  hub.changed();
+  source.views[0]!.close();
+  assert.deepEqual((await rest(a.frames)).at(-1), { ended: "finished" });
+  await a.served;
+
+  // Even if the live view ends before hub.changed(), sleeping() still ends the view as finished.
+  asleep = false;
+  const b = await open(hub, member, undefined, "/admin/api/screens/browser%3Au_0123456789ab/view");
+  await until(b.frames, KIND.video);
+  asleep = true;
+  source.views[1]!.close();
+  assert.deepEqual((await rest(b.frames)).at(-1), { ended: "finished" });
+  await b.served;
+
+  // Discarding removes the tab from the hub: open views still end as gone.
+  asleep = false;
+  const c = await open(hub, member, undefined, "/admin/api/screens/browser%3Au_0123456789ab/view");
+  await until(c.frames, KIND.video);
+  asleep = true;
+  remove();
+  source.views[2]!.close();
+  assert.deepEqual((await rest(c.frames)).at(-1), { ended: "gone" });
+  await c.served;
+});
+
+test("ScreenRegistry closes active views with stopping before removing desktop screens on shutdown", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "screen-registry-stop-"));
+  const events: string[] = [];
+  const ready = Promise.withResolvers<ScreenHub>();
+  const release = Promise.withResolvers<void>();
+  try {
+    const inputs = Layer.mergeAll(
+      Layer.succeed(Helper)(null),
+      Layer.succeed(Grants)(null),
+      Layer.succeed(Paths)({ data: dir, app: dir }),
+    );
+    const done = Effect.runPromise(
+      Effect.gen(function* () {
+        const hub = yield* ScreenRegistry;
+        ready.resolve(hub);
+        yield* Effect.promise(() => release.promise);
+      }).pipe(Effect.provide(ScreenRegistry.layer.pipe(Layer.provide(inputs)))),
+    );
+    const hub = await ready.promise;
+    assert.ok(hub.get("desktop"), "desktop screen is registered while ScreenRegistry runs");
+    const unstop = hub.whenStopping(() => {
+      assert.ok(hub.get("desktop"), "desktop screen is still present when hub.close() runs");
+      events.push("stopping");
+    });
+    const unwatch = hub.watch(() => {
+      if (hub.get("desktop") === undefined) events.push("removed");
+    });
+    release.resolve();
+    await done;
+    unwatch();
+    unstop();
+    assert.equal(events[0], "stopping");
+    assert.ok(events.includes("removed"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("what a view cannot be: answered with a status and why, in the asker's language", async () => {
