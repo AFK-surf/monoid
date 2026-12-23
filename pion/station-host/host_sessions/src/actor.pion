@@ -957,6 +957,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let card_delay_now = owner.mono_ms()
         let slack_dv_ms = slack_shown.delay(card_delay_now)
         if slack_dv_ms >= 0L && (wait_ms < 0L || slack_dv_ms < wait_ms) { wait_ms = slack_dv_ms }
+        let slack_live_ms = pump_local_slack_live(connect_pool, waits, card_delay_now)
+        if slack_live_ms >= 0L && (wait_ms < 0L || slack_live_ms < wait_ms) { wait_ms = slack_live_ms }
         // timer: one-shot trailing data_version check after coalesced wakeups
         let telegram_dv_ms = telegram_shown.delay(card_delay_now)
         if telegram_dv_ms >= 0L && (wait_ms < 0L || telegram_dv_ms < wait_ms) { wait_ms = telegram_dv_ms }
