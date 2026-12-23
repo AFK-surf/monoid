@@ -2749,6 +2749,12 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             visit("station/test/front-wire-golden.json");
             visit("station/test/replica-patch-golden.json");
           }
+          if (job === "station-host-linux-bin") {
+            // When host_token runs, station-host-linux-bin also builds fb241_pion_bridge from this emitter.
+            visit("pion/client-core/test/fb241-core-pion-e2e.test.mjs");
+            visit("pion/station/TOOLCHAIN");
+            visit("pion/station-host/host_vault/tests/pion.lock");
+          }
           if (job === "launcher-guards-and-harness") {
             // Toolchain restore key, W10-0's two host fixtures and the Rust launcher's include_str!.
             visit("pion/station-host/pion.lock");

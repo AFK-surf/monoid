@@ -258,7 +258,13 @@ test("station-host-linux-bin builds the shared host once with slot station-host-
     assert.ok(block, `${consumer} job exists`);
     assert.doesNotMatch(block, /uses: \.\/\.github\/actions\/pion-cas/, `${consumer} must not restore or save pion-cas`);
     assert.match(block, /uses: actions\/download-artifact@v8/, `${consumer} downloads the shared host binary`);
+    assert.doesNotMatch(block, /fb241-pion-bridge-linux-x64-/, `${consumer} must not download the token-only fb241 bridge artifact`);
   }
+  assert.match(builder, /BUILD_FB241_BRIDGE: \$\{\{ needs\.pion-main-unit\.outputs\.host_token == 'true' && '1' || '0' \}\}/);
+  assert.match(builder, /name: fb241-pion-bridge-linux-x64-\$\{\{ github\.sha \}\}/);
+  const tokenBlock = jobBlockOf("station-host-token");
+  assert.ok(tokenBlock, "station-host-token job exists");
+  assert.match(tokenBlock, /name: fb241-pion-bridge-linux-x64-\$\{\{ github\.sha \}\}/);
 });
 
 const casAction = join(root, ".github/actions/pion-cas");

@@ -1739,7 +1739,7 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
     "station-host-token": ["shell", "runner", "mesh", "launcher", "iroh-relay"],
   };
   const buildsHost = new Set(["station-host", "station-host-sessions", "station-host-upkeep"]);
-  const detachedNatives = new Set(["station-host-rows-parity"]);
+  const detachedNatives = new Set(["station-host-rows-parity", "station-host-token"]);
   const hasPionToken = new Set(["station-host", "station-host-sessions", "station-host-upkeep", "station-host-token", "station-host-engines", "station-host-rows-parity"]);
   for (const [job, parts] of Object.entries(jobs)) {
     const start = mainPion.indexOf(`\n  ${job}:\n`);
@@ -1758,11 +1758,22 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
     assert.deepEqual(ensureList.trim().split(/\s+/).sort(), parts.map((p) => `${p}:linux-x64`).sort(), `${job}: the parts it ensures beside the build`);
     if (detachedNatives.has(job)) {
       const startNativesIdx = body.indexOf("id: start-natives\n");
-      const mainStepIdx = body.indexOf("id: rows-parity\n");
+      const mainStepId = job === "station-host-token" ? "token" : "rows-parity";
+      const mainStepIdx = body.indexOf(`id: ${mainStepId}\n`);
       assert.ok(startNativesIdx >= 0 && startNativesIdx < other.index && other.index < mainStepIdx, `${job}: start-natives launches before main step`);
       assert.match(body, /if: always\(\) && \(steps\.start-natives\.outcome == 'success'/, `${job}: always() cleans up detached natives`);
       const mainBody = body.slice(mainStepIdx);
-      assert.doesNotMatch(mainBody, /\b(?:GH|PION)_TOKEN\b/, `${job}: main step receives no tokens`);
+      if (job === "station-host-token") {
+        assert.doesNotMatch(mainBody, /\bGH_TOKEN\b/, `${job}: main step receives no GH_TOKEN`);
+        assert.match(body, /id: start-pnpm\n        run: \|\n[\s\S]*?nohup setsid env -u GITHUB_ENV -u GH_TOKEN -u PION_TOKEN bash -c '[\s\S]*?pnpm --dir station install[\s\S]*?pnpm --dir cloud install/, `${job}: start-pnpm runs detached without GITHUB_ENV or tokens`);
+        assert.match(body, /if: always\(\) && \(steps\.start-natives\.outcome == 'success' \|\| steps\.start-pnpm\.outcome == 'success'\) && steps\.token\.outcome != 'success'/, `${job}: always() cleans up detached natives and pnpm`);
+        assert.doesNotMatch(mainBody, /fb241_pion_bridge_src|p_fb241_bridge/, `${job}: consumes prebuilt fb241_pion_bridge instead of compiling it`);
+        assert.match(mainBody, /FB241_PION_BRIDGE_BIN="\$fb241_bridge"/, `${job}: passes downloaded fb241_pion_bridge`);
+        assert.match(mainBody, /wait_bg pnpm-bg "station pnpm install"/, `${job}: waits for station pnpm install`);
+        assert.match(mainBody, /wait_bg pnpm-cloud-bg "cloud pnpm install"/, `${job}: waits for cloud pnpm install`);
+      } else {
+        assert.doesNotMatch(mainBody, /\b(?:GH|PION)_TOKEN\b/, `${job}: main step receives no tokens`);
+      }
       assert.match(mainBody, /wait_bg acq-other "acquire-pipeline-natives"[\s\S]*?at "natives ready"/, `${job}: waits for acq-other before natives ready`);
       const readyAt = body.indexOf(`at "natives ready"`);
       assert.ok(other.index >= 0 && readyAt > other.index, `${job}: natives are waited for after start-natives`);
