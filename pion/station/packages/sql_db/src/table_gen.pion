@@ -2861,6 +2861,31 @@ pub fn Db::table_generation(self : Db, table : String) -> Int64 {
 /// Before `sql` runs here (`schema_note`, or `schema_after_exec` after `exec` ran it, as a write), whether SQLite
 /// calls it read-only or not: a read moves nothing but a rollback; a write moves its table's generation, or every
 /// table's where its table is not known. Beginning, committing, a savepoint and its release move nothing.
+/// Exact single-statement DDLs whose target table and trigger bodies are excluded from every shared
+/// answer cache (`search_sidecar_epoch`, `usage_counter.timed_v`). Unknown DDL still bumps all gens.
+fn is_non_shared_ddl(sql : String) -> Bool {
+  let n = sql.length()
+  let mut start = 0
+  while start < n && tg_is_space(sql.code_unit_at(start)) {
+    start += 1
+  }
+  let mut end = n
+  while end > start && tg_is_space(sql.code_unit_at(end - 1)) {
+    end -= 1
+  }
+  if end > start && sql.code_unit_at(end - 1) == 59 {
+    end -= 1
+    while end > start && tg_is_space(sql.code_unit_at(end - 1)) {
+      end -= 1
+    }
+  }
+  let trimmed = sql.slice(start, end)
+  trimmed == "CREATE TABLE IF NOT EXISTS search_sidecar_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch INTEGER NOT NULL)" ||
+  trimmed == "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_delete AFTER DELETE ON entries BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END" ||
+  trimmed == "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_update AFTER UPDATE OF rowid, _rowid_, oid, thread, n, kind, target, text, letter ON entries WHEN OLD.rowid IS NOT NEW.rowid OR OLD.thread IS NOT NEW.thread OR OLD.n IS NOT NEW.n OR OLD.kind IS NOT NEW.kind OR OLD.target IS NOT NEW.target OR OLD.text IS NOT NEW.text OR OLD.letter IS NOT NEW.letter BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END" ||
+  trimmed == "ALTER TABLE usage_counter ADD COLUMN timed_v INTEGER NOT NULL DEFAULT 0"
+}
+
 fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
   if reads_only {
     // SQLite classifies a prepared COMMIT or RELEASE as read-only.
@@ -2906,7 +2931,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
     }
     None => {
       self.any_table_gen = self.any_table_gen + 1L
-      if !self.isolated_shared_writes { self.note_all_shared_writes() }
+      if !self.isolated_shared_writes && !is_non_shared_ddl(sql) { self.note_all_shared_writes() }
     }
   }
 }

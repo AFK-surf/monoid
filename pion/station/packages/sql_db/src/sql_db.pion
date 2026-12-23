@@ -1674,81 +1674,83 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   } else if !is_tx_control_sql(sql) && was_auto {
     let untracked = self.note_file_write_sql(sql)
     self.begin_file_commit(self.raw.total_changes(), self.raw.cache_writes(), untracked)
-    let touches = match sql_write_target_table(sql) {
-      Some(tbl) => opened_view_write_touches(tbl, sql)
-      None => true
+    if !is_non_shared_ddl(sql) {
+      let touches = match sql_write_target_table(sql) {
+        Some(tbl) => opened_view_write_touches(tbl, sql)
+        None => true
+      }
+      if touches { self.begin_opened_view_commit() }
+      let plive = match sql_write_target_table(sql) {
+        Some(tbl) => projects_live_write_touches(tbl, sql)
+        None => true
+      }
+      if plive { self.begin_projects_live_commit() }
+      let answers = match sql_write_target_table(sql) {
+        Some(tbl) => answers_write_touches(tbl, sql)
+        None => true
+      }
+      if answers { self.begin_answers_commit() }
+      let tproj = match sql_write_target_table(sql) {
+        Some(tbl) => thread_project_write_touches(tbl, sql)
+        None => true
+      }
+      if tproj { self.begin_thread_project_commit() }
+      let rig_adds = match sql_write_target_table(sql) {
+        Some(tbl) => tbl == "rig_adds"
+        None => true
+      }
+      if rig_adds { self.begin_rig_adds_commit() }
+      let session_paths = match sql_write_target_table(sql) {
+        Some(tbl) => session_paths_write_touches(tbl, sql)
+        None => true
+      }
+      if session_paths { self.begin_session_paths_commit() }
+      let sessions_conv = match sql_write_target_table(sql) {
+        Some(tbl) => sessions_conv_write_touches(tbl, sql)
+        None => true
+      }
+      if sessions_conv { self.begin_sessions_conv_commit() }
+      let profile_status = match sql_write_target_table(sql) {
+        Some(tbl) => tbl == "profile_status"
+        None => true
+      }
+      if profile_status { self.begin_profile_status_commit() }
+      let pending_cards = match sql_write_target_table(sql) {
+        Some(tbl) => pending_cards_write_touches(tbl, sql)
+        None => true
+      }
+      if pending_cards { self.begin_pending_cards_commit() }
+      let search_threads = match sql_write_target_table(sql) {
+        Some(tbl) => search_threads_write_touches(tbl, sql)
+        None => true
+      }
+      if search_threads { self.begin_search_threads_commit() }
+      let search_jobs = match sql_write_target_table(sql) {
+        Some(tbl) => search_jobs_write_touches(tbl, sql)
+        None => true
+      }
+      if search_jobs { self.begin_search_jobs_commit() }
+      let jobs_added = match sql_write_target_table(sql) {
+        Some(tbl) => jobs_added_write_touches(tbl, sql)
+        None => true
+      }
+      if jobs_added { self.begin_jobs_added_commit() }
+      let outflow = match sql_write_target_table(sql) {
+        Some(tbl) => outflow_chats_write_touches(tbl, sql)
+        None => true
+      }
+      if outflow { self.begin_outflow_commit() }
+      let hist = match sql_write_target_table(sql) {
+        Some(tbl) => usage_15m_hist_touches(tbl, sql)
+        None => true
+      }
+      if hist { self.begin_usage_15m_commit() }
+      let ranged = match sql_write_target_table(sql) {
+        Some(tbl) => usage_range_kinds(tbl, sql) != 0
+        None => true
+      }
+      if ranged { self.begin_usage_range_commit() }
     }
-    if touches { self.begin_opened_view_commit() }
-    let plive = match sql_write_target_table(sql) {
-      Some(tbl) => projects_live_write_touches(tbl, sql)
-      None => true
-    }
-    if plive { self.begin_projects_live_commit() }
-    let answers = match sql_write_target_table(sql) {
-      Some(tbl) => answers_write_touches(tbl, sql)
-      None => true
-    }
-    if answers { self.begin_answers_commit() }
-    let tproj = match sql_write_target_table(sql) {
-      Some(tbl) => thread_project_write_touches(tbl, sql)
-      None => true
-    }
-    if tproj { self.begin_thread_project_commit() }
-    let rig_adds = match sql_write_target_table(sql) {
-      Some(tbl) => tbl == "rig_adds"
-      None => true
-    }
-    if rig_adds { self.begin_rig_adds_commit() }
-    let session_paths = match sql_write_target_table(sql) {
-      Some(tbl) => session_paths_write_touches(tbl, sql)
-      None => true
-    }
-    if session_paths { self.begin_session_paths_commit() }
-    let sessions_conv = match sql_write_target_table(sql) {
-      Some(tbl) => sessions_conv_write_touches(tbl, sql)
-      None => true
-    }
-    if sessions_conv { self.begin_sessions_conv_commit() }
-    let profile_status = match sql_write_target_table(sql) {
-      Some(tbl) => tbl == "profile_status"
-      None => true
-    }
-    if profile_status { self.begin_profile_status_commit() }
-    let pending_cards = match sql_write_target_table(sql) {
-      Some(tbl) => pending_cards_write_touches(tbl, sql)
-      None => true
-    }
-    if pending_cards { self.begin_pending_cards_commit() }
-    let search_threads = match sql_write_target_table(sql) {
-      Some(tbl) => search_threads_write_touches(tbl, sql)
-      None => true
-    }
-    if search_threads { self.begin_search_threads_commit() }
-    let search_jobs = match sql_write_target_table(sql) {
-      Some(tbl) => search_jobs_write_touches(tbl, sql)
-      None => true
-    }
-    if search_jobs { self.begin_search_jobs_commit() }
-    let jobs_added = match sql_write_target_table(sql) {
-      Some(tbl) => jobs_added_write_touches(tbl, sql)
-      None => true
-    }
-    if jobs_added { self.begin_jobs_added_commit() }
-    let outflow = match sql_write_target_table(sql) {
-      Some(tbl) => outflow_chats_write_touches(tbl, sql)
-      None => true
-    }
-    if outflow { self.begin_outflow_commit() }
-    let hist = match sql_write_target_table(sql) {
-      Some(tbl) => usage_15m_hist_touches(tbl, sql)
-      None => true
-    }
-    if hist { self.begin_usage_15m_commit() }
-    let ranged = match sql_write_target_table(sql) {
-      Some(tbl) => usage_range_kinds(tbl, sql) != 0
-      None => true
-    }
-    if ranged { self.begin_usage_range_commit() }
   } else if !was_auto && is_commit_word(sql) {
     if self.tx_had_write {
       self.begin_file_commit(self.tx_before_tc, self.tx_before_cw, self.tx_untracked_write)

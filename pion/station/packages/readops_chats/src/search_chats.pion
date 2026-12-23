@@ -661,6 +661,11 @@ pub fn search_chat_list(
   search_chat_list_at(db, args, host_shim::now_ms())
 }
 
+enum SearchStep {
+  Done(base_codec::Json)
+  RetrySnap
+}
+
 /// `search_chat_list` at an explicit wall clock `now_ms` (for deterministic recheck-window tests).
 pub fn search_chat_list_at(
   db : sql_db::Db,
@@ -704,297 +709,291 @@ pub fn search_chat_list_at(
     readops_core::json_val_or_null(args, "ws"),
     readops_core::json_val_or_null(args, "home"),
   ]
-  // Capture cache generations before `savepoint_swallow_err` opens an implicit transaction (where `autocommit()` is false).
-  let cache_snap = if SEARCH_CORPUS_OFF.load() == 0 {
-    match (db.outflow_chats_cache_gen(), db.opened_view_cache_gens(), db.thread_project_cache_gens()) {
-      (Some((og, oring)), Some((vg, vring)), Some((pg, pring))) => Some((db.path(), db.handle_id(), og, oring, vg, vring, pg, pring))
-      _ => None
-    }
-  } else {
-    None
-  }
-  db.savepoint_swallow_err(
-    "search_chat_list_read",
-    fn(sp_db : sql_db::Db) -> Result[base_codec::Json, readops_core::ReadError] {
-      let ready = match builders_legacy::merged_read_ready(sp_db) {
-        Ok(b) => b
-        Err(e) => return Err(readops_core::map_step_err(e))
+  for snap_try in 0..<3 {
+    let can_retry_snap = snap_try < 2
+    // Capture cache generations before `savepoint_swallow_err` opens an implicit transaction (where `autocommit()` is false).
+    let cache_snap = if SEARCH_CORPUS_OFF.load() == 0 {
+      match (db.outflow_chats_cache_gen(), db.opened_view_cache_gens(), db.thread_project_cache_gens()) {
+        (Some((og, oring)), Some((vg, vring)), Some((pg, pring))) => Some((db.path(), db.handle_id(), og, oring, vg, vring, pg, pring))
+        _ => None
       }
-      let summarized = !ready
-      let threads : Array[base_codec::Json] = []
-      let sessions : Map[String, base_codec::Json] = Map::new()
-      let session_order : Array[String] = []
-      let project_mode = match filter_project { None => 0, Some("") => 1, Some(_) => 2 }
-      let archived_mode = match filter_archived { None => 0, Some(false) => 1, Some(true) => 2 }
-      let project = readops_core::json_val_or_null(args, "project")
-      if query == "" && page_args(args, limit, offset) {
-        let scoped = !(ws_scope[0] is base_codec::Json::Null)
-        let params : Array[base_codec::Json] = if scoped { [ws_scope[0], ws_scope[1]] } else { [] }
-        if project_mode == 2 { params.push(project) }
-        params.push(base_codec::json_int(limit.to_int()))
-        params.push(base_codec::json_int(offset))
-        match sp_db.all(search_chat_page_sql(scoped, project_mode, archived_mode), params) {
-          Ok(rs) => {
-            let mut total = 0
-            for i in 0..<rs.length() {
-              // COUNT(*) supplies one row even for an empty or out-of-range page.
-              match readops_core::field(rs[i], "page_total") {
-                base_codec::Json::Num(n, _) => total = n.to_int()
-                _ => ()
+    } else {
+      None
+    }
+    let step = db.savepoint_swallow_err(
+      "search_chat_list_read",
+      fn(sp_db : sql_db::Db) -> Result[SearchStep, readops_core::ReadError] {
+        let ready = match builders_legacy::merged_read_ready(sp_db) {
+          Ok(b) => b
+          Err(e) => return Err(readops_core::map_step_err(e))
+        }
+        let summarized = !ready
+        let threads : Array[base_codec::Json] = []
+        let sessions : Map[String, base_codec::Json] = Map::new()
+        let session_order : Array[String] = []
+        let project_mode = match filter_project { None => 0, Some("") => 1, Some(_) => 2 }
+        let archived_mode = match filter_archived { None => 0, Some(false) => 1, Some(true) => 2 }
+        let project = readops_core::json_val_or_null(args, "project")
+        if query == "" && page_args(args, limit, offset) {
+          let scoped = !(ws_scope[0] is base_codec::Json::Null)
+          let params : Array[base_codec::Json] = if scoped { [ws_scope[0], ws_scope[1]] } else { [] }
+          if project_mode == 2 { params.push(project) }
+          params.push(base_codec::json_int(limit.to_int()))
+          params.push(base_codec::json_int(offset))
+          match sp_db.all(search_chat_page_sql(scoped, project_mode, archived_mode), params) {
+            Ok(rs) => {
+              let mut total = 0
+              for i in 0..<rs.length() {
+                // COUNT(*) supplies one row even for an empty or out-of-range page.
+                match readops_core::field(rs[i], "page_total") {
+                  base_codec::Json::Num(n, _) => total = n.to_int()
+                  _ => ()
+                }
+                if readops_core::field(rs[i], "id") is base_codec::Json::Null { continue }
+                match search_push_listed(sp_db, rs[i], base_codec::json_null(), query, threads, sessions, session_order) {
+                  Ok(_) => ()
+                  Err(e) => return Err(e)
+                }
               }
-              if readops_core::field(rs[i], "id") is base_codec::Json::Null { continue }
-              match search_push_listed(sp_db, rs[i], base_codec::json_null(), query, threads, sessions, session_order) {
-                Ok(_) => ()
+              return Ok(SearchStep::Done(search_answer(threads, sessions, session_order, total)))
+            }
+            // Only SQLite name resolution of the new predicates on an old schema.
+            Err(e) if e.code == 1 && (e.message == "no such column: t.project" || e.message == "no such column: t.hidden_at") => ()
+            Err(e) => return Err(readops_core::map_sql_err(e))
+          }
+        }
+        if ready {
+          match cache_snap {
+            Some((path, conn_id, og, oring, vg, vring, pg, pring)) if search_corpus_gens_stand(og, vg, pg) => {
+              match search_chat_list_cached(
+                sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms,
+                query, ws_scope, project_mode, filter_project, archived_mode,
+                filter_model, filter_creator, limit, offset, can_retry_snap,
+              ) {
+                Ok(CachedSearchOutcome::Answer(ans)) => return Ok(SearchStep::Done(ans))
+                Ok(CachedSearchOutcome::RetrySnap) => return Ok(SearchStep::RetrySnap)
+                Ok(CachedSearchOutcome::Fallback) => ()
                 Err(e) => return Err(e)
               }
             }
-            return Ok(search_answer(threads, sessions, session_order, total))
+            Some(_) => if can_retry_snap { return Ok(SearchStep::RetrySnap) }
+            None => ()
           }
-          // Only SQLite name resolution of the new predicates on an old schema.
-          Err(e) if e.code == 1 && (e.message == "no such column: t.project" || e.message == "no such column: t.hidden_at") => ()
-          Err(e) => return Err(readops_core::map_sql_err(e))
         }
-      }
-      if ready {
-        match cache_snap {
-          Some((path, conn_id, og, oring, vg, vring, pg, pring)) if search_corpus_gens_stand(og, vg, pg) => {
-            match search_chat_list_cached(
-              sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms,
-              query, ws_scope, project_mode, filter_project, archived_mode,
-              filter_model, filter_creator, limit, offset,
-            ) {
-              Ok(Some(ans)) => return Ok(ans)
-              Ok(None) => ()
-              Err(e) => return Err(e)
+        let has_filter = filter_archived is Some(_) || filter_project is Some(_) || filter_model is Some(_) || filter_creator is Some(_)
+        let need_texts_in_sql = !summarized && query != "" && !has_filter
+        let use_batch_texts = !summarized && query != "" && has_filter
+        // 1. The scoped chats' narrow keys, the page read's filters in SQL.
+        let scoped = !(ws_scope[0] is base_codec::Json::Null)
+        let params : Array[base_codec::Json] = if scoped { [ws_scope[0], ws_scope[1]] } else { [] }
+        if project_mode == 2 { params.push(project) }
+        let mut wide = false
+        let rows : Array[SearchRow] = []
+        let none : Map[String, base_codec::Json] = Map::new()
+        let texts = need_texts_in_sql
+        let words = if texts {
+          match words_of(sp_db) {
+            Ok(w) => w
+            Err(e) => return Err(readops_core::map_sql_err(e))
+          }
+        } else {
+          WORDS_MERGED
+        }
+        let direct = words != WORDS_MERGED
+        match sp_db.each_row(search_scan_sql(false, texts, direct, scoped, project_mode, archived_mode), params, fn(cur : sql_db::RowCursor) -> Unit {
+          rows.push(SearchRow::{
+            id: cur.json(0), title: cur.json(1), auto_title: cur.json(2), created_by: cur.json(3), created_at: cur.json(4),
+            said_text: if texts { cur.json(5) } else { base_codec::json_null() },
+            first_text: if texts { cur.json(6) } else { base_codec::json_null() },
+            stamp: if texts { cur.json(7) } else { cur.json(5) },
+            said: if texts { cur.json(8) } else { cur.json(6) },
+            whole: none,
+          })
+        }) {
+          Ok(_) => {
+            if words == WORDS_OVER && rows.length() > 0 {
+              let over : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
+              for i in 0..<rows.length() {
+                over.set(readops_core::id_key(rows[i].id), (rows[i].first_text, rows[i].said_text))
+              }
+              match lay_edits(sp_db, over) {
+                Ok(_) => ()
+                Err(e) => return Err(readops_core::map_sql_err(e))
+              }
+              for i in 0..<rows.length() {
+                match over.get(readops_core::id_key(rows[i].id)) {
+                  Some((f, s)) => rows[i] = SearchRow::{ ..rows[i], said_text: s, first_text: f }
+                  None => ()
+                }
+              }
             }
           }
-          _ => ()
-        }
-      }
-      let has_filter = filter_archived is Some(_) || filter_project is Some(_) || filter_model is Some(_) || filter_creator is Some(_)
-      let need_texts_in_sql = !summarized && query != "" && !has_filter
-      let use_batch_texts = !summarized && query != "" && has_filter
-      // 1. The scoped chats' narrow keys, the page read's filters in SQL.
-      let scoped = !(ws_scope[0] is base_codec::Json::Null)
-      let params : Array[base_codec::Json] = if scoped { [ws_scope[0], ws_scope[1]] } else { [] }
-      if project_mode == 2 { params.push(project) }
-      let mut wide = false
-      let rows : Array[SearchRow] = []
-      let none : Map[String, base_codec::Json] = Map::new()
-      let texts = need_texts_in_sql
-      let words = if texts {
-        match words_of(sp_db) {
-          Ok(w) => w
+          // An old schema: the original read of `t.*`, filtered in memory.
+          Err(e) if e.code == 1 && e.message.starts_with("no such column: t.") => {
+            wide = true
+            match sp_db.all(search_scan_sql(true, texts, false, true, 0, 0), ws_scope) {
+              Ok(rs) => {
+                for i in 0..<rs.length() {
+                  rows.push(search_row_of(rs[i]))
+                }
+              }
+              Err(e2) => return Err(readops_core::map_sql_err(e2))
+            }
+          }
           Err(e) => return Err(readops_core::map_sql_err(e))
         }
-      } else {
-        WORDS_MERGED
-      }
-      let direct = words != WORDS_MERGED
-      match sp_db.each_row(search_scan_sql(false, texts, direct, scoped, project_mode, archived_mode), params, fn(cur : sql_db::RowCursor) -> Unit {
-        rows.push(SearchRow::{
-          id: cur.json(0), title: cur.json(1), auto_title: cur.json(2), created_by: cur.json(3), created_at: cur.json(4),
-          said_text: if texts { cur.json(5) } else { base_codec::json_null() },
-          first_text: if texts { cur.json(6) } else { base_codec::json_null() },
-          stamp: if texts { cur.json(7) } else { cur.json(5) },
-          said: if texts { cur.json(8) } else { cur.json(6) },
-          whole: none,
-        })
-      }) {
-        Ok(_) => {
-          if words == WORDS_OVER && rows.length() > 0 {
-            let over : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
-            for i in 0..<rows.length() {
-              over.set(readops_core::id_key(rows[i].id), (rows[i].first_text, rows[i].said_text))
+        if rows.length() == 0 {
+          return Ok(SearchStep::Done(search_empty()))
+        }
+        // 2. Who is in them, only where the match or a filter reads it.
+        let archived_here = wide && filter_archived is Some(_)
+        let facts = filter_model is Some(_) || filter_creator is Some(_) || archived_here
+        let members_of = if query != "" || facts {
+          match search_members(sp_db, rows, facts, !wide && (filter_project is Some(_) || filter_archived is Some(_))) {
+            Ok(m) => m
+            Err(e) => return Err(e)
+          }
+        } else {
+          Map::new()
+        }
+        let nobody : Array[SearchMember] = []
+        let candidates : Array[(SearchRow, Array[SearchMember])] = []
+        for i in 0..<rows.length() {
+          let row = rows[i]
+          let members = members_of.get(readops_core::id_key(row.id)).unwrap_or(nobody)
+          if archived_here {
+            match filter_archived {
+              Some(want_archived) => {
+                let hidden = !(readops_core::field(row.whole, "hidden_at") is base_codec::Json::Null)
+                let home_archived = match readops_core::field(row.whole, "home") {
+                  base_codec::Json::Str(h) => {
+                    let mut found = false
+                    for j in 0..<members.length() {
+                      if readops_core::js_text(members[j].session) == h && !(members[j].archived is base_codec::Json::Null) {
+                        found = true
+                        break
+                      }
+                    }
+                    found
+                  }
+                  _ => false
+                }
+                if (hidden || home_archived) != want_archived {
+                  continue
+                }
+              }
+              None => ()
             }
-            match lay_edits(sp_db, over) {
+          }
+          if wide {
+            match filter_project {
+              Some(want_project) => {
+                let cur_project = match readops_core::col(row.whole, "project") {
+                  Some(base_codec::Json::Str(p)) => p
+                  _ => ""
+                }
+                if cur_project != want_project {
+                  continue
+                }
+              }
+              None => ()
+            }
+          }
+          match filter_model {
+            Some(want_model) => {
+              let mut has_model = false
+              for j in 0..<members.length() {
+                if (jscase::lower(readops_core::js_text(members[j].model))).contains(want_model) {
+                  has_model = true
+                  break
+                }
+              }
+              if !has_model {
+                continue
+              }
+            }
+            None => ()
+          }
+          match filter_creator {
+            Some(want_creator) => {
+              let thread_creator = jscase::lower(readops_core::js_text(row.created_by))
+              let mut matches_creator = thread_creator != "" && thread_creator.contains(want_creator)
+              if !matches_creator {
+                for j in 0..<members.length() {
+                  let c = jscase::lower(readops_core::js_text(members[j].creator))
+                  if c != "" && c.contains(want_creator) {
+                    matches_creator = true
+                    break
+                  }
+                }
+              }
+              if !matches_creator {
+                continue
+              }
+            }
+            None => ()
+          }
+          candidates.push((row, members))
+        }
+        let batch_texts : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
+        if use_batch_texts && candidates.length() > 0 {
+          let batch_words = match words_of(sp_db) {
+            Ok(w) => w
+            Err(e) => return Err(readops_core::map_sql_err(e))
+          }
+          let batch_sql = if batch_words == WORDS_MERGED { SEARCH_CHAT_TEXTS_BATCH_SQL } else { SEARCH_CHAT_TEXTS_BATCH_DIRECT_SQL }
+          let mut start = 0
+          while start < candidates.length() {
+            let mut end = start + SEARCH_TEXT_BATCH_SIZE
+            if end > candidates.length() {
+              end = candidates.length()
+            }
+            let chunk : Array[base_codec::Json] = []
+            for ci in start..<end {
+              chunk.push(base_codec::json_str(readops_core::id_key(candidates[ci].0.id)))
+            }
+            match sp_db.each_row(batch_sql, [readops_core::ids_json(chunk)], fn(cur : sql_db::RowCursor) -> Unit {
+              batch_texts.set(readops_core::id_key(cur.json(0)), (cur.json(2), cur.json(1)))
+            }) {
               Ok(_) => ()
               Err(e) => return Err(readops_core::map_sql_err(e))
             }
-            for i in 0..<rows.length() {
-              match over.get(readops_core::id_key(rows[i].id)) {
-                Some((f, s)) => rows[i] = SearchRow::{ ..rows[i], said_text: s, first_text: f }
-                None => ()
+            start = end
+          }
+          if batch_words == WORDS_OVER {
+            match lay_edits(sp_db, batch_texts) {
+              Ok(_) => ()
+              Err(e) => return Err(readops_core::map_sql_err(e))
+            }
+          }
+        }
+        // 3. Match in memory, order only the matched, read only the page whole.
+        let hits : Array[SearchRow] = []
+        let found_first : Map[String, base_codec::Json] = Map::new()
+        for i in 0..<candidates.length() {
+          let (row, members) = candidates[i]
+          let id = row.id
+          if query != "" {
+            let (fw, said) = if summarized {
+              let f = match readops_core::first_text(sp_db, id) {
+                Ok(v) => v
+                Err(e) => return Err(e)
               }
-            }
-          }
-        }
-        // An old schema: the original read of `t.*`, filtered in memory.
-        Err(e) if e.code == 1 && e.message.starts_with("no such column: t.") => {
-          wide = true
-          match sp_db.all(search_scan_sql(true, texts, false, true, 0, 0), ws_scope) {
-            Ok(rs) => {
-              for i in 0..<rs.length() {
-                rows.push(search_row_of(rs[i]))
+              let s = match last_said_text(sp_db, id) {
+                Ok(v) => v
+                Err(e) => return Err(e)
               }
+              (f, s)
+            } else if use_batch_texts {
+              batch_texts.get(readops_core::id_key(id)).unwrap_or((base_codec::json_null(), base_codec::json_null()))
+            } else {
+              (row.first_text, row.said_text)
             }
-            Err(e2) => return Err(readops_core::map_sql_err(e2))
-          }
-        }
-        Err(e) => return Err(readops_core::map_sql_err(e))
-      }
-      if rows.length() == 0 {
-        return Ok(search_empty())
-      }
-      // 2. Who is in them, only where the match or a filter reads it.
-      let archived_here = wide && filter_archived is Some(_)
-      let facts = filter_model is Some(_) || filter_creator is Some(_) || archived_here
-      let members_of = if query != "" || facts {
-        match search_members(sp_db, rows, facts, !wide && (filter_project is Some(_) || filter_archived is Some(_))) {
-          Ok(m) => m
-          Err(e) => return Err(e)
-        }
-      } else {
-        Map::new()
-      }
-      let nobody : Array[SearchMember] = []
-      let candidates : Array[(SearchRow, Array[SearchMember])] = []
-      for i in 0..<rows.length() {
-        let row = rows[i]
-        let members = members_of.get(readops_core::id_key(row.id)).unwrap_or(nobody)
-        if archived_here {
-          match filter_archived {
-            Some(want_archived) => {
-              let hidden = !(readops_core::field(row.whole, "hidden_at") is base_codec::Json::Null)
-              let home_archived = match readops_core::field(row.whole, "home") {
-                base_codec::Json::Str(h) => {
-                  let mut found = false
-                  for j in 0..<members.length() {
-                    if readops_core::js_text(members[j].session) == h && !(members[j].archived is base_codec::Json::Null) {
-                      found = true
-                      break
-                    }
-                  }
-                  found
-                }
-                _ => false
-              }
-              if (hidden || home_archived) != want_archived {
-                continue
-              }
-            }
-            None => ()
-          }
-        }
-        if wide {
-          match filter_project {
-            Some(want_project) => {
-              let cur_project = match readops_core::col(row.whole, "project") {
-                Some(base_codec::Json::Str(p)) => p
-                _ => ""
-              }
-              if cur_project != want_project {
-                continue
-              }
-            }
-            None => ()
-          }
-        }
-        match filter_model {
-          Some(want_model) => {
-            let mut has_model = false
-            for j in 0..<members.length() {
-              if (jscase::lower(readops_core::js_text(members[j].model))).contains(want_model) {
-                has_model = true
-                break
-              }
-            }
-            if !has_model {
-              continue
-            }
-          }
-          None => ()
-        }
-        match filter_creator {
-          Some(want_creator) => {
-            let thread_creator = jscase::lower(readops_core::js_text(row.created_by))
-            let mut matches_creator = thread_creator != "" && thread_creator.contains(want_creator)
-            if !matches_creator {
-              for j in 0..<members.length() {
-                let c = jscase::lower(readops_core::js_text(members[j].creator))
-                if c != "" && c.contains(want_creator) {
-                  matches_creator = true
-                  break
-                }
-              }
-            }
-            if !matches_creator {
-              continue
-            }
-          }
-          None => ()
-        }
-        candidates.push((row, members))
-      }
-      let batch_texts : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
-      if use_batch_texts && candidates.length() > 0 {
-        let batch_words = match words_of(sp_db) {
-          Ok(w) => w
-          Err(e) => return Err(readops_core::map_sql_err(e))
-        }
-        let batch_sql = if batch_words == WORDS_MERGED { SEARCH_CHAT_TEXTS_BATCH_SQL } else { SEARCH_CHAT_TEXTS_BATCH_DIRECT_SQL }
-        let mut start = 0
-        while start < candidates.length() {
-          let mut end = start + SEARCH_TEXT_BATCH_SIZE
-          if end > candidates.length() {
-            end = candidates.length()
-          }
-          let chunk : Array[base_codec::Json] = []
-          for ci in start..<end {
-            chunk.push(base_codec::json_str(readops_core::id_key(candidates[ci].0.id)))
-          }
-          match sp_db.each_row(batch_sql, [readops_core::ids_json(chunk)], fn(cur : sql_db::RowCursor) -> Unit {
-            batch_texts.set(readops_core::id_key(cur.json(0)), (cur.json(2), cur.json(1)))
-          }) {
-            Ok(_) => ()
-            Err(e) => return Err(readops_core::map_sql_err(e))
-          }
-          start = end
-        }
-        if batch_words == WORDS_OVER {
-          match lay_edits(sp_db, batch_texts) {
-            Ok(_) => ()
-            Err(e) => return Err(readops_core::map_sql_err(e))
-          }
-        }
-      }
-      // 3. Match in memory, order only the matched, read only the page whole.
-      let hits : Array[SearchRow] = []
-      let found_first : Map[String, base_codec::Json] = Map::new()
-      for i in 0..<candidates.length() {
-        let (row, members) = candidates[i]
-        let id = row.id
-        if query != "" {
-          let (fw, said) = if summarized {
-            let f = match readops_core::first_text(sp_db, id) {
-              Ok(v) => v
-              Err(e) => return Err(e)
-            }
-            let s = match last_said_text(sp_db, id) {
-              Ok(v) => v
-              Err(e) => return Err(e)
-            }
-            (f, s)
-          } else if use_batch_texts {
-            batch_texts.get(readops_core::id_key(id)).unwrap_or((base_codec::json_null(), base_codec::json_null()))
-          } else {
-            (row.first_text, row.said_text)
-          }
-          let matched = if !query.contains(" ") {
-            let mut hit = false
-            let base_titles = [row.title, row.auto_title, fw]
-            for j in 0..<base_titles.length() {
-              match base_titles[j] {
-                base_codec::Json::Null => ()
-                t => if jscase::lower(readops_core::js_text(t)).contains(query) {
-                  hit = true
-                  break
-                }
-              }
-            }
-            if !hit {
-              for j in 0..<members.length() {
-                match members[j].title {
+            let matched = if !query.contains(" ") {
+              let mut hit = false
+              let base_titles = [row.title, row.auto_title, fw]
+              for j in 0..<base_titles.length() {
+                match base_titles[j] {
                   base_codec::Json::Null => ()
                   t => if jscase::lower(readops_core::js_text(t)).contains(query) {
                     hit = true
@@ -1002,99 +1001,116 @@ pub fn search_chat_list_at(
                   }
                 }
               }
-            }
-            if !hit && jscase::lower(readops_core::js_text(said)).contains(query) {
-              hit = true
-            }
-            if !hit {
+              if !hit {
+                for j in 0..<members.length() {
+                  match members[j].title {
+                    base_codec::Json::Null => ()
+                    t => if jscase::lower(readops_core::js_text(t)).contains(query) {
+                      hit = true
+                      break
+                    }
+                  }
+                }
+              }
+              if !hit && jscase::lower(readops_core::js_text(said)).contains(query) {
+                hit = true
+              }
+              if !hit {
+                for j in 0..<members.length() {
+                  if jscase::lower(readops_core::js_text(members[j].session)).contains(query) {
+                    hit = true
+                    break
+                  }
+                }
+              }
+              hit
+            } else {
+              let sb = StringBuilder::new()
+              let mut wrote_title = false
+              let base_titles = [row.title, row.auto_title, fw]
+              for j in 0..<base_titles.length() {
+                match base_titles[j] {
+                  base_codec::Json::Null => ()
+                  t => {
+                    if wrote_title { sb.write_string(" ") }
+                    sb.write_string(readops_core::js_text(t))
+                    wrote_title = true
+                  }
+                }
+              }
               for j in 0..<members.length() {
-                if jscase::lower(readops_core::js_text(members[j].session)).contains(query) {
-                  hit = true
-                  break
+                match members[j].title {
+                  base_codec::Json::Null => ()
+                  t => {
+                    if wrote_title { sb.write_string(" ") }
+                    sb.write_string(readops_core::js_text(t))
+                    wrote_title = true
+                  }
                 }
               }
+              sb.write_string(" ")
+              sb.write_string(readops_core::js_text(said))
+              sb.write_string(" ")
+              for j in 0..<members.length() {
+                if j > 0 { sb.write_string(" ") }
+                sb.write_string(readops_core::js_text(members[j].session))
+              }
+              jscase::lower(sb.to_string()).contains(query)
             }
-            hit
-          } else {
-            let sb = StringBuilder::new()
-            let mut wrote_title = false
-            let base_titles = [row.title, row.auto_title, fw]
-            for j in 0..<base_titles.length() {
-              match base_titles[j] {
-                base_codec::Json::Null => ()
-                t => {
-                  if wrote_title { sb.write_string(" ") }
-                  sb.write_string(readops_core::js_text(t))
-                  wrote_title = true
+            if !matched {
+              continue
+            }
+            found_first.set(readops_core::id_key(id), fw)
+          }
+          hits.push(row)
+        }
+        let total = hits.length()
+        let page_ids : Array[base_codec::Json] = []
+        if offset < total {
+          // The page ends at `offset` plus what `limit` lets in (a fraction lets one more in, NaN none).
+          let mut k = offset
+          while k < total && (k - offset).to_double() < limit {
+            k = k + 1
+          }
+          let sorted = search_first(hits, k)
+          let mut i = offset
+          while i < k {
+            page_ids.push(base_codec::json_str(readops_core::id_key(sorted[i].id)))
+            i = i + 1
+          }
+        }
+        if page_ids.length() > 0 {
+          let whole : Map[String, Map[String, base_codec::Json]] = Map::new()
+          match sp_db.all(SEARCH_PAGE_ROWS_SQL, [readops_core::ids_json(page_ids)]) {
+            Ok(rs) => {
+              for i in 0..<rs.length() {
+                whole.set(readops_core::id_key(readops_core::field(rs[i], "id")), rs[i])
+              }
+            }
+            Err(e) => return Err(readops_core::map_sql_err(e))
+          }
+          for i in 0..<page_ids.length() {
+            let k = readops_core::js_text(page_ids[i])
+            match whole.get(k) {
+              Some(row) => {
+                match search_push_listed(sp_db, row, found_first.get(k).unwrap_or(base_codec::json_null()), query, threads, sessions, session_order) {
+                  Ok(_) => ()
+                  Err(e) => return Err(e)
                 }
               }
-            }
-            for j in 0..<members.length() {
-              match members[j].title {
-                base_codec::Json::Null => ()
-                t => {
-                  if wrote_title { sb.write_string(" ") }
-                  sb.write_string(readops_core::js_text(t))
-                  wrote_title = true
-                }
-              }
-            }
-            sb.write_string(" ")
-            sb.write_string(readops_core::js_text(said))
-            sb.write_string(" ")
-            for j in 0..<members.length() {
-              if j > 0 { sb.write_string(" ") }
-              sb.write_string(readops_core::js_text(members[j].session))
-            }
-            jscase::lower(sb.to_string()).contains(query)
-          }
-          if !matched {
-            continue
-          }
-          found_first.set(readops_core::id_key(id), fw)
-        }
-        hits.push(row)
-      }
-      let total = hits.length()
-      let page_ids : Array[base_codec::Json] = []
-      if offset < total {
-        // The page ends at `offset` plus what `limit` lets in (a fraction lets one more in, NaN none).
-        let mut k = offset
-        while k < total && (k - offset).to_double() < limit {
-          k = k + 1
-        }
-        let sorted = search_first(hits, k)
-        let mut i = offset
-        while i < k {
-          page_ids.push(base_codec::json_str(readops_core::id_key(sorted[i].id)))
-          i = i + 1
-        }
-      }
-      if page_ids.length() > 0 {
-        let whole : Map[String, Map[String, base_codec::Json]] = Map::new()
-        match sp_db.all(SEARCH_PAGE_ROWS_SQL, [readops_core::ids_json(page_ids)]) {
-          Ok(rs) => {
-            for i in 0..<rs.length() {
-              whole.set(readops_core::id_key(readops_core::field(rs[i], "id")), rs[i])
+              None => ()
             }
           }
-          Err(e) => return Err(readops_core::map_sql_err(e))
         }
-        for i in 0..<page_ids.length() {
-          let k = readops_core::js_text(page_ids[i])
-          match whole.get(k) {
-            Some(row) => {
-              match search_push_listed(sp_db, row, found_first.get(k).unwrap_or(base_codec::json_null()), query, threads, sessions, session_order) {
-                Ok(_) => ()
-                Err(e) => return Err(e)
-              }
-            }
-            None => ()
-          }
-        }
-      }
-      Ok(search_answer(threads, sessions, session_order, total))
-    },
-    readops_core::map_sql_err,
-  )
+        Ok(SearchStep::Done(search_answer(threads, sessions, session_order, total)))
+      },
+      readops_core::map_sql_err,
+    )
+    match step {
+      Ok(SearchStep::Done(ans)) => return Ok(ans)
+      Ok(SearchStep::RetrySnap) => continue
+      Err(e) => return Err(e)
+    }
+  }
+  Err(readops_core::map_sql_err(sql_db::sql_error(1, "search_chat_list retry exhausted")))
 }
