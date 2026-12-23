@@ -40,7 +40,7 @@ fn wide_cold_open_init(w : Double, h : Double, platform : Int, a11y? : Bool) -> 
       }
     }
   }
-  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=false, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_realsize/wide_cold_open_budget_test.mbt:46:11-56:4@stillfail")
+  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=true, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_realsize/wide_cold_open_budget_test.mbt:46:11-56:4@stillfail")
   t.motion_unjudged(true)
   if a11y {
     t.set_a11y(true)

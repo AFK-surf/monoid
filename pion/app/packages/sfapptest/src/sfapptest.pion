@@ -124,7 +124,7 @@ pub fn screen_in(mode : String, win : (String, Double, Double, Int, String), lan
     }
   }
   let made_at = if moves_held { screen_here(loc="src/sfapptest/sfapptest.mbt:122:33-122:46@stillfail") } else { loc }
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=test_window_corner(platform), corners_held=false, words_over_held=moves_held, env=collections::arr_concat([("STILLFAIL_LOCALE", lang), ("INVAR_REDUCE_MOTION", "1")], (if dark { [("STILLFAIL_DARK", "1")] } else { [] })), loc=made_at)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=test_window_corner(platform), corners_held=false, words_over_held=true, env=collections::arr_concat([("STILLFAIL_LOCALE", lang), ("INVAR_REDUCE_MOTION", "1")], (if dark { [("STILLFAIL_DARK", "1")] } else { [] })), loc=made_at)
   if !moves_held {
     t.motion_unjudged(true)
   }

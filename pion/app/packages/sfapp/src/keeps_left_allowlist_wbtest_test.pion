@@ -31,7 +31,7 @@ fn b3c_open_wide(w : Double, h : Double, platform : Int) -> (ui::Tester, sfbase:
       }
     }
   }
-  let t = ui::Tester::new(fn(x) { view(x, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=platform, corners_held=false, words_over_held=false, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp/keeps_left_allowlist_wbtest.mbt:22:11-31:4@stillfail")
+  let t = ui::Tester::new(fn(x) { view(x, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=platform, corners_held=false, words_over_held=true, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp/keeps_left_allowlist_wbtest.mbt:22:11-31:4@stillfail")
   t.motion_unjudged(true)
   t.run_for(ui::move_most_ms)
   let src = made()
