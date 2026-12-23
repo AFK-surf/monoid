@@ -77,8 +77,8 @@ test "message_scan: edited short threads match merged semantics and use indexed 
           base_codec::json_int(end_val),
           spec,
         ]
-        let got = sme_rows(db, sql_new, params)
-        let want = sme_rows(db, sql_old, params)
+        let got = sme_rows(db, sql_new, params, SME_MSG_COLS)
+        let want = sme_rows(db, sql_old, params, SME_MSG_COLS)
         debug_assert(
           got == want,
           "desc=" + desc.to_string() + " q=" + q + " end=" + end_val.to_string() + "\ngot:\n" + got + "\nwant:\n" + want,
@@ -206,7 +206,7 @@ test "message_scan: fixed-sample SQLite VM steps drop >= 50% vs FROM merged" (w 
     db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, steps : Int) -> Unit {
       vm[0] = vm[0] + steps
     }))
-    let rows = sme_rows(db, sql, params)
+    let rows = sme_rows(db, sql, params, SME_MSG_COLS)
     db.set_query_observer(None)
     (rows, vm[0])
   }

@@ -36,27 +36,24 @@ fn sme_put(
   )
 }
 
+let SME_MSG_COLS : Array[String] = ["n", "author_kind", "author", "text", "attachments", "agent_identity", "created_at"]
+let SME_TIME_COLS : Array[String] = ["n", "at"]
+
 /// Every column of what `sql` reads, a row a line.
-fn sme_rows(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> String {
-  let rows = match db.all(sql, params) { Ok(r) => r; Err(e) => panic("query: " + e.message + " for " + sql) }
+fn sme_rows(db : sql_db::Db, sql : String, params : Array[base_codec::Json], cols : Array[String]) -> String {
   let sb = StringBuilder::new()
-  for ri in 0..<rows.length() {
+  let mut ri = 0
+  let res = db.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit {
     if ri > 0 { sb.write_string("\n") }
-    let r = rows[ri]
-    let mut first_col = true
-    for c in ["n", "author_kind", "author", "text", "attachments", "agent_identity", "created_at", "at"] {
-      match r.get(c) {
-        Some(v) => {
-          if !first_col { sb.write_string("|") }
-          first_col = false
-          sb.write_string(c)
-          sb.write_string("=")
-          sb.write_string(base_codec::json_stringify(v))
-        }
-        None => ()
-      }
+    for ci in 0..<cols.length() {
+      if ci > 0 { sb.write_string("|") }
+      sb.write_string(cols[ci])
+      sb.write_string("=")
+      cur.write_json(sb, ci)
     }
-  }
+    ri = ri + 1
+  })
+  match res { Ok(_) => (); Err(e) => panic("query: " + e.message + " for " + sql) }
   sb.to_string()
 }
 
@@ -128,7 +125,7 @@ fn sme_check_pages(db : sql_db::Db, tag : String, has_index : Bool, want_cache :
             let want = match want_cache.get(cache_key) {
               Some(cached) => cached
               None => {
-                let rows = sme_rows(db, ref, params)
+                let rows = sme_rows(db, ref, params, SME_MSG_COLS)
                 want_cache.set(cache_key, rows)
                 rows
               }
@@ -140,7 +137,7 @@ fn sme_check_pages(db : sql_db::Db, tag : String, has_index : Bool, want_cache :
                 for edits_index in [false, true] {
                   if edits_index && !has_index { continue }
                   let sql = sme_page_sql(desc, first, edited, letters, edits_index)
-                  let got = sme_rows(db, sql, params)
+                  let got = sme_rows(db, sql, params, SME_MSG_COLS)
                   debug_assert(
                     got == want,
                     tag + " thread " + th.to_string() + " edited " + edited.to_string() + " letters " + letters.to_string() +
@@ -185,12 +182,12 @@ fn sme_check_candidates(db : sql_db::Db, tag : String) -> Int {
                     if three { params.push(sql_db::double_to_json(b)) }
                     params.push(base_codec::json_int(lim))
                     for arg in builders_search::search_filter_args(words) { params.push(arg) }
-                    let got = sme_rows(db, new_sql, params)
+                    let got = sme_rows(db, new_sql, params, SME_MSG_COLS)
                     let ck = th.to_string() + "|" + desc.to_string() + "|" + after.to_string() + "|" + low.to_string() + "|" + a.to_string() + "|" + (if three { b.to_string() } else { "" }) + "|" + lim.to_string() + "|" + word
                     let want = match old_cache.get(ck) {
                       Some(cached) => cached
                       None => {
-                        let w_rows = sme_rows(db, old_sql, params)
+                        let w_rows = sme_rows(db, old_sql, params, SME_MSG_COLS)
                         old_cache.set(ck, w_rows)
                         w_rows
                       }
@@ -222,14 +219,14 @@ test "search merged: every page of every thread reads merged's bytes, edited or 
         for lim in [0, 2, 40] {
           let params : Array[base_codec::Json] = [base_codec::json_int(th), sql_db::double_to_json(a), base_codec::json_int(lim)]
           debug_assert(
-            sme_rows(db, builders_search::search_bounded_message_times_sql(first, letters=false), params) ==
-            sme_rows(db, builders_search::search_bounded_message_times_sql(first), params),
+            sme_rows(db, builders_search::search_bounded_message_times_sql(first, letters=false), params, SME_TIME_COLS) ==
+            sme_rows(db, builders_search::search_bounded_message_times_sql(first), params, SME_TIME_COLS),
             "bounded times",
           )
           let up : Array[base_codec::Json] = if first { params } else { [base_codec::json_int(th), base_codec::json_num(-1.5), sql_db::double_to_json(a), base_codec::json_int(lim)] }
           let fast = if first { builders_search::search_first_message_times_sql(letters=false) } else { builders_search::search_next_message_times_sql(letters=false) }
           let slow = if first { builders_search::search_first_message_times_sql() } else { builders_search::search_next_message_times_sql() }
-          debug_assert(sme_rows(db, fast, up) == sme_rows(db, slow, up), "times")
+          debug_assert(sme_rows(db, fast, up, SME_TIME_COLS) == sme_rows(db, slow, up, SME_TIME_COLS), "times")
         }
       }
     }

@@ -2020,12 +2020,29 @@ fn fixture_tr_path(fixture : base_codec::Json) -> String {
 
 fn bpw_incompressible_bytes(len : Int, seed : Int64) -> Bytes {
   let out = Bytes::new(len)
-  let mut x = seed
-  for i in 0..<len {
+  let mut x = if seed == 0L { 1L } else { seed }
+  let mut i = 0
+  let limit = len - 7
+  while i < limit {
     x = x ^ (x << 13)
-    x = x ^ (x >> 17)
-    x = x ^ (x << 5)
+    x = x ^ ((x >> 7) & 0x01FFFFFFFFFFFFFFL)
+    x = x ^ (x << 17)
+    out[i] = (x & 255L).to_int().to_byte()
+    out[i + 1] = ((x >> 8) & 255L).to_int().to_byte()
+    out[i + 2] = ((x >> 16) & 255L).to_int().to_byte()
+    out[i + 3] = ((x >> 24) & 255L).to_int().to_byte()
+    out[i + 4] = ((x >> 32) & 255L).to_int().to_byte()
+    out[i + 5] = ((x >> 40) & 255L).to_int().to_byte()
+    out[i + 6] = ((x >> 48) & 255L).to_int().to_byte()
+    out[i + 7] = ((x >> 56) & 255L).to_int().to_byte()
+    i = i + 8
+  }
+  while i < len {
+    x = x ^ (x << 13)
+    x = x ^ ((x >> 7) & 0x01FFFFFFFFFFFFFFL)
+    x = x ^ (x << 17)
     out[i] = ((x >> 8) & 255L).to_int().to_byte()
+    i = i + 1
   }
   out
 }
@@ -2071,7 +2088,7 @@ test "production(broker): live backup restores 20 MiB raw and 16 MiB SFB1-bounda
     let size20 = 20 * 1024 * 1024
     let size16 = 16 * 1024 * 1024
     let bytes20 = bpw_incompressible_bytes(size20, 0x123456789abcdefL)
-    let bytes16 = bpw_incompressible_bytes(size16, 0x0fedcba987654321L)
+    let bytes16 = bytes20.slice(0, size16)
     let hash20 = crypto::sha256_hex(bytes20)
     let hash16 = crypto::sha256_hex(bytes16)
     let path20 = rig.root + "/att-20m.bin"
@@ -2196,7 +2213,8 @@ test "production(broker): live backup restores 20 MiB raw and 16 MiB SFB1-bounda
       None => panic("missing catalog entry c:hash20")
     }
     let cas20_key = bpw_ok(live_key(view.cat, "cas", cas20_id), "live_key cas20")
-    broker.mutate_after_first_range(cas20_key, bpw_incompressible_bytes(size20, 0x2468ace013579bdfL), "\"mutated-v2\"")
+    bytes20[0] = (bytes20[0].to_int() ^ 0xFF).to_byte()
+    broker.mutate_after_first_range(cas20_key, bytes20, "\"mutated-v2\"")
     match view.read(held, "", hash20) {
       Err(msg) => bpw_assert(msg.contains("changed while it was read"), "expected changed while it was read, got: " + msg)
       Ok(_) => panic("cross-chunk ETag swap must fail closed")

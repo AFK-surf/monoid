@@ -222,11 +222,26 @@ fn rgp_partial_clone(home : String, promisor_packs : Int, local_packs : Int) -> 
   "    for p in \"$2/.git/objects/pack\"/pack-*.pack; do\n" +
   "      case \"$before_packs\" in *\" $p \"*) ;; *) fetch_pack=\"${p%.pack}\" ;; esac\n" +
   "    done\n" +
-  "    GIT_NO_LAZY_FETCH=1 git -C \"$2\" rev-list --reverse --format='%H %T' \"$base..origin/main\" | while read -r c t; do\n" +
+  "    pids=\"\"\n" +
+  "    n=0\n" +
+  "    rev_file=\"$2/.git/rev-list.tmp\"\n" +
+  "    GIT_NO_LAZY_FETCH=1 git -C \"$2\" rev-list --reverse --format='%H %T' \"$base..origin/main\" > \"$rev_file\"\n" +
+  "    while read -r c t; do\n" +
   "      case \"$c\" in commit) continue ;; esac\n" +
-  "      h=$(printf '%s\\n%s\\n' \"$c\" \"$t\" | GIT_NO_LAZY_FETCH=1 git -C \"$2\" pack-objects -q \"$2/.git/objects/pack/pack\")\n" +
-  "      : > \"$2/.git/objects/pack/pack-$h.promisor\"\n" +
-  "    done\n" +
+  "      (\n" +
+  "        h=$(printf '%s\\n%s\\n' \"$c\" \"$t\" | GIT_NO_LAZY_FETCH=1 git -C \"$2\" pack-objects -q \"$2/.git/objects/pack/pack\")\n" +
+  "        : > \"$2/.git/objects/pack/pack-$h.promisor\"\n" +
+  "      ) &\n" +
+  "      pids=\"$pids $!\"\n" +
+  "      n=$((n + 1))\n" +
+  "      if [ \"$n\" -ge 6 ]; then\n" +
+  "        for pid in $pids; do wait \"$pid\"; done\n" +
+  "        pids=\"\"\n" +
+  "        n=0\n" +
+  "      fi\n" +
+  "    done < \"$rev_file\"\n" +
+  "    rm -f \"$rev_file\"\n" +
+  "    for pid in $pids; do wait \"$pid\"; done\n" +
   "    if [ -n \"$fetch_pack\" ]; then rm -f \"$fetch_pack\".*; fi\n" +
   "  fi\n" +
   "  rm -rf \"$1/refs/tmp\"\n" +
@@ -481,16 +496,39 @@ test "old git keeps every pack in the failed group" (w : World) {
 
 fn rgp_incompressible_bytes(seed : Int64, len : Int) -> Bytes {
   let out = Bytes::new(len)
-  let mut x = seed
-  for i in 0..<len {
-    x = x * 6364136223846793005L + 1442695040888963407L
-    out[i] = ((x >> 33) & 255L).to_int().to_byte()
+  let mut x = if seed == 0L { 1L } else { seed }
+  let mut i = 0
+  let limit = len - 7
+  while i < limit {
+    x = x ^ (x << 13)
+    x = x ^ ((x >> 7) & 0x01FFFFFFFFFFFFFFL)
+    x = x ^ (x << 17)
+    out[i] = (x & 255L).to_int().to_byte()
+    out[i + 1] = ((x >> 8) & 255L).to_int().to_byte()
+    out[i + 2] = ((x >> 16) & 255L).to_int().to_byte()
+    out[i + 3] = ((x >> 24) & 255L).to_int().to_byte()
+    out[i + 4] = ((x >> 32) & 255L).to_int().to_byte()
+    out[i + 5] = ((x >> 40) & 255L).to_int().to_byte()
+    out[i + 6] = ((x >> 48) & 255L).to_int().to_byte()
+    out[i + 7] = ((x >> 56) & 255L).to_int().to_byte()
+    i = i + 8
+  }
+  while i < len {
+    x = x ^ (x << 13)
+    x = x ^ ((x >> 7) & 0x01FFFFFFFFFFFFFFL)
+    x = x ^ (x << 17)
+    out[i] = ((x >> 8) & 255L).to_int().to_byte()
+    i = i + 1
   }
   out
 }
 
 test "P0: roll_up_packs preserves all output volumes when pack.packSizeLimit splits into multiple packs and marks every promisor volume" (w : World) {
   station_sys::set_world(w)
+  let blobs : Array[Bytes] = []
+  for i in 0..<3 {
+    blobs.push(rgp_incompressible_bytes(1000003L + i.to_int64() * 999983L, 650000))
+  }
   for as_promisor in [false, true] {
     let home = wqu_tmp_dir(if as_promisor { "gc-multivol-prom" } else { "gc-multivol" })
     let repo = home + "/data/repos/demo"
@@ -500,7 +538,7 @@ test "P0: roll_up_packs preserves all output volumes when pack.packSizeLimit spl
     let oids : Array[String] = []
     for i in 0..<3 {
       let blob_file = home + "/blob-" + i.to_string() + ".bin"
-      debug_assert(station_sys::write_file_atomic(blob_file, rgp_incompressible_bytes(1000003L + i.to_int64() * 999983L, 650000)), "write blob")
+      debug_assert(station_sys::write_file_atomic(blob_file, blobs[i]), "write blob")
       let oid = rgp_git(home, repo, ["hash-object", "-w", blob_file])
       let _ = rgp_git(home, repo, ["update-ref", "refs/blobs/b" + i.to_string(), oid])
       rgp_pack_loose(home, repo)
@@ -537,15 +575,13 @@ test "P1: real git partial clone detection handles promisor=yes, partialclonefil
     ("filter-empty", "remote.origin.partialclonefilter", ""),
     ("bad-bool", "remote.origin.promisor", "not-a-bool"),
   ]
-  let seed = wqu_tmp_dir("gc-p1-template")
-  let template = rgp_whole_clone(seed, 51)
+  let home = wqu_tmp_dir("gc-p1-template")
+  let repo = rgp_whole_clone(home, 51)
+  debug_assert(rgp_packs(repo).length() == 51, "template has 51 packs")
   for c in cases {
     let (tag, key, v) = c
-    let home = wqu_tmp_dir("gc-p1-" + tag)
-    let repo = home + "/data/repos/whole"
-    debug_assert(station_sys::mkdir_p(home + "/data/repos"), "create clone parent")
-    let (code, out) = wqu_run_sync("/bin/cp", ["-R", template, repo], home, Some(rgp_env(home)))
-    debug_assert(code == 0 && rgp_packs(repo).length() == 51, tag + ": copy 51 packs: " + out)
+    let _ = rgp_run(home, repo, ["config", "--unset-all", "remote.origin.promisor"], "", false)
+    let _ = rgp_run(home, repo, ["config", "--unset-all", "remote.origin.partialclonefilter"], "", false)
     let _ = rgp_git(home, repo, ["config", key, v])
     let real = rgp_station_git(home)
     let verbs : Array[String] = []
@@ -562,9 +598,8 @@ test "P1: real git partial clone detection handles promisor=yes, partialclonefil
     }
     station_jobs::keep_all_shared_clone_packs(station_jobs::sys_fs(), home + "/data", true, 1800000000000L, Map::new(), fn() -> Bool { false }, spy)
     debug_assert(verbs.length() == 1 && verbs[0] == "pack-objects", tag + ": expected pack-objects only, got " + verbs.join(","))
-    rgp_done(home)
   }
-  rgp_done(seed)
+  rgp_done(home)
 }
 
 test "P1: command_with_stdin and run_repo_git_captured pass non-empty stdin cleanly" (w : World) {
