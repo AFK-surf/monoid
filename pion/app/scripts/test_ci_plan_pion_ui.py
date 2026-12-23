@@ -1660,6 +1660,10 @@ class WorkflowTableTest(unittest.TestCase):
                 "python",
                 ["--keep-app-target-tests", "--exclude-dir", "pion/app/web/"],
             ),
+            "pion-client-core-test": (
+                "python3",
+                ["--keep-tests", "pion/client-core/"],
+            ),
         }
 
         def extract_cmd(job: str) -> tuple[str, list[str], list[str]]:
@@ -1690,7 +1694,7 @@ class WorkflowTableTest(unittest.TestCase):
             self.assertIsNotNone(sparse_m, f"{job}: missing sparse-checkout block")
             sparse_lines = [line.strip() for line in sparse_m.group(1).splitlines() if line.strip() and not line.strip().startswith("#")]
             excludes_tests = "!/pion/**/*_test.pion" in sparse_lines or "!*_test.pion" in sparse_lines
-            if job != "pion-ui-check":
+            if job not in ("pion-ui-check", "pion-client-core-test"):
                 self.assertIn("--keep-app-target-tests", got_flags, job)
                 if excludes_tests:
                     for target in sh.APP_TARGET_TESTS:
@@ -1815,7 +1819,7 @@ class WorkflowTableTest(unittest.TestCase):
         block = self.blocks["pion-ui-check"]
         self.assertNotIn("PY_PLAN_DONE", block)
         self.assertNotIn("nice -n 3 python3", block)
-        maybe_m = re.search(r"maybe_start_py\(\) \{.*?\n          \}", block, re.DOTALL)
+        maybe_m = re.search(r"maybe_start_py\(\) \{.*?\n            \}", block, re.DOTALL)
         self.assertIsNotNone(maybe_m)
         maybe_body = maybe_m.group(0)
         order = [
@@ -1823,9 +1827,11 @@ class WorkflowTableTest(unittest.TestCase):
             maybe_body.index('PY_CUR="py_git_mq"'),
             maybe_body.index('PY_CUR="py_git_co"'),
             maybe_body.index('PY_CUR="py_git_sh"'),
-            maybe_body.index('PY_CUR="py_sharded"'),
         ]
         self.assertEqual(order, sorted(order))
+        self.assertLess(block.index("id: start-early"), block.index("id: pin"))
+        self.assertIn("PID_PY_SHARDED=$!", block.split("id: git-prune", 1)[1])
+        self.assertLess(block.index("PIONC_READY=1"), block.index("PID_PY_SHARDED=$!"))
         for script in (
             "test_check_android_java.py",
             "test_ci_mq_artifact.py",
@@ -2580,33 +2586,44 @@ class ClientCoreCasSeedTest(unittest.TestCase):
         import ci_plan_pion_ui as m
         with open(WORKFLOW_PATH, encoding="utf-8") as f:
             text = f.read()
-        steps = re.findall(r"- name: Key the client-core CAS by its sources and pionc\n(?:.*\n){0,6}?.*hashFiles\(([^)]*)\)", text)
-        self.assertEqual(len(steps), 2)
+        blocks = _job_blocks(text)
+        core_test_block = blocks["pion-client-core-test"]
+        core_test_m = re.search(
+            r'src_hash="\$\(python3 pion/app/scripts/ci_src_hash\.py\s+(.*?)\)"',
+            core_test_block,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(core_test_m, "pion-client-core-test must compute src_hash via ci_src_hash.py")
+        test_specs = re.findall(r"HEAD:(pion/[\w/-]+)", re.sub(r"\\\s*\n", " ", core_test_m.group(1)))
+        self.assertTrue(test_specs, core_test_m.group(1))
+        test_pos = [f"{p}/**" for p in test_specs]
+        contract_steps = re.findall(
+            r"- name: Key the client-core CAS by its sources and pionc\n(?:.*\n){0,6}?.*hashFiles\(([^)]*)\)",
+            blocks["pion-client-core-contract"],
+        )
+        self.assertEqual(len(contract_steps), 1)
         self.assertNotIn("client_core_contract", m.SCHEDULE_CACHE_RUNS)
         self.assertEqual(m.MAIN_CACHE_SEED_INPUTS["client_core_contract"], m.MAIN_CACHE_SEED_INPUTS["client_core_test"])
         self.assertEqual(m.MAIN_SOFT_CACHE_SEED_INPUTS["client_core_contract"], m.MAIN_SOFT_CACHE_SEED_INPUTS["client_core_test"])
         hard_seeds = m.MAIN_CACHE_SEED_INPUTS["client_core_test"]
         foundational_seeds = m.MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS["client_core_test"]
         soft_seeds = m.MAIN_SOFT_CACHE_SEED_INPUTS["client_core_test"]
-        pos_lists: list[list[str]] = []
-        for idx, args in enumerate(steps):
-            globs = re.findall(r"'([^']+)'", args)
-            self.assertTrue(globs, args)
-            pos = [g for g in globs if not g.startswith("!")]
-            neg = [g for g in globs if g.startswith("!")]
-            self.assertTrue(pos, args)
-            pos_lists.append(pos)
-            for g in pos:
-                self.assertTrue(g.endswith("/**"), g)
-                self.assertIn(g[:-2], soft_seeds, f"{g} keys the client-core CAS but does not soft-seed main's")
-            md_neg = [f"!{g}/*.md" for g in pos]
-            if idx == 0:
-                self.assertEqual(neg, md_neg, f"negative markdown globs must match positive dirs: {args}")
-            else:
-                # pion-client-core-contract excludes unused *_test.pion and *_wbtest*.pion from both checkout and CAS key
-                expected_neg = md_neg + [f"!{g}/*_test.pion" for g in pos] + [f"!{g}/*_wbtest*.pion" for g in pos]
-                self.assertEqual(neg, expected_neg, f"contract negative globs must match positive dirs: {args}")
-        self.assertEqual(pos_lists[0], pos_lists[1])
+        for g in test_pos:
+            self.assertIn(g[:-2], soft_seeds, f"{g} keys the client-core CAS but does not soft-seed main's")
+        args = contract_steps[0]
+        globs = re.findall(r"'([^']+)'", args)
+        self.assertTrue(globs, args)
+        contract_pos = [g for g in globs if not g.startswith("!")]
+        contract_neg = [g for g in globs if g.startswith("!")]
+        self.assertTrue(contract_pos, args)
+        for g in contract_pos:
+            self.assertTrue(g.endswith("/**"), g)
+            self.assertIn(g[:-2], soft_seeds, f"{g} keys the client-core CAS but does not soft-seed main's")
+        md_neg = [f"!{g}/*.md" for g in contract_pos]
+        # pion-client-core-contract excludes unused *_test.pion and *_wbtest*.pion from both checkout and CAS key
+        expected_neg = md_neg + [f"!{g}/*_test.pion" for g in contract_pos] + [f"!{g}/*_wbtest*.pion" for g in contract_pos]
+        self.assertEqual(contract_neg, expected_neg, f"contract negative globs must match positive dirs: {args}")
+        self.assertEqual(set(test_pos), set(contract_pos))
         expected_hard = frozenset({
             "pion/app/TOOLCHAIN",
             "pion/app/TOOLCHAIN_SEED",

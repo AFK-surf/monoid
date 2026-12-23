@@ -64,12 +64,6 @@ runs:
             PRE_VER="$nv"
             return 0
           }
-          if path_node=$(command -v node 2>/dev/null) && check_node24 "$path_node"; then
-            echo "Using preinstalled v$PRE_VER ($path_node)"
-            echo "kept=true" >> "$GITHUB_OUTPUT"
-            echo "preinstalled=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           if [ -n "${RUNNER_TOOL_CACHE:-}" ] && [ -d "$RUNNER_TOOL_CACHE/node" ]; then
             while IFS= read -r dir; do
               [ -n "$dir" ] || continue
@@ -86,6 +80,12 @@ runs:
           | awk '{ n = split($0, p, "/"); m = split(p[n], vp, "."); if (m == 3 && vp[1] == "24" && vp[2] ~ /^[0-9]+$/ && vp[3] ~ /^[0-9]+$/) printf "%06d %06d %06d\t%s\n", vp[1], vp[2], vp[3], $0 }' \
           | LC_ALL=C sort -r | cut -f2-)
         EOF
+          fi
+          if path_node=$(command -v node 2>/dev/null) && check_node24 "$path_node"; then
+            echo "Using preinstalled v$PRE_VER ($path_node)"
+            echo "kept=true" >> "$GITHUB_OUTPUT"
+            echo "preinstalled=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
         fi
         [ ! -f "$d.complete" ] || echo "kept=true" >> "$GITHUB_OUTPUT"

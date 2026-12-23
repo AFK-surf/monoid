@@ -810,6 +810,356 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
+      # Pure source/Node/Python/system-cc gates (zero dependency on pionc, ~/.cache/pion/*, or PION_TOKEN):
+      # start them immediately after checkout so static_a (7-10s), C host tests, and nice -n 10 Python lanes
+      # overlap pin, toolchain/git/CAS restores, and linux-linker.
+      - name: Start early static gates and script tests in background
+        id: start-early
+        env:
+          PY_JAVA: ${{ needs.plan.outputs.py_java }}
+          PY_PLAN: ${{ needs.plan.outputs.py_plan }}
+          PY_GIT_MQ: ${{ needs.plan.outputs.py_git_mq }}
+          PY_GIT_CO: ${{ needs.plan.outputs.py_git_co }}
+          PY_GIT_SH: ${{ needs.plan.outputs.py_git_sh }}
+          STATIC_B: ${{ needs.plan.outputs.static_b }}
+          STATIC_C: ${{ needs.plan.outputs.static_c }}
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/early-static-bg.pid" "$RUNNER_TEMP/early-static-bg.status" "$RUNNER_TEMP/early-static-bg.status.tmp" "$RUNNER_TEMP/early-static-fail.txt" \
+            "$RUNNER_TEMP/early-py-bg.pid" "$RUNNER_TEMP/early-py-bg.status" "$RUNNER_TEMP/early-py-bg.status.tmp" "$RUNNER_TEMP/early-py-fail.txt" \
+            "$RUNNER_TEMP/early-logs-printed" \
+            "$RUNNER_TEMP/win_warm.log" "$RUNNER_TEMP/static_a.log" "$RUNNER_TEMP/static_struct_self.log" "$RUNNER_TEMP/static_struct.log" \
+            "$RUNNER_TEMP/static_hermes.log" "$RUNNER_TEMP/static_b.log" "$RUNNER_TEMP/static_c.log" \
+            "$RUNNER_TEMP/py_plan.log" "$RUNNER_TEMP/py_java.log" "$RUNNER_TEMP/py_git_mq.log" "$RUNNER_TEMP/py_git_co.log" "$RUNNER_TEMP/py_git_sh.log" \
+            "$RUNNER_TEMP/t_win_warm.txt" "$RUNNER_TEMP/t_static_a.txt" "$RUNNER_TEMP/t_static_b.txt" "$RUNNER_TEMP/t_static_c.txt" \
+            "$RUNNER_TEMP/t_py_plan.txt" "$RUNNER_TEMP/t_py_java.txt" "$RUNNER_TEMP/t_py_git_mq.txt" "$RUNNER_TEMP/t_py_git_co.txt" "$RUNNER_TEMP/t_py_git_sh.txt"
+          nohup setsid env -u GITHUB_ENV -u GH_TOKEN -u PION_TOKEN STILLFAIL_APP_MOD="$PWD/pion/app" bash -c '
+            set -uo pipefail
+            rtmp="$1"
+            PID_WIN_WARM=""
+            PID_STATIC_A=""; PID_STATIC_STRUCT_SELF=""; PID_STATIC_STRUCT=""; PID_STATIC_HERMES=""
+            PID_STATIC_B=""; PID_STATIC_C=""
+            PENDING=0
+            kill_all() {
+              local p
+              for p in "$PID_WIN_WARM" "$PID_STATIC_A" "$PID_STATIC_STRUCT_SELF" "$PID_STATIC_STRUCT" "$PID_STATIC_HERMES" "$PID_STATIC_B" "$PID_STATIC_C"; do
+                if [ -n "$p" ] && [ "$p" -gt 1 ]; then
+                  kill "$p" 2>/dev/null || true
+                fi
+              done
+              for p in "$PID_WIN_WARM" "$PID_STATIC_A" "$PID_STATIC_STRUCT_SELF" "$PID_STATIC_STRUCT" "$PID_STATIC_HERMES" "$PID_STATIC_B" "$PID_STATIC_C"; do
+                if [ -n "$p" ] && [ "$p" -gt 1 ]; then
+                  wait "$p" 2>/dev/null || true
+                fi
+              done
+            }
+            finish() {
+              local frc="$1"
+              printf "%s\n" "$frc" > "$rtmp/early-static-bg.status.tmp"
+              mv "$rtmp/early-static-bg.status.tmp" "$rtmp/early-static-bg.status"
+              exit "$frc"
+            }
+            trap "trap - TERM; kill_all; finish 143" TERM
+            (
+              set -euo pipefail
+              t="$(date +%s)"
+              python3 -m unittest discover -s .github -p "test_win_warm.py" > "$rtmp/win_warm.log" 2>&1
+              echo "win_warm: $(( $(date +%s) - t ))s" > "$rtmp/t_win_warm.txt"
+            ) &
+            PID_WIN_WARM=$!
+            PENDING=$((PENDING + 1))
+
+            (
+              set -euo pipefail
+              t="$(date +%s)"
+              node -v
+              sh pion/app/scripts/check-hygiene.sh
+              sh pion/app/scripts/check-invar-pin.sh
+              sh pion/app/scripts/check-toolchain.sh
+              sh pion/app/scripts/check-toolchain.sh --self-test
+              # (what macOS bash 3.2, its /bin/bash and /bin/sh, cannot parse in pion/app/scripts shell scripts)
+              python3 pion/app/scripts/check-shell-syntax.py
+              # (every network op arguments as the Pion side and bridge.ts send them, against what client/shell reads)
+              node --test pion/client-core/test/shell-contract-parity.test.mjs
+              echo "static_a: $(( $(date +%s) - t ))s" > "$rtmp/t_static_a.txt"
+            ) > "$rtmp/static_a.log" 2>&1 &
+            PID_STATIC_A=$!
+            PENDING=$((PENDING + 1))
+
+            (
+              set -euo pipefail
+              node pion/client-core/scripts/check-structure.mjs --self-test
+            ) > "$rtmp/static_struct_self.log" 2>&1 &
+            PID_STATIC_STRUCT_SELF=$!
+            PENDING=$((PENDING + 1))
+
+            (
+              set -euo pipefail
+              node pion/client-core/scripts/check-structure.mjs
+            ) > "$rtmp/static_struct.log" 2>&1 &
+            PID_STATIC_STRUCT=$!
+            PENDING=$((PENDING + 1))
+
+            (
+              set -euo pipefail
+              # the STILLFAIL_CORE=pion apps zero-Hermes gate, fail-closed, on this runner ELF programs
+              sh pion/app/scripts/check-zero-hermes-test.sh
+            ) > "$rtmp/static_hermes.log" 2>&1 &
+            PID_STATIC_HERMES=$!
+            PENDING=$((PENDING + 1))
+
+            if [ "${STATIC_B:-true}" = "false" ]; then
+              echo "static_b: skipped (unchanged inputs)" > "$rtmp/static_b.log"
+              echo "static_b: skipped" > "$rtmp/t_static_b.txt"
+            else
+              (
+                set -euo pipefail
+                t="$(date +%s)"
+                printf "#include \"pion_core_engine.h\"\n" | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native -x c -
+                printf "#include \"pion_core_engine.h\"\n" | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native -x c++ -
+                cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
+                cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfreplay/native/pion_sfreplay_trace.c
+                cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfscreens/native/pion_sfscreens_text.c
+                cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/stillfail/native/pion_stillfail_stub.c
+                cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
+                # host_tell reports borrowed UTF-8 slices: Windows pure logic, and Android JNI over a made-up JavaVM (the image JDK jni.h)
+                cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c -o "$rtmp/stillfail_reports_win_test"
+                "$rtmp/stillfail_reports_win_test"
+                cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+                  pion/app/packages/stillfail_host/native/stillfail_reports_android_test.c -lpthread -o "$rtmp/stillfail_reports_android_test"
+                "$rtmp/stillfail_reports_android_test"
+                cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+                  pion/app/packages/stillfail_host/native/stillfail_host_android_test.c -lpthread -o "$rtmp/stillfail_host_android_test"
+                "$rtmp/stillfail_host_android_test"
+                cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
+                echo "static_b: $(( $(date +%s) - t ))s" > "$rtmp/t_static_b.txt"
+              ) > "$rtmp/static_b.log" 2>&1 &
+              PID_STATIC_B=$!
+              PENDING=$((PENDING + 1))
+            fi
+
+            if [ "${STATIC_C:-true}" = "false" ]; then
+              echo "static_c: skipped (unchanged inputs)" > "$rtmp/static_c.log"
+              echo "static_c: skipped" > "$rtmp/t_static_c.txt"
+            else
+              (
+                set -euo pipefail
+                t="$(date +%s)"
+                # the glue as the app compiles it (PION_CORE_IN_PION_APP)
+                cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -DPION_CORE_IN_PION_APP -Ipion/client-core/packages/core_abi/native \
+                  -Ipion/app/native -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
+                # the Pion core place on Windows, where the Hermes core win_core.c kept its, for every variant (pure logic)
+                cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$rtmp/stillfail_host_win_dir_test"
+                "$rtmp/stillfail_host_win_dir_test"
+                # the voice input microphone pieces and messages, every platform (speech_pcm.h, pure C)
+                cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/speech_pcm_test.c -lm -o "$rtmp/speech_pcm_test"
+                "$rtmp/speech_pcm_test"
+                # what the hosts hand the station installer, Windows uninstall command (bin/stillfail.ps1, word for word),
+                # monoid->stillfail station home resolution, and Windows setup.c station_with_app decision
+                cc -Wall -Werror -Ipion/app/native pion/app/native/station_install_test.c -o "$rtmp/station_install_test"
+                "$rtmp/station_install_test"
+                cc -Wall -Werror -Ipion/app/native pion/app/native/station_uninstall_test.c -o "$rtmp/station_uninstall_test"
+                (cd pion/app && "$rtmp/station_uninstall_test")
+                cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_home_test.c -o "$rtmp/station_home_test"
+                "$rtmp/station_home_test"
+                # what the desktop hosts local_station says, kept and looked at on a thread of its own (POSIX threads)
+                cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_snap_test.c -lpthread -o "$rtmp/station_snap_test"
+                "$rtmp/station_snap_test"
+                # the station the app runs itself: its release unpacked, its door, its end, the login shell PATH
+                cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -pthread -Ipion/app/native pion/app/native/station_own_test.c -o "$rtmp/station_own_test"
+                "$rtmp/station_own_test"
+                cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_with_app_test.c -o "$rtmp/station_with_app_test"
+                "$rtmp/station_with_app_test"
+                # the Windows installer dialog words: LANGID mapping and format safety (setup_lang.h, pure C)
+                cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/setup_lang_test.c -o "$rtmp/setup_lang_test"
+                "$rtmp/setup_lang_test"
+                echo "static_c: $(( $(date +%s) - t ))s" > "$rtmp/t_static_c.txt"
+              ) > "$rtmp/static_c.log" 2>&1 &
+              PID_STATIC_C=$!
+              PENDING=$((PENDING + 1))
+            fi
+
+            while [ "$PENDING" -gt 0 ]; do
+              done_pid=""
+              rc=0
+              wait -n -p done_pid || rc=$?
+              if [ -z "$done_pid" ]; then
+                echo "wait -n returned empty pid (rc=$rc)" > "$rtmp/early-static-fail.txt"
+                kill_all
+                finish 1
+              fi
+              PENDING=$((PENDING - 1))
+              case "$done_pid" in
+                "$PID_WIN_WARM") PID_WIN_WARM=""; name="win_warm" ;;
+                "$PID_STATIC_A") PID_STATIC_A=""; name="static_a" ;;
+                "$PID_STATIC_STRUCT_SELF") PID_STATIC_STRUCT_SELF=""; name="static_struct_self" ;;
+                "$PID_STATIC_STRUCT") PID_STATIC_STRUCT=""; name="static_struct" ;;
+                "$PID_STATIC_HERMES") PID_STATIC_HERMES=""; name="static_hermes" ;;
+                "$PID_STATIC_B") PID_STATIC_B=""; name="static_b" ;;
+                "$PID_STATIC_C") PID_STATIC_C=""; name="static_c" ;;
+                *) name="unknown($done_pid)" ;;
+              esac
+              if [ "$rc" -ne 0 ]; then
+                echo "$name (exit $rc)" > "$rtmp/early-static-fail.txt"
+                kill_all
+                finish "$rc"
+              fi
+            done
+            finish 0
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/early-static-bg.pid"
+
+          # Run py_plan (4 fresh --shard processes) and the 4 non-pionc script tests (LPT FIFO) in two nice -n 10 slots
+          # from T=0 so they overlap cache restores and yield to pionc and Phase 2 native suites on 4 vCPUs.
+          nohup setsid env -u GITHUB_ENV -u GH_TOKEN -u PION_TOKEN STILLFAIL_APP_MOD="$PWD/pion/app" bash -c '
+            set -uo pipefail
+            rtmp="$1"
+            PID_PY_PLAN=""; PID_PY=""
+            PY_CUR=""
+            PY_JAVA_DONE=0; PY_GIT_MQ_DONE=0; PY_GIT_CO_DONE=0; PY_GIT_SH_DONE=0
+            PENDING=0
+            kill_all() {
+              local p
+              for p in "$PID_PY_PLAN" "$PID_PY"; do
+                if [ -n "$p" ] && [ "$p" -gt 1 ]; then
+                  kill "$p" 2>/dev/null || true
+                fi
+              done
+              for p in "$PID_PY_PLAN" "$PID_PY"; do
+                if [ -n "$p" ] && [ "$p" -gt 1 ]; then
+                  wait "$p" 2>/dev/null || true
+                fi
+              done
+            }
+            finish() {
+              local frc="$1"
+              printf "%s\n" "$frc" > "$rtmp/early-py-bg.status.tmp"
+              mv "$rtmp/early-py-bg.status.tmp" "$rtmp/early-py-bg.status"
+              exit "$frc"
+            }
+            trap "trap - TERM; kill_all; finish 143" TERM
+            maybe_start_py() {
+              [ -z "$PID_PY" ] || return 0
+              if [ "$PY_JAVA_DONE" -eq 0 ]; then
+                PY_CUR="py_java"
+                (
+                  set -euo pipefail
+                  t="$(date +%s)"
+                  nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$rtmp/py_java.log" 2>&1
+                  echo "py_java: $(( $(date +%s) - t ))s" > "$rtmp/t_py_java.txt"
+                ) &
+                PID_PY=$!
+                PENDING=$((PENDING + 1))
+              elif [ "$PY_GIT_MQ_DONE" -eq 0 ]; then
+                PY_CUR="py_git_mq"
+                (
+                  set -euo pipefail
+                  t="$(date +%s)"
+                  nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_mac_reuse.py > "$rtmp/py_git_mq.log" 2>&1
+                  echo "py_git_mq: $(( $(date +%s) - t ))s" > "$rtmp/t_py_git_mq.txt"
+                ) &
+                PID_PY=$!
+                PENDING=$((PENDING + 1))
+              elif [ "$PY_GIT_CO_DONE" -eq 0 ]; then
+                PY_CUR="py_git_co"
+                (
+                  set -euo pipefail
+                  t="$(date +%s)"
+                  nice -n 10 python3 pion/app/scripts/test_prune_pion_git_cache.py > "$rtmp/py_git_co.log" 2>&1
+                  nice -n 10 python3 pion/app/scripts/test_pion_git_checkouts.py >> "$rtmp/py_git_co.log" 2>&1
+                  echo "py_git_co: $(( $(date +%s) - t ))s" > "$rtmp/t_py_git_co.txt"
+                ) &
+                PID_PY=$!
+                PENDING=$((PENDING + 1))
+              elif [ "$PY_GIT_SH_DONE" -eq 0 ]; then
+                PY_CUR="py_git_sh"
+                (
+                  set -euo pipefail
+                  t="$(date +%s)"
+                  nice -n 10 python3 pion/app/scripts/test_check_shell_syntax.py > "$rtmp/py_git_sh.log" 2>&1
+                  echo "py_git_sh: $(( $(date +%s) - t ))s" > "$rtmp/t_py_git_sh.txt"
+                ) &
+                PID_PY=$!
+                PENDING=$((PENDING + 1))
+              fi
+            }
+
+            if [ "${PY_PLAN:-true}" = "false" ]; then
+              echo "py_plan: skipped (unchanged inputs)" > "$rtmp/py_plan.log"
+              echo "py_plan: skipped" > "$rtmp/t_py_plan.txt"
+            else
+              (
+                set -euo pipefail
+                t="$(date +%s)"
+                nice -n 10 python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$rtmp/py_plan.log" 2>&1
+                echo "py_plan: $(( $(date +%s) - t ))s" > "$rtmp/t_py_plan.txt"
+              ) &
+              PID_PY_PLAN=$!
+              PENDING=$((PENDING + 1))
+            fi
+
+            if [ "${PY_JAVA:-true}" = "false" ]; then
+              echo "py_java: skipped (unchanged inputs)" > "$rtmp/py_java.log"
+              echo "py_java: skipped" > "$rtmp/t_py_java.txt"
+              PY_JAVA_DONE=1
+            fi
+            if [ "${PY_GIT_MQ:-true}" = "false" ]; then
+              echo "py_git_mq: skipped (unchanged inputs)" > "$rtmp/py_git_mq.log"
+              echo "py_git_mq: skipped" > "$rtmp/t_py_git_mq.txt"
+              PY_GIT_MQ_DONE=1
+            fi
+            if [ "${PY_GIT_CO:-true}" = "false" ]; then
+              echo "py_git_co: skipped (unchanged inputs)" > "$rtmp/py_git_co.log"
+              echo "py_git_co: skipped" > "$rtmp/t_py_git_co.txt"
+              PY_GIT_CO_DONE=1
+            fi
+            if [ "${PY_GIT_SH:-true}" = "false" ]; then
+              echo "py_git_sh: skipped (unchanged inputs)" > "$rtmp/py_git_sh.log"
+              echo "py_git_sh: skipped" > "$rtmp/t_py_git_sh.txt"
+              PY_GIT_SH_DONE=1
+            fi
+
+            maybe_start_py
+
+            while [ "$PENDING" -gt 0 ]; do
+              done_pid=""
+              rc=0
+              wait -n -p done_pid || rc=$?
+              if [ -z "$done_pid" ]; then
+                echo "wait -n returned empty pid (rc=$rc)" > "$rtmp/early-py-fail.txt"
+                kill_all
+                finish 1
+              fi
+              PENDING=$((PENDING - 1))
+              if [ "$done_pid" = "$PID_PY_PLAN" ]; then
+                PID_PY_PLAN=""
+                name="py_plan"
+              elif [ "$done_pid" = "$PID_PY" ]; then
+                PID_PY=""
+                name="$PY_CUR"
+                case "$PY_CUR" in
+                  py_java) PY_JAVA_DONE=1 ;;
+                  py_git_mq) PY_GIT_MQ_DONE=1 ;;
+                  py_git_co) PY_GIT_CO_DONE=1 ;;
+                  py_git_sh) PY_GIT_SH_DONE=1 ;;
+                esac
+                PY_CUR=""
+                if [ "$rc" -eq 0 ]; then
+                  maybe_start_py
+                fi
+              else
+                name="unknown($done_pid)"
+              fi
+              if [ "$rc" -ne 0 ]; then
+                echo "$name (exit $rc)" > "$rtmp/early-py-fail.txt"
+                kill_all
+                finish "$rc"
+              fi
+            done
+            finish 0
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/early-py-bg.pid"
+
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
@@ -860,10 +1210,11 @@ jobs:
 
       - uses: ./.github/actions/linux-linker
 
-      # Single dependency-driven DAG step (after all three restores so background workers share one step lifetime):
+      # Single dependency-driven DAG step (after all three restores so Pion/git-cache workers share one step lifetime;
+      # non-pionc static gates and the 5 non-pionc script tests already started in `start-early`):
       # - marks pion-ui-cas-start synchronously before any pionc build/test runs (preserves pack-ci --used-since & find -newer)
-      # - runs win_warm, static gates, repo access, py_plan (4-process --shard under nice -n 10), and a 1-slot FIFO nice -n 10 lane for the other 5 script tests (py_java -> py_git_mq -> py_git_co -> py_git_sh -> py_sharded after pionc ready)
-      # - on warm toolchain hit, marks PIONC_READY=1 and launches fmt and fetch_deps immediately; on cold miss, gates all $PIONC work on build
+      # - runs repo access check, and collects early-static-bg / early-py-bg fail-closed via wait_bg
+      # - on warm toolchain hit, marks PIONC_READY=1 and launches py_sharded, fmt, and fetch_deps immediately; on cold miss, gates all $PIONC work on build
       # - after fetch_deps (and synchronous prune on main/dispatch cache miss), launches core_app_calls + check_ui/check_app -> Phase 2
       - name: Static gates, fetch deps, pion workspace check (all 30 pkgs), tests & wasm32 builds
         id: git-prune
@@ -873,15 +1224,8 @@ jobs:
           USE_SEED: ${{ steps.pin.outputs.use_seed }}
           TC_CACHE_HIT: ${{ steps.toolchain-cache.outputs.cache-hit }}
           GIT_CACHE_HIT: ${{ steps.git-cache.outputs.cache-hit }}
-          PY_JAVA: ${{ needs.plan.outputs.py_java }}
-          PY_PLAN: ${{ needs.plan.outputs.py_plan }}
           PY_SHARDED: ${{ needs.plan.outputs.py_sharded }}
-          PY_GIT_MQ: ${{ needs.plan.outputs.py_git_mq }}
-          PY_GIT_CO: ${{ needs.plan.outputs.py_git_co }}
-          PY_GIT_SH: ${{ needs.plan.outputs.py_git_sh }}
           CORE_CALLS: ${{ needs.plan.outputs.core_calls }}
-          STATIC_B: ${{ needs.plan.outputs.static_b }}
-          STATIC_C: ${{ needs.plan.outputs.static_c }}
         run: |
           set -euo pipefail
           # Mark the restored Pion CAS before any pionc build/test starts (save-budget checks files newer than this).
@@ -895,54 +1239,55 @@ jobs:
           unset PION_TOKEN
 
           PREFIX="$HOME/.cache/pion-ui-toolchain/$PION_SHA"
-          PID_WIN_WARM=""
-          PID_STATIC_A=""; PID_STATIC_STRUCT_SELF=""; PID_STATIC_STRUCT=""; PID_STATIC_HERMES=""
-          PID_STATIC_B=""; PID_STATIC_C=""; PID_ACCESS=""
+          PID_ACCESS=""
           PID_BUILD=""; PID_FMT=""; PID_FETCH_DEPS=""; PID_CORE_CALLS=""
           PID_CHK_UI=""; PID_CHK_APP=""
-          PID_SF=""; PID_APP=""; PID_AUX=""; PID_PY_PLAN=""; PID_PY=""
-          AUX_CUR=""; PY_CUR=""
+          PID_SF=""; PID_APP=""; PID_AUX=""; PID_PY_SHARDED=""
+          AUX_CUR=""
           PIONC_READY=0
-          PY_JAVA_DONE=0; PY_GIT_MQ_DONE=0
-          PY_GIT_CO_DONE=0; PY_GIT_SH_DONE=0; PY_SHARDED_DONE=0
           UI_OK=0; APP_OK=0
           UI_OTHER_DONE=0; WASM_UI_DONE=0; WASM_CORE_DONE=0
           CHK_LEFT=2
           T_CHK0=0; T1=0
-          RC_WIN_WARM=0
-          RC_STATIC_A=0; RC_STATIC_STRUCT_SELF=0; RC_STATIC_STRUCT=0; RC_STATIC_HERMES=0
-          RC_STATIC_B=0; RC_STATIC_C=0; RC_ACCESS=0
+          RC_ACCESS=0
           RC_BUILD=0; RC_FMT=0; RC_FETCH_DEPS=0; RC_CORE_CALLS=0
           RC_CHK_UI=0; RC_CHK_APP=0
           RC_SF=0; RC_APP=0; RC_UI_OTHER=0; RC_WASM_UI=0; RC_WASM_CORE=0
-          RC_PY_SHARDED=0; RC_PY_PLAN=0; RC_PY_JAVA=0
-          RC_PY_GIT_CO=0; RC_PY_GIT_SH=0; RC_PY_GIT_MQ=0
+          RC_PY_SHARDED=0
           PENDING=0
+
+          kill_bg() {
+            local prefix spid
+            for prefix in early-static-bg early-py-bg; do
+              if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
+                spid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+                [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
+              fi
+            done
+          }
 
           kill_active() {
             local p
-            for p in "$PID_WIN_WARM" \
-                     "$PID_STATIC_A" "$PID_STATIC_STRUCT_SELF" "$PID_STATIC_STRUCT" "$PID_STATIC_HERMES" \
-                     "$PID_STATIC_B" "$PID_STATIC_C" "$PID_ACCESS" \
+            kill_bg
+            for p in "$PID_ACCESS" \
                      "$PID_BUILD" "$PID_FMT" "$PID_FETCH_DEPS" "$PID_CORE_CALLS" \
-                     "$PID_CHK_UI" "$PID_CHK_APP" "$PID_SF" "$PID_APP" "$PID_AUX" "$PID_PY_PLAN" "$PID_PY"; do
-              if [ -n "$p" ] && [ "$p" -gt 0 ]; then
+                     "$PID_CHK_UI" "$PID_CHK_APP" "$PID_SF" "$PID_APP" "$PID_AUX" "$PID_PY_SHARDED"; do
+              if [ -n "$p" ] && [ "$p" -gt 1 ]; then
                 kill "$p" 2>/dev/null || true
               fi
             done
-            for p in "$PID_WIN_WARM" \
-                     "$PID_STATIC_A" "$PID_STATIC_STRUCT_SELF" "$PID_STATIC_STRUCT" "$PID_STATIC_HERMES" \
-                     "$PID_STATIC_B" "$PID_STATIC_C" "$PID_ACCESS" \
+            for p in "$PID_ACCESS" \
                      "$PID_BUILD" "$PID_FMT" "$PID_FETCH_DEPS" "$PID_CORE_CALLS" \
-                     "$PID_CHK_UI" "$PID_CHK_APP" "$PID_SF" "$PID_APP" "$PID_AUX" "$PID_PY_PLAN" "$PID_PY"; do
-              if [ -n "$p" ] && [ "$p" -gt 0 ]; then
+                     "$PID_CHK_UI" "$PID_CHK_APP" "$PID_SF" "$PID_APP" "$PID_AUX" "$PID_PY_SHARDED"; do
+              if [ -n "$p" ] && [ "$p" -gt 1 ]; then
                 wait "$p" 2>/dev/null || true
               fi
             done
           }
 
           dump_logs() {
-            local f
+            local mode="${1:-fail}" f
+            : > "$RUNNER_TEMP/early-logs-printed"
             for f in win_warm static_a static_struct_self static_struct static_hermes static_b static_c access \
                      build pionc_version fmt fetch_deps git_prune core_calls \
                      py_sharded py_plan py_java py_git_co py_git_sh py_git_mq; do
@@ -953,9 +1298,60 @@ jobs:
             done
             cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" 2>/dev/null || true
             for f in sf_and_motion.log test_ui_other.json test_app.json wasm_ui.log wasm_core.log; do
+              if [ "$f" = "test_app.json" ] && [ "$mode" = "final" ] && [ "$RC_APP" -eq 0 ] && [ -z "$PID_APP" ]; then
+                continue
+              fi
               if [ -f "$RUNNER_TEMP/$f" ]; then
                 echo "== $f"
                 cat "$RUNNER_TEMP/$f" 2>/dev/null || true
+              fi
+            done
+          }
+
+          wait_bg() {
+            local prefix="$1" label="$2"
+            local pid_file="$RUNNER_TEMP/$prefix.pid"
+            local status_file="$RUNNER_TEMP/$prefix.status"
+            local pid=""
+            [ -f "$pid_file" ] && pid="$(cat "$pid_file")"
+            if [ -z "$pid" ] && [ ! -s "$status_file" ]; then
+              echo "::error::$label was not started (missing $prefix.pid and $prefix.status)"
+              return 1
+            fi
+            local wait_deadline=$(( ${JOB_END:-$(( $(date +%s) + 120 ))} - 14 ))
+            while [ ! -s "$status_file" ]; do
+              if [ "$(date +%s)" -ge "$wait_deadline" ]; then
+                echo "::error::$label did not finish before wait deadline"
+                [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && kill -- "-$pid" 2>/dev/null || true
+                return 124
+              fi
+              if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+                [ ! -s "$status_file" ] || break
+                echo "::error::$label exited without status"
+                return 1
+              fi
+              sleep 0.1
+            done
+            local rc
+            rc="$(cat "$status_file")"
+            [[ "$rc" =~ ^[0-9]+$ ]] || { echo "::error::$label wrote invalid status '$rc'"; return 1; }
+            return "$rc"
+          }
+
+          check_early_nonblock() {
+            local prefix label rc fail_file
+            for prefix in early-static-bg early-py-bg; do
+              if [ -s "$RUNNER_TEMP/$prefix.status" ]; then
+                rc="$(cat "$RUNNER_TEMP/$prefix.status")"
+                if ! [[ "$rc" =~ ^[0-9]+$ ]] || [ "$rc" -ne 0 ]; then
+                  label="$prefix"
+                  fail_file="$RUNNER_TEMP/${prefix%-bg}-fail.txt"
+                  [ ! -s "$fail_file" ] || label="$prefix: $(cat "$fail_file")"
+                  echo "::error::$label failed ($rc)"
+                  kill_active
+                  dump_logs
+                  exit 1
+                fi
               fi
             done
           }
@@ -1003,60 +1399,6 @@ jobs:
             fi
           }
 
-          # Run py_plan (4 fresh --shard processes) in its own nice -n 10 lane alongside the other 5 nice -n 10 script lanes
-          # in a single FIFO slot with py_java first (LPT). PR #15275 tested nice -n 3 (~51% CFS weight) and regressed the
-          # critical path on 4 vCPUs (13_core_app 26-33s -> 45-49s, sf+motion 23-33s -> 43-47s, MQ check_app 6-7s -> 19s);
-          # PR #15269's nice -n 10 LPT order finished Phase 2 faster (step total 36-43s).
-          maybe_start_py() {
-            [ -z "$PID_PY" ] || return 0
-            if [ "$PY_JAVA_DONE" -eq 0 ]; then
-              PY_CUR="py_java"
-              (
-                t="$(date +%s)"
-                nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
-                echo "py_java: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_java.txt"
-              ) &
-              PID_PY=$!
-              PENDING=$((PENDING + 1))
-            elif [ "$PY_GIT_MQ_DONE" -eq 0 ]; then
-              PY_CUR="py_git_mq"
-              (
-                t="$(date +%s)"
-                nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_mac_reuse.py > "$RUNNER_TEMP/py_git_mq.log" 2>&1
-                echo "py_git_mq: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_mq.txt"
-              ) &
-              PID_PY=$!
-              PENDING=$((PENDING + 1))
-            elif [ "$PY_GIT_CO_DONE" -eq 0 ]; then
-              PY_CUR="py_git_co"
-              (
-                t="$(date +%s)"
-                nice -n 10 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py' > "$RUNNER_TEMP/py_git_co.log" 2>&1
-                echo "py_git_co: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_co.txt"
-              ) &
-              PID_PY=$!
-              PENDING=$((PENDING + 1))
-            elif [ "$PY_GIT_SH_DONE" -eq 0 ]; then
-              PY_CUR="py_git_sh"
-              (
-                t="$(date +%s)"
-                nice -n 10 python3 pion/app/scripts/test_check_shell_syntax.py > "$RUNNER_TEMP/py_git_sh.log" 2>&1
-                echo "py_git_sh: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_sh.txt"
-              ) &
-              PID_PY=$!
-              PENDING=$((PENDING + 1))
-            elif [ "$PIONC_READY" -eq 1 ] && [ "$PY_SHARDED_DONE" -eq 0 ]; then
-              PY_CUR="py_sharded"
-              (
-                t="$(date +%s)"
-                nice -n 10 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1
-                echo "py_sharded: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_sharded.txt"
-              ) &
-              PID_PY=$!
-              PENDING=$((PENDING + 1))
-            fi
-          }
-
           on_pionc_ready() {
             if [ ! -x "$PREFIX/bin/pionc" ]; then
               echo "::error::Pinned pionc missing at $PREFIX/bin/pionc"
@@ -1074,13 +1416,19 @@ jobs:
               exit 1
             fi
             echo "toolchain_ready=true" >> "$GITHUB_OUTPUT"
+            PIONC_READY=1
             if [ "${PY_SHARDED:-true}" = "false" ]; then
               echo "py_sharded: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_sharded.log"
               echo "py_sharded: skipped" > "$RUNNER_TEMP/t_py_sharded.txt"
-              PY_SHARDED_DONE=1
+            else
+              (
+                t="$(date +%s)"
+                nice -n 10 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1
+                echo "py_sharded: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_sharded.txt"
+              ) &
+              PID_PY_SHARDED=$!
+              PENDING=$((PENDING + 1))
             fi
-            PIONC_READY=1
-            maybe_start_py
             "$PIONC" fmt --check pion/ui pion/app > "$RUNNER_TEMP/fmt.log" 2>&1 &
             PID_FMT=$!
             PENDING=$((PENDING + 1))
@@ -1095,124 +1443,8 @@ jobs:
             PENDING=$((PENDING + 1))
           }
 
-          # Independent T=0 jobs (no pionc or git-cache dependency).
-          (
-            t="$(date +%s)"
-            python3 -m unittest discover -s .github -p 'test_win_warm.py' > "$RUNNER_TEMP/win_warm.log" 2>&1
-            echo "win_warm: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_win_warm.txt"
-          ) &
-          PID_WIN_WARM=$!
-          PENDING=$((PENDING + 1))
-
-          (
-            set -euo pipefail
-            t="$(date +%s)"
-            node -v
-            sh pion/app/scripts/check-hygiene.sh
-            sh pion/app/scripts/check-invar-pin.sh
-            sh pion/app/scripts/check-toolchain.sh
-            sh pion/app/scripts/check-toolchain.sh --self-test
-            # (what macOS's bash 3.2, its /bin/bash and /bin/sh, cannot parse in pion/app/scripts' shell scripts)
-            python3 pion/app/scripts/check-shell-syntax.py
-            # (every network op's arguments as the Pion side and bridge.ts send them, against what client/shell reads)
-            node --test pion/client-core/test/shell-contract-parity.test.mjs
-            echo "static_a: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_static_a.txt"
-          ) > "$RUNNER_TEMP/static_a.log" 2>&1 &
-          PID_STATIC_A=$!
-          PENDING=$((PENDING + 1))
-
-          (
-            set -euo pipefail
-            node pion/client-core/scripts/check-structure.mjs --self-test
-          ) > "$RUNNER_TEMP/static_struct_self.log" 2>&1 &
-          PID_STATIC_STRUCT_SELF=$!
-          PENDING=$((PENDING + 1))
-
-          (
-            set -euo pipefail
-            node pion/client-core/scripts/check-structure.mjs
-          ) > "$RUNNER_TEMP/static_struct.log" 2>&1 &
-          PID_STATIC_STRUCT=$!
-          PENDING=$((PENDING + 1))
-
-          (
-            set -euo pipefail
-            # the STILLFAIL_CORE=pion apps' zero-Hermes gate, fail-closed, on this runner's own ELF programs
-            sh pion/app/scripts/check-zero-hermes-test.sh
-          ) > "$RUNNER_TEMP/static_hermes.log" 2>&1 &
-          PID_STATIC_HERMES=$!
-          PENDING=$((PENDING + 1))
-
-          if [ "${STATIC_B:-true}" = "false" ]; then
-            echo "static_b: skipped (unchanged inputs)" > "$RUNNER_TEMP/static_b.log"
-            echo "static_b: skipped" > "$RUNNER_TEMP/t_static_b.txt"
-          else
-            (
-              set -euo pipefail
-              t="$(date +%s)"
-              printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native -x c -
-              printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native -x c++ -
-              cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
-              cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfreplay/native/pion_sfreplay_trace.c
-              cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfscreens/native/pion_sfscreens_text.c
-              cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/stillfail/native/pion_stillfail_stub.c
-              cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
-              # host_tell reports' borrowed UTF-8 slices: Windows' pure logic, and Android's JNI over a made-up JavaVM (the image's JDK jni.h)
-              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c -o "$RUNNER_TEMP/stillfail_reports_win_test"
-              "$RUNNER_TEMP/stillfail_reports_win_test"
-              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
-                pion/app/packages/stillfail_host/native/stillfail_reports_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_reports_android_test"
-              "$RUNNER_TEMP/stillfail_reports_android_test"
-              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
-                pion/app/packages/stillfail_host/native/stillfail_host_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_host_android_test"
-              "$RUNNER_TEMP/stillfail_host_android_test"
-              cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
-              echo "static_b: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_static_b.txt"
-            ) > "$RUNNER_TEMP/static_b.log" 2>&1 &
-            PID_STATIC_B=$!
-            PENDING=$((PENDING + 1))
-          fi
-
-          if [ "${STATIC_C:-true}" = "false" ]; then
-            echo "static_c: skipped (unchanged inputs)" > "$RUNNER_TEMP/static_c.log"
-            echo "static_c: skipped" > "$RUNNER_TEMP/t_static_c.txt"
-          else
-            (
-              set -euo pipefail
-              t="$(date +%s)"
-              # the glue as the app compiles it (PION_CORE_IN_PION_APP)
-              cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -DPION_CORE_IN_PION_APP -Ipion/client-core/packages/core_abi/native \
-                -Ipion/app/native -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
-              # the Pion core's place on Windows, where the Hermes core's win_core.c kept its, for every variant (pure logic)
-              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test"
-              "$RUNNER_TEMP/stillfail_host_win_dir_test"
-              # the voice input's microphone pieces and messages, every platform's (speech_pcm.h, pure C)
-              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/speech_pcm_test.c -lm -o "$RUNNER_TEMP/speech_pcm_test"
-              "$RUNNER_TEMP/speech_pcm_test"
-              # what the hosts hand the station's installer, Windows' uninstall command (bin/stillfail.ps1's, word for word),
-              # monoid->stillfail station home resolution, and Windows setup.c's station_with_app decision
-              cc -Wall -Werror -Ipion/app/native pion/app/native/station_install_test.c -o "$RUNNER_TEMP/station_install_test"
-              "$RUNNER_TEMP/station_install_test"
-              cc -Wall -Werror -Ipion/app/native pion/app/native/station_uninstall_test.c -o "$RUNNER_TEMP/station_uninstall_test"
-              (cd pion/app && "$RUNNER_TEMP/station_uninstall_test")
-              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_home_test.c -o "$RUNNER_TEMP/station_home_test"
-              "$RUNNER_TEMP/station_home_test"
-              # what the desktop hosts' local_station says, kept and looked at on a thread of its own (POSIX threads)
-              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_snap_test.c -lpthread -o "$RUNNER_TEMP/station_snap_test"
-              "$RUNNER_TEMP/station_snap_test"
-              # the station the app runs itself: its release unpacked, its door, its end, the login shell's PATH
-              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -pthread -Ipion/app/native pion/app/native/station_own_test.c -o "$RUNNER_TEMP/station_own_test"
-              "$RUNNER_TEMP/station_own_test"
-              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_with_app_test.c -o "$RUNNER_TEMP/station_with_app_test"
-              "$RUNNER_TEMP/station_with_app_test"
-              # the Windows installer's dialog words: LANGID mapping and format safety (setup_lang.h, pure C)
-              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/setup_lang_test.c -o "$RUNNER_TEMP/setup_lang_test"
-              "$RUNNER_TEMP/setup_lang_test"
-              echo "static_c: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_static_c.txt"
-            ) > "$RUNNER_TEMP/static_c.log" 2>&1 &
-            PID_STATIC_C=$!
-            PENDING=$((PENDING + 1))
-          fi
+          # Fail fast if any early background gate already failed during cache restores.
+          check_early_nonblock
 
           (
             set -euo pipefail
@@ -1234,47 +1466,6 @@ jobs:
           ) > "$RUNNER_TEMP/access.log" 2>&1 &
           PID_ACCESS=$!
           PENDING=$((PENDING + 1))
-
-          # Run py_plan (4 fresh --shard processes) and the 5-lane script FIFO in two nice -n 10 slots at T=0 so they yield
-          # to pionc and the Phase 2 native suites without regressing critical-path wall time. Each writes its own log and all exit codes are asserted below.
-          if [ "${PY_PLAN:-true}" = "false" ]; then
-            echo "py_plan: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_plan.log"
-            echo "py_plan: skipped" > "$RUNNER_TEMP/t_py_plan.txt"
-          else
-            (
-              t="$(date +%s)"
-              nice -n 10 python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$RUNNER_TEMP/py_plan.log" 2>&1
-              echo "py_plan: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_plan.txt"
-            ) &
-            PID_PY_PLAN=$!
-            PENDING=$((PENDING + 1))
-          fi
-
-          if [ "${PY_JAVA:-true}" = "false" ]; then
-            echo "py_java: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_java.log"
-            echo "py_java: skipped" > "$RUNNER_TEMP/t_py_java.txt"
-            PY_JAVA_DONE=1
-          fi
-
-          if [ "${PY_GIT_MQ:-true}" = "false" ]; then
-            echo "py_git_mq: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_git_mq.log"
-            echo "py_git_mq: skipped" > "$RUNNER_TEMP/t_py_git_mq.txt"
-            PY_GIT_MQ_DONE=1
-          fi
-
-          if [ "${PY_GIT_CO:-true}" = "false" ]; then
-            echo "py_git_co: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_git_co.log"
-            echo "py_git_co: skipped" > "$RUNNER_TEMP/t_py_git_co.txt"
-            PY_GIT_CO_DONE=1
-          fi
-
-          if [ "${PY_GIT_SH:-true}" = "false" ]; then
-            echo "py_git_sh: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_git_sh.log"
-            echo "py_git_sh: skipped" > "$RUNNER_TEMP/t_py_git_sh.txt"
-            PY_GIT_SH_DONE=1
-          fi
-
-          maybe_start_py
 
           # On warm hit, start all $PIONC-dependent work immediately; on cold miss, wait for PID_BUILD first.
           if [ -x "$PREFIX/bin/pionc" ] && [ -d "$PREFIX/share/pion/std/proc" ]; then
@@ -1310,6 +1501,7 @@ jobs:
           #   check_app -> 13_core_app (Lane 2) + wasm_core (queued on Lane 3)
           # Any prerequisite/check failure kills all active children immediately (fail-fast).
           while [ "$PENDING" -gt 0 ]; do
+            check_early_nonblock
             done_pid=""
             rc=0
             wait -n -p done_pid || rc=$?
@@ -1321,69 +1513,6 @@ jobs:
             fi
             PENDING=$((PENDING - 1))
             case "$done_pid" in
-              "$PID_WIN_WARM")
-                PID_WIN_WARM=""
-                RC_WIN_WARM=$rc
-                if [ "$rc" -ne 0 ]; then
-                  kill_active
-                  dump_logs
-                  exit 1
-                fi
-                ;;
-              "$PID_STATIC_A")
-                PID_STATIC_A=""
-                RC_STATIC_A=$rc
-                if [ "$rc" -ne 0 ]; then
-                  kill_active
-                  dump_logs
-                  exit 1
-                fi
-                ;;
-              "$PID_STATIC_STRUCT_SELF")
-                PID_STATIC_STRUCT_SELF=""
-                RC_STATIC_STRUCT_SELF=$rc
-                if [ "$rc" -ne 0 ]; then
-                  kill_active
-                  dump_logs
-                  exit 1
-                fi
-                ;;
-              "$PID_STATIC_STRUCT")
-                PID_STATIC_STRUCT=""
-                RC_STATIC_STRUCT=$rc
-                if [ "$rc" -ne 0 ]; then
-                  kill_active
-                  dump_logs
-                  exit 1
-                fi
-                ;;
-              "$PID_STATIC_HERMES")
-                PID_STATIC_HERMES=""
-                RC_STATIC_HERMES=$rc
-                if [ "$rc" -ne 0 ]; then
-                  kill_active
-                  dump_logs
-                  exit 1
-                fi
-                ;;
-              "$PID_STATIC_B")
-                PID_STATIC_B=""
-                RC_STATIC_B=$rc
-                if [ "$rc" -ne 0 ]; then
-                  kill_active
-                  dump_logs
-                  exit 1
-                fi
-                ;;
-              "$PID_STATIC_C")
-                PID_STATIC_C=""
-                RC_STATIC_C=$rc
-                if [ "$rc" -ne 0 ]; then
-                  kill_active
-                  dump_logs
-                  exit 1
-                fi
-                ;;
               "$PID_ACCESS")
                 PID_ACCESS=""
                 RC_ACCESS=$rc
@@ -1492,7 +1621,8 @@ jobs:
                 (
                   set -euo pipefail
                   t="$(date +%s)"
-                  PION_CAS_TRACE=1 "$PIONC" test --release --json pion/app \
+                  GLIBC_TUNABLES=glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=8388608:glibc.malloc.mmap_threshold=8388608 \
+                    PION_CAS_TRACE=1 "$PIONC" test --release --json pion/app \
                     -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
                     -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
                     -p sfdesk -p sf_smoke -p sfnoel_threep
@@ -1569,25 +1699,17 @@ jobs:
                 AUX_CUR=""
                 maybe_start_aux
                 ;;
-              "$PID_PY_PLAN")
-                PID_PY_PLAN=""
-                RC_PY_PLAN=$rc
-                ;;
-              "$PID_PY")
-                PID_PY=""
-                case "$PY_CUR" in
-                  py_java) PY_JAVA_DONE=1; RC_PY_JAVA=$rc ;;
-                  py_git_mq) PY_GIT_MQ_DONE=1; RC_PY_GIT_MQ=$rc ;;
-                  py_git_co) PY_GIT_CO_DONE=1; RC_PY_GIT_CO=$rc ;;
-                  py_git_sh) PY_GIT_SH_DONE=1; RC_PY_GIT_SH=$rc ;;
-                  py_sharded) PY_SHARDED_DONE=1; RC_PY_SHARDED=$rc ;;
-                esac
-                PY_CUR=""
-                maybe_start_py
+              "$PID_PY_SHARDED")
+                PID_PY_SHARDED=""
+                RC_PY_SHARDED=$rc
                 ;;
             esac
           done
 
+          RC_EARLY_STATIC=0
+          wait_bg early-static-bg "early static gates" || RC_EARLY_STATIC=$?
+          RC_EARLY_PY=0
+          wait_bg early-py-bg "early Python script tests" || RC_EARLY_PY=$?
           T_CHK_UI="$(cat "$RUNNER_TEMP/t_chk_ui.txt" 2>/dev/null || echo 0)"
           T_CHK_APP="$(cat "$RUNNER_TEMP/t_chk_app.txt" 2>/dev/null || echo 0)"
           T2="$(date +%s)"
@@ -1595,25 +1717,21 @@ jobs:
           echo "Phase sf+motion | 13_core_app | ui_other4+wasm32 + scripts' tests (overlapped): $((T2 - T1))s after checks (step total: $((T2 - T0))s)"
           echo "Parallel lanes: $(cat "$RUNNER_TEMP/t_win_warm.txt" "$RUNNER_TEMP/t_static_a.txt" "$RUNNER_TEMP/t_static_b.txt" "$RUNNER_TEMP/t_static_c.txt" "$RUNNER_TEMP/t_build.txt" "$RUNNER_TEMP/t_fetch_deps.txt" "$RUNNER_TEMP/t_core_calls.txt" "$RUNNER_TEMP/t_py_sharded.txt" "$RUNNER_TEMP/t_py_plan.txt" "$RUNNER_TEMP/t_py_java.txt" "$RUNNER_TEMP/t_py_git_co.txt" "$RUNNER_TEMP/t_py_git_sh.txt" "$RUNNER_TEMP/t_py_git_mq.txt" "$RUNNER_TEMP/time_sf.txt" "$RUNNER_TEMP/time_app.txt" "$RUNNER_TEMP/time_ui_other.txt" "$RUNNER_TEMP/time_wasm_ui.txt" "$RUNNER_TEMP/time_wasm_core.txt" 2>/dev/null | paste -sd ', ' -)"
           grep -E '^\[(test|cas)\] (pkg=|load=|run=|bins |testres=)' "$RUNNER_TEMP/test_app.json" 2>/dev/null || true
-          dump_logs
-          test "$RC_WIN_WARM" -eq 0
-          test "$RC_STATIC_A" -eq 0
-          test "$RC_STATIC_STRUCT_SELF" -eq 0
-          test "$RC_STATIC_STRUCT" -eq 0
-          test "$RC_STATIC_HERMES" -eq 0
-          test "$RC_STATIC_B" -eq 0
-          test "$RC_STATIC_C" -eq 0
+          dump_logs final
+          if [ "$RC_EARLY_STATIC" -ne 0 ]; then
+            echo "::error::early-static-bg failed ($RC_EARLY_STATIC)$([ -s "$RUNNER_TEMP/early-static-fail.txt" ] && printf ': %s' "$(cat "$RUNNER_TEMP/early-static-fail.txt")")"
+          fi
+          if [ "$RC_EARLY_PY" -ne 0 ]; then
+            echo "::error::early-py-bg failed ($RC_EARLY_PY)$([ -s "$RUNNER_TEMP/early-py-fail.txt" ] && printf ': %s' "$(cat "$RUNNER_TEMP/early-py-fail.txt")")"
+          fi
+          test "$RC_EARLY_STATIC" -eq 0
+          test "$RC_EARLY_PY" -eq 0
           test "$RC_ACCESS" -eq 0
           test "$RC_BUILD" -eq 0
           test "$RC_FETCH_DEPS" -eq 0
           test "$RC_FMT" -eq 0
           test "$RC_CORE_CALLS" -eq 0
           test "$RC_PY_SHARDED" -eq 0
-          test "$RC_PY_PLAN" -eq 0
-          test "$RC_PY_JAVA" -eq 0
-          test "$RC_PY_GIT_CO" -eq 0
-          test "$RC_PY_GIT_SH" -eq 0
-          test "$RC_PY_GIT_MQ" -eq 0
           test "$RC_CHK_UI" -eq 0
           test "$RC_CHK_APP" -eq 0
           test "$RC_APP" -eq 0
@@ -1623,6 +1741,25 @@ jobs:
           test "$RC_WASM_CORE" -eq 0
           node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const bad=WebAssembly.Module.imports(m).filter(i=>i.name.startsWith("pion_mbc_"));if(bad.length){console.error("Unexpected native core imports in wasm32:",bad);process.exit(1);}console.log("OK: pion_core.wasm has 0 native pion_mbc_* imports");' "$RUNNER_TEMP/pion_core.wasm"
           ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm"
+
+      - name: Stop early static gates and script tests if skipped or failed
+        if: always() && steps.start-early.outcome == 'success' && steps.git-prune.outcome != 'success'
+        run: |
+          for prefix in early-static-bg early-py-bg; do
+            if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
+              spid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+              [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
+            fi
+          done
+          if [ ! -f "$RUNNER_TEMP/early-logs-printed" ]; then
+            for f in win_warm static_a static_struct_self static_struct static_hermes static_b static_c \
+                     py_plan py_java py_git_co py_git_sh py_git_mq; do
+              if [ -f "$RUNNER_TEMP/$f.log" ]; then
+                echo "== $f"
+                cat "$RUNNER_TEMP/$f.log" 2>/dev/null || true
+              fi
+            done
+          fi
 
       - name: Save pinned Pion toolchain (main / workflow_dispatch)
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.toolchain-cache.outputs.cache-hit != 'true' && steps.git-prune.outputs.toolchain_ready == 'true'
@@ -4580,10 +4717,6 @@ jobs:
           packages: libgtk-4-dev libepoxy-dev libsoup-3.0-dev libsecret-1-dev clang
           background: 'true'
 
-      # (Node at .node-version for scripts/native.ts: link-stillfail.sh fetches libghostty-vt with it, the web build ghostty-vt.wasm)
-      - uses: ./.github/actions/node
-        with: { allow-preinstalled: 'true' }
-
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
@@ -4650,6 +4783,10 @@ jobs:
             pion-ui-android-java-v1-
 
       - uses: ./.github/actions/linux-linker
+
+      # (Node at .node-version for scripts/native.ts and android-pion.sh; kept after cache restores and linux-linker)
+      - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
 
       - name: Configure toolchain & start Android arm64 gate
         env:
@@ -4783,8 +4920,26 @@ jobs:
             # `STILLFAIL_READONLY=1/0` startup env reads via `hostapi::startup_default_host()`, and
             # `local_station` native bridge parity are guarded on every push.
             # (the stand-in shell `check-native-host.sh` links the Android and Windows hosts over, `sqlite3_*` with it)
-            LIBRARY_PATH="$RUNNER_TEMP" STILLFAIL_READONLY=1 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
-            LIBRARY_PATH="$RUNNER_TEMP" STILLFAIL_READONLY=0 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
+            rm -rf "$RUNNER_TEMP/stillfail_host_ro1_tmp" "$RUNNER_TEMP/stillfail_host_ro0_tmp"
+            mkdir -p "$RUNNER_TEMP/stillfail_host_ro1_tmp" "$RUNNER_TEMP/stillfail_host_ro0_tmp"
+            (
+              TMPDIR="$RUNNER_TEMP/stillfail_host_ro1_tmp" LIBRARY_PATH="$RUNNER_TEMP" STILLFAIL_READONLY=1 \
+                "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
+            ) > "$RUNNER_TEMP/stillfail_host_ro1.json" 2>&1 &
+            PID_RO1=$!
+            (
+              TMPDIR="$RUNNER_TEMP/stillfail_host_ro0_tmp" LIBRARY_PATH="$RUNNER_TEMP" STILLFAIL_READONLY=0 \
+                "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
+            ) > "$RUNNER_TEMP/stillfail_host_ro0.json" 2>&1 &
+            PID_RO0=$!
+            RC_RO1=0; RC_RO0=0
+            wait "$PID_RO1" || RC_RO1=$?
+            wait "$PID_RO0" || RC_RO0=$?
+            rm -rf "$RUNNER_TEMP/stillfail_host_ro1_tmp" "$RUNNER_TEMP/stillfail_host_ro0_tmp"
+            cat "$RUNNER_TEMP/stillfail_host_ro1.json" 2>/dev/null || true
+            cat "$RUNNER_TEMP/stillfail_host_ro0.json" 2>/dev/null || true
+            test "$RC_RO1" -eq 0
+            test "$RC_RO0" -eq 0
             # The Linux app's link (pion/app/scripts/linux.sh) and the app's terminals end to end (check-terminal.sh)
             # use disjoint work dirs; run both in parallel, reusing libstillfail_host_linux.a via STILLFAIL_UI_LIB.
             mkdir -p "$RUNNER_TEMP/ui-link"
@@ -6162,6 +6317,14 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
+          src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
+            --keep-tests pion/client-core/ \
+            HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/plugin_registry/packages/plugin_registry \
+            HEAD:pion/plugin_sdk/packages/plugin_proto \
+            HEAD:pion/station/packages/sqlite_ffi)" || exit 1
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
@@ -6251,7 +6414,7 @@ jobs:
         id: cas-key
         run: |
           set -euo pipefail
-          inputs="${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**', '!pion/client-core/**/*.md', '!pion/base/**/*.md', '!pion/rules/**/*.md', '!pion/plugin_sdk/packages/plugin_proto/**/*.md', '!pion/plugin_registry/packages/plugin_registry/**/*.md', '!pion/station/packages/sqlite_ffi/**/*.md') }}"
+          inputs="${{ steps.pin.outputs.src_hash }}"
           pionc_sha="$(sha256sum "$PIONC" | cut -c1-64)"
           [ "${#pionc_sha}" -eq 64 ] || { echo "::error::no pionc at '$PIONC' to key the CAS by"; exit 1; }
           echo "pionc sha256 $pionc_sha"
@@ -6798,9 +6961,6 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
-      - uses: ./.github/actions/node
-        with: { allow-preinstalled: 'true' }
-
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
@@ -6881,6 +7041,9 @@ jobs:
             pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+
+      - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
 
       - name: Live contract against the cloud's and the station's sources, WAL worker (ASan/UBSan), and the core's gates beside it
         run: |
