@@ -796,17 +796,21 @@ fn ws_register(v : view::View, lane : String, key : String, radius : Double, fro
 /// `hat` says so a Santa hat hangs on its top left corner, the snow lying up against it. Off (`winter_snow_on`),
 /// nothing.
 pub fn snow_ledge(v : view::View, key : String, radius? : Double, hat? : () -> Bool) -> Unit {
-  guard winter_snow_on() else { return }
   // (the hat goes with the snow as the experiment is turned off under it)
   let hat = match hat {
     Some(shown) => Some(fn() { ws_on_tracked() && shown() })
     None => None
   }
-  ws_register(v, ws_lane_main, key, radius.unwrap_or(8.0), false, hat?=hat) |> ignore
-  match hat {
-    Some(shown) => ws_hat_node(v, shown)
-    None => ()
-  }
+  let made = signals::ref_new(false)
+  v.reacts(fn() { ws_on_tracked() }, fn(on) {
+    guard on && !made.v else { return }
+    made.v = true
+    ws_register(v, ws_lane_main, key, radius.unwrap_or(8.0), false, hat?=hat) |> ignore
+    match hat {
+      Some(shown) => ws_hat_node(v, shown)
+      None => ()
+    }
+  })
 }
 
 ///| The Santa hat's width (pt), how far its picture reaches past its box's left edge and above its top one (its cuff

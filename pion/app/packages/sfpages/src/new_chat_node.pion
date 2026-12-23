@@ -1211,14 +1211,17 @@ fn new_head_node(c : view::View, on : NewOn, wide : () -> Bool) -> Unit {
   c.box(fn(s) {
     sf::style_node(s, fn() { new_sub_box() }, loc="src/sfpages/new_chat_node.pion@stillfail")
     // (in winter snow, clear of the hat on the composer's corner under them, however long the station's name)
-    if sfnoel::winter_snow_on() {
-      s.padding(.By(fn() {
+    s.padding(.By(fn() {
+      let room = sfnoel::winter_snow_hat_room()
+      let clear = if room > 0.0 && wide() {
         let column = sf::dmin(new_column_w, (on.frame.width)() - 2.0 * new_column_in)
-        let clear = if wide() && new_hat_fits(column) { sfnoel::winter_snow_hat_room() } else { 0.0 }
-        (clear, 0.0, clear, ui::Space::px(.S2))
-      }), loc="src/sfpages/new_chat_node.pion@stillfail")
-      |> ignore
-    }
+        if new_hat_fits(column) { room } else { 0.0 }
+      } else {
+        0.0
+      }
+      (clear, 0.0, clear, ui::Space::px(.S2))
+    }), loc="src/sfpages/new_chat_node.pion@stillfail")
+    |> ignore
     if own {
       s.box(fn(b) {
         b.min_width(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore

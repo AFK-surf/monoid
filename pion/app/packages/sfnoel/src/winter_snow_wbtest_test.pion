@@ -502,6 +502,66 @@ fn ws_shapes_apart(a : Array[paint::Shape], b : Array[paint::Shape]) -> Double {
   most
 }
 
+test "winter_snow_ledge_and_hat_mount_when_toggled_on_after_mount" {
+  sfbase::christmas_recap_feature.set(false)
+  let shown = signals::signal(true, same=fn(a, b) { a == b })
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      root.box(fn(b) {
+        b.width(.Is(Some(700.0)), loc=ws_loc).height(.Is(Some(120.0)), loc=ws_loc) |> ignore
+        snow_ledge(b, "hat-late-test", radius=24.0, hat=fn() { shown.get() })
+      }, loc=ws_loc)
+      |> ignore
+    },
+    w=900.0,
+    h=400.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_wbtest_test.pion@stillfail",
+  )
+  let site_count = fn() -> Int {
+    let mut n = 0
+    for s in ws_world.untracked().sites {
+      if s.crest.key == ws_lane_main + "|hat-late-test" && !s.gone {
+        n += 1
+      }
+    }
+    n
+  }
+  t.draw()
+  ws_check(site_count() == 0, "off at mount registers no ledge site")
+  t.tree_frames_from_now()
+  sfbase::christmas_recap_feature.set(true)
+  t.draw()
+  let mut made = 0
+  for f in t.tree_frames() {
+    made = made + f.made
+  }
+  ws_check(site_count() == 1, "toggling on registers the ledge site once")
+  ws_check(made > 0, "toggling on mounts the hat node")
+  ws_check(winter_snow_hat_room() > ws_hat_covers, "hat room follows the toggle on")
+  t.tree_frames_from_now()
+  sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  let mut let_go = 0
+  for f in t.tree_frames() {
+    let_go = let_go + f.let_go
+  }
+  ws_check(let_go > 0, "toggling off unmounts the hat node")
+  ws_check(winter_snow_hat_room() == 0.0, "hat room clears on toggle off")
+  t.tree_frames_from_now()
+  sfbase::christmas_recap_feature.set(true)
+  t.draw()
+  ws_check(site_count() == 1, "toggling on again keeps a single ledge site")
+  let mut made_again = 0
+  for f in t.tree_frames() {
+    made_again = made_again + f.made
+  }
+  ws_check(made_again > 0, "toggling on again remounts the hat node")
+  sfbase::christmas_recap_feature.set(false)
+  t.draw()
+}
+
 test "winter_snow_hat_tips_whole_and_its_tail_alone_swings" {
   for name in ["snow_hat", "snow_hat_dark"] {
     let parts = ws_hat_parts(name, 2.0)
