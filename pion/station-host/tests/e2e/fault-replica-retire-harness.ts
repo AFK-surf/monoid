@@ -316,6 +316,63 @@ export type Launched = {
   meshPort: () => number | null;
 };
 
+// Match `mesh listening ... sockets=[...]` including IPv6 literals like "[::]:41002" without stopping at the inner `]`.
+const MESH_LISTENING_RE = /\bmesh listening\b[^\n]*?\bsockets=\[((?:"(?:\\.|[^"\\])*"|\s|,)*)\]/g;
+const MESH_SOCKET_PRIORITY = [
+  /"127\.0\.0\.1:(\d+)"/,
+  /"0\.0\.0\.0:(\d+)"/,
+  /"\[::1\]:(\d+)"/,
+  /"\[::\]:(\d+)"/,
+] as const;
+const MESH_TAIL_MAX = 8192;
+const MESH_IDLE_TAIL = 256;
+
+function parseMeshSocketsPort(sockets: string): number | null {
+  for (const re of MESH_SOCKET_PRIORITY) {
+    const m = re.exec(sockets);
+    if (!m) continue;
+    const port = Number(m[1]);
+    if (port >= 1 && port <= 65535) return port;
+  }
+  return null;
+}
+
+export type MeshPortScanner = {
+  stdout: (chunk: string) => void;
+  stderr: (chunk: string) => void;
+  port: () => number | null;
+};
+
+/// Capture the latest mesh listening port from separate stdout/stderr line buffers so interleaved chunks and tail truncation cannot drop it.
+export function createMeshPortScanner(): MeshPortScanner {
+  let cachedPort: number | null = null;
+  const makeStream = () => {
+    let tail = "";
+    return (chunk: string) => {
+      if (chunk === "") return;
+      const window = tail + chunk;
+      let consumed = 0;
+      if (window.includes("mesh listening")) {
+        const re = new RegExp(MESH_LISTENING_RE.source, "g");
+        for (const m of window.matchAll(re)) {
+          const port = parseMeshSocketsPort(m[1] ?? "");
+          if (port !== null) cachedPort = port;
+          consumed = m.index! + m[0].length;
+        }
+      }
+      const lastNl = window.lastIndexOf("\n");
+      const rest = window.slice(Math.max(lastNl + 1, consumed));
+      const pending = rest.lastIndexOf("mesh listening");
+      tail = pending >= 0 ? rest.slice(pending).slice(-MESH_TAIL_MAX) : rest.slice(-MESH_IDLE_TAIL);
+    };
+  };
+  return {
+    stdout: makeStream(),
+    stderr: makeStream(),
+    port: () => cachedPort,
+  };
+}
+
 /// `stillfail-reader run` under a launcher of the test's (its descriptors: the agents' door, the loopback port and its
 /// channel), ready and its door open.
 export async function launch(data: string, app: string, env: Record<string, string>): Promise<Launched> {
@@ -357,20 +414,9 @@ export async function launch(data: string, app: string, env: Record<string, stri
     } catch {}
   });
   let err = "";
-  let cachedMeshPort: number | null = null;
-  let meshLineTail = "";
-  const scanMesh = (chunk: string) => {
-    const window = meshLineTail + chunk;
-    if (window.includes("mesh listening")) {
-      for (const m of window.matchAll(/mesh listening\b[^\n]*?\bsockets=[^\n]*?"127\.0\.0\.1:(\d+)"/g)) {
-        cachedMeshPort = Number(m[1]);
-      }
-    }
-    const lastNl = window.lastIndexOf("\n");
-    meshLineTail = lastNl >= 0 ? window.slice(lastNl + 1) : window.slice(-256);
-  };
-  child.stdout!.on("data", (d) => { const s = String(d); err += s; scanMesh(s); });
-  child.stderr!.on("data", (d) => { const s = String(d); err += s; scanMesh(s); });
+  const mesh = createMeshPortScanner();
+  child.stdout!.on("data", (d) => { const s = String(d); err += s; mesh.stdout(s); });
+  child.stderr!.on("data", (d) => { const s = String(d); err += s; mesh.stderr(s); });
   const ended = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
   const tail = () => err.slice(-3000);
   const waitChan = async <T>(what: string, p: Promise<T>): Promise<T> => {
@@ -405,8 +451,7 @@ export async function launch(data: string, app: string, env: Record<string, stri
     child.kill("SIGKILL");
     await ended;
   };
-  const meshPort = () => cachedMeshPort;
-  return { child, door, stop, kill, err: tail, said: () => err, alive, meshPort };
+  return { child, door, stop, kill, err: tail, said: () => err, alive, meshPort: mesh.port };
 }
 
 export type Answer = { status: number; text: string; json: any };
