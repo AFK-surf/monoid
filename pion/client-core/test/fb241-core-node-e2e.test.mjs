@@ -681,35 +681,48 @@ async function bootCore(dataDir, origin, stationId, ws = WS, prime = null, proxy
   if (prime) await primeCoreWorkspaces(dataDir, prime.workspaces, prime.stationListForWs);
   const seenBefore = proxy ? proxy.seen.length : 0;
   const core = new Core(dataDir, origin);
-  await core.waitFor((m) => m.id === 0 && m.auth, "core startup");
-  const devRes = await core.call(1, "client.device", { app: "desktop", build: BUILD });
-  assert.ok(!devRes.error, JSON.stringify(devRes));
-  const conn = await core.call(2, "station.connect", { station: stationId, workspace: ws });
-  assert.ok(!conn.error, JSON.stringify(conn));
-  let probeId = 500;
-  if (proxy) {
-    await waitUntil(() => {
-      const fresh = proxy.seen.slice(seenBefore);
-      const sawPerson = fresh.some((e) => e.method === "GET" && e.path === "/lock/person" && e.status === 200);
-      const sawLock = fresh.some((e) => e.method === "GET" && e.path === "/v1/me/personal-lock" && e.status === 200);
-      const sawBoxes = fresh.some((e) => e.method === "GET" && e.path === "/vault/boxes" && e.status === 200);
-      if ((!sawPerson && !sawLock) || !sawBoxes) return false;
-      if (expectRoot) {
-        const boxesHit = fresh.some((e) => e.method === "GET" && e.path === "/vault/boxes" && e.status === 200 && e.body.includes(expectRoot));
-        const personHit = fresh.some((e) => e.method === "GET" && e.path === "/lock/person" && e.status === 200 && e.body.includes(expectRoot));
-        const lockHit = fresh.some((e) => e.method === "GET" && e.path === "/v1/me/personal-lock" && e.status === 200 && e.body.includes(expectRoot));
-        return boxesHit || personHit || lockHit;
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth, "core startup");
+    const devRes = await core.call(1, "client.device", { app: "desktop", build: BUILD });
+    assert.ok(!devRes.error, JSON.stringify(devRes));
+    const conn = await core.call(2, "station.connect", { station: stationId, workspace: ws });
+    assert.ok(!conn.error, JSON.stringify(conn));
+    let probeId = 500;
+    if (proxy) {
+      await waitUntil(() => {
+        const fresh = proxy.seen.slice(seenBefore);
+        const sawMe = fresh.some((e) => e.method === "GET" && e.path === "/v1/me" && e.status === 200);
+        const sawWs = fresh.some((e) => e.method === "GET" && e.path === `/v1/workspaces/${ws}` && e.status === 200);
+        const sawPerson = fresh.some((e) => e.method === "GET" && e.path === "/lock/person" && e.status === 200);
+        const sawBoxes = fresh.some((e) => e.method === "GET" && e.path === "/vault/boxes" && e.status === 200);
+        if ((prime && (!sawMe || !sawWs)) || !sawPerson || !sawBoxes) return false;
+        if (expectRoot) {
+          const boxesHit = fresh.some((e) => e.method === "GET" && e.path === "/vault/boxes" && e.status === 200 && e.body.includes(expectRoot));
+          const personHit = fresh.some((e) => e.method === "GET" && e.path === "/lock/person" && e.status === 200 && e.body.includes(expectRoot));
+          const lockHit = fresh.some((e) => e.method === "GET" && e.path === "/v1/me/personal-lock" && e.status === 200 && e.body.includes(expectRoot));
+          return boxesHit || personHit || lockHit;
+        }
+        return true;
+      }, `core startup HTTP sync (${stationId}${expectRoot ? `:${expectRoot.slice(0, 8)}` : ""})`, 15_000, 50);
+    }
+    // Subscribing to lockLive triggers read_personal_shown(ws) so own.checking actually settles (lock.state alone never triggers it).
+    core.send({ id: 499, subscribe: { topic: "lockLive", workspace: ws } });
+    try {
+      await waitUntil(async () => {
+        const ls = await core.call(probeId++, "lock.state", { workspace: ws });
+        if (ls.error || !ls.ok) return false;
+        return !ls.ok.own?.checking;
+      }, `core startup sync (${stationId}${expectRoot ? `:${expectRoot.slice(0, 8)}` : ""})`, 15_000, 200);
+    } finally {
+      if (core.proc.exitCode === null) {
+        try { core.send({ id: 499, unsubscribe: true }); } catch { /* ignore */ }
       }
-      return true;
-    }, `core startup HTTP sync (${stationId}${expectRoot ? `:${expectRoot.slice(0, 8)}` : ""})`, 15_000, 50);
+    }
+    return core;
+  } catch (e) {
+    await core.stop();
+    throw e;
   }
-  await waitUntil(async () => {
-    const ls = await core.call(probeId++, "lock.state", { workspace: ws });
-    if (ls.error || !ls.ok) return false;
-    if (!expectRoot) return true;
-    return !ls.ok.own?.checking;
-  }, `core startup sync (${stationId}${expectRoot ? `:${expectRoot.slice(0, 8)}` : ""})`, 15_000, 200);
-  return core;
 }
 
 function readHeld(dataDir, ws = WS) {
@@ -798,7 +811,7 @@ test("FB-241 R5 Core<->Node E2E (1)+(2): real competing ClientCore 409, interrup
     seedCoreAccount(dirB, jwtLike("access"), jwtLike("refresh"), [WS]);
     seedCoreAccount(dirC, jwtLike("access"), jwtLike("refresh"), [WS]);
 
-    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS], stationListForWs: stList });
+    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS], stationListForWs: stList }, proxyA);
     const setupA = await coreA.call(10, "vault.setup", { workspace: WS });
     assert.ok(setupA.ok?.made, `setupA failed: ${JSON.stringify(setupA)}`);
     const rootA = cloudLock.getState().head?.genesis;
@@ -930,7 +943,7 @@ test("FB-241 R4 Core<->Node E2E (3): A->B reset -> 24-word recovery B->B2 -> rea
     seedCoreAccount(dirA, jwtLike("access"), jwtLike("refresh"), [WS]);
     seedCoreAccount(dirB, jwtLike("access"), jwtLike("refresh"), [WS]);
 
-    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS], stationListForWs: stList });
+    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS], stationListForWs: stList }, proxyA);
     const setupA = await coreA.call(10, "vault.setup", { workspace: WS });
     assert.ok(setupA.ok?.made, `setupA: ${JSON.stringify(setupA)}`);
 
@@ -1015,7 +1028,7 @@ test("FB-241 R4 Core<->Node E2E (4): Workspace A create_vault interrupted -> Wor
     seedCoreAccount(dirA, jwtLike("access"), jwtLike("refresh"), [WS, WS_B]);
     seedCoreAccount(dirB, jwtLike("access"), jwtLike("refresh"), [WS, WS_B]);
 
-    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS, WS_B], stationListForWs: stList });
+    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS, WS_B], stationListForWs: stList }, proxyA);
     const sA = await coreA.call(10, "vault.setup", { workspace: WS });
     assert.ok(sA.ok?.made);
 
@@ -1114,7 +1127,7 @@ test("FB-241 R4 Core<->Node E2E (5): 2-station offline replay clears resetPendin
     seedCoreAccount(dirA, jwtLike("access"), jwtLike("refresh"), [WS]);
     seedCoreAccount(dirB, jwtLike("access"), jwtLike("refresh"), [WS]);
 
-    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS], stationListForWs: stList1First });
+    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS], stationListForWs: stList1First }, proxyA);
     const sA = await coreA.call(10, "vault.setup", { workspace: WS });
     assert.ok(sA.ok?.made);
 
@@ -1259,7 +1272,7 @@ test("FB-241 R6 Core<->Node E2E (7): concurrent stalled boxes PUT on WS_A + WS_B
     seedCoreAccount(dirA, jwtLike("access"), jwtLike("refresh"), [WS, WS_B]);
     seedCoreAccount(dirB, jwtLike("access"), jwtLike("refresh"), [WS, WS_B]);
 
-    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS, WS_B], stationListForWs: stList });
+    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS, WS_B], stationListForWs: stList }, proxyA);
     const sA = await coreA.call(10, "vault.setup", { workspace: WS });
     assert.ok(sA.ok?.made, `setupA failed: ${JSON.stringify(sA)}`);
     const rootA = cloudLock.getState().head?.genesis;
@@ -1368,7 +1381,7 @@ test("FB-241 R7 Core<->Node E2E (8a): A->B(gen1)->recover B2->safe ON(B2)->OFF->
     proxyD = await startProxyForDevice(st1, cloudLock, [WS], stList);
     for (const d of [dirA, dirB, dirC, dirD]) seedCoreAccount(d, jwtLike("access"), jwtLike("refresh"), [WS]);
 
-    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS], stationListForWs: stList });
+    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS], stationListForWs: stList }, proxyA);
     const setupA = await coreA.call(10, "vault.setup", { workspace: WS });
     assert.ok(setupA.ok?.made, `setupA: ${JSON.stringify(setupA)}`);
     const rootA = cloudLock.getState().head?.genesis;
@@ -1480,7 +1493,7 @@ test("FB-241 R7 Core<->Node E2E (8b, Opus P1-1): A->B(gen1)->recover B2->safe ON
     proxyC = await startProxyForDevice(st1, cloudLock, [WS], stList);
     for (const d of [dirA, dirB, dirC]) seedCoreAccount(d, jwtLike("access"), jwtLike("refresh"), [WS]);
 
-    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS], stationListForWs: stList });
+    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS], stationListForWs: stList }, proxyA);
     const setupA = await coreA.call(10, "vault.setup", { workspace: WS });
     assert.ok(setupA.ok?.made, `setupA: ${JSON.stringify(setupA)}`);
     const rootA = cloudLock.getState().head?.genesis;
@@ -1611,7 +1624,7 @@ test("FB-241 R10 Core<->Node E2E (9): dual-station safe mode pause -> full Core 
     seedCoreAccount(dirA, jwtLike("access"), jwtLike("refresh"), [WS]);
     seedCoreAccount(dirB, jwtLike("access"), jwtLike("refresh"), [WS]);
 
-    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS], stationListForWs: stList1Only });
+    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS], stationListForWs: stList1Only }, proxyA);
     const sA = await coreA.call(10, "vault.setup", { workspace: WS });
     assert.ok(sA.ok?.made, `setupA failed: ${JSON.stringify(sA)}`);
     const rootA = cloudLock.getState().head?.genesis;
