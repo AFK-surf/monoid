@@ -43,5 +43,16 @@
       "pion/base/**/pion.lock",
       "pion/rules/**/pion.lock"
     ]
+  },
+  "updater": {
+    "toolchain": "pion/station/TOOLCHAIN",
+    "sources": [
+      "pion/updater/**",
+      "pion/base/pion.toml",
+      "pion/base/packages/base_codec/**"
+    ],
+    "locks": [
+      "pion/updater/**/pion.lock"
+    ]
   }
 }

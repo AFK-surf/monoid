@@ -2396,8 +2396,8 @@ exec "${process.execPath}" "$@"
   assert.ok(cross2.length > 0 && cross2.every((e) => ["linux-arm64", "win32-x64", "win32-arm64"].includes(e.target)), JSON.stringify(cross2));
   const wasm = JSON.parse(mainOut.linux_wasm_matrix!).include as typeof host1;
   const android = JSON.parse(mainOut.linux_android_matrix!).include as typeof host1;
-  assert.deepEqual(wasm, [{ target: "wasm32", slot: "default", label: "wasm32", parts: "iroh-wasm:wasm32" }]);
-  assert.deepEqual(android, [{ target: "android-arm64", slot: "default", label: "android-arm64", parts: "shell:android-arm64" }]);
+  assert.deepEqual(wasm, [{ target: "wasm32", slot: "default", label: "wasm32", parts: "iroh-wasm:wasm32", checkout: "full" }]);
+  assert.deepEqual(android, [{ target: "android-arm64", slot: "default", label: "android-arm64", parts: "shell:android-arm64", checkout: "full" }]);
   const mainPlanned = [
     ...wasm.map(e => e.parts),
     ...android.map(e => e.parts),
@@ -3412,8 +3412,8 @@ describe("native matrices", { concurrency: 3 }, () => {
         const out = await plan(...parts);
         const withMesh = parts.includes(mesh);
         assert.deepEqual(JSON.parse(out.linux_matrix!).include, [
-          ...(withMesh ? [{ target, slot: "mesh", label: "win32-x64 · mesh", parts: mesh }] : []),
-          { target, slot: "default", label: target, parts: withMesh ? station : parts.join(" ") },
+          ...(withMesh ? [{ target, slot: "mesh", label: "win32-x64 · mesh", parts: mesh, checkout: "full" }] : []),
+          { target, slot: "default", label: target, parts: withMesh ? station : parts.join(" "), checkout: "station-pion" },
         ]);
         assert.equal(out.missing_win_list, "");
         assert.equal(out.natives_win_reader, "ready");
@@ -3425,7 +3425,7 @@ describe("native matrices", { concurrency: 3 }, () => {
       }
       const deferred = await plan(shell, ...readers);
       assert.deepEqual(JSON.parse(deferred.linux_matrix!).include, [
-        { target, slot: "shell", label: "win32-x64 · shell", parts: shell },
+        { target, slot: "shell", label: "win32-x64 · shell", parts: shell, checkout: "full" },
       ]);
       assert.equal(deferred.missing_win_list, readers.join(" "));
       assert.equal(deferred.natives_win_reader, "needed");
@@ -3438,7 +3438,7 @@ describe("native matrices", { concurrency: 3 }, () => {
     for (const event of ["pull_request", "merge_group"]) {
       const { out } = await run(event, { pion_station_need_e2e: "true" });
       assert.deepEqual(JSON.parse(out.linux_host_matrix!).include, [
-        { target: "linux-x64", slot: "mesh", label: "linux-x64 · mesh", parts: "mesh:linux-x64" },
+        { target: "linux-x64", slot: "mesh", label: "linux-x64 · mesh", parts: "mesh:linux-x64", checkout: "full" },
       ]);
     }
   });
@@ -3465,7 +3465,7 @@ describe("native matrices", { concurrency: 3 }, () => {
       // (c) Non-reader linux-x64 missing alongside station-pion (without shell-station) stays merged in one VM.
       const mixed = (await run(event, { station: "true" }, ["runner:linux-x64", "station-pion:linux-x64"], ref)).out;
       assert.deepEqual(JSON.parse(mixed.linux_host_matrix!).include, [
-        { target: "linux-x64", slot: "default", label: "linux-x64", parts: "runner:linux-x64 station-pion:linux-x64" },
+        { target: "linux-x64", slot: "default", label: "linux-x64", parts: "runner:linux-x64 station-pion:linux-x64", checkout: "full" },
       ], `${event} mixed`);
       assert.equal(mixed.linux_host_readers_matrix, '{"include":[]}', `${event} mixed`);
       const mixedManifests = mixed.branch_manifests!.split(" ").filter(Boolean);
@@ -3476,11 +3476,27 @@ describe("native matrices", { concurrency: 3 }, () => {
     for (const parts of cases) {
       const { out } = await run("push", { station: "true" }, parts, "refs/heads/main");
       assert.deepEqual(JSON.parse(out.linux_host_matrix!).include, [
-        { target: "linux-x64", slot: "default", label: "linux-x64", parts: parts.join(" ") },
+        { target: "linux-x64", slot: "default", label: "linux-x64", parts: parts.join(" "), checkout: "station-pion" },
       ], `main ${parts.join(" ")}`);
       assert.equal(out.linux_host_readers_matrix, '{"include":[]}', `main ${parts.join(" ")}`);
       assert.equal(out.branch_manifests, "", `main ${parts.join(" ")}`);
     }
+  });
+
+  test("pipeline.yml plan selects sparse checkout mode for updater independently of token order", { skip: process.platform === "win32" }, async (t) => {
+    const run = nativesStep(t);
+    const solo = (await run("merge_group", { station: "true" }, ["updater:win32-x64"], "refs/heads/gh-readonly-queue/main/pr-42")).out;
+    assert.deepEqual(JSON.parse(solo.linux_matrix!).include, [
+      { target: "win32-x64", slot: "default", label: "win32-x64", parts: "updater:win32-x64", checkout: "updater" },
+    ]);
+    const combo = (await run("merge_group", { station: "true" }, ["updater:win32-x64", "station-pion:win32-x64"], "refs/heads/gh-readonly-queue/main/pr-42")).out;
+    assert.deepEqual(JSON.parse(combo.linux_matrix!).include, [
+      { target: "win32-x64", slot: "default", label: "win32-x64", parts: "updater:win32-x64 station-pion:win32-x64", checkout: "station-pion" },
+    ]);
+    const full = (await run("merge_group", { station: "true" }, ["updater:win32-x64", "cli:win32-x64"], "refs/heads/gh-readonly-queue/main/pr-42")).out;
+    assert.deepEqual(JSON.parse(full.linux_matrix!).include, [
+      { target: "win32-x64", slot: "default", label: "win32-x64", parts: "updater:win32-x64 cli:win32-x64", checkout: "full" },
+    ]);
   });
 });
 

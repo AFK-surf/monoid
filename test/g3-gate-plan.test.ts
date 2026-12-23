@@ -317,8 +317,8 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
       });
       assert.equal(selected.status, 0, selected.stderr);
       assert.equal(readFileSync(ghEnv, "utf8"), "");
-      const scope = /^scope=(host|station|core)$/.exec(readFileSync(scopeOut, "utf8").trim())?.[1];
-      assert.ok(scope, "scope step selects host, station or core");
+      const scope = /^scope=(host|station|core|updater)$/.exec(readFileSync(scopeOut, "utf8").trim())?.[1];
+      assert.ok(scope, "scope step selects host, station, core or updater");
       const res = spawnSync("bash", ["-euo", "pipefail", "-c", keyScript], {
         cwd,
         encoding: "utf8",
@@ -331,7 +331,8 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
         },
       });
       assert.equal(res.status, 0, res.stderr);
-      return Object.fromEntries(
+      const maxMb = /^PION_CACHE_MAX_MB=(\d+)$/m.exec(readFileSync(ghEnv, "utf8"))?.[1];
+      const parsed = Object.fromEntries(
         readFileSync(ghOut, "utf8")
           .trim()
           .split("\n")
@@ -341,6 +342,8 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
             return [l.slice(0, i), l.slice(i + 1)];
           }),
       );
+      if (maxMb) parsed._max_mb = maxMb;
+      return parsed;
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -399,6 +402,42 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
   assert.equal(coreOut.git_seed_prefix, "");
   assert.equal(coreOut.git_key, `pion-client-core-git-v2-38411fa5edb462e479a8d704c847c2737a5b325e107b78b1579a0958440cb646`);
   assert.equal(coreOut.key, `pion-cas-v2-station-host-token-0cd2a62a0e7c7dd19cd1a83f75bc1b030996b2a71f82354c32a923f3fd02145b-47c1215b5f3e3a99e36b09d5a3cac95f0afe32f16f505b4b10179c5c23ebe242`);
+
+  // Standalone updater scope (isolated cache budget 128 MB, shared pion-updater-git-v1- key, seeded from station).
+  const updaterDir = mkdtempSync(join(tmpdir(), "pion-cas-updater-"));
+  try {
+    mkdirSync(join(updaterDir, "pion/station"), { recursive: true });
+    mkdirSync(join(updaterDir, "pion/updater"), { recursive: true });
+    mkdirSync(join(updaterDir, "pion/base/packages/base_codec"), { recursive: true });
+    writeFileSync(join(updaterDir, "pion/station/TOOLCHAIN"), "tc\n");
+    writeFileSync(join(updaterDir, "pion/updater/pion.lock"), "lock\n");
+    writeFileSync(join(updaterDir, "pion/updater/main.pion"), "fn main() {}\n");
+    writeFileSync(join(updaterDir, "pion/base/pion.toml"), "[package]\n");
+    writeFileSync(join(updaterDir, "pion/base/packages/base_codec/lib.pion"), "pub fn ok() {}\n");
+    for (const [slot, parts] of [
+      ["natives-updater-win32-x64", ""],
+      ["natives-win32-x64", "updater:win32-x64"],
+    ] as const) {
+      const out = runKey(slot, parts, updaterDir);
+      assert.equal(out.git_scope, "updater", `${slot} (${parts}) scope`);
+      assert.equal(out._max_mb, "128", `${slot} (${parts}) budget`);
+      assert.equal(out.git_prefix, "pion-updater-git-v1-");
+      assert.equal(out.git_seed_prefix, "pion-station-git-v2-");
+      assert.match(out.git_key!, /^pion-updater-git-v1-[0-9a-f]{64}$/);
+      assert.match(out.key!, new RegExp(`^pion-cas-v2-${slot}-[0-9a-f]{64}-[0-9a-f]{64}$`));
+    }
+    assert.equal(runKey("natives-win32-x64", "updater:win32-x64 station-pion:win32-x64", updaterDir).git_scope, "host");
+    assert.equal(runKey("natives-win32-x64", "updater:win32-x64 pion-reader:win32-x64", updaterDir).git_scope, "station");
+    // Real repo lock digest matches pion-updater-git-v1-<locks> (never pin the live lockfile hash).
+    const realUpdater = runKey("natives-updater-win32-x64", "updater:win32-x64", root);
+    const updaterLocks = spawnSync(process.execPath, [join(casAction, "hash.mjs"), "updater"], { cwd: root, encoding: "utf8" });
+    assert.equal(updaterLocks.status, 0, updaterLocks.stderr);
+    const expectedLocksHash = updaterLocks.stdout.trim().split(":")[2];
+    assert.match(expectedLocksHash!, /^[0-9a-f]{64}$/);
+    assert.equal(realUpdater.git_key, `pion-updater-git-v1-${expectedLocksHash}`);
+  } finally {
+    rmSync(updaterDir, { recursive: true, force: true });
+  }
 
   const reordered = structuredClone(casInputs);
   reordered.host.sources.reverse();
@@ -469,7 +508,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     return env;
   };
 
-  const runGitBudget = (home: string, scope: "host" | "station", cwd: string = root) => {
+  const runGitBudget = (home: string, scope: "host" | "station" | "updater", cwd: string = root) => {
     const ghOut = join(home, "gh-out");
     writeFileSync(ghOut, "");
     const res = spawnSync("bash", ["-euo", "pipefail", "-c", gitBudgetScript], {
@@ -704,6 +743,50 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.ok(!existsSync(repos), "station scope also drops bare repos/");
   } finally {
     rmSync(fakeStationHome, { recursive: true, force: true });
+  }
+
+  // Updater scope verifies pion/updater/pion.lock (including sparse packages/updater_sys sealed in .ro).
+  const updaterLock = readFileSync(join(root, "pion/updater/pion.lock"), "utf8");
+  const updaterPairs: [string, string][] = [];
+  for (const block of updaterLock.split("[[package]]").slice(1)) {
+    const rev = /^rev = "([0-9a-f]{40})"$/m.exec(block)?.[1];
+    const subdir = /^subdir = "([^"]*)"$/m.exec(block)?.[1] ?? "";
+    if (rev) updaterPairs.push([rev, subdir]);
+  }
+  const updaterSys = updaterPairs.find(([, sd]) => sd === "packages/updater_sys");
+  assert.ok(updaterSys, "updater lockfile includes packages/updater_sys");
+  const fakeUpdaterHome = mkdtempSync(join(tmpdir(), "pion-cas-updater-git-"));
+  try {
+    const gitRoot = join(fakeUpdaterHome, ".cache/pion/git");
+    const checkouts = join(gitRoot, "checkouts");
+    const sparse = join(gitRoot, "sparse");
+    const repos = join(gitRoot, "repos");
+    mkdirSync(join(repos, "mirror.git"), { recursive: true });
+    for (const [rev, subdir] of updaterPairs) {
+      if (subdir === "packages/updater_sys") continue;
+      const dir = subdir ? join(checkouts, rev, subdir) : join(checkouts, rev);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "pion.toml"), 'name = "pkg"\n');
+    }
+    const miss = runGitBudget(fakeUpdaterHome, "updater");
+    assert.equal(miss.out, "ok=false");
+    assert.match(miss.stdout, /incomplete updater checkouts: missing 1 /);
+    assert.ok(existsSync(repos), "refused updater save must not mutate repos/");
+
+    mkdirSync(join(sparse, updaterSys[0], "packages/updater_sys"), { recursive: true });
+    writeFileSync(join(sparse, updaterSys[0], "packages/updater_sys/pion.toml"), 'name = "updater_sys"\n');
+    writeFileSync(join(sparse, `${updaterSys[0]}.ro`), "sub:packages/other\n");
+    const unsealed = runGitBudget(fakeUpdaterHome, "updater");
+    assert.equal(unsealed.out, "ok=false");
+    assert.match(unsealed.stdout, /incomplete updater checkouts: missing 1 /);
+
+    writeFileSync(join(sparse, `${updaterSys[0]}.ro`), "sub:packages/updater_sys\n");
+    const hit = runGitBudget(fakeUpdaterHome, "updater");
+    assert.equal(hit.out, "ok=true");
+    assert.match(hit.stdout, /pion-cas: saving updater git /);
+    assert.ok(!existsSync(repos), "updater scope drops bare repos/");
+  } finally {
+    rmSync(fakeUpdaterHome, { recursive: true, force: true });
   }
 });
 

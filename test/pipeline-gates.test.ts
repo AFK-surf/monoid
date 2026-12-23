@@ -1958,7 +1958,9 @@ test("main reuses queue stations before setup and keeps build tools for mixed jo
     const values: Record<string, string> = {
       "matrix.target": target, "matrix.parts": "station-pion:" + target, "matrix.slot": "default",
       "github.ref": "refs/heads/main", "github.event_name": "push", "runner.temp": "/tmp",
-      "steps.mq-station-pion.outputs.hit": "true", "steps.pion-cas.outcome": "skipped",
+      "steps.mq-station-pion.outputs.hit": "true",
+      "steps.mq-station-pion.outputs.all_hit": "true",
+      "steps.pion-cas.outcome": "skipped",
     };
     const ctx: Ctx = { lookup: key => values[key], cancelled: false, needs: [] };
     function checkTools(expected: boolean) {
@@ -1972,19 +1974,48 @@ test("main reuses queue stations before setup and keeps build tools for mixed jo
     assert.ok(runs(mq.if, ctx));
     assert.equal(evaluate(inbox, ctx).value, "/tmp/mq-native-inbox");
     assert.ok(!runs(cas.if, ctx) && !runs(save.if, ctx));
+    assert.doesNotMatch(JSON.stringify(jobs[job]!.env ?? {}), /PION_NO_PROVENANCE/);
+    assert.doesNotMatch(JSON.stringify(build.env ?? {}), /PION_NO_PROVENANCE/);
+    assert.doesNotMatch(build.run!, /PION_NO_PROVENANCE/);
+    // All-hit standalone pion-reader and updater also skip tools and pion-cas.
+    for (const part of ["pion-reader", "updater"]) {
+      values["matrix.parts"] = part + ":" + target;
+      values["steps.mq-station-pion.outputs.hit"] = "true";
+      values["steps.mq-station-pion.outputs.all_hit"] = "true";
+      checkTools(false);
+      assert.ok(runs(mq.if, ctx) && !runs(cas.if, ctx) && !runs(save.if, ctx), part);
+      assert.equal(evaluate(inbox, ctx).value, "/tmp/mq-native-inbox", part);
+    }
+    // Partial hit (one reused, one missed) keeps inbox AND restores tools + pion-cas.
+    values["matrix.parts"] = "pion-reader:" + target + " station-pion:" + target;
+    values["steps.mq-station-pion.outputs.hit"] = "true";
+    values["steps.mq-station-pion.outputs.all_hit"] = "false";
+    values["steps.pion-cas.outcome"] = "success";
+    checkTools(true);
+    assert.equal(evaluate(inbox, ctx).value, "/tmp/mq-native-inbox");
+    assert.ok(runs(mq.if, ctx) && runs(cas.if, ctx) && runs(save.if, ctx));
+    // Miss falls back with empty inbox and enables tools + pion-cas (and updater gets isolated slot).
+    values["matrix.parts"] = "station-pion:" + target;
     for (const hit of ["false", ""]) {
       values["steps.mq-station-pion.outputs.hit"] = hit;
+      values["steps.mq-station-pion.outputs.all_hit"] = hit;
       checkTools(true);
       assert.equal(evaluate(inbox, ctx).value, "");
       assert.ok(runs(cas.if, ctx));
     }
-    values["steps.mq-station-pion.outputs.hit"] = "true";
-    values["matrix.parts"] = "pion-reader:" + target + " station-pion:" + target;
-    values["steps.pion-cas.outcome"] = "success";
-    checkTools(true);
+    const slotExpr = String(cas.with!.slot);
+    const saveSlotExpr = String(save.with!.slot);
+    assert.equal(slotExpr, saveSlotExpr);
+    const render = (tmpl: string, c: Ctx) => tmpl.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, e: string) => String(evaluate(e, c).value));
+    assert.equal(render(slotExpr, { ...ctx, lookup: k => ({ ...values, "matrix.parts": "updater:" + target })[k] }), "natives-updater-" + target);
+    assert.equal(render(slotExpr, { ...ctx, lookup: k => ({ ...values, "matrix.parts": "updater:" + target + " station-pion:" + target })[k] }), "natives-" + target);
+    assert.equal(render(slotExpr, { ...ctx, lookup: k => ({ ...values, "matrix.parts": "updater:" + target + " pion-reader:" + target })[k] }), "natives-" + target);
+    values["matrix.parts"] = "updater:" + target;
+    values["steps.mq-station-pion.outputs.hit"] = "false";
+    values["steps.mq-station-pion.outputs.all_hit"] = "false";
     assert.ok(runs(mq.if, ctx) && runs(cas.if, ctx) && runs(save.if, ctx));
     for (const [key, value] of [["github.event_name", "merge_group"], ["github.ref", "refs/heads/topic"],
-      ["matrix.parts", "pion-reader:" + target], ["matrix.target", "darwin-arm64"]] as const) {
+      ["matrix.parts", "runner:" + target], ["matrix.target", "darwin-arm64"]] as const) {
       const other = { ...values, [key]: value };
       if (key === "matrix.target") other["matrix.parts"] = "station-pion:" + value;
       assert.ok(!runs(mq.if, { ...ctx, lookup: k => other[k] }), value);
@@ -1992,33 +2023,48 @@ test("main reuses queue stations before setup and keeps build tools for mixed jo
   }
 });
 
-test("only Windows queue builds offer a station archive and upload is optional", () => {
+test("merge queue builds offer optional station-pion (Windows), pion-reader and updater archives", () => {
   const steps = docs[".github/workflows/pipeline.yml"]!.jobs!["natives-build"]!.steps!;
   const pack = steps.find(step => step.id === "mq-pack")!;
-  const upload = steps.find(step => step.with?.name === "${{ steps.mq-pack.outputs.artifact_name }}")!;
-  assert.ok(steps.findIndex(step => step.id === "build") < steps.indexOf(pack) && steps.indexOf(pack) < steps.indexOf(upload));
+  const uploadStation = steps.find(step => step.with?.name === "${{ steps.mq-pack.outputs.station_pion_artifact_name }}")!;
+  const uploadReader = steps.find(step => step.with?.name === "${{ steps.mq-pack.outputs.pion_reader_artifact_name }}")!;
+  const uploadUpdater = steps.find(step => step.with?.name === "${{ steps.mq-pack.outputs.updater_artifact_name }}")!;
+  for (const upload of [uploadStation, uploadReader, uploadUpdater]) {
+    assert.ok(steps.findIndex(step => step.id === "build") < steps.indexOf(pack) && steps.indexOf(pack) < steps.indexOf(upload));
+    assert.equal(upload.uses, "actions/upload-artifact@v7");
+    assert.equal(upload["continue-on-error"], true);
+    assert.equal(upload.with?.["retention-days"], 1);
+    assert.equal(upload.with?.["compression-level"], 1);
+  }
   assert.equal(pack["continue-on-error"], true);
   assert.match(pack.run!, /JOB_END .*< 20/);
-  assert.match(pack.run!, /native\.ts file station-pion "\$TARGET"/);
+  assert.match(pack.run!, /pack_one station-pion station_pion/);
+  assert.match(pack.run!, /pack_one pion-reader pion_reader/);
+  assert.match(pack.run!, /pack_one updater updater/);
   assert.match(pack.run!, /ci_mq_native_artifact\.py pack/);
-  assert.match(pack.run!, /JOB_END .*>= 20 .*ready=true/);
-  assert.equal(upload.uses, "actions/upload-artifact@v7");
-  assert.equal(upload["continue-on-error"], true);
-  assert.equal(upload.with?.["retention-days"], 1);
-  assert.equal(upload.with?.["compression-level"], 1);
+  assert.match(pack.run!, /JOB_END .*>= 20/);
   for (const target of ["linux-x64", "linux-arm64", "win32-x64", "win32-arm64"]) {
     for (const event of ["merge_group", "push", "pull_request"]) {
-      for (const parts of ["pion-reader", "station-pion", "pion-reader station-pion"]) {
+      for (const parts of ["pion-reader", "station-pion", "updater", "pion-reader station-pion", "updater station-pion"]) {
         const values: Record<string, string> = {
           "github.event_name": event, "matrix.target": target,
           "matrix.parts": parts.split(" ").map(part => part + ":" + target).join(" "),
         };
         const ctx: Ctx = { lookup: key => values[key], cancelled: false, needs: [] };
-        const eligible = event === "merge_group" && target.startsWith("win32-") && parts.includes("station-pion");
-        assert.equal(runs(pack.if, ctx), eligible);
-        assert.ok(!runs(upload.if, ctx));
-        if (eligible) values["steps.mq-pack.outputs.ready"] = "true";
-        assert.equal(runs(upload.if, ctx), eligible);
+        const winStation = target.startsWith("win32-") && parts.includes("station-pion");
+        const hasReader = parts.includes("pion-reader");
+        const hasUpdater = parts.includes("updater");
+        const eligible = event === "merge_group" && (winStation || hasReader || hasUpdater);
+        assert.equal(runs(pack.if, ctx), eligible, `${event} ${target} ${parts}`);
+        assert.ok(!runs(uploadStation.if, ctx) && !runs(uploadReader.if, ctx) && !runs(uploadUpdater.if, ctx));
+        if (event === "merge_group") {
+          if (winStation) values["steps.mq-pack.outputs.station_pion_ready"] = "true";
+          if (hasReader) values["steps.mq-pack.outputs.pion_reader_ready"] = "true";
+          if (hasUpdater) values["steps.mq-pack.outputs.updater_ready"] = "true";
+          assert.equal(runs(uploadStation.if, ctx), winStation);
+          assert.equal(runs(uploadReader.if, ctx), hasReader);
+          assert.equal(runs(uploadUpdater.if, ctx), hasUpdater);
+        }
       }
     }
   }
@@ -2402,9 +2448,33 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             selectedFiles = selected(paths);
             for (const file of [".node-version", "package.json"]) visit(file);
             const parts = job === "check-base" ? ["station-pion", "pion-reader", "shell-station", "mesh", "runner"]
-              : nativeBuild ? ["station-pion", "pion-reader", "shell-station"]
+              : nativeBuild ? ["station-pion", "pion-reader", "shell-station", "updater"]
               : ["runner", "cli", "shell-apple-station", "station-pion"];
             for (const part of parts) for (const [file] of nativeInputs(part)) visit(file);
+            if (nativeBuild) {
+              const updaterPaths = doc.jobs![job]!.env!.UPDATER_PATHS!;
+              const prevCone = cone, prevSelected = selectedFiles, prevDirs = dirs;
+              cone = false;
+              selectedFiles = selected(updaterPaths);
+              dirs = sparseDirs(updaterPaths);
+              for (const [file] of nativeInputs("updater")) visit(file);
+              for (const file of [
+                ".node-version", "package.json",
+                ".github/actions/node/action.yml",
+                ".github/actions/setup-native-linux/action.yml",
+                ".github/actions/pion-cas/action.yml",
+                ".github/actions/pion-cas/hash.mjs",
+                ".github/actions/pion-cas/inputs.json",
+                "scripts/native.ts", "scripts/with-timeout.sh",
+                "scripts/native-handoff.mjs", "scripts/ci_mq_native_artifact.py",
+                "pion/updater/scripts/build.sh", "pion/updater/pion.lock",
+                "pion/station/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh",
+                "pion/station-host/pion.lock",
+              ]) assert.ok(selectedFiles.has(file), `${job} UPDATER_PATHS needs ${file}`);
+              cone = prevCone;
+              selectedFiles = prevSelected;
+              dirs = prevDirs;
+            }
             if (job === "check-base") {
               // plan-covers walks manifests and test-sleeps opens tracked test sources.
               for (const file of allFiles) if (/^pion\/(.*\/)?(pion\.toml|tests\/.+)$/.test(file)) {
