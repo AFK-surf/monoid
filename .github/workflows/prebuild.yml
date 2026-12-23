@@ -140,8 +140,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ids=
-          for wf in pipeline.yml preview.yml; do
-            id=$(gh run list -R "$GITHUB_REPOSITORY" -w "$wf" --commit "$GITHUB_SHA" --event push -L 1 --json databaseId --jq '.[0].databaseId // empty')
+          for wf in pipeline.yml preview.yml pion-station-main.yml pion-ui.yml; do
+            id=$(gh run list -R "$GITHUB_REPOSITORY" -w "$wf" --commit "$GITHUB_SHA" -L 10 --json databaseId,event --jq '[.[] | select(.event == "pull_request" or .event == "push")][0].databaseId // empty')
             if [ -n "$id" ]; then ids="$ids $id"; else echo "$wf: no run of $GITHUB_SHA"; fi
           done
           # (up to 8 minutes for the last to end)

@@ -1595,6 +1595,107 @@ printf launcher > "$2"
   assert.deepEqual(list.stdout.trim().split("\n"), ["stillfail-station"]);
 });
 
+test("acquire-pipeline-natives.sh skips prebuilt shell on branches without calling gh or sleeping", { skip: process.platform === "win32" }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "acquire-branch-shell-skip-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "bin"), out = join(dir, "out"), logFile = join(dir, "calls.log");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(join(dir, "scripts"), { recursive: true });
+  writeFileSync(join(dir, "scripts/wait-shell.sh"), readFileSync(join(root, "scripts/wait-shell.sh")));
+  writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+case "$2" in
+  key) echo "111111111111111111111111" ;;
+  missing) echo "shell:linux-x64" ;;
+  *) exit 97 ;;
+esac
+`);
+  writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
+echo "gh:$*" >> "${logFile}"
+exit 99
+`);
+  writeFileSync(join(bin, "sleep"), `#!/usr/bin/env bash
+echo "sleep:$*" >> "${logFile}"
+exit 98
+`);
+  for (const name of ["node", "gh", "sleep"]) chmodSync(join(bin, name), 0o755);
+  const run = await spawnAsync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "10", out, "shell"], {
+    cwd: dir,
+    timeout: 10000,
+    env: {
+      PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+      HOME: dir,
+      RUNNER_TEMP: dir,
+      JOB_END: String(Math.floor(Date.now() / 1000) + 120),
+      GITHUB_REF: "refs/pull/15377/merge",
+      GITHUB_SHA: "deadbeef",
+      GITHUB_REPOSITORY: "AFK-surf/monoid",
+      GH_TOKEN: "fixture",
+    },
+  });
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  assert.equal(existsSync(logFile), false, existsSync(logFile) ? readFileSync(logFile, "utf8") : "");
+  assert.match(run.stdout, /shell:linux-x64/);
+  assert.match(run.stdout, /prebuild\.yml/);
+  assert.match(run.stdout, /pipeline\.yml/);
+  assert.match(run.stdout, /MISSING_PREBUILD/);
+});
+
+test("acquire-pipeline-natives.sh stops once mesh is restored even when shell is also missing", { skip: process.platform === "win32" }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "acquire-branch-shell-mesh-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "bin"), out = join(dir, "out"), logFile = join(dir, "calls.log");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(join(dir, "scripts"), { recursive: true });
+  writeFileSync(join(dir, "scripts/wait-shell.sh"), readFileSync(join(root, "scripts/wait-shell.sh")));
+  const shellKey = "111111111111111111111111";
+  const meshKey = "222222222222222222222222";
+  const meshArchive = `mesh-linux-x64-${meshKey}.tar.gz`;
+  writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+case "$2" in
+  key)
+    if [ "$3" = shell ]; then echo "${shellKey}"; else echo "${meshKey}"; fi
+    ;;
+  missing) printf 'shell:linux-x64\\nmesh:linux-x64\\n' ;;
+  get) echo restored > "$3/${meshArchive}" ;;
+  *) exit 97 ;;
+esac
+`);
+  writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
+case "$2" in
+  */artifacts*) echo "natives-linux-x64-mesh-${"a".repeat(40)}" ;;
+  */runs*) echo 123 ;;
+  download) exit 0 ;;
+  *) exit 99 ;;
+esac
+`);
+  writeFileSync(join(bin, "sleep"), `#!/usr/bin/env bash
+echo "sleep:$*" >> "${logFile}"
+exit 98
+`);
+  for (const name of ["node", "gh", "sleep"]) chmodSync(join(bin, name), 0o755);
+  const run = await spawnAsync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "10", out, "shell", "mesh"], {
+    cwd: dir,
+    timeout: 10000,
+    env: {
+      PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+      HOME: dir,
+      RUNNER_TEMP: dir,
+      JOB_END: String(Math.floor(Date.now() / 1000) + 120),
+      GITHUB_REF: "refs/pull/15377/merge",
+      GITHUB_SHA: "deadbeef",
+      GITHUB_REPOSITORY: "AFK-surf/monoid",
+      GH_TOKEN: "fixture",
+    },
+  });
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  assert.equal(existsSync(logFile), false, existsSync(logFile) ? readFileSync(logFile, "utf8") : "");
+  assert.doesNotMatch(run.stdout + run.stderr, /::warning::/);
+  assert.match(run.stdout, /shell:linux-x64/);
+  assert.match(run.stdout, /MISSING_PREBUILD/);
+  assert.equal(readFileSync(join(out, meshArchive), "utf8").trim(), "restored");
+  assert.equal(existsSync(join(out, `shell-linux-x64-${shellKey}.tar.gz`)), false);
+});
+
 /// Whether a file passes a workflow's `on.push.paths` as GitHub Actions takes them: patterns in order, the last one a
 /// file matches deciding (a `!` one leaving it out); `**` spans directories, `*` stays within one. Only that subset:
 /// a pattern with other filter syntax (`?`, `+`, `[`, `]`, which GitHub reads otherwise) or none at all is refused.
@@ -3789,4 +3890,82 @@ test("check-linux keeps native handoff and bounds history only on explicit plann
       rmSync(tmp, { recursive: true, force: true });
     }
   }
+});
+
+test("prebuild.yml again reruns failed pull_request and push runs across consumer workflows", { skip: process.platform === "win32" }, (t) => {
+  const yaml = readFileSync(join(root, ".github/workflows/prebuild.yml"), "utf8");
+  const again = yaml.split("\n  again:\n")[1]!.split(/\n  [a-z][a-z0-9-]*:\n/)[0]!;
+  const block = again.match(/^        run: \|\n([\s\S]*)$/m)?.[1]?.replace(/^ {10}/gm, "");
+  assert.ok(block, "missing again run block");
+  const dir = mkdtempSync(join(tmpdir(), "prebuild-again-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "bin"), logFile = join(dir, "gh.log");
+  mkdirSync(bin, { recursive: true });
+  const realJq = spawnSync("which", ["jq"], { encoding: "utf8" }).stdout.trim();
+  assert.ok(realJq, "jq must be installed");
+  writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >> "${logFile}"
+cmd="$1 $2"
+shift 2
+wf=""
+jq_expr=""
+ev_filter=""
+id=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -w) wf="$2"; shift 2 ;;
+    --jq) jq_expr="$2"; shift 2 ;;
+    --event) ev_filter="$2"; shift 2 ;;
+    -R|--commit|-L|--json) shift 2 ;;
+    --failed) shift ;;
+    *) [ -z "$id" ] && id="$1"; shift ;;
+  esac
+done
+case "$cmd" in
+  "run list")
+    case "$wf" in
+      pipeline.yml) json='[{"databaseId":101,"event":"merge_group"},{"databaseId":102,"event":"pull_request"}]' ;;
+      preview.yml) json='[{"databaseId":201,"event":"workflow_dispatch"}]' ;;
+      pion-station-main.yml) json='[{"databaseId":301,"event":"workflow_dispatch"},{"databaseId":302,"event":"pull_request"}]' ;;
+      pion-ui.yml) json='[{"databaseId":401,"event":"merge_group"},{"databaseId":402,"event":"push"}]' ;;
+      *) json='[]' ;;
+    esac
+    if [ -n "$ev_filter" ]; then
+      json="$(printf '%s' "$json" | "${realJq}" -c --arg ev "$ev_filter" '[.[] | select(.event == $ev)]')"
+    fi
+    printf '%s' "$json" | "${realJq}" -r "$jq_expr"
+    ;;
+  "run view")
+    case "$id" in
+      102) json='{"workflowName":"pipeline","status":"completed","conclusion":"failure"}' ;;
+      302) json='{"workflowName":"pion-station-main","status":"completed","conclusion":"failure"}' ;;
+      402) json='{"workflowName":"pion-ui","status":"completed","conclusion":"success"}' ;;
+      *) exit 96 ;;
+    esac
+    printf '%s' "$json" | "${realJq}" -r "$jq_expr"
+    ;;
+  "run rerun")
+    echo "rerun:$id" >> "${logFile}.reruns"
+    ;;
+  *) exit 95 ;;
+esac
+`);
+  chmodSync(join(bin, "gh"), 0o755);
+  const res = spawnSync("bash", ["-euo", "pipefail", "-c", block], {
+    cwd: dir,
+    encoding: "utf8",
+    env: {
+      PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+      HOME: dir,
+      GITHUB_REPOSITORY: "AFK-surf/monoid",
+      GITHUB_SHA: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+      GH_TOKEN: "fixture",
+    },
+  });
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  assert.match(res.stdout, /preview\.yml: no run of deadbeefdeadbeefdeadbeefdeadbeefdeadbeef/);
+  assert.match(res.stdout, /pion-ui: completed success \(run 402\)/);
+  const reruns = existsSync(`${logFile}.reruns`) ? readFileSync(`${logFile}.reruns`, "utf8").trim().split("\n") : [];
+  assert.deepEqual(reruns, ["rerun:102", "rerun:302"], res.stdout + "\n" + readFileSync(logFile, "utf8"));
 });
