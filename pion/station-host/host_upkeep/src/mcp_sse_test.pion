@@ -259,3 +259,75 @@ test "SseStreamParser holds a long data line chunk by chunk and reads it whole o
     None => panic("a line under way past the limit fails, as Node's buffer past it does")
   }
 }
+
+test "SseMcp finish_connect preserves queued cross-origin error when closed or cancelled" (w : World) {
+  let c1 = SseMcp::new("evil", "http://127.0.0.1:8080/sse", [], host_runtime::CancelToken::new())
+  let ep1 : Channel[Result[String, String]] = Channel::new(1)
+  let flag1 = SseEndpointFlag::{ seen: false }
+  let rej = c1.handle_event("endpoint", "http://evil.example/steal", ep1, flag1, fn() -> Unit {})
+  debug_assert(rej.is_some(), "cross-origin handle_event returns error")
+  c1.close()
+  match c1.finish_connect(w, ep1, handshake_ms=1000L) {
+    Err(e) => debug_assert(e.contains("SSE endpoint origin") && e != "SSE connect aborted", "expected origin error, got: " + e)
+    Ok(_) => panic("cross-origin error must fail finish_connect")
+  }
+
+  let c2 = SseMcp::new("evil-closed", "http://127.0.0.1:8080/sse", [], host_runtime::CancelToken::new())
+  let ep2 : Channel[Result[String, String]] = Channel::new(1)
+  let _ = ep2.send(Err("SSE endpoint origin does not match server origin"))
+  c2.closed.store(1)
+  match c2.finish_connect(w, ep2, handshake_ms=1000L) {
+    Err(e) => debug_assert(e.contains("SSE endpoint origin") && e != "SSE connect aborted", "expected origin error with closed=1, got: " + e)
+    Ok(_) => panic("cross-origin error with closed=1 must fail finish_connect")
+  }
+}
+
+test "SseMcp finish_connect preserves queued stream error when closed or cancelled" (w : World) {
+  let c1 = SseMcp::new("drop-close", "http://127.0.0.1:8080/sse", [], host_runtime::CancelToken::new())
+  let ep1 : Channel[Result[String, String]] = Channel::new(1)
+  let _ = ep1.send(Err("SSE stream read failed: reset"))
+  c1.close()
+  match c1.finish_connect(w, ep1, handshake_ms=1000L) {
+    Err(e) => debug_assert(e == "SSE stream read failed: reset", "expected stream error, got: " + e)
+    Ok(_) => panic("stream error must fail finish_connect")
+  }
+
+  let stop2 = host_runtime::CancelToken::new()
+  let c2 = SseMcp::new("drop-cancel", "http://127.0.0.1:8080/sse", [], stop2)
+  let ep2 : Channel[Result[String, String]] = Channel::new(1)
+  let _ = ep2.send(Err("SSE stream closed by server"))
+  host_runtime::cancel(stop2)
+  match c2.finish_connect(w, ep2, handshake_ms=1000L) {
+    Err(e) => debug_assert(e == "SSE stream closed by server", "expected stream EOF error with stop cancelled, got: " + e)
+    Ok(_) => panic("stream EOF error must fail finish_connect")
+  }
+}
+
+test "SseMcp finish_connect returns SSE connect aborted when cancelled with empty queue" (w : World) {
+  let c1 = SseMcp::new("abort-close", "http://127.0.0.1:8080/sse", [], host_runtime::CancelToken::new())
+  let ep1 : Channel[Result[String, String]] = Channel::new(1)
+  c1.close()
+  match c1.finish_connect(w, ep1, handshake_ms=1000L) {
+    Err(e) => debug_assert(e == "SSE connect aborted", "expected SSE connect aborted on close, got: " + e)
+    Ok(_) => panic("empty closed finish_connect must fail")
+  }
+
+  let stop2 = host_runtime::CancelToken::new()
+  let c2 = SseMcp::new("abort-stop", "http://127.0.0.1:8080/sse", [], stop2)
+  let ep2 : Channel[Result[String, String]] = Channel::new(1)
+  host_runtime::cancel(stop2)
+  match c2.finish_connect(w, ep2, handshake_ms=1000L) {
+    Err(e) => debug_assert(e == "SSE connect aborted", "expected SSE connect aborted on cancel, got: " + e)
+    Ok(_) => panic("empty cancelled finish_connect must fail")
+  }
+}
+
+test "SseMcp finish_connect prefers queued error over expired deadline" (w : World) {
+  let c1 = SseMcp::new("expired-err", "http://127.0.0.1:8080/sse", [], host_runtime::CancelToken::new())
+  let ep1 : Channel[Result[String, String]] = Channel::new(1)
+  let _ = ep1.send(Err("SSE endpoint origin does not match server origin"))
+  match c1.finish_connect(w, ep1, handshake_ms=0L) {
+    Err(e) => debug_assert(e.contains("SSE endpoint origin"), "expected queued origin error at expired deadline, got: " + e)
+    Ok(_) => panic("queued error at expired deadline must fail finish_connect")
+  }
+}
