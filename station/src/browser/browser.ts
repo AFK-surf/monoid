@@ -70,6 +70,8 @@ export type BrowserOptions = {
   beforePublish?: (up: { ws: string; cdp: Cdp; keys: Authenticators }) => Promise<void>;
   /// macOS still.fail Helper for hardware H.264 browser encoding (`frames.encode`).
   helper?: HelperApp | null;
+  /// Called before closing tabs on station shutdown so views report `stopping` instead of `gone`.
+  stopping?: () => void;
   /// An account's own Chrome (account-browsers.ts) rather than the station's: not the screens' browser, never started
   /// again when it dies, its sign-in tabs in its default (persistent) context.
   account?: AccountMode;
@@ -626,6 +628,7 @@ export class StationBrowser implements ScreenBrowser {
     if (this.#closed) return;
     this.#closed = true;
     this.#leaving = true;
+    this.#o.stopping?.();
     this.#idle();
     this.#restart();
     if (this.#o.account === undefined) this.#o.screens?.setBrowser?.(null);

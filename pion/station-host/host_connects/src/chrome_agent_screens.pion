@@ -61,6 +61,8 @@ fn ChromeHost::close_agent_screen(self : ChromeHost, w : World, target : String,
   if !found { return Err((404,"This screen is no longer on this station")) }
   match chrome_cdp_call(w,process,"Target.closeTarget",base_codec::json_obj([input_word("targetId",raw)])) {
     Ok(_) => {
+      self.drop_strikes(raw)
+      self.retire_tab_binding(raw)
       self.views.forget_screen("browser:"+raw)
       Ok(())
     }

@@ -33,6 +33,9 @@ struct ChromeHost {
   users : UserBrowserScreens
   views : ScreenViews
   target_meta : Mutex[Map[String,(String,String)]]
+  tab_strikes : Mutex[Map[String,Mutex[AndroidStrikes]]]
+  tab_bindings : Map[String,TabBinding]
+  mut tab_epoch_seq : Int64
   stopping : host_runtime::CancelToken
   /// Each local account's own Chrome for its sign-in, by its home (chrome_account.pion).
   accounts : Map[String,AccountChrome]
@@ -40,7 +43,7 @@ struct ChromeHost {
 }
 
 fn ChromeHost::new(data : String, users : UserBrowserScreens, stopping : host_runtime::CancelToken, views : ScreenViews = ScreenViews::new(), app : String = "") -> ChromeHost {
-  ChromeHost::{data,app,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browsers:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,user_idle:Map::new(),users,views,target_meta:Mutex::new(Map::new()),stopping,accounts:Map::new(),account_seq:0}
+  ChromeHost::{data,app,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browsers:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,user_idle:Map::new(),users,views,target_meta:Mutex::new(Map::new()),tab_strikes:Mutex::new(Map::new()),tab_bindings:Map::new(),tab_epoch_seq:0L,stopping,accounts:Map::new(),account_seq:0}
 }
 
 fn ChromeHost::running(self : ChromeHost) -> Option[ChromeProcess] {
@@ -87,7 +90,13 @@ fn ChromeHost::release_process(self : ChromeHost, handover : Bool) -> Unit {
     host_runtime::cancel(tab.stop)
   }
   self.login_tabs.clear()
-  if !handover { self.users.sleep_all() }
+  self.drop_main_strikes()
+  if !handover {
+    if self.users.sleep_all_changed() {
+      let _ = self.users.save(self.data)
+      self.views.changed()
+    }
+  }
 }
 
 fn chrome_browser_setting(data : String) -> base_codec::Json {

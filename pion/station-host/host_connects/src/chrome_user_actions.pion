@@ -43,6 +43,8 @@ fn ChromeHost::wake_user(self : ChromeHost, w : World, s : Scope, tab : UserBrow
   }
   if current.popup { return Err("This tab is closed.") }
   let id = chrome_user_target(w,p,current.url)?
+  self.drop_strikes(current.id)
+  self.retire_tab_binding(current.id)
   let live = UserBrowserTab::{ ..current, target:id }
   self.put_user(live)?
   Ok((p,live))
@@ -67,11 +69,16 @@ fn ChromeHost::apply_user(self : ChromeHost, w : World, s : Scope, tab : UserBro
         let _ = chrome_cdp_call(w,p,"Target.closeTarget",base_codec::json_obj([input_word("targetId",tab.target)]))
       }
     }
+    self.drop_strikes(tab.id)
+    self.retire_tab_binding(tab.id)
     if action == "close" || tab.popup {
       self.users.tabs.with_lock(fn(rows) { let _ = rows.remove(tab.id) })
-    } else { self.users.put(UserBrowserTab::{ ..tab,target:"" }) }
-    let _ = self.views.change_view("browser:"+tab.id,"","end","")
-    if action == "close" || tab.popup { self.views.forget_screen("browser:"+tab.id) }
+      let _ = self.views.end_gone("browser:"+tab.id)
+      self.views.forget_screen("browser:"+tab.id)
+    } else {
+      self.users.put(UserBrowserTab::{ ..tab,target:"" })
+      let _ = self.views.change_view("browser:"+tab.id,"","end","")
+    }
     return if tab.popup { Ok(()) } else { self.users.save(self.data) }
   }
   let (p,active) = self.wake_user(w,s,tab)?

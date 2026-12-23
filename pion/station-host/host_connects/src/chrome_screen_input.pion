@@ -1,0 +1,243 @@
+import "base_codec"
+import "station_common"
+
+struct ChromeMouseCoalescer {
+  mut in_flight_id : Int
+  mut pending : Option[Array[(String, base_codec::Json)]]
+}
+
+fn ChromeMouseCoalescer::new() -> ChromeMouseCoalescer {
+  ChromeMouseCoalescer::{ in_flight_id: 0, pending: None }
+}
+
+fn ChromeMouseCoalescer::send_move(self : ChromeMouseCoalescer, enqueue : (String, Array[(String, base_codec::Json)]) -> Int, fields : Array[(String, base_codec::Json)]) -> Result[Unit, String] {
+  if self.in_flight_id == 0 {
+    self.pending = None
+    let id = enqueue("Input.dispatchMouseEvent", fields)
+    if id == 0 { return Err("cannot send the browser's DevTools command") }
+    self.in_flight_id = id
+  } else {
+    self.pending = Some(fields)
+  }
+  Ok(())
+}
+
+fn ChromeMouseCoalescer::flush_pending(self : ChromeMouseCoalescer, enqueue : (String, Array[(String, base_codec::Json)]) -> Int) -> Result[Unit, String] {
+  if let Some(fields) = self.pending {
+    self.pending = None
+    let id = enqueue("Input.dispatchMouseEvent", fields)
+    if id == 0 { return Err("cannot send the browser's DevTools command") }
+    self.in_flight_id = id
+  }
+  Ok(())
+}
+
+fn ChromeMouseCoalescer::hear(self : ChromeMouseCoalescer, event : base_codec::Json, enqueue : (String, Array[(String, base_codec::Json)]) -> Int) -> Unit {
+  if self.in_flight_id != 0 && station_common::json_int_field(event, "id") == Some(self.in_flight_id) {
+    self.in_flight_id = 0
+    if let Some(fields) = self.pending {
+      let id = enqueue("Input.dispatchMouseEvent", fields)
+      if id != 0 {
+        self.pending = None
+        self.in_flight_id = id
+      }
+    }
+  }
+}
+
+fn chrome_key_ascii_lower(raw : String) -> String {
+  let out = StringBuilder()
+  for i in 0..<raw.length() {
+    let c = raw.code_unit_at(i)
+    if c >= 65 && c <= 90 { out.write_byte((c + 32).to_byte()) } else { out.write_byte(c.to_byte()) }
+  }
+  out.to_string()
+}
+
+fn chrome_key_is_single_scalar(raw : String) -> Bool {
+  if raw.length() == 0 { return false }
+  let mut count = 0
+  for i in 0..<raw.length() {
+    if (raw.code_unit_at(i) & 0xC0) != 0x80 {
+      count += 1
+      if count > 1 { return false }
+    }
+  }
+  count == 1
+}
+
+fn chrome_key_code(key : String, code : String) -> Int {
+  let named = match key {
+    "Backspace" => 8
+    "Tab" => 9
+    "Enter" => 13
+    "Shift" => 16
+    "Control" => 17
+    "Alt" => 18
+    "Pause" => 19
+    "CapsLock" => 20
+    "Escape" => 27
+    " " => 32
+    "PageUp" => 33
+    "PageDown" => 34
+    "End" => 35
+    "Home" => 36
+    "ArrowLeft" => 37
+    "ArrowUp" => 38
+    "ArrowRight" => 39
+    "ArrowDown" => 40
+    "Insert" => 45
+    "Delete" => 46
+    "Meta" => 91
+    "ContextMenu" => 93
+    _ => 0
+  }
+  if named != 0 { return named }
+  if key.length() == 2 && key.code_unit_at(0) == 70 {
+    let d = key.code_unit_at(1)
+    if d >= 49 && d <= 57 { return 111 + (d - 48) }
+  } else if key.length() == 3 && key.code_unit_at(0) == 70 {
+    let d1 = key.code_unit_at(1)
+    let d2 = key.code_unit_at(2)
+    if d1 >= 49 && d1 <= 50 && d2 >= 48 && d2 <= 57 {
+      let n = (d1 - 48) * 10 + (d2 - 48)
+      if n >= 10 && n <= 24 { return 111 + n }
+    }
+  }
+  if code.length() == 4 && code.starts_with("Key") {
+    let c = code.code_unit_at(3)
+    if c >= 65 && c <= 90 { return c }
+  }
+  if code.length() == 6 && code.starts_with("Digit") {
+    let c = code.code_unit_at(5)
+    if c >= 48 && c <= 57 { return c }
+  }
+  if code.length() == 7 && code.starts_with("Numpad") {
+    let c = code.code_unit_at(6)
+    if c >= 48 && c <= 57 { return 96 + (c - 48) }
+  }
+  let by_code = match code {
+    "Space" => 32
+    "Semicolon" => 186
+    "Equal" => 187
+    "Comma" => 188
+    "Minus" => 189
+    "Period" => 190
+    "Slash" => 191
+    "Backquote" => 192
+    "BracketLeft" => 219
+    "Backslash" => 220
+    "BracketRight" => 221
+    "Quote" => 222
+    _ => 0
+  }
+  if by_code != 0 { return by_code }
+  if key.length() == 1 {
+    let c = key.code_unit_at(0)
+    if c >= 97 && c <= 122 { return c - 32 }
+    if c >= 65 && c <= 90 || c >= 48 && c <= 57 { return c }
+  }
+  0
+}
+
+fn chrome_screen_input(request : (String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String], doc : base_codec::Json, width : Int, height : Int, last_pointer : Option[(Double, Double)] = None, enqueue : Option[(String, Array[(String, base_codec::Json)]) -> Int] = None, mouse : Option[ChromeMouseCoalescer] = None) -> Result[Option[(Double, Double)], String] {
+  let kind = tab_string(doc, "kind")
+  let mut at_after = last_pointer
+  match tab_string(doc, "t") {
+    "pointer" | "wheel" => {
+      let wheel = tab_string(doc, "t") == "wheel"
+      let btn_code = station_common::json_int_field(doc, "button").unwrap_or(-1)
+      let button = match btn_code { 0 => "left"; 1 => "middle"; 2 => "right"; _ => "none" }
+      let event = if wheel { "mouseWheel" } else if kind == "down" { "mousePressed" } else if kind == "up" { "mouseReleased" } else { "mouseMoved" }
+      let x = member_num(doc, "x").unwrap_or(0.0) * width.to_double()
+      let y = member_num(doc, "y").unwrap_or(0.0) * height.to_double()
+      let buttons = station_common::json_int_field(doc, "buttons").unwrap_or(0)
+      if !wheel {
+        if kind == "down" {
+          let had_pending = match mouse {
+            Some(m) => {
+              let had = m.pending.is_some()
+              m.pending = None
+              had
+            }
+            None => false
+          }
+          let moved = match last_pointer { Some((lx, ly)) => lx != x || ly != y; None => true }
+          if moved || had_pending {
+            let bit = match btn_code { 0 => 1; 1 => 4; 2 => 2; _ => 0 }
+            let before = buttons & (7 ^ bit)
+            let before_btn = if (before & 1) != 0 { "left" } else if (before & 2) != 0 { "right" } else if (before & 4) != 0 { "middle" } else { "none" }
+            let hover = [input_word("type", "mouseMoved"), input_num("x", x), input_num("y", y), input_word("button", before_btn), input_int("buttons", before)]
+            if let Some(enq) = enqueue {
+              let id = enq("Input.dispatchMouseEvent", hover)
+              if id == 0 { return Err("cannot send the browser's DevTools command") }
+              if let Some(m) = mouse { m.in_flight_id = id }
+            } else {
+              let _ = request("Input.dispatchMouseEvent", hover)?
+            }
+          }
+        }
+        at_after = Some((x, y))
+      }
+      let fields = [input_word("type", event), input_num("x", x), input_num("y", y), input_word("button", if wheel { "none" } else { button }),
+        input_int("buttons", buttons)]
+      if wheel {
+        if let (Some(enq), Some(m)) = (enqueue, mouse) { m.flush_pending(enq)? }
+        fields.push(input_num("deltaX", member_num(doc, "dx").unwrap_or(0.0)))
+        fields.push(input_num("deltaY", member_num(doc, "dy").unwrap_or(0.0)))
+        let _ = request("Input.dispatchMouseEvent", fields)?
+      } else if event == "mouseMoved" {
+        if let (Some(enq), Some(m)) = (enqueue, mouse) {
+          m.send_move(enq, fields)?
+        } else if let Some(enq) = enqueue {
+          if enq("Input.dispatchMouseEvent", fields) == 0 { return Err("cannot send the browser's DevTools command") }
+        } else {
+          let _ = request("Input.dispatchMouseEvent", fields)?
+        }
+      } else {
+        if kind != "down" {
+          if let (Some(enq), Some(m)) = (enqueue, mouse) { m.flush_pending(enq)? }
+        }
+        let clicks = station_common::json_int_field(doc, "clickCount").unwrap_or(1)
+        fields.push(input_int("clickCount", if clicks > 0 { clicks } else { 1 }))
+        let _ = request("Input.dispatchMouseEvent", fields)?
+      }
+    }
+    "key" => {
+      if let (Some(enq), Some(m)) = (enqueue, mouse) { m.flush_pending(enq)? }
+      let key = tab_string(doc, "key")
+      let code = tab_string(doc, "code")
+      let modifiers = station_common::json_int_field(doc, "mods").unwrap_or(0) & 15
+      let vk = chrome_key_code(key, code)
+      let fields = [input_word("key", key), input_word("code", code), input_int("modifiers", modifiers), input_int("windowsVirtualKeyCode", vk), input_int("nativeVirtualKeyCode", vk)]
+      if kind == "up" {
+        fields.push(input_word("type", "keyUp"))
+      } else {
+        let shortcut = (modifiers & 6) != 0
+        let text = if key == "Enter" { "\r" } else if !shortcut && chrome_key_is_single_scalar(key) { key } else { "" }
+        if text != "" {
+          fields.push(input_word("type", "keyDown"))
+          fields.push(input_word("text", text))
+          fields.push(input_word("unmodifiedText", text))
+        } else {
+          fields.push(input_word("type", "rawKeyDown"))
+          if shortcut {
+            let cmd = match chrome_key_ascii_lower(key) {
+              "a" => "selectAll"
+              "c" => "copy"
+              "x" => "cut"
+              "v" => "paste"
+              "z" => if (modifiers & 8) != 0 { "redo" } else { "undo" }
+              _ => ""
+            }
+            if cmd != "" { fields.push(("commands", base_codec::json_arr([base_codec::json_str(cmd)]))) }
+          }
+        }
+      }
+      let _ = request("Input.dispatchKeyEvent", fields)?
+    }
+    "text" => { let _ = request("Input.insertText", [input_word("text", tab_string(doc, "text"))])? }
+    _ => ()
+  }
+  Ok(at_after)
+}

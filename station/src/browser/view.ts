@@ -702,6 +702,10 @@ export class TabView implements ScreenView {
   #received: Cast[] = [];
   #waiter: ((frame: Frame | null) => void) | null = null;
   #ended = false;
+  #cleaned = false;
+  #why: string | undefined = undefined;
+  #resolveEnded!: () => void;
+  readonly ended: Promise<void>;
   /// The passkey sign-in a page asked last and not yet answered: its id, the origin it was asked on, the client data
   /// made of it, and the execution context that issued the binding call.
   #asked: { id: string; origin: string; clientData: string; contextId?: number } | null = null;
@@ -775,8 +779,15 @@ export class TabView implements ScreenView {
 
   constructor(p: ViewParts) {
     this.#p = p;
+    this.ended = new Promise<void>((resolve) => {
+      this.#resolveEnded = resolve;
+    });
     this.#unlisten = p.cdp.on((e) => this.#heard(e));
-    void p.cdp.closed.then(() => this.#end());
+    void p.cdp.closed.then(() => this.#end("the browser's DevTools connection closed"));
+  }
+
+  why(): string | undefined {
+    return this.#why;
   }
 
   /// Starts casting; `viewport`: the page's size before the first frame says it. Laid out for the viewer's phone
@@ -898,7 +909,13 @@ export class TabView implements ScreenView {
     }
     if (this.#encoder !== null) {
       const frame = await this.#encoder.next();
-      if (frame !== null || this.#ended || !this.#allowJpeg) return frame;
+      if (frame !== null || this.#ended || !this.#allowJpeg) {
+        if (frame === null && !this.#ended && !this.#allowJpeg) {
+          this.#end("the browser video encoder ended");
+          this.#teardown(true);
+        }
+        return frame;
+      }
       // Encoder died unexpectedly mid-stream while CDP screencast is still alive: fall back to JPEG seamlessly.
       this.#encoder = null;
       this.#config = null;
@@ -1501,11 +1518,18 @@ export class TabView implements ScreenView {
     mic?.close();
   }
 
-  close() {
-    if (this.#ended) return;
+  #teardown(detach: boolean) {
+    if (this.#cleaned) return;
+    this.#cleaned = true;
     const { cdp, session } = this.#p;
     // (its page's virtual tracks ended and its hook taken out, before its session goes)
     this.#micOff();
+    if (!detach) {
+      if (this.#fitted) this.#p.fitSlot?.releaseIfOwner(this.#fitToken);
+      this.#padSlots.clear();
+      cdp.close();
+      return;
+    }
     void cdp.send("Page.stopScreencast", {}, session).catch(() => {});
     // As it was laid out before (only if no newer fitted view has taken over this tab's override).
     if (this.#fitted && (!this.#p.fitSlot || this.#p.fitSlot.releaseIfOwner(this.#fitToken))) {
@@ -1518,7 +1542,11 @@ export class TabView implements ScreenView {
     }
     this.#padSlots.clear();
     void cdp.send("Target.detachFromTarget", { sessionId: session }).catch(() => {}).finally(() => cdp.close());
+  }
+
+  close() {
     this.#end();
+    this.#teardown(true);
   }
 
   /// The tab's viewport as last cast (CSS pixels).
@@ -1539,8 +1567,12 @@ export class TabView implements ScreenView {
       this.#deliverFrame(data, meta, ack);
     } else if (e.method === "Page.frameNavigated" && e.sessionId === session && e.params?.frame?.parentId === undefined) {
       this.#lastHumanActionAt = null;
-    } else if ((e.method === "Target.detachedFromTarget" && e.params.sessionId === session) || (e.method === "Inspector.detached" && e.sessionId === session)) {
-      this.#end();
+    } else if (e.method === "Target.detachedFromTarget" && e.params.sessionId === session) {
+      this.#end("Chrome detached the tab");
+      this.#teardown(false);
+    } else if (e.method === "Inspector.detached" && e.sessionId === session) {
+      this.#end(typeof e.params?.reason === "string" && e.params.reason ? e.params.reason : "Chrome detached the tab");
+      this.#teardown(false);
     }
   }
 
@@ -1714,9 +1746,10 @@ export class TabView implements ScreenView {
     void cdp.send("Page.screencastFrameAck", { sessionId: ack }, session).catch(() => {});
   }
 
-  #end() {
+  #end(why?: string) {
     if (this.#ended) return;
     this.#ended = true;
+    this.#why = why;
     this.#lastHumanActionAt = null;
     this.#loginWatching = false;
     this.#loginOrigin = null;
@@ -1729,6 +1762,7 @@ export class TabView implements ScreenView {
     const w = this.#waiter;
     this.#waiter = null;
     w?.(null);
+    this.#resolveEnded();
     this.#p.ended?.();
   }
 }

@@ -10,7 +10,8 @@ import { PrivateFile } from "../ops/files.ts";
 import { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { ScreenRefused } from "../screens/hub.ts";
-import type { ClipType, ScreenSource, ScreenView, Screens, ViewOptions } from "../screens/source.ts";
+import { CaptureStrikes } from "../screens/capture-strikes.ts";
+import type { ClipType, EndVerdict, ScreenSource, ScreenView, Screens, ViewOptions } from "../screens/source.ts";
 import type { TargetSnapshot, Tabs } from "./tabs.ts";
 import { addressOrSearch, BLANK_PAGE, persistableBrowserUrl, siteOfBrowserUrl } from "./url.ts";
 
@@ -55,6 +56,7 @@ class UserTab implements ScreenSource {
   cancelIdle: () => void = () => {};
   removeScreen: () => void = () => {};
   #size = { width: 0, height: 0 };
+  readonly #strikes = new CaptureStrikes();
   readonly #owner: UserTabs;
 
   constructor(owner: UserTabs, o: { key: string; url: string; title: string; popup: boolean; resumeTargetId?: string }) {
@@ -110,6 +112,18 @@ class UserTab implements ScreenSource {
 
   open(options: ViewOptions): Promise<ScreenView> {
     return this.#owner.openView(this, options);
+  }
+
+  reopenAfter(endedAt: number, openedAt: number, signal: AbortSignal): Promise<EndVerdict> {
+    return this.#owner.reopenAfter(this, endedAt, openedAt, signal);
+  }
+
+  strike(endedAt: number, openedAt: number): boolean {
+    return this.#strikes.strike(endedAt, openedAt, endedAt - openedAt);
+  }
+
+  resetStrikes() {
+    this.#strikes.reset();
   }
 
   openUrl(url: string): Promise<void> {
@@ -212,7 +226,7 @@ export class UserTabs {
       tab.cancelIdle();
     }
     try {
-      return await tabs.openTarget(targetId, options, {
+      const view = await tabs.openTarget(targetId, options, {
         sized: (size) => tab.sized(size),
         ended: () => {
           if (!counted) return;
@@ -220,6 +234,8 @@ export class UserTabs {
           if (tab.views === 0 && tab.targetId !== null && !tab.discarded && !this.#closed) this.#armIdle(tab);
         },
       });
+      view.reopenAfter = (endedAt, openedAt, signal) => this.reopenAfter(tab, endedAt, openedAt, signal, targetId, tabs);
+      return view;
     } catch (e) {
       if (counted) {
         tab.views = Math.max(0, tab.views - 1);
@@ -283,6 +299,26 @@ export class UserTabs {
     if (tab.views === 0) this.#armIdle(tab);
   }
 
+  async reopenAfter(tab: UserTab, endedAt: number, openedAt: number, signal: AbortSignal, openedTarget?: string, openedTabs?: Tabs): Promise<EndVerdict> {
+    if (signal.aborted || this.#closed) return { failed: "aborted" };
+    if (tab.discarded) return "gone";
+    if (openedTarget !== undefined && tab.targetId !== openedTarget) return tab.popup ? "gone" : "finished";
+    if (openedTabs !== undefined && this.#tabs !== openedTabs) return tab.popup ? "gone" : "finished";
+    const tabs = openedTabs ?? this.#tabs;
+    const probedTarget = openedTarget ?? tab.targetId;
+    if (probedTarget === null || tabs === null) return tab.popup ? "gone" : "finished";
+    const status = await tabs.probeTarget(probedTarget, signal);
+    if (signal.aborted || this.#closed || status === "aborted") return { failed: "aborted" };
+    if (tab.discarded) return "gone";
+    if (this.#tabs !== tabs || tab.targetId !== probedTarget) return tab.popup ? "gone" : "finished";
+    if (status === "closed" || status === "missing") {
+      this.targetDestroyed(probedTarget);
+      return tab.popup ? "gone" : "finished";
+    }
+    if (status === "present") return tab.strike(endedAt, openedAt) ? "reopen" : { failed: "" };
+    return status;
+  }
+
   async sleep(tab: UserTab): Promise<void> {
     await this.#ready;
     if (tab.discarded || this.#closed) return;
@@ -295,6 +331,7 @@ export class UserTabs {
     tab.hibernating = true;
     tab.pendingNavigateUrl = null;
     tab.cancelIdle();
+    tab.resetStrikes();
     tab.targetId = null;
     tab.resumeTargetId = undefined;
     tab.resetSize();
@@ -357,6 +394,7 @@ export class UserTabs {
     let screensChanged = false;
     for (const tab of [...this.#byKey.values()]) {
       tab.cancelIdle();
+      tab.resetStrikes();
       tab.pendingNavigateUrl = null;
       tab.views = 0;
       tab.hibernating = false;
@@ -446,6 +484,7 @@ export class UserTabs {
     if (tab === undefined) return false;
     this.#byTarget.delete(targetId);
     tab.cancelIdle();
+    tab.resetStrikes();
     if (tab.discarded) return true;
     if (tab.popup) {
       tab.discarded = true;
@@ -512,6 +551,7 @@ export class UserTabs {
   }
 
   #bindTarget(tab: UserTab, targetId: string) {
+    if (tab.targetId !== targetId) tab.resetStrikes();
     if (tab.targetId !== null && tab.targetId !== targetId) this.#byTarget.delete(tab.targetId);
     tab.targetId = targetId;
     tab.resumeTargetId = targetId;

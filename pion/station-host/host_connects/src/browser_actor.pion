@@ -28,6 +28,10 @@ enum BrowserCmd {
   LoginScreens(String,Channel[Result[ImmArray[BrowserScreenInfo],String]])
   CloseLoginScreen(String,String,Channel[Result[Unit,String]])
   CloseAgentScreen(String,String,Channel[Result[Unit,(Int,String)]])
+  ChromeTabOwner(String,String,String,String,Int64,host_runtime::CancelToken,Int64,Channel[ChromeTabOwnerState])
+  ChromeTabProbePresent(String,String,String,String,String,Int64,Int64,Int64,host_runtime::CancelToken,Int64,Channel[ChromeTabOutcome])
+  ChromeTabMissing(String,String,String,host_runtime::CancelToken,Int64,Channel[ChromeTabOutcome])
+  ChromeTabProbeClosed(String,String,String,Int64,host_runtime::CancelToken,Int64,Channel[ChromeTabOutcome])
   LoginScreenAction(String,String,String,String,Channel[Result[Unit,(Int,String)]])
   OpenLoginSibling(String,String,String,Channel[Result[String,(Int,String)]])
   AccountClosing(String,Channel[Option[(LoginPageLife,Int)]])
@@ -184,8 +188,20 @@ fn dispatch_browser_cmd(w : World, proc_scope : Scope, browser : BrowserManager,
     CloseLoginScreen(target,workspace,reply) => { let _ = reply.send(browser.chrome.close_login_screen(w,target,workspace)) }
     CloseAgentScreen(target,owner,reply) => {
       let result = browser.chrome.close_agent_screen(w,target,owner)
-      if result.is_ok() { let _ = browser.views.change_view(target,"","end","") }
+      if result.is_ok() { let _ = browser.views.end_gone(target) }
       let _ = reply.send(result)
+    }
+    ChromeTabOwner(key,target,owner,expected_ctx,opened_epoch,read_stop,deadline,reply) => {
+      let _ = reply.send(browser.chrome.tab_owner(w,proc_scope,key,target,owner,expected_ctx,opened_epoch,read_stop,deadline))
+    }
+    ChromeTabProbePresent(key,target,owner,expected_ctx,probed_ws,opened_epoch,ended_at,opened_at,read_stop,deadline,reply) => {
+      let _ = reply.send(browser.chrome.tab_probe_present(w,proc_scope,key,target,owner,expected_ctx,probed_ws,opened_epoch,ended_at,opened_at,read_stop,deadline))
+    }
+    ChromeTabMissing(key,target,probed_ws,read_stop,deadline,reply) => {
+      let _ = reply.send(browser.chrome.tab_missing(key,target,probed_ws,read_stop,deadline))
+    }
+    ChromeTabProbeClosed(key,target,probed_ws,opened_epoch,read_stop,deadline,reply) => {
+      let _ = reply.send(browser.chrome.tab_probe_closed(w,proc_scope,key,target,probed_ws,opened_epoch,read_stop,deadline))
     }
     LoginScreenAction(target,workspace,action,raw_url,reply) => { let _ = reply.send(browser.chrome.login_screen_action(w,target,workspace,action,raw_url)) }
     OpenLoginSibling(from_target,workspace,raw_url,reply) => { let _ = reply.send(browser.chrome.open_login_sibling(w,from_target,workspace,raw_url)) }
@@ -236,6 +252,10 @@ fn reject_browser_cmd(cmd : BrowserCmd) -> Unit {
     LoginScreens(_,reply) => { let _ = reply.send(Err(error)) }
     CloseLoginScreen(_,_,reply) => { let _ = reply.send(Err(error)) }
     CloseAgentScreen(_,_,reply) => { let _ = reply.send(Err((503,error))) }
+    ChromeTabOwner(_,_,_,_,_,_,_,reply) => { let _ = reply.send(ChromeTabOwnerState::OwnerStopping) }
+    ChromeTabProbePresent(_,_,_,_,_,_,_,_,_,_,reply) => { let _ = reply.send(ChromeTabOutcome::OutcomeStopping) }
+    ChromeTabMissing(_,_,_,_,_,reply) => { let _ = reply.send(ChromeTabOutcome::OutcomeStopping) }
+    ChromeTabProbeClosed(_,_,_,_,_,_,reply) => { let _ = reply.send(ChromeTabOutcome::OutcomeStopping) }
     LoginScreenAction(_,_,_,_,reply) => { let _ = reply.send(Err((503,error))) }
     OpenLoginSibling(_,_,_,reply) => { let _ = reply.send(Err((503,error))) }
     AccountClosing(_,reply) => { let _ = reply.send(None) }

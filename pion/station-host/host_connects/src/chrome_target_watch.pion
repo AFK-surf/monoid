@@ -134,14 +134,21 @@ fn BrowserManager::chrome_target_notice(self : BrowserManager, w : World, addres
       let _ = chrome.known_targets.remove(id)
       chrome.target_meta.with_lock(fn(rows) { let _ = rows.remove(id) })
       if let Some(tab) = chrome.users.at_target(id) {
+        chrome.drop_strikes(tab.id)
+        chrome.retire_tab_binding(tab.id)
         if tab.popup {
           chrome.users.tabs.with_lock(fn(rows) { let _ = rows.remove(tab.id) })
+          let _ = self.views.end_gone("browser:"+tab.id)
+          self.views.forget_screen("browser:"+tab.id)
         } else {
           let _ = chrome.put_user(UserBrowserTab::{..tab,target:""})
+          let _ = self.views.change_view("browser:"+tab.id,"","end","")
         }
-        let _ = self.views.change_view("browser:"+tab.id,"","end","")
       } else {
-        let _ = self.views.change_view("browser:"+id,"","end","")
+        chrome.drop_strikes(id)
+        chrome.retire_tab_binding(id)
+        let _ = self.views.end_gone("browser:"+id)
+        self.views.forget_screen("browser:"+id)
       }
       changed = true
     }
@@ -149,14 +156,21 @@ fn BrowserManager::chrome_target_notice(self : BrowserManager, w : World, addres
       let _ = chrome.known_targets.remove(id)
       chrome.target_meta.with_lock(fn(rows) { let _ = rows.remove(id) })
       if let Some(tab) = chrome.users.at_target(id) {
+        chrome.drop_strikes(tab.id)
+        chrome.retire_tab_binding(tab.id)
         if tab.popup {
           chrome.users.tabs.with_lock(fn(rows) { let _ = rows.remove(tab.id) })
+          let _ = self.views.end_gone("browser:"+tab.id)
+          self.views.forget_screen("browser:"+tab.id)
         } else {
           let _ = chrome.put_user(UserBrowserTab::{..tab,target:""})
+          let _ = self.views.change_view("browser:"+tab.id,"","end","")
         }
-        let _ = self.views.change_view("browser:"+tab.id,"","end","")
       } else {
-        let _ = self.views.change_view("browser:"+id,"","end","")
+        chrome.drop_strikes(id)
+        chrome.retire_tab_binding(id)
+        let _ = self.views.end_gone("browser:"+id)
+        self.views.forget_screen("browser:"+id)
       }
       changed = true
     }

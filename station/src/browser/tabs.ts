@@ -2,8 +2,9 @@
 // connection): listed to the agents, and each a screen source (`browser:<targetId>`) in the station's Screens while it
 // is there, saying the session that opened it (owners.ts) and closed from a person's app.
 import { ScreenRefused } from "../screens/hub.ts";
+import { CaptureStrikes } from "../screens/capture-strikes.ts";
 import type { HelperApp } from "../helper/app.ts";
-import type { ClipType, ScreenSource, ScreenView, Screens, ViewOptions } from "../screens/source.ts";
+import type { ClipType, EndVerdict, ScreenSource, ScreenView, Screens, ViewOptions } from "../screens/source.ts";
 import { wall } from "../ops/fibers.ts";
 import type { Cdp, CdpEvent } from "./cdp.ts";
 import type { Owners } from "./owners.ts";
@@ -68,6 +69,9 @@ export type TabsParts = {
   publish?: (targetId: string) => boolean;
 };
 
+/// How long a tab's capture-end target check waits for `Target.getTargets`.
+export const CHROME_END_CHECK_MS = 5_000;
+
 /// Chrome tells of a tab's new address, not of its title, which the page sets after (Chrome 155): the titles are read
 /// again this long after a tab came or changed.
 const TITLES_AFTER_MS = [1000, 5000];
@@ -87,6 +91,7 @@ class Tab implements ScreenSource {
   readonly peek = true;
   info: { targetId: string; title: string; url: string; attached: boolean };
   #size = { width: 0, height: 0 };
+  readonly #strikes = new CaptureStrikes();
   readonly #tabs: Tabs;
 
   constructor(tabs: Tabs, info: Tab["info"]) {
@@ -125,6 +130,18 @@ class Tab implements ScreenSource {
 
   open(options: ViewOptions): Promise<ScreenView> {
     return this.#tabs.open(this, options);
+  }
+
+  reopenAfter(endedAt: number, openedAt: number, signal: AbortSignal): Promise<EndVerdict> {
+    return this.#tabs.reopenAfterTab(this, endedAt, openedAt, signal);
+  }
+
+  strike(endedAt: number, openedAt: number): boolean {
+    return this.#strikes.strike(endedAt, openedAt, endedAt - openedAt);
+  }
+
+  resetStrikes() {
+    this.#strikes.reset();
   }
 
   openedBy(): string | undefined {
@@ -173,6 +190,8 @@ export class Tabs {
   #fitSeq = 0;
   #unlisten: () => void = () => {};
   #closed = false;
+  #cdpClosed = false;
+  readonly #cdpCloseWaiters = new Set<() => void>();
   /// Past the tabs that were there at start (told as created): what comes now is the browser being used.
   #ready = false;
   #rereads: (() => void)[] = [];
@@ -183,6 +202,11 @@ export class Tabs {
   constructor(p: TabsParts) {
     this.#p = p;
     this.#helper = p.helper ?? null;
+    void p.cdp.closed.then(() => {
+      this.#cdpClosed = true;
+      for (const wake of [...this.#cdpCloseWaiters]) wake();
+      this.#cdpCloseWaiters.clear();
+    });
   }
 
   get screenPrefix(): string {
@@ -379,6 +403,101 @@ export class Tabs {
     return this.#views.size;
   }
 
+  /// Performs one bounded `Target.getTargets` check for `targetId` over the existing control connection.
+  async probeTarget(targetId: string, signal: AbortSignal, expectedContext?: string): Promise<"present" | "missing" | "closed" | "aborted" | { failed: string }> {
+    if (signal.aborted) return "aborted";
+    if (this.#closed || this.#cdpClosed) return "closed";
+    const local = new AbortController();
+    let cancelTimer = () => {};
+    let onAbort = () => {};
+    let onClose = () => {};
+    try {
+      const closed = new Promise<"closed">((resolve) => {
+        onClose = () => {
+          local.abort();
+          resolve("closed");
+        };
+        this.#cdpCloseWaiters.add(onClose);
+      });
+      // timer: one 5 s deadline for the capture-end Target.getTargets check
+      const timedOut = new Promise<{ failed: string }>((resolve) => {
+        cancelTimer = (this.#p.later ?? wall.after)(CHROME_END_CHECK_MS, () => {
+          local.abort();
+          resolve({ failed: "Chrome did not list its tabs in time" });
+        });
+      });
+      const aborted = new Promise<"aborted">((resolve) => {
+        onAbort = () => {
+          local.abort();
+          resolve("aborted");
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      const asked = this.#p.cdp.send("Target.getTargets", {}, undefined, { signal: local.signal, timeoutMs: CHROME_END_CHECK_MS }).then(
+        (res: any): "present" | "missing" | { failed: string } => {
+          if (res === null || typeof res !== "object" || !Array.isArray(res.targetInfos)) {
+            return { failed: "Chrome did not return its targets" };
+          }
+          const hit = res.targetInfos.find((info: any) => info?.targetId === targetId && info?.type === "page");
+          if (hit === undefined) return "missing";
+          if (expectedContext === undefined) return "present";
+          if (hit.browserContextId === expectedContext) return "present";
+          if (typeof hit.browserContextId === "string") return "missing";
+          return { failed: "Chrome did not return its targets" };
+        },
+        async (): Promise<"closed" | "aborted" | { failed: string }> => {
+          if (signal.aborted) return "aborted";
+          if (this.#closed || this.#cdpClosed) return "closed";
+          // Yield one microtask so the single cached `cdp.closed` callback updates `#cdpClosed` without attaching a new `.then`.
+          await Promise.resolve();
+          if (this.#closed || this.#cdpClosed) return "closed";
+          return { failed: "Chrome did not list its tabs" };
+        },
+      );
+      return await Promise.race([asked, closed, timedOut, aborted]);
+    } finally {
+      cancelTimer();
+      signal.removeEventListener("abort", onAbort);
+      this.#cdpCloseWaiters.delete(onClose);
+      local.abort();
+    }
+  }
+
+  /// Decides whether a tab whose capture ended while the client link stayed open should end as `gone`, silently reopen,
+  /// or fail with a message (never counting a strike or declaring `gone` on timeout/unreadable responses).
+  async reopenAfterTab(tab: Tab, endedAt: number, openedAt: number, signal: AbortSignal): Promise<EndVerdict> {
+    if (signal.aborted) return { failed: "aborted" };
+    const id = tab.info.targetId;
+    const known = this.#tabs.get(id);
+    if (known === undefined || known.tab !== tab || !known.attached) return "gone";
+    const status = await this.probeTarget(id, signal, this.#contexts.get(id));
+    if (signal.aborted || status === "aborted") return { failed: "aborted" };
+    const after = this.#tabs.get(id);
+    if (after === undefined || after.tab !== tab || !after.attached) return "gone";
+    if (status === "closed") return "gone";
+    if (status === "missing") {
+      this.#dropTab(id);
+      return "gone";
+    }
+    if (status === "present") return tab.strike(endedAt, openedAt) ? "reopen" : { failed: "" };
+    return status;
+  }
+
+  #dropTab(targetId: string) {
+    const known = this.#tabs.get(targetId);
+    if (known === undefined) return;
+    known.tab.resetStrikes();
+    this.#tabs.delete(targetId);
+    this.#liveTargets.delete(targetId);
+    this.#fitOwners.delete(targetId);
+    this.#contexts.delete(targetId);
+    this.#inheritedWorkspaces.delete(targetId);
+    this.#p.owners?.drop(targetId);
+    known.remove();
+    if (this.#ready) this.#p.activity();
+    this.#titlesLater();
+  }
+
   /// Stops watching: every tab leaves the screens, every view ends.
   close() {
     if (this.#closed) return;
@@ -528,14 +647,7 @@ export class Tabs {
           activity();
           return;
         }
-        const known = this.#tabs.get(targetId);
-        if (known === undefined) return;
-        this.#tabs.delete(targetId);
-        this.#contexts.delete(targetId);
-        this.#inheritedWorkspaces.delete(targetId);
-        this.#p.owners?.drop(targetId);
-        known.remove();
-        activity();
+        if (typeof targetId === "string") this.#dropTab(targetId);
         return;
       }
     }

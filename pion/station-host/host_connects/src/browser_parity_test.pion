@@ -345,7 +345,7 @@ test "parity(chrome-view): first-frame retry on transient error/empty data, imme
     }
     Ok(base_codec::json_obj([]))
   }
-  let src1 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
+  let src1 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
   let clip1 = chrome_clipboard(BrowserClipboard::new(), req_err)
   let mic1 = chrome_mic_port(ChromeScreenMic::new("0000"), req_err, fn(_m, _p) { 1 })
   let login1 = chrome_screen_login(ChromeScreenLogin::new(), req_err)
@@ -387,7 +387,7 @@ test "parity(chrome-view): first-frame retry on transient error/empty data, imme
     }
     Ok(base_codec::json_obj([]))
   }
-  let src_exh = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
+  let src_exh = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
   let clip_exh = chrome_clipboard(BrowserClipboard::new(), req_exh)
   let mic_exh = chrome_mic_port(ChromeScreenMic::new("0000"), req_exh, fn(_m, _p) { 1 })
   let login_exh = chrome_screen_login(ChromeScreenLogin::new(), req_exh)
@@ -426,7 +426,7 @@ test "parity(chrome-view): first-frame retry on transient error/empty data, imme
     }
     Ok(base_codec::json_obj([]))
   }
-  let src2 = BrowserViewOpen::{ ws: "", stop: stop2, target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
+  let src2 = BrowserViewOpen::{ ws: "", stop: stop2, target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
   let clip2 = chrome_clipboard(BrowserClipboard::new(), req_cancel)
   let mic2 = chrome_mic_port(ChromeScreenMic::new("0000"), req_cancel, fn(_m, _p) { 1 })
   let login2 = chrome_screen_login(ChromeScreenLogin::new(), req_cancel)
@@ -460,7 +460,7 @@ test "parity(chrome-view): first-frame retry on transient error/empty data, imme
       }
       Ok(base_codec::json_obj([]))
     }
-    let src3 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
+    let src3 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
     let clip3 = chrome_clipboard(BrowserClipboard::new(), req_push)
     let mic3 = chrome_mic_port(ChromeScreenMic::new("0000"), req_push, fn(_m, _p) { 1 })
     let login3 = chrome_screen_login(ChromeScreenLogin::new(), req_push)
@@ -522,7 +522,7 @@ test "parity(chrome-view): visualViewport fallback, viewport/DPR change, DPR fai
     }
     Ok(base_codec::json_obj([]))
   }
-  let src1 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
+  let src1 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
   let clip1 = chrome_clipboard(BrowserClipboard::new(), req_dpr_fail)
   let mic1 = chrome_mic_port(ChromeScreenMic::new("0000"), req_dpr_fail, fn(_m, _p) { 1 })
   let login1 = chrome_screen_login(ChromeScreenLogin::new(), req_dpr_fail)
@@ -556,7 +556,7 @@ test "parity(chrome-view): visualViewport fallback, viewport/DPR change, DPR fai
     }
     Ok(base_codec::json_obj([]))
   }
-  let src2 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
+  let src2 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
   let clip2 = chrome_clipboard(BrowserClipboard::new(), req_oversize)
   let mic2 = chrome_mic_port(ChromeScreenMic::new("0000"), req_oversize, fn(_m, _p) { 1 })
   let login2 = chrome_screen_login(ChromeScreenLogin::new(), req_oversize)
@@ -593,7 +593,7 @@ test "parity(chrome-view): visualViewport fallback, viewport/DPR change, DPR fai
     }
     Ok(base_codec::json_obj([]))
   }
-  let src3 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
+  let src3 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
   let clip3 = chrome_clipboard(BrowserClipboard::new(), req_fit)
   let mic3 = chrome_mic_port(ChromeScreenMic::new("0000"), req_fit, fn(_m, _p) { 1 })
   let login3 = chrome_screen_login(ChromeScreenLogin::new(), req_fit)

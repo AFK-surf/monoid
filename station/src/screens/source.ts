@@ -150,6 +150,9 @@ export interface ScreenView {
   /// itself (an Android device's capture): true, it is opened again by its client (it is ended with no word, as a link
   /// is); false, it is said with `why` (a run of quick ends). A view without it is ended as `gone`.
   reopen?(): boolean | undefined;
+  /// Asked once when a view's capture ends on its own while the link is good, preferred over `ScreenSource.reopenAfter`
+  /// so a view binds the target and connection it opened with.
+  reopenAfter?(endedAt: number, openedAt: number, signal: AbortSignal): Promise<EndVerdict>;
   /// Stops capturing; a pending `next` resolves null.
   close(): void;
   /// Resolves once when the capture itself ended (before the session notices it while draining).
@@ -352,8 +355,9 @@ export type ScreenCurtain = { on: boolean; reason?: "escape" | "ended" | "refuse
 export type ScreenAccess = { capture: boolean; control: boolean; unsupported?: "platform" | "helper"; reason?: "linuxNoDisplay" | "linuxWayland" | "linuxTools" | "linuxToolsPreparing" | "linuxToolsFailed" | "linuxUnavailable" | "linuxPortalConsent" | "linuxPortalUnavailable" | "linuxDesktopStarting" | "linuxX11FallbackUnavailable"; app?: string; path?: string; asking?: boolean };
 
 /// What a source answers when a view's capture ended while the client's link is good: `"gone"` (the source left),
-/// `"reopen"` (still there, end with no word so the client opens again), or `{ failed }` (said with `station.screen.failed`).
-export type EndVerdict = "gone" | "reopen" | { failed: string };
+/// `"finished"` (a persistent user tab went to sleep), `"reopen"` (still there, end with no word so the client opens
+/// again), or `{ failed }` (said with `station.screen.failed`).
+export type EndVerdict = "gone" | "finished" | "reopen" | { failed: string };
 
 export interface ScreenSource {
   /// Stable while the source lasts: `desktop`, `browser:<targetId>`, `simulator:<udid>`, `android:<id>`.
@@ -364,7 +368,8 @@ export interface ScreenSource {
   size(): { width: number; height: number };
   /// Fails (with a message for the person) when it cannot be seen now: no permission to capture, no display.
   open(options: ViewOptions): Promise<ScreenView>;
-  /// Asked once when a view's capture ends on its own while the link is good (a simulator checks `simctl` anew).
+  /// Asked once when a view's capture ends on its own while the link is good (a simulator checks `simctl` anew; a
+  /// Chrome tab checks `Target.getTargets`).
   reopenAfter?(endedAt: number, openedAt: number, signal: AbortSignal): Promise<EndVerdict>;
   /// Whether it can be seen and driven now; none: always.
   access?(): ScreenAccess;

@@ -105,6 +105,7 @@ extern "C" fn hc_ws_connect_ex(
   out_err_cap : Int,
   cancel_fd : Int,
 ) -> Int64
+extern "C" fn hc_ws_write_frame_ex(handle : Int64, opcode : Int, data : Ptr, len : Int, cancel_fd : Int, timeout_ms : Int) -> Int
 extern "C" fn hc_ws_write_frame(handle : Int64, opcode : Int, data : Ptr, len : Int) -> Int
 extern "C" fn hc_ws_read_frame(handle : Int64, cancel_fd : Int, timeout_ms : Int, out_opcode : Ptr, out_len : Ptr) -> Ptr
 extern "C" fn hc_ws_close(handle : Int64) -> Unit

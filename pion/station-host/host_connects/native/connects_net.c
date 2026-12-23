@@ -484,7 +484,8 @@ int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
 }
 
 // opcode 1 sends text, 2 binary, 9 a ping; 0 when the frame is on its way.
-int32_t hc_ws_write_frame(int64_t handle, int32_t opcode, const char *data, int32_t len) {
+int32_t hc_ws_write_frame_ex(int64_t handle, int32_t opcode, const char *data, int32_t len, int32_t cancel_fd,
+                             int32_t timeout_ms) {
   hc_ws_t *ws = (hc_ws_t *)(uintptr_t)handle;
   if (!ws || len < 0) return -1;
   hn_buf j = { 0 };
@@ -494,11 +495,16 @@ int32_t hc_ws_write_frame(int64_t handle, int32_t opcode, const char *data, int3
   hn_puts(&j, "}");
   if (j.oom || (opcode != 1 && opcode != 2 && opcode != 9)) { hn_buf_free(&j); return -1; }
   int status;
-  hn_call *c = hn_run(opcode == 9 ? "ws.ping" : "ws.send", j.p, j.len, data, (size_t)len, opcode == 2, -1, 30000, &status);
+  hn_call *c = hn_run(opcode == 9 ? "ws.ping" : "ws.send", j.p, j.len, data, (size_t)len, opcode == 2, cancel_fd,
+                      timeout_ms > 0 ? timeout_ms : 30000, &status);
   hn_buf_free(&j);
   int rc = c && !hn_error(c) ? 0 : -1;
   hn_release(c);
   return rc;
+}
+
+int32_t hc_ws_write_frame(int64_t handle, int32_t opcode, const char *data, int32_t len) {
+  return hc_ws_write_frame_ex(handle, opcode, data, len, -1, 30000);
 }
 
 // Reads one whole message. out_opcode: 1 text, 2 binary, 8 closed by the peer, -1 timed out, -2 failed or cancelled.

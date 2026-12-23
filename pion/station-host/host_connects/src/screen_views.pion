@@ -13,6 +13,7 @@ pub struct ScreenView {
   pub id : String
   pub control : AtomicInt
   pub ended : AtomicInt
+  pub ended_gone : AtomicInt
   /// The curtain's serial a view of its person's that ended handed on to this one (screen_curtain.pion `adopt`); 0 none.
   pub curtain_handed : AtomicInt
   /// 1 once its stream has the curtain (its helper has one: `helper_screen_curtain`), before its client is answered:
@@ -492,7 +493,7 @@ fn yield_screen_view(views : Map[String,OpenScreenView], held : Map[String,Int64
 pub fn ScreenViews::join(self : ScreenViews, screen : String, viewer : ScreenReader, asked : Bool, taken : Bool, at : Int64, agent : Bool = false) -> ScreenView {
   // (made before the lock; its control set under it, before it is kept)
   let id = "v"+self.next.fetch_add(1).to_string()
-  let current = ScreenView::{id,control:AtomicInt::new(0),ended:AtomicInt::new(0),curtain_handed:AtomicInt::new(0),curtain_ready:AtomicInt::new(0),children:Mutex::new([])}
+  let current = ScreenView::{id,control:AtomicInt::new(0),ended:AtomicInt::new(0),ended_gone:AtomicInt::new(0),curtain_handed:AtomicInt::new(0),curtain_ready:AtomicInt::new(0),children:Mutex::new([])}
   self.views.with_lock(fn(views) {
     self.held.with_lock(fn(held) {
       let now = clock_monotonic_us()
