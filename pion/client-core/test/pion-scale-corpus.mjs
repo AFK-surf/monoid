@@ -4,7 +4,7 @@
 // what each is made of (`corpusKey`).
 //
 //   node pion/client-core/test/pion-scale-corpus.mjs --key          what every size's corpus is made of, one key (CI's cache)
-//   node pion/client-core/test/pion-scale-corpus.mjs --make <dir>   each size's made in <dir>, two at a time
+//   node pion/client-core/test/pion-scale-corpus.mjs --make <dir>   each size's made in <dir>, up to four size/run units at a time
 //
 // `PION_CORE_GATE_BIN`: the `core_gate` that makes them (else built once, `--release`). Needs the root's packages
 // (`pnpm install` there: `@noble/*`, as the workspace's records are signed and sealed), no TypeScript core.
@@ -253,18 +253,73 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     for (const [, size] of SIZES) h.update(corpusKey(size));
     console.log(h.digest("hex").slice(0, 24));
   } else if (mode === "--make" && dir) {
-    // (two at a time, the costliest first: a runner's two cores, each size's `core_gate` a process of its own)
+    // (each size and run as a unit, the costliest first: one shared pool of 2..4 workers, each `core_gate` its own process)
     const bin = buildCoreGate();
     const t0 = Date.now();
-    const queue = [...SIZES].reverse();
-    const one = async () => {
-      for (let s; (s = queue.shift()); ) {
-        const begun = Date.now();
-        await corpusIn(dir, s[1], bin);
-        console.log(`[timing] corpus ${s[0]}: ${Date.now() - begun} ms`);
+    const queue = [];
+    const states = [];
+    for (const [label, realSize] of [...SIZES].reverse()) {
+      const at = path.join(dir, corpusKey(realSize));
+      if (fs.existsSync(path.join(at, "done"))) continue;
+      const making = `${at}.${process.pid}.making`;
+      fs.rmSync(making, { recursive: true, force: true });
+      fs.mkdirSync(making, { recursive: true });
+      const state = { label, at, making, left: RUNS.length, begun: 0, finished: false };
+      states.push(state);
+      for (const [i, run] of RUNS.entries()) queue.push({ state, realSize, run, withCorpus: i === 0 });
+    }
+    if (queue.length > 0) {
+      const workers = Math.max(2, Math.min(4, os.availableParallelism()));
+      const active = new Set();
+      let failed = null;
+      const runUnit = ({ state, realSize, run, withCorpus }) =>
+        new Promise((resolve, reject) => {
+          if (state.begun === 0) state.begun = Date.now();
+          const argv = ["--to", state.making, "--run", run, ...(withCorpus ? [] : ["--no-corpus"])];
+          const w = new Worker(CORPUS, { workerData: { realSize }, argv, env: { ...process.env, PION_CORE_GATE_BIN: bin } });
+          active.add(w);
+          const leave = () => active.delete(w);
+          w.once("error", (err) => { leave(); reject(err); });
+          w.once("exit", (code) => {
+            leave();
+            if (code === 0) resolve();
+            else reject(new Error(`the corpus at ${JSON.stringify(realSize)} (${run}): its worker exited ${code}`));
+          });
+        });
+      const one = async () => {
+        while (!failed) {
+          const unit = queue.shift();
+          if (!unit) return;
+          try {
+            await runUnit(unit);
+            if (failed) return;
+            unit.state.left--;
+            if (unit.state.left === 0) {
+              fs.writeFileSync(path.join(unit.state.making, "done"), "");
+              fs.rmSync(unit.state.at, { recursive: true, force: true });
+              fs.renameSync(unit.state.making, unit.state.at);
+              unit.state.finished = true;
+              console.log(`[timing] corpus ${unit.state.label}: ${Date.now() - unit.state.begun} ms`);
+            }
+          } catch (err) {
+            if (!failed) {
+              failed = err;
+              queue.length = 0;
+              await Promise.allSettled([...active].map((w) => w.terminate()));
+            }
+            return;
+          }
+        }
+      };
+      try {
+        await Promise.all(Array.from({ length: Math.min(workers, queue.length) }, () => one()));
+        if (failed) throw failed;
+      } finally {
+        for (const state of states) {
+          if (!state.finished) fs.rmSync(state.making, { recursive: true, force: true });
+        }
       }
-    };
-    await Promise.all([one(), one()]);
+    }
     console.log(`[timing] corpus: ${Date.now() - t0} ms`);
   } else {
     console.error("usage: pion-scale-corpus.mjs --key | --make <dir>");

@@ -10,7 +10,8 @@
 // - What a warm restart is told (`corpus.json.br`, `steps`/`asked`/`at` a run and what more than one says once, `said`),
 //   as `test/real-size-replay.mjs` replays it: the streams resumed from where the device heard them last.
 //
-//   node pion/client-core/scripts/pion-scale-corpus-gen.mjs --to <dir>     (in a worker thread given `realSize`)
+//   node pion/client-core/scripts/pion-scale-corpus-gen.mjs --to <dir> [--run <name>] [--no-corpus]
+//                                                                            (in a worker thread given `realSize`)
 //
 // `PION_CORE_GATE_BIN`: the `core_gate` it runs (else built once for both runs, `--release`).
 import { createHash } from "node:crypto";
@@ -423,12 +424,30 @@ export { steps, BASE, ASKED_AT, LAST_SEEN, OPENS, RUNS, NET_EVERY_MS };
 
 if (process.argv[2] === "--to" && process.argv[3]) {
   const to = process.argv[3];
+  let onlyRun = null;
+  let writeCorpus = true;
+  for (let i = 4; i < process.argv.length; i++) {
+    const arg = process.argv[i];
+    if (arg === "--run" && process.argv[i + 1]) onlyRun = process.argv[++i];
+    else if (arg === "--no-corpus") writeCorpus = false;
+    else {
+      console.error("usage: pion-scale-corpus-gen.mjs --to <dir> [--run <name>] [--no-corpus]");
+      process.exit(2);
+    }
+  }
+  if (onlyRun !== null && !Object.hasOwn(RUNS, onlyRun)) {
+    console.error(`unknown run: ${onlyRun} (expected one of ${Object.keys(RUNS).join(", ")})`);
+    process.exit(2);
+  }
   fs.mkdirSync(to, { recursive: true });
   const pack = (bytes) => brotliCompressSync(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 1 } });
-  const corpus = corpusOf();
-  fs.writeFileSync(path.join(to, "corpus.json.br"), pack(Buffer.from(JSON.stringify(corpus))));
+  if (writeCorpus) {
+    const corpus = corpusOf();
+    fs.writeFileSync(path.join(to, "corpus.json.br"), pack(Buffer.from(JSON.stringify(corpus))));
+  }
   if (process.env.PION_SCALE_SEEDLESS !== "1") {
-    for (const [run, long] of Object.entries(RUNS)) fs.writeFileSync(path.join(to, `${run}.sqlite.br`), pack(await seedOf(run, long)));
+    const entries = onlyRun === null ? Object.entries(RUNS) : [[onlyRun, RUNS[onlyRun]]];
+    for (const [run, long] of entries) fs.writeFileSync(path.join(to, `${run}.sqlite.br`), pack(await seedOf(run, long)));
   }
 }
 
