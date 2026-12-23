@@ -893,3 +893,225 @@ test "attention inbox: a reused row changes icon size without moving its center"
   }
   apv_done()
 }
+
+///|
+test "attention inbox: hovering desktop row keeps subtitle, icon, and next row steady across scales" {
+  let was_comma = sf::comma_look_now()
+  let was_web = ui::web_lines_on()
+  let icon_y = fn(row_y : Double) -> Option[Double] {
+    guard ui::view_tree() is Some(tree) else { return Option::None }
+    for d in tree.drawn() {
+      if tree.drawn_name(d.id).starts_with("/icon/") && d.y >= row_y - 4.0 && d.y <= row_y + 12.0 && d.x < 40.0 {
+        return Some(d.y)
+      }
+    }
+    Option::None
+  }
+  let run_base = fn(t : ui::Tester, text : String) -> Option[Double] {
+    for r in t.text_runs() {
+      if r.text.starts_with(text) {
+        return Some(r.base)
+      }
+    }
+    Option::None
+  }
+  let meta_time_base = fn(t : ui::Tester, tb : Double) -> Option[Double] {
+    for r in t.text_runs() {
+      if r.text.ends_with("天") && (r.base - tb).abs() < 6.0 {
+        return Some(r.base)
+      }
+    }
+    Option::None
+  }
+  let has_row_snooze = fn(t : ui::Tester, row_y : Double) -> Bool {
+    match t.query(.Button, label=attention_snooze_words("1h")) {
+      Some(b) => (b.rect.1 - row_y).abs() <= 4.0
+      Option::None => false
+    }
+  }
+  let assert_steady = fn(tag : String, t : ui::Tester, x1 : Double, y1 : Double, ys1b : Double, yt2b : Double, iy_b : Double) {
+    let (xt1, yt1, _, _) = match apv_at(t, "对话 001") { Some(v) => v, Option::None => panic("\{tag}: missing 对话 001") }
+    let (_, ys1, _, _) = match apv_at(t, "第 1 条要看的") { Some(v) => v, Option::None => panic("\{tag}: missing sub 1") }
+    let (_, yt2, _, _) = match apv_at(t, "对话 002") { Some(v) => v, Option::None => panic("\{tag}: missing 对话 002") }
+    let iy = match icon_y(yt1) { Some(v) => v, Option::None => panic("\{tag}: missing icon") }
+    if (xt1 - x1).abs() > 0.001 || (yt1 - y1).abs() > 0.001 || (ys1 - ys1b).abs() > 0.001 || (yt2 - yt2b).abs() > 0.001 || (iy - iy_b).abs() > 0.001 {
+      panic("\{tag}: dx1=\{xt1 - x1} dt1=\{yt1 - y1} ds1=\{ys1 - ys1b} dt2=\{yt2 - yt2b} di=\{iy - iy_b}")
+    }
+  }
+  let check_case = fn(comma : Bool, web : Bool, sc : Double, fscale : Double, fps : Double) {
+    apv_done()
+    sf::set_comma_look(comma)
+    let s = apv_source(apv_items(5))
+    sfbase::reset()
+    attention_reset()
+    sf::set_words(sfbase::fill)
+    wide.attention_tab.set("all")
+    wide.attention_ws.set("")
+    wide.attention_snoozed_open.set(false)
+    let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=320.0, h=700.0, scale=sc, platform=0, pointing=.Mouse, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    t.set_frame_period(1000.0 / fps)
+    if fscale != 1.0 {
+      t.set_font_scale(fscale)
+    }
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      root.box(fn(b) {
+        b.width(.Is(Some(320.0)), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail").height(.Is(Some(700.0)), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore
+        attention_side_node(b, s.src, tips, fn() { test_side_at(320.0, false) })
+      }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+      |> ignore
+      sf::presented_nodes(root, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    })
+    ui::set_web_lines(web)
+    t.run_for(ui::move_most_ms)
+    let ctx_s = "comma=\{comma} web=\{web} sc=\{sc} fscale=\{fscale} fps=\{fps}"
+    let faults_before = t.audit()
+    if !faults_before.is_empty() {
+      panic("audit before failed (\{ctx_s}): " + faults_before.join("; "))
+    }
+    let (x1, y1, w1, h1) = collections::opt_unwrap(apv_at(t, "对话 001"))
+    let (_, ys1b, _, _) = collections::opt_unwrap(apv_at(t, "第 1 条要看的"))
+    let (_, yt2b, _, _) = collections::opt_unwrap(apv_at(t, "对话 002"))
+    let iy_b = collections::opt_unwrap(icon_y(y1))
+    let tb = collections::opt_unwrap(run_base(t, "对话 001"))
+    if has_row_snooze(t, y1) {
+      panic("snooze button unexpectedly visible before hover (\{ctx_s})")
+    }
+    let mb_v = collections::opt_unwrap(meta_time_base(t, tb))
+    if (tb - mb_v).abs() > 0.01 {
+      panic("baseline mismatch before hover (\{ctx_s}): title=\{tb} meta=\{mb_v}")
+    }
+    // Hover row 1: hover actions replace meta on the first frame and settled frame with zero shift
+    t.move_to(x1 + w1 / 2.0, y1 + h1 / 2.0)
+    t.draw()
+    if !has_row_snooze(t, y1) || meta_time_base(t, tb) is Some(_) {
+      panic("hover did not swap meta for action bar on first frame (\{ctx_s})")
+    }
+    assert_steady("hover shifted row on first frame (\{ctx_s})", t, x1, y1, ys1b, yt2b, iy_b)
+    t.run_for(ui::move_most_ms)
+    let faults_hover = t.audit()
+    if !faults_hover.is_empty() {
+      panic("audit hover failed (\{ctx_s}): " + faults_hover.join("; "))
+    }
+    if !has_row_snooze(t, y1) || meta_time_base(t, tb) is Some(_) {
+      panic("hover did not keep action bar after settle (\{ctx_s})")
+    }
+    assert_steady("hover shifted row (\{ctx_s})", t, x1, y1, ys1b, yt2b, iy_b)
+    // Move pointer away and confirm unhover restores meta and baseline without moving the row
+    t.move_to(5.0, 5.0)
+    t.draw()
+    if has_row_snooze(t, y1) || meta_time_base(t, tb) is Option::None {
+      panic("unhover did not restore meta on first frame (\{ctx_s})")
+    }
+    assert_steady("unhover shifted row on first frame (\{ctx_s})", t, x1, y1, ys1b, yt2b, iy_b)
+    t.run_for(ui::move_most_ms)
+    if has_row_snooze(t, y1) {
+      panic("snooze button still visible after unhover (\{ctx_s})")
+    }
+    let tb_u = collections::opt_unwrap(run_base(t, "对话 001"))
+    let mb_u = collections::opt_unwrap(meta_time_base(t, tb_u))
+    if (tb_u - mb_u).abs() > 0.01 {
+      panic("baseline mismatch after unhover (\{ctx_s}): title=\{tb_u} meta=\{mb_u}")
+    }
+    assert_steady("unhover shifted row (\{ctx_s})", t, x1, y1, ys1b, yt2b, iy_b)
+  }
+  for comma in [true, false] {
+    for web in [true, false] {
+      for sc in [1.0, 1.25, 1.5, 2.0] {
+        for fscale in [0.9, 1.0, 1.15, 1.3] {
+          check_case(comma, web, sc, fscale, 60.0)
+        }
+      }
+    }
+  }
+  for fps in [120.0, 24.0, 7.0] {
+    check_case(true, true, 1.5, 1.3, fps)
+  }
+  // Cross-workspace row (ws_name + timestamp) + live web_lines toggle on the same mounted tree
+  apv_done()
+  sf::set_comma_look(true)
+  let ws2_item = apv_obj([
+    ("kind", apv_s("wait")),
+    ("workspace", apv_s("ws2")),
+    ("station", apv_s("ws2/st2")),
+    ("stationName", apv_s("st2")),
+    ("session", apv_s("s-ws2")),
+    ("thread", apv_n(1.0)),
+    ("title", apv_s("跨区长标题 Mixed Title")),
+    ("what", apv_s("跨区副标题")),
+    ("seq", apv_n(20.0)),
+    ("at", apv_n(-60000.0)),
+  ])
+  let marks = signals::signal(apv_obj([
+    ("workspaces", apv_obj([
+      ("ws1", apv_obj([("workspaceName", apv_s("家")), ("items", codec::Json::Array([apv_item(1, "对话 002")])), ("snoozedItems", codec::Json::Array([]))])),
+      ("ws2", apv_obj([("workspaceName", apv_s("公司")), ("items", codec::Json::Array([ws2_item])), ("snoozedItems", codec::Json::Array([]))])),
+    ])),
+  ]))
+  let notices = signals::signal(apv_obj([("items", codec::Json::Array([]))]))
+  let prefs = apv_obj([("workspace", apv_s("ws1")), ("features", apv_obj([("inbox", codec::Json::True)]))])
+  let spaces = codec::Json::Array([apv_obj([("loaded", codec::Json::True), ("account", apv_obj([("email", apv_s("lin@example.com"))])), ("workspaces", codec::Json::Array([apv_obj([("id", apv_s("ws1")), ("name", apv_s("家"))]), apv_obj([("id", apv_s("ws2")), ("name", apv_s("公司"))])]))])])
+  let base = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "workspaceMarks" => Some(marks.get())
+      "prefs" => Some(prefs)
+      "notices" => Some(notices.get())
+      "workspaces" => Some(spaces)
+      _ => Option::None
+    }
+  }, call=fn(_, _, done) { done(Ok(codec::Json::Null)) })
+  let src = sfbase::Source::{ ..base, now: fn() { ui::wall_ms() } }
+  sfbase::reset()
+  attention_reset()
+  sf::set_words(sfbase::fill)
+  wide.attention_tab.set("all")
+  wide.attention_ws.set("")
+  wide.attention_snoozed_open.set(false)
+  let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=320.0, h=700.0, scale=1.5, platform=0, pointing=.Mouse, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+  t.set_font_scale(1.3)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    root.box(fn(b) {
+      b.width(.Is(Some(320.0)), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail").height(.Is(Some(700.0)), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore
+      attention_side_node(b, src, tips, fn() { test_side_at(320.0, false) })
+    }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
+  })
+  for live_web in [true, false, true] {
+    ui::set_web_lines(live_web)
+    t.run_for(ui::move_most_ms)
+    let (xw, yw, ww, hw) = match apv_at(t, "跨区长标题 Mixed Title") { Some(v) => v, Option::None => panic("missing cross-ws title (live_web=\{live_web})") }
+    let (_, ysw, _, _) = match apv_at(t, "跨区副标题") { Some(v) => v, Option::None => panic("missing cross-ws sub (live_web=\{live_web})") }
+    let (_, y2b, _, _) = match apv_at(t, "对话 002") { Some(v) => v, Option::None => panic("missing cross-ws row2 (live_web=\{live_web})") }
+    let tbw = match run_base(t, "跨区") { Some(v) => v, Option::None => panic("missing cross-ws run_base (live_web=\{live_web})") }
+    let wtag_b = match run_base(t, "公司") { Some(v) => v, Option::None => panic("missing cross-ws wtag (live_web=\{live_web})") }
+    let time_b = match meta_time_base(t, tbw) { Some(v) => v, Option::None => panic("missing cross-ws time (live_web=\{live_web})") }
+    if (tbw - wtag_b).abs() > 0.01 || (tbw - time_b).abs() > 0.01 {
+      panic("cross-ws baseline mismatch (live_web=\{live_web}): title=\{tbw} wtag=\{wtag_b} time=\{time_b}")
+    }
+    t.move_to(xw + ww / 2.0, yw + hw / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !has_row_snooze(t, yw) || run_base(t, "公司") is Some(_) {
+      panic("cross-ws hover did not swap wtag/time for action bar (live_web=\{live_web})")
+    }
+    let (_, ywa, _, _) = collections::opt_unwrap(apv_at(t, "跨区长标题 Mixed Title"))
+    let (_, yswa, _, _) = collections::opt_unwrap(apv_at(t, "跨区副标题"))
+    let (_, y2a, _, _) = collections::opt_unwrap(apv_at(t, "对话 002"))
+    if (ywa - yw).abs() > 0.001 || (yswa - ysw).abs() > 0.001 || (y2a - y2b).abs() > 0.001 {
+      panic("cross-ws hover shifted row (live_web=\{live_web}): dy=\{ywa - yw} dsub=\{yswa - ysw} d2=\{y2a - y2b}")
+    }
+    t.move_to(5.0, 5.0)
+    t.run_for(ui::move_most_ms)
+    if has_row_snooze(t, yw) || run_base(t, "公司") is Option::None {
+      panic("cross-ws unhover did not restore wtag (live_web=\{live_web})")
+    }
+  }
+  apv_done()
+  sf::set_comma_look(was_comma)
+  ui::set_web_lines(was_web)
+}

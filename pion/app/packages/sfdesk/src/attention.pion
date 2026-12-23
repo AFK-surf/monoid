@@ -1151,13 +1151,16 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
           .gap(.Is(6.0), loc="src/sfdesk/attention.pion@stillfail")
           .shrink(.Is(0.0), loc="src/sfdesk/attention.pion@stillfail")
           .lines_up(.Is(Some(.Start)), loc="src/sfdesk/attention.pion@stillfail")
-          .padding(.By(fn() {
+          // Align meta's baseline visually without top padding inflating `meta` past `L6` under
+          // fractional zoom or font scales (which would shrink the title row on hover when `bar` replaces it).
+          .offset(.By(fn() {
+            meta.words_redone() |> ignore
             let th = ui::tree_theme()
             let (t_sz, t_ln) = th.text_size(.Ui)
             let (m_sz, m_ln) = th.text_size(.Meta)
             let t_base = ui::line_baseline(sf::node_sp(meta, th.leading(.L6).unwrap_or(t_ln)), size=sf::node_sp(meta, t_sz), weight=500)
             let m_base = ui::line_baseline(sf::node_sp(meta, th.leading(.L4_75).unwrap_or(m_ln)), size=sf::node_sp(meta, m_sz), weight=400)
-            (0.0, sf::dmax(0.0, t_base - m_base), 0.0, 0.0)
+            (0.0, sf::dmax(0.0, t_base - m_base))
           }), loc="src/sfdesk/attention.pion@stillfail")
           |> ignore
           meta.show(at_once=true, fn() { ws_name() != "" }, fn(wtag) {
