@@ -49,24 +49,37 @@ pub fn answered_after(db : sql::Sql, memo : MarksMemo, station : String, thread 
 /// What `asked` (each a station, its thread and the seq it asks at) say of `store::person_said_after`, read together in
 /// one statement where neither what the station took nor what is held already says it (`answered_after` reads it after).
 pub fn answered_ahead(db : sql::Sql, memo : MarksMemo, asked : Array[(String, Int, Int)]) -> Unit {
-  // (room made before what is held is looked at, so what this read finds held and what it reads stand together for the
-  // reads after it; a read of more than is held at most is let go of by the next one)
-  if memo.said_after.length() + asked.length() > SAID_AFTER_HELD { memo.said_after.clear() }
   let unknown : Array[(String, Int, Int)] = []
+  let hits : Array[(String, (Int, Int64, Int64, Int64, Bool))] = []
   let seen : Map[String, Bool] = Map::new()
   for a in asked {
     if memo.sent_in_of(a.0, a.1) > a.2 { continue }
     let key = said_after_key(a.0, a.1, a.2)
-    if seen.contains(key) || memo.said_held(db, a.0, a.1, key).is_some() { continue }
+    if seen.contains(key) { continue }
     seen.set(key, true)
-    unknown.push(a)
+    match memo.said_held_entry(db, a.0, a.1, key) {
+      Some(entry) => hits.push((key, entry))
+      None => unknown.push(a)
+    }
   }
-  if unknown.length() == 0 { return }
+  if unknown.length() == 0 {
+    if memo.said_after.length() > SAID_AFTER_HELD {
+      memo.said_after.clear()
+      for h in hits { memo.said_after.set(h.0, h.1) }
+    }
+    return
+  }
   let losses = db.soon_rollback_count()
   let gens : Array[(Int64, Int64)] = []
   for a in unknown { gens.push(answer_gens(db, a.0, a.1)) }
   match store::person_said_after_many(db, unknown) {
     sql::SqlResult::Ok(said) => {
+      // (evict only after the query succeeds and only for new misses; keep this batch's hits so
+      // `answered_after` immediately after stays free of per-row fallbacks)
+      if memo.said_after.length() + unknown.length() > SAID_AFTER_HELD {
+        memo.said_after.clear()
+        for h in hits { memo.said_after.set(h.0, h.1) }
+      }
       for i, a in unknown {
         memo.said_keep(db, a.0, a.1, said_after_key(a.0, a.1, a.2), losses, gens[i], said.contains(i))
       }
@@ -88,10 +101,17 @@ fn answer_stands(db : sql::Sql, station : String, thread : Int, losses : Int64, 
   e == store::entry_answer_gen_sync(db, station, thread) && t == store::thread_surface_gen_sync(db, station, thread)
 }
 
-fn MarksMemo::said_held(self : MarksMemo, db : sql::Sql, station : String, thread : Int, key : String) -> Option[Bool] {
+fn MarksMemo::said_held_entry(self : MarksMemo, db : sql::Sql, station : String, thread : Int, key : String) -> Option[(Int, Int64, Int64, Int64, Bool)] {
   match self.said_after.get(key) {
-    Some((id, losses, e, t, said)) if id == db.id && answer_stands(db, station, thread, losses, e, t) => Some(said)
+    Some(entry) if entry.0 == db.id && answer_stands(db, station, thread, entry.1, entry.2, entry.3) => Some(entry)
     _ => None
+  }
+}
+
+fn MarksMemo::said_held(self : MarksMemo, db : sql::Sql, station : String, thread : Int, key : String) -> Option[Bool] {
+  match self.said_held_entry(db, station, thread, key) {
+    Some(entry) => Some(entry.4)
+    None => None
   }
 }
 

@@ -1,0 +1,435 @@
+// W205 differential & R16 regression tests on real 4 KiB WAL SQLite (`sqlite_shell`) for:
+// - Pillar 2: `answered_ahead` near 512 cap (all hits/duplicates -> 0 clear & 0 SQL, SQL error keeps cache,
+//             real cap eviction preserves batch hits so immediate `answered_after` does 0 N+1 SQL,
+//             outer `soon_tx` rollback invalidates stale cached answers).
+// - Pillar 3a: `marks_kept_read_items_with_meta` `moved_has_any`-guarded unlisted-station pruning
+//              (moved=false -> 0 `sql_marks_kept_by_*`, `any_moved=Some(false)`, single `moved_has_any`;
+//               all-listed -> 0 early `moved_has_any`; moved=true -> full parity including local-row boundary).
+// - Pillar 3b: `marks_kept_rows` batched `store::get_chats_by_keys` fallback for corrupt / wrong-lang / v1
+//              `chat_row.state` across key, thread and session lookups (0 `get_chat_by_key`, 1 `get_chats_by_keys`,
+//              `by_key` corrupt & absent in `chat` still falls back to `by_session`, valid-only does 0 fallback).
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+struct W205vProbe {
+  sqls : Array[String]
+  mut fail_said_many : Bool
+  mut fail_moved_any : Bool
+}
+
+fn w205v_wal_probed(tag : String) -> (sql::Sql, sqlite_shell::SqliteShell, W205vProbe, String, String) {
+  let (dir, path) = w200_tmp_dir(tag)
+  let raw = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sqlite_shell::seed_empty_account_file(path)
+  raw.keep_wal_file(tag, path)
+  let probe = W205vProbe::{ sqls: [], fail_said_many: false, fail_moved_any: false }
+  let wrapped = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = j_str(args, "sql")
+      if q.length() > 0 { probe.sqls.push(q) }
+      if probe.fail_said_many && q.contains("json_each(?1)") && q.contains("authorKind") {
+        return shell::AskResult::Err(shell::ShellError::{ message: "w205 injected said_after failure" })
+      }
+      if probe.fail_moved_any && q.contains(store::sql_moved_has_any()) {
+        return shell::AskResult::Err(shell::ShellError::{ message: "w205 injected moved_has_any failure" })
+      }
+      raw.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { raw.sh.random(n) },
+  )
+  let db = w200_ok(store::open_account_db(wrapped, tag)).db
+  w200_ok(store::ensure_chat_indexes_later(db, fn(_ : String) -> Bool { true }))
+  (db, raw, probe, dir, path)
+}
+
+fn w205v_count(probe : W205vProbe, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<probe.sqls.length() {
+    if probe.sqls[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+fn w205v_marks_sql_count(probe : W205vProbe, from : Int) -> Int {
+  w205v_count(probe, from, sql_marks_kept_by_keys()) +
+  w205v_count(probe, from, sql_marks_kept_by_threads()) +
+  w205v_count(probe, from, sql_marks_kept_by_sessions())
+}
+
+fn w205v_put_chat(
+  db : sql::Sql,
+  st : String,
+  id : String,
+  session : String,
+  thread : Int,
+  ord : Double,
+  archived : Int = 0,
+  extra : String = "",
+) -> Unit {
+  let j = "{\"id\":\"" + id + "\",\"session\":\"" + session + "\",\"thread\":" + thread.to_string() +
+  ",\"title\":\"T " + id + "\",\"mine\":true,\"lastActiveAt\":" + (9000 + thread).to_string() +
+  ",\"last\":{\"seq\":" + thread.to_string() + "}" + extra + "}"
+  let _ = w200_ok(db.run(
+    "INSERT OR REPLACE INTO chat (station, id, session, archived, ord, last_active, thread, json) VALUES (?, ?, ?, ?, ?, 9000, ?, ?)",
+    params=[
+      base_codec::json_str(st), base_codec::json_str(id), base_codec::json_str(session),
+      base_codec::json_int(archived), base_codec::json_num(ord), base_codec::json_int(thread), base_codec::json_str(j),
+    ],
+  ))
+}
+
+fn w205v_seed_names(memo : MarksMemo, names : Array[(String, String)]) -> Unit {
+  let m : Map[String, String] = Map::new()
+  for p in names { m.set(p.0, p.1) }
+  memo.station_names.set(W200_WS, m)
+}
+
+fn w205v_each(db : sql::Sql, memo : MarksMemo, entries : Array[(String, Int64, Option[Int64])], lang : String) -> String {
+  let out : Array[String] = []
+  for e in entries {
+    match w200_ok(marks_kept_read_item(db, memo, W200_WS, e.0, e.1, e.2, lang)) {
+      Some(item) => out.push(e.0 + "=" + base_codec::json_stringify(item))
+      None => ()
+    }
+  }
+  out.join("\n")
+}
+
+fn w205v_batch_text(batch : MarksKeptBatchMeta) -> String {
+  let out : Array[String] = []
+  for it in batch.items { out.push(it.0 + "=" + base_codec::json_stringify(it.1)) }
+  out.join("\n")
+}
+
+fn w205v_has_key(items : Array[(String, base_codec::Json)], key : String, needle : String) -> Bool {
+  for it in items {
+    if it.0 == key && base_codec::json_stringify(it.1).contains(needle) { return true }
+  }
+  false
+}
+
+test "w205 answered_ahead near cap hits, dedup, SQL error retention, eviction keeps batch hits, and rollback invalidates" {
+  let (db, raw, probe, dir, path) = w205v_wal_probed("w205-ahead")
+  let st = w200_st(1)
+  let _ = w200_ok(db.run("BEGIN"))
+  for th in 1..<541 {
+    let _ = w200_ok(db.run(
+      "INSERT INTO thread(station,id,surface,json,last,read,unread) VALUES(?,?,'chat','{}',50,0,0)",
+      params=[base_codec::json_str(st), base_codec::json_int(th)],
+    ))
+    let ak = if th % 2 == 0 { "person" } else { "agent" }
+    let _ = w200_ok(db.run(
+      "INSERT INTO entry(station,thread,n,json) VALUES(?,?,10,json_object('kind','message','authorKind',?))",
+      params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_str(ak)],
+    ))
+  }
+  let _ = w200_ok(db.run("COMMIT"))
+
+  let memo = MarksMemo::new()
+  // Warm exactly 500 entries (threads 1..500, seq 5).
+  for start in [1, 101, 201, 301, 401] {
+    let batch : Array[(String, Int, Int)] = []
+    for th in start..<(start + 100) { batch.push((st, th, 5)) }
+    answered_ahead(db, memo, batch)
+  }
+  w200_must(memo.said_after.length() == 500, "warmed 500, got " + memo.said_after.length().to_string())
+
+  // Case 1: 32 cached hits + 8 duplicates = 40 items (500 + 40 > 512) -> 0 clear, 0 SQL.
+  let hits_and_dups : Array[(String, Int, Int)] = []
+  for th in 1..<33 { hits_and_dups.push((st, th, 5)) }
+  for th in 1..<9 { hits_and_dups.push((st, th, 5)) }
+  let from1 = probe.sqls.length()
+  answered_ahead(db, memo, hits_and_dups)
+  w200_must(probe.sqls.length() == from1, "all-hit answered_ahead must run 0 SQL")
+  w200_must(memo.said_after.length() == 500, "all-hit must keep all 500 entries")
+  for th in 1..<33 {
+    w200_must(answered_after(db, memo, st, th, 5, false) == (th % 2 == 0), "hit parity th=" + th.to_string())
+  }
+  w200_must(probe.sqls.length() == from1, "answered_after after hits must run 0 SQL")
+
+  // Case 2: SQL error on 24 misses (500 + 24 > 512) must preserve existing 500 cache entries.
+  let misses24 : Array[(String, Int, Int)] = []
+  for th in 501..<525 { misses24.push((st, th, 5)) }
+  probe.fail_said_many = true
+  answered_ahead(db, memo, misses24)
+  probe.fail_said_many = false
+  w200_must(memo.said_after.length() == 500, "SQL error must not clear cached 500")
+  let from2 = probe.sqls.length()
+  w200_must(answered_after(db, memo, st, 2, 5, false) == true, "cached even stays true")
+  w200_must(answered_after(db, memo, st, 3, 5, false) == false, "cached odd stays false")
+  w200_must(probe.sqls.length() == from2, "retained cache serves with 0 SQL after error")
+
+  // Case 2b: 500 cached + 24 hits + 8 misses (500+32=532 > 512 on old logic, 500+8=508 <= 512 now) -> NO eviction.
+  let no_evict : Array[(String, Int, Int)] = []
+  for th in 1..<25 { no_evict.push((st, th, 5)) }
+  for th in 525..<533 { no_evict.push((st, th, 5)) }
+  let from2b = probe.sqls.length()
+  answered_ahead(db, memo, no_evict)
+  w200_must(w205v_count(probe, from2b, "json_each(?1)") == 1, "one batch query for 8 misses")
+  w200_must(memo.said_after.length() == 508, "500 + 8 misses must not evict, got " + memo.said_after.length().to_string())
+  let from2c = probe.sqls.length()
+  for th in 1..<25 {
+    w200_must(answered_after(db, memo, st, th, 5, false) == (th % 2 == 0), "no-evict hit parity th=" + th.to_string())
+  }
+  for th in 525..<533 {
+    w200_must(answered_after(db, memo, st, th, 5, false) == (th % 2 == 0), "no-evict miss parity th=" + th.to_string())
+  }
+  w200_must(probe.sqls.length() == from2c, "answered_after runs 0 SQL after non-evicting batch")
+
+  // Case 3: Real cap eviction (508 + 16 unknown = 524 > 512) with 24 hits + 16 misses keeps all 40.
+  let mix : Array[(String, Int, Int)] = []
+  for th in 1..<25 { mix.push((st, th, 5)) }
+  for th in 501..<517 { mix.push((st, th, 5)) }
+  let from3 = probe.sqls.length()
+  answered_ahead(db, memo, mix)
+  w200_must(w205v_count(probe, from3, "json_each(?1)") == 1, "one batch query on eviction")
+  w200_must(memo.said_after.length() == 40, "eviction retains 24 hits + 16 misses, got " + memo.said_after.length().to_string())
+  let from4 = probe.sqls.length()
+  for th in 1..<25 {
+    w200_must(answered_after(db, memo, st, th, 5, false) == (th % 2 == 0), "evicted batch hit parity th=" + th.to_string())
+  }
+  for th in 501..<517 {
+    w200_must(answered_after(db, memo, st, th, 5, false) == (th % 2 == 0), "evicted batch miss parity th=" + th.to_string())
+  }
+  w200_must(probe.sqls.length() == from4, "immediate answered_after after eviction runs 0 N+1 SQL")
+
+  // Case 4: Outer soon_tx rollback invalidates cached answer written during the aborted transaction.
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let losses_before = db.soon_rollback_count()
+  let tx_res = db.in_soon_tx(schedule, fn(_ : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = w200_ok(db.run(
+      "INSERT INTO entry(station,thread,n,json) VALUES(?,535,12,json_object('kind','message','authorKind','person'))",
+      params=[base_codec::json_str(st)],
+    ))
+    answered_ahead(db, memo, [(st, 535, 5)])
+    w200_must(answered_after(db, memo, st, 535, 5, false) == true, "in-tx sees tentative person message")
+    sql::SqlResult::Ok(())
+  })
+  w200_must(tx_res is sql::SqlResult::Ok(()) && db.has_soon_open(), "outer soon_tx open")
+  raw.fail_commits = 1
+  w200_must(db.flush_soon() is sql::SqlResult::Err(_), "outer soon_tx rolled back")
+  w200_must(db.soon_rollback_count() == losses_before + 1L, "rollback counter advanced")
+  w200_must(answered_after(db, memo, st, 535, 5, false) == false, "no dirty true after rollback")
+
+  db.close()
+  raw.dispose()
+  w200_wal_cleanup(dir, path)
+}
+
+test "w205 answered_ahead shrinks oversized cache to batch hits when unknown is empty" {
+  let (db, raw, probe, dir, path) = w205v_wal_probed("w205-shrink")
+  let st = w200_st(1)
+  let _ = w200_ok(db.run("BEGIN"))
+  for th in 1..<521 {
+    let _ = w200_ok(db.run(
+      "INSERT INTO thread(station,id,surface,json,last,read,unread) VALUES(?,?,'chat','{}',50,0,0)",
+      params=[base_codec::json_str(st), base_codec::json_int(th)],
+    ))
+    let ak = if th % 2 == 0 { "person" } else { "agent" }
+    let _ = w200_ok(db.run(
+      "INSERT INTO entry(station,thread,n,json) VALUES(?,?,10,json_object('kind','message','authorKind',?))",
+      params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_str(ak)],
+    ))
+  }
+  let _ = w200_ok(db.run("COMMIT"))
+
+  let memo = MarksMemo::new()
+  let big : Array[(String, Int, Int)] = []
+  for th in 1..<521 { big.push((st, th, 5)) }
+  answered_ahead(db, memo, big)
+  w200_must(memo.said_after.length() == 520, "single batch holds 520, got " + memo.said_after.length().to_string())
+
+  let first16 : Array[(String, Int, Int)] = []
+  for th in 1..<17 { first16.push((st, th, 5)) }
+  let from1 = probe.sqls.length()
+  answered_ahead(db, memo, first16)
+  w200_must(probe.sqls.length() == from1, "all-hit shrink runs 0 SQL")
+  w200_must(memo.said_after.length() == 16, "oversized cache shrunk to 16 hits, got " + memo.said_after.length().to_string())
+
+  let from2 = probe.sqls.length()
+  for th in 1..<17 {
+    w200_must(answered_after(db, memo, st, th, 5, false) == (th % 2 == 0), "shrunk hit parity th=" + th.to_string())
+  }
+  w200_must(probe.sqls.length() == from2, "answered_after runs 0 SQL after shrink")
+
+  db.close()
+  raw.dispose()
+  w200_wal_cleanup(dir, path)
+}
+
+test "w205 marks_kept_read_items_with_meta guards unlisted pruning by moved_has_any and keeps parity" {
+  let (db, raw, probe, dir, path) = w205v_wal_probed("w205-prune")
+  w200_roster(db, 2)
+  let st1 = w200_st(1)
+  let st2 = w200_st(2)
+  let st3 = w200_st(3)
+  let st4 = w200_st(4)
+  w205v_put_chat(db, st1, "c1", "c1", 11, 1.0)
+  w205v_put_chat(db, st2, "c2", "c2", 12, 2.0)
+  w205v_put_chat(db, st3, "u1", "u1", 13, 3.0)
+  w205v_put_chat(db, st4, "u2", "u2", 14, 4.0)
+  let _ = w200_ok(store::derive_chat_step_in(db, 256))
+
+  let memo = MarksMemo::new()
+  w205v_seed_names(memo, [(st1, "Station 1"), (st2, "Station 2")])
+
+  // 1) All unlisted with moved=false -> 0 marks_kept queries, 1 moved_has_any, any_moved=Some(false).
+  let only_unlisted : Array[(String, Int64, Option[Int64])] = [
+    ("chat:" + st3 + "/u1", 100L, Some(1L)),
+    ("chat:" + st4 + "/u2", 101L, None),
+  ]
+  let f1 = probe.sqls.length()
+  let b1 = w200_ok(marks_kept_read_items_with_meta(db, memo, W200_WS, only_unlisted, "zh"))
+  w200_must(b1.items.length() == 0 && b1.any_moved == Some(false), "all-unlisted empty & any_moved=Some(false)")
+  w200_must(w205v_count(probe, f1, store::sql_moved_has_any()) == 1, "one moved_has_any for unlisted")
+  w200_must(w205v_marks_sql_count(probe, f1) == 0, "0 sql_marks_kept_by_* when all unlisted and moved=false")
+  w200_must(w205v_batch_text(b1) == w205v_each(db, memo, only_unlisted, "zh"), "all-unlisted parity")
+
+  // 2) Mixed unlisted + listed + missing listed with moved=false -> moved_has_any called ONCE and reused.
+  let mixed : Array[(String, Int64, Option[Int64])] = [
+    ("chat:" + st3 + "/u1", 100L, Some(1L)),
+    ("chat:" + st1 + "/c1", 101L, Some(2L)),
+    ("chat:" + st1 + "/missing", 102L, None),
+  ]
+  let f2 = probe.sqls.length()
+  let b2 = w200_ok(marks_kept_read_items_with_meta(db, memo, W200_WS, mixed, "zh"))
+  w200_must(b2.any_moved == Some(false), "mixed any_moved=Some(false)")
+  w200_must(w205v_count(probe, f2, store::sql_moved_has_any()) == 1, "moved_has_any reused, not repeated")
+  w200_must(w205v_batch_text(b2) == w205v_each(db, memo, mixed, "zh"), "mixed parity")
+
+  // 3) All listed, none missing -> 0 moved_has_any calls.
+  let all_listed : Array[(String, Int64, Option[Int64])] = [
+    ("chat:" + st1 + "/c1", 101L, Some(2L)),
+    ("chat:" + st2 + "/c2", 102L, None),
+  ]
+  let f3 = probe.sqls.length()
+  let b3 = w200_ok(marks_kept_read_items_with_meta(db, memo, W200_WS, all_listed, "zh"))
+  w200_must(b3.any_moved.is_none() && b3.items.length() == 2, "all-listed no early move probe")
+  w200_must(w205v_count(probe, f3, store::sql_moved_has_any()) == 0, "0 moved_has_any when all listed and found")
+  w200_must(w205v_batch_text(b3) == w205v_each(db, memo, all_listed, "zh"), "all-listed parity")
+
+  // 4) Error from moved_has_any propagates fail-closed.
+  probe.fail_moved_any = true
+  w200_must(marks_kept_read_items_with_meta(db, memo, W200_WS, only_unlisted, "zh") is sql::SqlResult::Err(_), "moved_has_any error fails closed")
+  probe.fail_moved_any = false
+
+  // 5) moved=true: unlisted -> listed migration resolves cleanly, AND local row + moved record boundary matches singular.
+  w205v_put_chat(db, st3, "migrated", "migrated", 20, 1.0)
+  w205v_put_chat(db, st2, "dest-mig", "migrated", 77, 1.0)
+  w205v_put_chat(db, st2, "dest-gone", "gone-only", 78, 1.0)
+  let _ = w200_ok(db.run("INSERT INTO moved (station, session, there_station, thread, there, at, came) VALUES (?, 'migrated', ?, NULL, 77, 1, 0)", params=[base_codec::json_str(st3), base_codec::json_str(st2)]))
+  let _ = w200_ok(db.run("INSERT INTO moved (station, session, there_station, thread, there, at, came) VALUES (?, 'gone-only', ?, NULL, 78, 1, 0)", params=[base_codec::json_str(st3), base_codec::json_str(st2)]))
+  let moved_entries : Array[(String, Int64, Option[Int64])] = [
+    ("chat:" + st3 + "/migrated", 200L, None),
+    ("chat:" + st3 + "/gone-only", 201L, None),
+    ("chat:" + st1 + "/c1", 202L, None),
+  ]
+  let b4 = w200_ok(marks_kept_read_items_with_meta(db, memo, W200_WS, moved_entries, "zh"))
+  w200_must(b4.any_moved == Some(true), "moved=true reported")
+  w200_must(w205v_has_key(b4.items, "chat:" + st3 + "/gone-only", "\"session\":\"dest-gone\""), "gone-only followed move")
+  w200_must(!w205v_has_key(b4.items, "chat:" + st3 + "/migrated", ""), "local row on unlisted station matches singular")
+  w200_must(w205v_batch_text(b4) == w205v_each(db, memo, moved_entries, "zh"), "moved=true full parity incl. local-row boundary")
+
+  db.close()
+  raw.dispose()
+  w200_wal_cleanup(dir, path)
+}
+
+test "w205 marks_kept_rows batches corrupt, wrong-lang and v1 states into one get_chats_by_keys and preserves by_session fallback" {
+  let (db, raw, probe, dir, path) = w205v_wal_probed("w205-corrupt")
+  w200_roster(db, 1)
+  let st1 = w200_st(1)
+  w200_must(db.verified_tables.contains("chat_row"), "chat_row verified")
+
+  let entries : Array[(String, Int64, Option[Int64])] = []
+  let corrupt_real : Array[(String, String)] = []
+  let en_state = "{\"v\":2,\"l\":\"en\",\"s\":\"x\",\"th\":null,\"ct\":null,\"t\":\"EN\",\"w\":\"ok\",\"q\":null,\"a\":null}"
+  for i in 0..<16 {
+    let id = "k-" + i.to_string()
+    w205v_put_chat(db, st1, id, id, 100 + i, i.to_double())
+    let bad = if i < 8 { "{corrupt" } else if i < 12 { en_state } else { "{\"v\":1,\"l\":\"zh\"}" }
+    corrupt_real.push((id, bad))
+    entries.push(("chat:" + st1 + "/" + id, 100L + i.to_int64(), None))
+  }
+  for i in 0..<8 {
+    let id = "t-" + i.to_string()
+    w205v_put_chat(db, st1, id, id, 200 + i, 20.0 + i.to_double())
+    corrupt_real.push((id, "{bad-thread"))
+    entries.push(("chat:" + st1 + "/thread:" + (200 + i).to_string(), 200L + i.to_int64(), None))
+  }
+  for i in 0..<8 {
+    let id = "srow-" + i.to_string()
+    let sess = "sess-" + i.to_string()
+    w205v_put_chat(db, st1, id, sess, 300 + i, 30.0 + i.to_double())
+    corrupt_real.push((id, "{bad-session"))
+    entries.push(("chat:" + st1 + "/" + sess, 300L + i.to_int64(), None))
+  }
+  // Boundary 1: by_key has corrupt chat_row.state with NO archived=0 row in chat; must fall back to by_session.
+  w205v_put_chat(db, st1, "alias-target", "ghost-id", 400, 40.0)
+  corrupt_real.push(("alias-target", "{alias-corrupt"))
+  entries.push(("chat:" + st1 + "/ghost-id", 400L, None))
+  // Boundary 2: by_key has corrupt chat_row.state AND archived=0 row exists; must win over lower-ord session match.
+  w205v_put_chat(db, st1, "both-id", "both-id", 401, 50.0)
+  corrupt_real.push(("both-id", "{both-corrupt"))
+  w205v_put_chat(db, st1, "earlier-sess", "both-id", 402, 1.0)
+  entries.push(("chat:" + st1 + "/both-id", 401L, None))
+  // Derive chat metadata BEFORE inserting corrupt chat_row states so kept_rows triggers do not wipe them.
+  let _ = w200_ok(store::derive_chat_step_in(db, 256))
+  let put_state = fn(id : String, state : String) -> Unit {
+    let _ = w200_ok(db.run(
+      "INSERT OR REPLACE INTO chat_row(station, id, key, state, whole, sent) VALUES(?, ?, ?, ?, '', '')",
+      params=[base_codec::json_str(st1), base_codec::json_str(id), base_codec::json_str(marks_kept_row_key("zh")), base_codec::json_str(state)],
+    ))
+  }
+  for pair in corrupt_real { put_state(pair.0, pair.1) }
+  put_state("ghost-id", "{orphan-corrupt")
+  let cr_before = w200_ok(db.all("SELECT count(*) FROM chat_row WHERE state IS NOT NULL AND state <> ''"))
+  w200_must(sql::col_int64(cr_before[0], 0) == 35L, "expected 35 corrupt chat_row states, got " + sql::col_int64(cr_before[0], 0).to_string())
+
+  let memo = MarksMemo::new()
+  w205v_seed_names(memo, [(st1, "Station 1")])
+  let f1 = probe.sqls.length()
+  let batch = w200_ok(marks_kept_read_items_with_meta(db, memo, W200_WS, entries, "zh"))
+  w200_must(batch.items.length() == 34, "all 34 items resolved, got " + batch.items.length().to_string())
+  w200_must(w205v_count(probe, f1, store::sql_chat_by_key()) == 0, "0 N+1 get_chat_by_key calls")
+  w200_must(w205v_count(probe, f1, store::sql_chats_by_keys()) == 1, "exactly 1 batched get_chats_by_keys call")
+  w200_must(w205v_has_key(batch.items, "chat:" + st1 + "/ghost-id", "\"session\":\"alias-target\""), "orphan corrupt by_key falls back to by_session")
+  w200_must(w205v_has_key(batch.items, "chat:" + st1 + "/both-id", "\"session\":\"both-id\""), "existing corrupt by_key still wins over by_session")
+  w200_must(w205v_batch_text(batch) == w205v_each(db, memo, entries, "zh"), "corrupt fallback full parity")
+
+  // Flush repaired states and verify all 34 real rows now hold valid v2 zh states (orphan ghost-id stays corrupt).
+  let _ = w200_ok(memo.kept_pending.flush(db))
+  w200_must(corrupt_real.length() == 34, "34 real corrupt rows")
+  let repaired : Map[String, String] = Map::new()
+  for r in w200_ok(db.all("SELECT id, state FROM chat_row WHERE station = ?", params=[base_codec::json_str(st1)])) {
+    repaired.set(sql::col_text(r, 0), sql::col_text(r, 1))
+  }
+  for pair in corrupt_real {
+    match repaired.get(pair.0) {
+      Some(st) => w200_must(st != pair.1 && marks_kept_state_read(st, "zh").is_some(), "repaired valid v2 zh state for " + pair.0)
+      None => panic("missing repaired chat_row state for " + pair.0)
+    }
+  }
+  w200_must(repaired.get("ghost-id") == Some("{orphan-corrupt"), "orphan ghost-id left untouched")
+  let control : Array[(String, Int64, Option[Int64])] = [
+    ("chat:" + st1 + "/k-0", 100L, None),
+    ("chat:" + st1 + "/t-0", 200L, None),
+    ("chat:" + st1 + "/both-id", 401L, None),
+  ]
+  let f2 = probe.sqls.length()
+  let b_ctrl = w200_ok(marks_kept_read_items_with_meta(db, memo, W200_WS, control, "zh"))
+  w200_must(b_ctrl.items.length() == 3, "control 3 items")
+  w200_must(w205v_count(probe, f2, store::sql_chats_by_keys()) == 0, "0 fallback batch on valid states")
+  w200_must(w205v_count(probe, f2, store::sql_chat_by_key()) == 0, "0 single fallback on valid states")
+
+  db.close()
+  raw.dispose()
+  w200_wal_cleanup(dir, path)
+}

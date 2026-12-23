@@ -1,0 +1,540 @@
+// W205 sync carry, drop_station_all narrowing, rollback/fail-closed tests, and the 6-scenario
+// dual-binary AB/BA benchmark (`W205_BENCH=1`, invoked by `sf00-ab-bench.sh` on `packages/sync`).
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn w205s_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("w205s: " + msg) }
+}
+
+fn w205s_open(n_stations : Int) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let (c, s) = ikbn_open(effect::Runtime::new(), n_stations, n_stations)
+  cmr_index(c.db)
+  (c, s)
+}
+
+fn w205s_marks_sql_count(s : sqlite_shell::SqliteShell, from : Int) -> Int {
+  ikb_count(s, from, views::sql_marks_kept_by_keys()) +
+  ikb_count(s, from, views::sql_marks_kept_by_threads()) +
+  ikb_count(s, from, views::sql_marks_kept_by_sessions())
+}
+
+fn w205s_children(child : String, led : Bool) -> Array[base_codec::Json] {
+  [base_codec::json_obj([("session", base_codec::json_str(child)), ("led", base_codec::json_bool(led))])]
+}
+
+fn w205s_seed_parent(c : ClientCore, st : String, id : String, thread : Int, child : String) -> (OpenedFetch, String) {
+  let xs = w205s_children(child, false)
+  let d = protocol::digest(base_codec::json_arr(xs))
+  let row = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + thread.to_string() +
+  ",\"title\":\"Parent\",\"mine\":true,\"lastActiveAt\":8000,\"last\":{\"seq\":9},\"~openedCounts\":[1,0,0],\"~openedDigest\":\"" + d + "\"}"
+  ikb_run(c, "INSERT OR REPLACE INTO chat (station, id, session, archived, ord, last_active, thread, json) VALUES (?, ?, ?, 0, 1.0, 8000, ?, ?)", [
+    base_codec::json_str(st), base_codec::json_str(id), base_codec::json_str(id),
+    base_codec::json_int(thread), base_codec::json_str(row),
+  ])
+  ikb_run(c, "INSERT OR REPLACE INTO chat_opened (station, archived, id, json) VALUES (?, 0, ?, ?)", [
+    base_codec::json_str(st), base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(xs))),
+  ])
+  let read = OpenedFetch::{
+    st, id, key: opened_raw_key(st, id, 0), session: id, th: Some(thread),
+    path: "/chats?shared=1&session=" + id + "&thread=" + thread.to_string(),
+    expected: d, fence: "f1", stream: 1, gen: 1, auto_healed: false, settled_target: false, retry_after_ms: 0L,
+  }
+  (read, d)
+}
+
+fn w205s_seed_kept(c : ClientCore, n_stations : Int, archived : Int, threads : Int, live : Int) -> Array[String] {
+  let keys : Array[String] = []
+  for st in 1..<(n_stations + 1) {
+    for i in 1..<(archived + 1) {
+      let id = "a" + i.to_string()
+      ikb_chat(c, st, id, id, 100 + i, i.to_double(), archived=1)
+      keys.push(ikb_key(st, id))
+    }
+    for i in 1..<(threads + 1) {
+      let id = "th" + i.to_string()
+      let th = 500 + i
+      ikb_chat(c, st, id, id, th, 200.0 + i.to_double())
+      keys.push(ikb_key(st, "thread:" + th.to_string()))
+    }
+    for i in 1..<(live + 1) {
+      let id = "l" + i.to_string()
+      ikb_chat(c, st, id, id, 900 + i, 500.0 + i.to_double())
+      keys.push(ikb_key(st, id))
+    }
+  }
+  mkst_derive(c.db)
+  ikb_run(c, "UPDATE chat SET unread=1, tone='done' WHERE archived=0", [])
+  ikb_must(c.inbox_write(OPS_WS, "u-alice", inbox_held_none(), (Some(ikb_state(keys)), [], []), false) is Ok(_), "seed inbox")
+  keys
+}
+
+test "w205 keep_opened_reply carries inbox_memo.kept with 0 marks_kept queries, cold parity, and fail-closed rollback" {
+  let (c, s) = w205s_open(2)
+  let st1 = pcs_address(1)
+  let keys = w205s_seed_kept(c, 2, 4, 4, 4)
+  let (read, d1) = w205s_seed_parent(c, st1, "p-open", 70, "child-1")
+  let _ = ku_marks_cold(c)
+  w205s_must(c.inbox_state_shown(OPS_WS).kept.length() == keys.length(), "all kept installed")
+  let before = kio_marks(c)
+
+  // Updated ~openedDigest carries inbox_memo.kept with 0 sql_marks_kept_by_* and 0 moved_has_any.
+  let xs2 = w205s_children("child-2", true)
+  let d2 = protocol::digest(base_codec::json_arr(xs2))
+  w205s_must(d1 != d2, "digest changed")
+  w205s_must(c.keep_opened_reply(read, xs2, d2), "keep_opened_reply updated")
+  let at1 = s.ran.length()
+  let after_upd = kio_marks(c)
+  w205s_must(w205s_marks_sql_count(s, at1) == 0, "updated: 0 sql_marks_kept_by_*")
+  w205s_must(ikb_count(s, at1, store::sql_moved_has_any()) == 0, "updated: 0 moved_has_any")
+  w205s_must(after_upd == before && after_upd == ku_marks_cold(c), "updated cold parity")
+
+  // Cleared ~opened/~openedDigest also carries inbox_memo.kept with 0 sql_marks_kept_by_*.
+  let read_clear = OpenedFetch::{ ..read, expected: d2 }
+  w205s_must(c.keep_opened_reply(read_clear, [], ""), "keep_opened_reply cleared")
+  let at2 = s.ran.length()
+  let after_clr = kio_marks(c)
+  w205s_must(w205s_marks_sql_count(s, at2) == 0, "cleared: 0 sql_marks_kept_by_*")
+  w205s_must(after_clr == ku_marks_cold(c), "cleared cold parity")
+
+  // Non-updating outcomes (Stale and Matched) leave inbox_memo.kept untouched and preserve cold parity.
+  guard c.inbox_memo.kept.get(OPS_WS) is Some(held_nonupd) else { panic("missing kept memo") }
+  let g_nonupd = held_nonupd.chat_gen
+  let read_stale = OpenedFetch::{ ..read, expected: "wrong-digest" }
+  w205s_must(c.keep_opened_reply(read_stale, xs2, d2), "keep_opened_reply stale")
+  w205s_must(held_nonupd.chat_gen == g_nonupd, "stale leaves chat_gen unchanged")
+  let (read_match, d_match) = w205s_seed_parent(c, st1, "p-match", 72, "m-1")
+  let _ = ku_marks_cold(c)
+  guard c.inbox_memo.kept.get(OPS_WS) is Some(held_match) else { panic("missing kept memo") }
+  let g_match = held_match.chat_gen
+  let xs_match = w205s_children("m-1", false)
+  w205s_must(c.keep_opened_reply(read_match, xs_match, d_match), "keep_opened_reply matched")
+  w205s_must(held_match.chat_gen == g_match, "matched leaves chat_gen unchanged")
+  w205s_must(kio_marks(c) == ku_marks_cold(c), "matched cold parity")
+
+  // Fail-closed 1: stale generation (concurrent chat write) leaves inbox_memo.kept unadvanced.
+  guard c.inbox_memo.kept.get(OPS_WS) is Some(held) else { panic("missing kept memo") }
+  let g_prev = held.chat_gen
+  ikb_run(c, "UPDATE chat SET unread=0 WHERE station=? AND id='l1'", [base_codec::json_str(st1)])
+  ikb_run(c, "UPDATE chat SET unread=0 WHERE station=? AND id='l2'", [base_codec::json_str(st1)])
+  // Calling with (g_prev, g_prev+1) when actual chat gen is g_prev+2 must NOT advance held.chat_gen.
+  c.inbox_memo.advance_kept_over_chat_writes(c.db, st1, [], ArchivedTold::{ touched: false, keys: [], all: false }, g_prev, g_prev + 1L)
+  w205s_must(held.chat_gen == g_prev, "fail-closed on mismatched chat generation")
+  c.workspace_marks.changed(st1, ["l1", "l2"])
+  let at_reload = s.ran.length()
+  let reloaded = kio_marks(c)
+  w205s_must(w205s_marks_sql_count(s, at_reload) > 0, "inbox_memo.kept reloaded after mismatched chat generation")
+  w205s_must(reloaded == ku_marks_cold(c), "reloads cleanly after concurrent write")
+
+  // Fail-closed 2: outer soon_tx rollback around keep_opened_reply invalidates memo and matches cold.
+  let (read_rb, _) = w205s_seed_parent(c, st1, "p-rb", 71, "rb-1")
+  let _ = ku_marks_cold(c)
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let xs_rb = w205s_children("rb-2", true)
+  let d_rb = protocol::digest(base_codec::json_arr(xs_rb))
+  let tx_res = c.db.in_soon_tx(schedule, fn(_ : sql::Burst) -> sql::SqlResult[Unit] {
+    w205s_must(c.keep_opened_reply(read_rb, xs_rb, d_rb), "keep_opened_reply in soon_tx")
+    sql::SqlResult::Ok(())
+  })
+  w205s_must(tx_res is sql::SqlResult::Ok(()), "soon_tx staged")
+  s.fail_commits = 1
+  w205s_must(c.db.flush_soon() is sql::SqlResult::Err(_), "forced rollback")
+  let after_rb = kio_marks(c)
+  w205s_must(after_rb == ku_marks_cold(c), "post-rollback matches cold")
+  s.dispose()
+}
+
+test "w205 keep_opened_reply does not advance inbox_memo.kept when cg_after - cg_before > 1" {
+  let rt = effect::Runtime::new()
+  let raw = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(raw, DK_ACCT)
+  let inject : Array[Bool] = [false]
+  let db_slot : Array[sql::Sql] = []
+  let st1 = pcs_address(1)
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = raw.sh.ask(op, args)
+      if inject[0] && db_slot.length() > 0 {
+        let q = match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(t)) => t
+          _ => ""
+        }
+        if q.contains("UPDATE chat SET json = ?1, made = CASE made") {
+          inject[0] = false
+          let _ = db_slot[0].run("UPDATE chat SET unread=0 WHERE station=? AND id='l1'", params=[base_codec::json_str(st1)])
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { raw.sh.random(n) },
+  )
+  let h = match store::open_account_db(wrapped, DK_ACCT) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("w205s span open: " + e.message)
+  }
+  let fst = FileStation::new()
+  let c = ClientCore::new(OPS_WS, DL_ST, rt, h.db, fst.transport(), fn() -> Unit {})
+  let _ = c.set_db_account_sub("u-alice")
+  c.attach_station_transport(DL_ST, fst.transport(), workspace=OPS_WS)
+  let ws = base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("W")), ("rev", base_codec::json_int(1)), ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])),
+    ("stations", base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("st1")), ("name", base_codec::json_str("Station 1")),
+      ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true)),
+    ])])),
+  ])
+  let _ = store::upsert_workspace(c.db, OPS_WS, base_codec::json_stringify(ws), confirmed=Some(1000L))
+  c.note_station_link(st1, ConnectionState::Connected)
+  let _ = bp_call(c, 900, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  cmr_index(c.db)
+  db_slot.push(c.db)
+
+  let _ = w205s_seed_kept(c, 1, 2, 2, 2)
+  let (read, _) = w205s_seed_parent(c, st1, "p-span", 73, "s-1")
+  let _ = ku_marks_cold(c)
+  guard c.inbox_memo.kept.get(OPS_WS) is Some(held) else { panic("missing kept memo") }
+  let g_prev = held.chat_gen
+  let xs2 = w205s_children("s-2", true)
+  let d2 = protocol::digest(base_codec::json_arr(xs2))
+  inject[0] = true
+  w205s_must(c.keep_opened_reply(read, xs2, d2), "keep_opened_reply updated with extra write")
+  w205s_must(!inject[0], "extra chat write injected")
+  w205s_must(opened_chat_gen(c.db) - g_prev == 2L, "chat span is 2, got " + (opened_chat_gen(c.db) - g_prev).to_string())
+  w205s_must(held.chat_gen == g_prev, "fail-closed: did not advance over span > 1")
+  c.workspace_marks.changed(st1, ["l1"])
+  let at = raw.ran.length()
+  let reloaded = kio_marks(c)
+  w205s_must(w205s_marks_sql_count(raw, at) > 0, "reloaded after span > 1")
+  w205s_must(reloaded == ku_marks_cold(c), "span > 1 post-reload matches cold")
+  raw.dispose()
+}
+
+fn w205s_seed_pending_marks(c : ClientCore, stations : Array[Int]) -> Unit {
+  c.workspace_marks.clear()
+  // Warm summary so sum_snapshot and chat_marks_sum are present.
+  let _ = w169_summary(c)
+  let _ = mkst_flush(c, "install-sum")
+  let _ = w169_summary(c)
+  // Delete existing chat_marks_row rows so we can observe which pending fills survive flush.
+  ikb_run(c, "DELETE FROM chat_marks_row", [])
+  for st in stations {
+    let addr = pcs_address(st)
+    c.workspace_marks.marks_pending.hold(c.db, addr, "keep-" + st.to_string(), 100L, Some(1L), "{\"id\":\"keep-" + st.to_string() + "\"}")
+    c.workspace_marks.marks_pending.hold(c.db, addr, "touch-" + st.to_string(), 101L, Some(1L), "{\"id\":\"touch-" + st.to_string() + "\"}")
+    c.workspace_marks.marks_pending.hold_sum(c.db, addr, "u-alice", 1, "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0")
+  }
+}
+
+fn w205s_flushed_ids(c : ClientCore, st : String) -> Array[String] {
+  let _ = c.workspace_marks.flush_marks_rows(c.db)
+  let out : Array[String] = []
+  match c.db.all("SELECT id FROM chat_marks_row WHERE station = ? ORDER BY id", params=[base_codec::json_str(st)]) {
+    sql::SqlResult::Ok(rows) => { for r in rows { out.push(sql::col_text(r, 0)) } }
+    sql::SqlResult::Err(e) => panic("w205s flushed_ids: " + e.message)
+  }
+  out
+}
+
+test "w205 advance_untracked_chat_memos narrows drop_station_all only for named without threads" {
+  let (c, s) = w205s_open(2)
+  let st1 = pcs_address(1)
+  let st2 = pcs_address(2)
+  for st in [1, 2] {
+    ikb_chat(c, st, "keep-" + st.to_string(), "keep-" + st.to_string(), 10 + st, 1.0)
+    ikb_chat(c, st, "touch-" + st.to_string(), "touch-" + st.to_string(), 20 + st, 2.0)
+  }
+  mkst_derive(c.db)
+  ikb_run(c, "UPDATE chat SET unread=1, tone='done' WHERE archived=0", [])
+
+  // Case A: named=Some([touch-1]), unread=Some({ threads: None }) -> keep-1 survives, touch-1 dropped, st1 sum dropped.
+  w205s_seed_pending_marks(c, [1, 2])
+  ikb_run(c, "DELETE FROM chat_marks_sum", [])
+  let b1 = opened_chat_gen(c.db)
+  ikb_run(c, "UPDATE chat SET unread=0 WHERE station=? AND id='touch-1'", [base_codec::json_str(st1)])
+  let a1 = opened_chat_gen(c.db)
+  let doc1 = base_codec::json_obj([("id", base_codec::json_str("touch-1")), ("session", base_codec::json_str("touch-1"))])
+  let rows1 = [RowTold::{ id: "touch-1", before: Some(doc1), after: Some(doc1), opened: None, counts: None }]
+  let u_no_th = UnreadTold::{ rows: rows1, archived: ArchivedTold::{ touched: false, keys: [], all: false }, threads: None }
+  c.advance_untracked_chat_memos(st1, Some(rows1), (b1, a1), (-1L, -1L, []), None, unread=Some(u_no_th))
+  w205s_must(w205s_flushed_ids(c, st1) == ["keep-1"], "named no-threads keeps untouched fill")
+  w205s_must(mkst_int(c.db, "SELECT count(*) FROM chat_marks_sum WHERE station=?", [base_codec::json_str(st1)]) == 0, "st1 sum invalidated")
+  w205s_must(mkst_int(c.db, "SELECT count(*) FROM chat_marks_sum WHERE station=?", [base_codec::json_str(st2)]) == 1, "st2 sum preserved")
+
+  // Case B: named=Some([touch-1]), unread=Some({ threads: Some(...) }) -> all st1 fills dropped.
+  w205s_seed_pending_marks(c, [1, 2])
+  ikb_run(c, "DELETE FROM chat_marks_sum", [])
+  let b2 = opened_chat_gen(c.db)
+  ikb_run(c, "UPDATE chat SET unread=0 WHERE station=? AND id='touch-1'", [base_codec::json_str(st1)])
+  let a2 = opened_chat_gen(c.db)
+  let thm : Map[Int, Bool] = Map::new()
+  thm.set(21, true)
+  let u_with_th = UnreadTold::{ rows: rows1, archived: ArchivedTold::{ touched: false, keys: [], all: false }, threads: Some(thm) }
+  c.advance_untracked_chat_memos(st1, Some(rows1), (b2, a2), (-1L, -1L, []), None, unread=Some(u_with_th))
+  w205s_must(w205s_flushed_ids(c, st1).length() == 0, "with threads drops all st1 fills")
+  w205s_must(mkst_int(c.db, "SELECT count(*) FROM chat_marks_row WHERE station=?", [base_codec::json_str(st2)]) == 2, "st2 fills untouched")
+
+  // Case C: named=None -> all st1 fills dropped.
+  w205s_seed_pending_marks(c, [1, 2])
+  ikb_run(c, "DELETE FROM chat_marks_sum", [])
+  let b3 = opened_chat_gen(c.db)
+  ikb_run(c, "UPDATE chat SET unread=0 WHERE station=? AND id='touch-1'", [base_codec::json_str(st1)])
+  let a3 = opened_chat_gen(c.db)
+  c.advance_untracked_chat_memos(st1, None, (b3, a3), (-1L, -1L, []), None)
+  w205s_must(w205s_flushed_ids(c, st1).length() == 0, "named=None drops all st1 fills")
+  w205s_must(mkst_int(c.db, "SELECT count(*) FROM chat_marks_row WHERE station=?", [base_codec::json_str(st2)]) == 2, "st2 fills untouched on named=None")
+  s.dispose()
+}
+
+test "w205 opened_over_undo_unread preserves untouched fills on single station and drops all on multi station" {
+  let (c, s) = w205s_open(3)
+  let st1 = pcs_address(1)
+  let st2 = pcs_address(2)
+  let st3 = pcs_address(3)
+  for st in [1, 2, 3] {
+    ikb_chat(c, st, "keep-" + st.to_string(), "keep-" + st.to_string(), 10 + st, 1.0)
+    ikb_chat(c, st, "touch-" + st.to_string(), "touch-" + st.to_string(), 20 + st, 2.0)
+  }
+  mkst_derive(c.db)
+  ikb_run(c, "UPDATE chat SET unread=0, tone='done' WHERE archived=0", [])
+
+  // Single station undo: keep-1 survives, touch-1 dropped, st1 sum dropped, st2/st3 untouched.
+  w205s_seed_pending_marks(c, [1, 2, 3])
+  ikb_run(c, "DELETE FROM chat_marks_sum", [])
+  let obs1 = c.chat_gen_now()
+  let b1 = opened_chat_gen(c.db)
+  ikb_run(c, "UPDATE chat SET unread=1 WHERE station=? AND id='touch-1'", [base_codec::json_str(st1)])
+  let a1 = opened_chat_gen(c.db)
+  let r1 : Map[String, Map[String, Bool]] = Map::new()
+  let ids1 : Map[String, Bool] = Map::new()
+  ids1.set("touch-1", true)
+  r1.set(st1, ids1)
+  c.opened_over_undo_unread(r1, [(st1, "touch-1", 21)], b1, a1, obs1, 1L)
+  w205s_must(w205s_flushed_ids(c, st1) == ["keep-1"], "single-station undo keeps untouched fill")
+  w205s_must(mkst_int(c.db, "SELECT count(*) FROM chat_marks_sum WHERE station=?", [base_codec::json_str(st1)]) == 0, "st1 sum dropped")
+  w205s_must(mkst_int(c.db, "SELECT count(*) FROM chat_marks_sum WHERE station=?", [base_codec::json_str(st2)]) == 1, "st2 sum kept")
+
+  // Multi station undo: all st1 and st2 fills dropped, st3 kept.
+  w205s_seed_pending_marks(c, [1, 2, 3])
+  ikb_run(c, "DELETE FROM chat_marks_sum", [])
+  let obs2 = c.chat_gen_now()
+  let b2 = opened_chat_gen(c.db)
+  ikb_run(c, "UPDATE chat SET unread=1 WHERE station=? AND id='touch-1'", [base_codec::json_str(st1)])
+  ikb_run(c, "UPDATE chat SET unread=1 WHERE station=? AND id='touch-2'", [base_codec::json_str(st2)])
+  let a2 = opened_chat_gen(c.db)
+  let r2 : Map[String, Map[String, Bool]] = Map::new()
+  let m1 : Map[String, Bool] = Map::new()
+  m1.set("touch-1", true)
+  let m2 : Map[String, Bool] = Map::new()
+  m2.set("touch-2", true)
+  r2.set(st1, m1)
+  r2.set(st2, m2)
+  c.opened_over_undo_unread(r2, [(st1, "touch-1", 21), (st2, "touch-2", 22)], b2, a2, obs2, 2L)
+  w205s_must(w205s_flushed_ids(c, st1).length() == 0, "multi-station drops all st1 fills")
+  w205s_must(mkst_int(c.db, "SELECT count(*) FROM chat_marks_row WHERE station=?", [base_codec::json_str(st2)]) == 0, "multi-station drops all st2 fills")
+  w205s_must(mkst_int(c.db, "SELECT count(*) FROM chat_marks_row WHERE station=?", [base_codec::json_str(st3)]) == 2, "multi-station keeps st3 fills")
+  w205s_must(mkst_int(c.db, "SELECT count(*) FROM chat_marks_sum WHERE station=?", [base_codec::json_str(st3)]) == 1, "st3 sum kept")
+  s.dispose()
+}
+
+fn w205s_bench_line(name : String, us : Int64, sql_n : Int, vm_steps : Int64, out : String) -> Unit {
+  ikbn_say(
+    "W205_BENCH " + name + " " + us.to_string() + " us sql=" + sql_n.to_string() +
+    " vm=" + vm_steps.to_string() + " bytes=" + out.to_bytes().length().to_string() +
+    " sha256=" + crypto::sha256_hex(out.to_bytes()),
+  )
+}
+
+fn w205s_seed_threads(db : sql::Sql, st : String, total : Int) -> Unit {
+  let _ = db.run("BEGIN")
+  for th in 1..<(total + 1) {
+    let _ = db.run(
+      "INSERT INTO thread(station,id,surface,json,last,read,unread) VALUES(?,?,'chat','{}',50,0,0)",
+      params=[base_codec::json_str(st), base_codec::json_int(th)],
+    )
+    let ak = if th % 2 == 0 { "person" } else { "agent" }
+    let _ = db.run(
+      "INSERT INTO entry(station,thread,n,json) VALUES(?,?,10,json_object('kind','message','authorKind',?))",
+      params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_str(ak)],
+    )
+  }
+  let _ = db.run("COMMIT")
+}
+
+// 6-scenario dual-binary AB/BA benchmark (invoked only when W205_BENCH=1).
+test "w205 benchmark workspaceMarks 4 pillars" {
+  if ikbn_env("W205_BENCH") == 0 { return }
+
+  // 1) keep_opened_reply_marks_refresh (250 kept keys: archived/thread/live mixed)
+  {
+    let (c, s) = w205s_open(5)
+    let st1 = pcs_address(1)
+    let _ = w205s_seed_kept(c, 5, 20, 15, 15) // 5 * 50 = 250 kept keys
+    let (read, _) = w205s_seed_parent(c, st1, "bench-p", 77, "b-child-1")
+    let _ = ku_marks_cold(c)
+    let xs2 = w205s_children("b-child-2", true)
+    let d2 = protocol::digest(base_codec::json_arr(xs2))
+    let _ = c.keep_opened_reply(read, xs2, d2)
+    let at = s.ran.length()
+    let t0 = clock_monotonic_us()
+    let out = kio_marks(c)
+    let us = clock_monotonic_us() - t0
+    let tally = ikbn_tally(s, at)
+    w205s_bench_line("keep_opened_reply_marks_refresh", us, tally.0, tally.1, out)
+    s.dispose()
+  }
+
+  // 2) answered_ahead_near_cap_hits (500 prewarmed + 32 all-hit loop x 20)
+  {
+    let (c, s) = w205s_open(1)
+    let st1 = pcs_address(1)
+    w205s_seed_threads(c.db, st1, 520)
+    for start in [1, 101, 201, 301, 401] {
+      let batch : Array[(String, Int, Int)] = []
+      for th in start..<(start + 100) { batch.push((st1, th, 5)) }
+      views::answered_ahead(c.db, c.workspace_marks, batch)
+    }
+    let ask : Array[(String, Int, Int)] = []
+    for th in 1..<33 { ask.push((st1, th, 5)) }
+    let at = s.ran.length()
+    let t0 = clock_monotonic_us()
+    let sb = StringBuilder::new()
+    for _ in 0..<20 {
+      views::answered_ahead(c.db, c.workspace_marks, ask)
+      for th in 1..<33 {
+        sb.write_string(if views::answered_after(c.db, c.workspace_marks, st1, th, 5, false) { "1" } else { "0" })
+      }
+    }
+    let us = clock_monotonic_us() - t0
+    let tally = ikbn_tally(s, at)
+    w205s_bench_line("answered_ahead_near_cap_hits", us, tally.0, tally.1, sb.to_string())
+    s.dispose()
+  }
+
+  // 3) answered_ahead_cap_evict_mix (500 prewarmed + 24 hits + 8 misses -> evict + answered_after)
+  // Note: 500 + 8 = 508 doesn't evict on new miss count, so prewarm 508 + 24 hits + 8 misses = 516 > 512.
+  {
+    let (c, s) = w205s_open(1)
+    let st1 = pcs_address(1)
+    w205s_seed_threads(c.db, st1, 530)
+    for start in [1, 101, 201, 301, 401] {
+      let batch : Array[(String, Int, Int)] = []
+      for th in start..<(start + 100) { batch.push((st1, th, 5)) }
+      views::answered_ahead(c.db, c.workspace_marks, batch)
+    }
+    let extra : Array[(String, Int, Int)] = []
+    for th in 501..<509 { extra.push((st1, th, 5)) }
+    views::answered_ahead(c.db, c.workspace_marks, extra)
+    let ask : Array[(String, Int, Int)] = []
+    for th in 1..<25 { ask.push((st1, th, 5)) }
+    for th in 509..<517 { ask.push((st1, th, 5)) }
+    let at = s.ran.length()
+    let t0 = clock_monotonic_us()
+    views::answered_ahead(c.db, c.workspace_marks, ask)
+    let sb = StringBuilder::new()
+    for a in ask {
+      sb.write_string(if views::answered_after(c.db, c.workspace_marks, a.0, a.1, a.2, false) { "1" } else { "0" })
+    }
+    let us = clock_monotonic_us() - t0
+    let tally = ikbn_tally(s, at)
+    w205s_bench_line("answered_ahead_cap_evict_mix", us, tally.0, tally.1, sb.to_string())
+    s.dispose()
+  }
+
+  // 4) marks_kept_unlisted_stations_pruned (300 kept keys: 240 unlisted + 60 listed, moved=false)
+  {
+    let (c, s) = w205s_open(1)
+    let entries : Array[(String, Int64, Option[Int64])] = []
+    for i in 0..<240 {
+      let st = 2 + (i % 4)
+      let id = "u-" + i.to_string()
+      ikb_chat(c, st, id, id, 100 + i, i.to_double())
+      entries.push((ikb_key(st, id), 100L + i.to_int64(), None))
+    }
+    for i in 0..<60 {
+      let id = "act-" + i.to_string()
+      ikb_chat(c, 1, id, id, 500 + i, i.to_double())
+      entries.push((ikb_key(1, id), 500L + i.to_int64(), None))
+    }
+    mkst_derive(c.db)
+    let _ = ku_marks_cold(c)
+    let at = s.ran.length()
+    let t0 = clock_monotonic_us()
+    let out = ikb_many(c, entries).join("\n")
+    let us = clock_monotonic_us() - t0
+    let tally = ikbn_tally(s, at)
+    w205s_bench_line("marks_kept_unlisted_stations_pruned", us, tally.0, tally.1, out)
+    s.dispose()
+  }
+
+  // 5) marks_kept_corrupt_state_batch_fallback (64 corrupt/old/wrong-lang mixed fallback)
+  {
+    let (c, s) = w205s_open(1)
+    let st1 = pcs_address(1)
+    let entries : Array[(String, Int64, Option[Int64])] = []
+    let other_lang = if c.lang == "en" { "zh" } else { "en" }
+    let wrong_lang_state = "{\"v\":2,\"l\":\"" + other_lang + "\",\"s\":\"x\",\"th\":null,\"ct\":null,\"t\":\"X\",\"w\":\"ok\",\"q\":null,\"a\":null}"
+    let v1_state = "{\"v\":1,\"l\":\"" + c.lang + "\"}"
+    let kept_key = store::LISTED_CHAT_KEY_PREFIX + c.lang + "/kept"
+    for i in 0..<64 {
+      let id = "cr-" + i.to_string()
+      let sess = "cs-" + i.to_string()
+      let th = 700 + i
+      ikb_chat(c, 1, id, sess, th, i.to_double())
+      match i % 3 {
+        0 => entries.push((ikb_key(1, id), 700L + i.to_int64(), None))
+        1 => entries.push((ikb_key(1, "thread:" + th.to_string()), 700L + i.to_int64(), None))
+        _ => entries.push((ikb_key(1, sess), 700L + i.to_int64(), None))
+      }
+    }
+    mkst_derive(c.db)
+    let _ = ku_marks_cold(c)
+    for i in 0..<64 {
+      let id = "cr-" + i.to_string()
+      let bad = if i % 3 == 0 { "{corrupt" } else if i % 3 == 1 { wrong_lang_state } else { v1_state }
+      ikb_run(c, "INSERT OR REPLACE INTO chat_row(station,id,key,state,whole,sent) VALUES(?,?,?,?,'','')", [
+        base_codec::json_str(st1), base_codec::json_str(id), base_codec::json_str(kept_key), base_codec::json_str(bad),
+      ])
+    }
+    w205s_must(mkst_int(c.db, "SELECT count(*) FROM chat_row WHERE state IS NOT NULL AND state <> ''") == 64, "sc5 seeded 64 corrupt chat_row states")
+    let at = s.ran.length()
+    let t0 = clock_monotonic_us()
+    let out = ikb_many(c, entries).join("\n")
+    let us = clock_monotonic_us() - t0
+    let tally = ikbn_tally(s, at)
+    w205s_bench_line("marks_kept_corrupt_state_batch_fallback", us, tally.0, tally.1, out)
+    s.dispose()
+  }
+
+  // 6) marks_kept_all_listed_control (control: 120 all-listed with valid r.state)
+  {
+    let (c, s) = w205s_open(1)
+    let entries : Array[(String, Int64, Option[Int64])] = []
+    for i in 0..<120 {
+      let id = "ok-" + i.to_string()
+      ikb_chat(c, 1, id, id, 1000 + i, i.to_double())
+      entries.push((ikb_key(1, id), 1000L + i.to_int64(), None))
+    }
+    mkst_derive(c.db)
+    let _ = ku_marks_cold(c)
+    let _ = ikb_many(c, entries)
+    let _ = mkst_flush(c, "warm-control")
+    let at = s.ran.length()
+    let t0 = clock_monotonic_us()
+    let out = ikb_many(c, entries).join("\n")
+    let us = clock_monotonic_us() - t0
+    let tally = ikbn_tally(s, at)
+    w205s_bench_line("marks_kept_all_listed_control", us, tally.0, tally.1, out)
+    s.dispose()
+  }
+}

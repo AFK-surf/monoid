@@ -358,6 +358,9 @@ fn ClientCore::keep_opened_reply(self : ClientCore, read : OpenedFetch, xs : Arr
     self.opened_meta.advance_over_chat_writes(self.db, read.st, touched, cg_before, cg_after, drop_station_all=false)
     self.opened_pack.advance_over_chat_writes(self.db, read.st, touched, cg_before, cg_after, drop_station_all=false)
     self.workspace_marks.advance_over_chat_writes(self.db, read.st, touched, cg_before, cg_after, drop_station_all=false, marks_noop=true)
+    if (outcome is OpenedKeep::Updated || outcome is OpenedKeep::Cleared) && cg_after - cg_before == 1L {
+      self.inbox_memo.advance_kept_over_chat_writes(self.db, read.st, [], ArchivedTold::{ touched: false, keys: [], all: false }, cg_before, cg_after)
+    }
     self.advance_opened_lists(read.st, touched, false, (cg_before, cg_after), (obs_before, obs_after), cg_after - cg_before, deleted~, drop_raw_station=false)
   }
   let k = self.opened_kept
