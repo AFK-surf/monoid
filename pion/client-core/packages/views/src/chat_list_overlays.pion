@@ -40,12 +40,14 @@ struct OverlaySlot {
   mut pending : Array[store::PendingRow]
   mut changing_gen : Int64
   mut changing : Array[store::ChangingRow]
+  mut changing_parsed_gen : Int64
+  mut changing_parsed : Array[(store::ChangingRow, base_codec::Json)]
 }
 
 fn OverlaySlot::new() -> OverlaySlot {
   OverlaySlot::{
     moved_gen: -1L, moved: [], apart_moved_gen: -1L, apart_chat_gen: -1L, apart_narrowed: false, apart: [], pending_gen: -1L, pending: [],
-    changing_gen: -1L, changing: [],
+    changing_gen: -1L, changing: [], changing_parsed_gen: -1L, changing_parsed: [],
   }
 }
 
@@ -153,9 +155,7 @@ fn moved_apart(db : sql::Sql, moved : Array[(String, String)], narrow : Bool) ->
   store::rows_typed(db, query, [stations_param(stations)], fn(r : sql::SqlRow) -> String { r.col_text(0) + "\u{1}" + r.col_text(1) })
 }
 
-/// The side tables of `stations` for one read of the list, each read again only as its own table's generation moved
-/// (`moved`'s listed rows also as `chat`'s did), and read whole each time where `trusted` is not.
-pub fn read_list_overlays(memo : ListOverlayMemo, db : sql::Sql, stations : Array[String], trusted : Bool) -> sql::SqlResult[ListOverlays] {
+fn read_list_overlays_slot(memo : ListOverlayMemo, db : sql::Sql, stations : Array[String], trusted : Bool) -> sql::SqlResult[OverlaySlot] {
   let slot = memo.slot_for(db, stations, trusted)
   let moved_gen = overlay_table_gen(db, "moved")
   if slot.moved_gen < 0L || slot.moved_gen != moved_gen {
@@ -186,10 +186,42 @@ pub fn read_list_overlays(memo : ListOverlayMemo, db : sql::Sql, stations : Arra
   let changing_gen = overlay_table_gen(db, "changing")
   if slot.changing_gen < 0L || slot.changing_gen != changing_gen {
     slot.changing_gen = -1L
+    slot.changing_parsed_gen = -1L
+    slot.changing_parsed = []
     match store::list_changing_for_stations(db, stations) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => { slot.changing = rows; slot.changing_gen = changing_gen }
     }
   }
-  sql::SqlResult::Ok(ListOverlays::{ moved: slot.moved, apart: slot.apart, pending: slot.pending, changing: slot.changing })
+  sql::SqlResult::Ok(slot)
+}
+
+/// The side tables of `stations` for one read of the list, each read again only as its own table's generation moved
+/// (`moved`'s listed rows also as `chat`'s did), and read whole each time where `trusted` is not.
+pub fn read_list_overlays(memo : ListOverlayMemo, db : sql::Sql, stations : Array[String], trusted : Bool) -> sql::SqlResult[ListOverlays] {
+  match read_list_overlays_slot(memo, db, stations, trusted) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(slot) => sql::SqlResult::Ok(ListOverlays::{ moved: slot.moved, apart: slot.apart, pending: slot.pending, changing: slot.changing })
+  }
+}
+
+/// Package-private variant that caches parsed `changing` JSON (skipping `restoreGuard: true` rows) by `changing_gen`
+/// without altering the public `ListOverlays` fields.
+fn read_list_overlays_parsed(memo : ListOverlayMemo, db : sql::Sql, stations : Array[String], trusted : Bool) -> sql::SqlResult[(ListOverlays, Array[(store::ChangingRow, base_codec::Json)])] {
+  match read_list_overlays_slot(memo, db, stations, trusted) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(slot) => {
+      if slot.changing_parsed_gen < 0L || slot.changing_parsed_gen != slot.changing_gen {
+        let parsed : Array[(store::ChangingRow, base_codec::Json)] = []
+        for row in slot.changing {
+          let j = parse_json_or_null(row.json)
+          if j_bool(j, "restoreGuard") { continue }
+          parsed.push((row, j))
+        }
+        slot.changing_parsed = parsed
+        slot.changing_parsed_gen = slot.changing_gen
+      }
+      sql::SqlResult::Ok((ListOverlays::{ moved: slot.moved, apart: slot.apart, pending: slot.pending, changing: slot.changing }, slot.changing_parsed))
+    }
+  }
 }

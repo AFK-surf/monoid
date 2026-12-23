@@ -1,0 +1,569 @@
+// W206 real-SQLite verification suite for Pillars 1, 2, and 3:
+//   - 6-station mixed cursor seek batch (offset-0, pinned, 3x 53-bit integer ord, 1x fractional Real(0.937327172721863))
+//     with >2^53 last_active, cross-page tie-break, and COVERING INDEX chat_visible EQP check
+//   - Exact 50->49 0-SQL short-circuit
+//   - O(1) apart delta updates on `counts`, `workspace_sums` (real `maint_workspace_counts` + slash-prefixed stations),
+//     per-station `group_sums`, double-exclusion dedup, solo bucket removal, non-empty group latest invalidation, undo
+//   - Outer SQLite `BEGIN .. INSERT/UPDATE/DELETE .. ROLLBACK` + `soon_rollback_count` & mid-flight SQL error recovery
+//   - `apply_apart_shrink_state` unconditional `drop_window()` + `tags_ready`/`tags_checked` reset
+//   - `arc_pins` (`project_mode == 1`) 0-SQL retention & full-window pinned deletion fallback
+//   - Bidirectional control-char/NUL apart fallback (`empty -> STX -> NUL -> empty`) asserting `list.window.is_none()`
+//   - `read_list_overlays_parsed` generation invalidation + mid-flight SQL error retry + field-by-field overlay parity
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn w206v_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("w206 views: " + msg) }
+}
+
+fn w206v_same_rows(a : Array[store::ChatWindowRow], b : Array[store::ChatWindowRow], what : String) -> Unit {
+  w206v_must(a.length() == b.length(), what + " len " + a.length().to_string() + "!=" + b.length().to_string())
+  for i in 0..<a.length() {
+    w206v_must(
+      a[i].station == b[i].station &&
+      a[i].id == b[i].id &&
+      a[i].archived == b[i].archived &&
+      a[i].pinned_at == b[i].pinned_at &&
+      a[i].last_active == b[i].last_active &&
+      a[i].ord == b[i].ord,
+      what + " row " + i.to_string() + " got=" + a[i].station + "/" + a[i].id + " want=" + b[i].station + "/" + b[i].id,
+    )
+  }
+}
+
+fn w206v_same_totals(a : Map[String, GroupCounts], b : Map[String, GroupCounts], what : String) -> Unit {
+  w206v_must(a.length() == b.length(), what + " len " + a.length().to_string() + "!=" + b.length().to_string())
+  for k in b.keys() {
+    let x = a.get(k).unwrap_or(group_counts_zero())
+    let y = b.get(k).unwrap_or(group_counts_zero())
+    w206v_must(
+      x.chat_count == y.chat_count &&
+      x.running_count == y.running_count &&
+      x.asking_count == y.asking_count &&
+      x.unread_count == y.unread_count &&
+      x.alert_count == y.alert_count &&
+      x.active_count == y.active_count &&
+      x.latest_active_at == y.latest_active_at,
+      what + " group " + k + " mismatch (latest " + x.latest_active_at.to_string() + " vs " + y.latest_active_at.to_string() + ")",
+    )
+  }
+}
+
+fn w206v_same_overlay(a : ChatChangeOverlay, b : ChatChangeOverlay, what : String) -> Unit {
+  w206v_must(a.rename_title == b.rename_title, what + " rename_title")
+  w206v_must(a.pin_folder == b.pin_folder, what + " pin_folder")
+  w206v_must(a.pin_override == b.pin_override, what + " pin_override")
+  w206v_must(a.pinned_at_override == b.pinned_at_override, what + " pinned_at_override")
+  w206v_must(a.archive_override == b.archive_override, what + " archive_override")
+  w206v_must(a.hidden_override == b.hidden_override, what + " hidden_override")
+  w206v_must(a.dismissed == b.dismissed, what + " dismissed")
+  w206v_must(a.closed_cards == b.closed_cards, what + " closed_cards")
+  w206v_must(
+    base_codec::json_eq(base_codec::json_obj(a.classify), base_codec::json_obj(b.classify)),
+    what + " classify",
+  )
+}
+
+fn w206v_seed_ws(db : sql::Sql, per_station : Int) -> Array[String] {
+  let stations = ["w1/s0", "w1/s1", "w1/s2", "w1/s3", "w1/s4", "w1/s5"]
+  for s in 0..<stations.length() {
+    let st = stations[s]
+    for i in 0..<per_station {
+      let tid = s * 1000 + i + 1
+      let id = "c-" + tid.to_string()
+      let sess = "sess-" + tid.to_string()
+      let proj = match i % 4 {
+        0 => "alpha"
+        1 => "beta"
+        2 => ""
+        _ => "gamma"
+      }
+      let mine = if i % 2 == 0 { 1 } else { 0 }
+      let la = 9007199254741200L - (i * 10).to_int64() - (s % 2).to_int64()
+      let ord = -la
+      let state = if i % 6 == 0 { "'run'" } else { "NULL" }
+      let running = if i % 6 == 0 { 1 } else { 0 }
+      let asks = if i % 7 == 0 { 1 } else { 0 }
+      let tone = if i % 9 == 0 { "'done'" } else if i % 11 == 0 { "'alert'" } else { "NULL" }
+      let pinned = if i == 0 && s < 2 { (1800000000000L + s.to_int64()).to_string() } else { "NULL" }
+      let proj_sql = if proj == "" { "NULL" } else { "'" + proj + "'" }
+      let json = "{\"id\":\"" + id + "\",\"session\":\"" + sess + "\",\"thread\":" + tid.to_string() + ",\"title\":\"Chat " + tid.to_string() + "\",\"project\":" + (if proj == "" { "null" } else { "\"" + proj + "\"" }) + ",\"mine\":" + (if mine == 1 { "true" } else { "false" }) + ",\"lastActiveAt\":" + la.to_string() + "}"
+      pic_run(
+        db,
+        "INSERT INTO chat(station,id,thread,session,archived,pinned_at,last_active,ord,mine,hidden,led,watched,unread,project,state,running,asks,tone,json) VALUES(?,?,?,?,0," + pinned + ",?,?,?,0,0,0,0," + proj_sql + "," + state + "," + running.to_string() + "," + asks.to_string() + "," + tone + ",?)",
+        [
+          base_codec::json_str(st), base_codec::json_str(id), base_codec::json_int(tid), base_codec::json_str(sess),
+          base_codec::json_int64(la), base_codec::json_int64(ord), base_codec::json_int(mine), base_codec::json_str(json),
+        ],
+      )
+    }
+  }
+  stations
+}
+
+fn w206v_insert_chat_real_ord(db : sql::Sql, st : String, id : String, tid : Int, la : Int64, ord : Double, pinned : Option[Int64]) -> Unit {
+  let pin_param = match pinned { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null }
+  let json = "{\"id\":\"" + id + "\",\"session\":\"sess-" + id + "\",\"thread\":" + tid.to_string() + ",\"mine\":true,\"lastActiveAt\":" + la.to_string() + "}"
+  let _ = cab_ok(db.run_typed(
+    "INSERT INTO chat(station,id,thread,session,archived,pinned_at,last_active,ord,mine,hidden,led,watched,unread,json) VALUES(?,?,?,?,0,?,?,?,1,0,0,0,0,?)",
+    params=[
+      sql::SqlParam::Text(st),
+      sql::SqlParam::Text(id),
+      sql::SqlParam::Int(tid),
+      sql::SqlParam::Text("sess-" + id),
+      pin_param,
+      sql::SqlParam::Int64(la),
+      sql::SqlParam::Double(ord),
+      sql::SqlParam::Text(json),
+    ],
+  ))
+}
+
+test "w206 real sqlite 6-station mixed cursor seek batch, >2^53 la, fractional Real 0.937327172721863 fallback, and EQP" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w206-seek-mix")
+  let stations = ["w1/s0", "w1/s1", "w1/s2", "w1/s3", "w1/s4", "w1/s5"]
+  // w1/s0: offset-0 (all rows older than top-10 prefix).
+  w206v_insert_chat_real_ord(db, "w1/s0", "c-s0-a", 1, 9007199254741150L, -100.0, None)
+  w206v_insert_chat_real_ord(db, "w1/s0", "c-s0-b", 2, 9007199254741140L, -100.0, None)
+  // w1/s1: prefix tail is pinned, with unpinned rows below.
+  w206v_insert_chat_real_ord(db, "w1/s1", "c-s1-pin", 11, 9007199254741000L, -100.0, Some(1800000000000L))
+  w206v_insert_chat_real_ord(db, "w1/s1", "c-s1-low", 12, 9007199254740000L, -100.0, None)
+  // w1/s2, w1/s3, w1/s4: integer ord cursors with >2^53 last_active (hits 1-SQL seek batch).
+  w206v_insert_chat_real_ord(db, "w1/s2", "c-s2-a", 21, 9007199254741202L, -100.0, None)
+  w206v_insert_chat_real_ord(db, "w1/s2", "c-s2-b", 22, 9007199254741202L, -100.0, None)
+  w206v_insert_chat_real_ord(db, "w1/s2", "c-s2-c", 23, 9007199254741190L, -100.0, None)
+  w206v_insert_chat_real_ord(db, "w1/s3", "c-s3-a", 31, 9007199254741201L, -100.0, None)
+  w206v_insert_chat_real_ord(db, "w1/s3", "c-s3-b", 32, 9007199254741201L, -100.0, None)
+  w206v_insert_chat_real_ord(db, "w1/s3", "c-s3-c", 33, 9007199254741201L, -100.0, None)
+  w206v_insert_chat_real_ord(db, "w1/s3", "c-s3-d", 34, 9007199254741180L, -100.0, None)
+  w206v_insert_chat_real_ord(db, "w1/s4", "c-s4-a", 41, 9007199254741201L, -100.0, None)
+  w206v_insert_chat_real_ord(db, "w1/s4", "c-s4-b", 42, 9007199254741201L, -100.0, None)
+  w206v_insert_chat_real_ord(db, "w1/s4", "c-s4-c", 43, 9007199254741201L, -100.0, None)
+  w206v_insert_chat_real_ord(db, "w1/s4", "c-s4-d", 44, 9007199254741170L, -100.0, None)
+  // w1/s5: fractional ord 0.937327172721863 (where SQLite sqlite3AtoF rounds +1 ULP) straddling page boundary.
+  w206v_insert_chat_real_ord(db, "w1/s5", "c-frac-a", 51, 9007199254741200L, 0.937327172721863, None)
+  w206v_insert_chat_real_ord(db, "w1/s5", "c-frac-b", 52, 9007199254741200L, 0.937327172721863, None)
+  w206v_insert_chat_real_ord(db, "w1/s5", "c-frac-c", 53, 9007199254741160L, 0.937327172721863, None)
+
+  pic_exec(db, store::sql_ensure_chat_window_indexes())
+  let f = store::chat_list_filter_none()
+  for mine in [false, true] {
+    let q_old = store::ChatWindowQuery::{ stations, mine, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 10 }
+    let q_new = store::ChatWindowQuery::{ ..q_old, apart_threads: ["w1/s2\u{1}21"] }
+    let memo = RowsMemo::new()
+    let list = memo.list_for("seek-" + mine.to_string())
+    list.begin(q_old, f, None, gen=1L, held=true)
+    let tot = cab_ok(list.count(db, q_old, f))
+    let _ = cab_ok(list.window_rows(db, q_old, f, tot, None))
+    memo.invalidate_overlay("w1/s2")
+    let prefix = list.begin_with_apart_shrink(db, q_new, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
+    let cnt = cab_ok(list.count(db, q_new, f))
+    let at = sh.ran.length()
+    let got = cab_ok(list.window_rows(db, q_new, f, cnt, prefix))
+    let mut saw_seek_batch = false
+    let mut saw_native_fallback = false
+    for i in at..<sh.ran.length() {
+      if sh.ran[i].contains("json_extract(j.value, '$[1]')") && sh.ran[i].contains("chat_visible") {
+        saw_seek_batch = true
+        let plan = pic_plan(db, sh.ran[i], [base_codec::json_str("[]"), base_codec::json_int(1), base_codec::json_str(""), base_codec::json_str("")])
+        w206v_must(plan.contains("COVERING INDEX chat_visible") && !plan.contains("USE TEMP B-TREE FOR ORDER BY"), "EQP covering seek: " + plan)
+      } else if sh.ran[i].contains("last_active < ?2 OR ord > ?3") {
+        saw_native_fallback = true
+      }
+    }
+    w206v_must(saw_seek_batch, "seek batch used for integer stations mine=" + mine.to_string())
+    w206v_must(saw_native_fallback, "native Real bind fallback used for fractional ord mine=" + mine.to_string())
+    w206v_must(got.length() == 10 && got[9].station == "w1/s5" && got[9].id == "c-frac-b", "cross-page tie-break kept c-frac-b mine=" + mine.to_string())
+    let cold = cab_ok(store::query_chat_window_filtered(db, q_new, f))
+    w206v_same_rows(got, cold, "6-station mixed refill mine=" + mine.to_string())
+  }
+  sh.dispose()
+}
+
+test "w206 real sqlite O(1) apart delta workspace_sums, group_sums latest invalidation, double exclusion, and undo" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w206-delta-ws")
+  let stations = w206v_seed_ws(db, 12)
+  pic_exec(db, store::sql_ensure_chat_window_indexes())
+  let _ = store::ensure_chat_later_step(db, 0)
+  w206v_must(store::maint_chat_counts(db, None) is store::MaintStepped::More(false), "make chat_counts")
+  if !db.verified_tables.contains("chat_ws_counts") {
+    w206v_must(store::maint_workspace_counts(db, None, 1000) is store::MaintStepped::More(false), "make chat_ws_counts")
+  }
+  w206v_must(db.verified_tables.contains("chat_ws_counts"), "chat_ws_counts verified")
+  db.verified_tables.set("chat_visible", true)
+  let f = store::chat_list_filter_none()
+
+  // Seed a single-chat bucket 'solo' in w1/s5 (cn->0 swap-remove) and verify alpha has n > 1.
+  pic_exec(db, "INSERT INTO chat(station,id,thread,session,archived,last_active,ord,mine,hidden,led,project,state,running,asks,tone,json) VALUES('w1/s5','c-solo',7777,'sess-solo',0,9007199254749999,-9007199254749999,1,0,0,'solo','run',1,1,'alert','{\"id\":\"c-solo\",\"thread\":7777,\"session\":\"sess-solo\",\"project\":\"solo\"}')")
+  w206v_must(store::maint_chat_counts(db, None) is store::MaintStepped::More(false), "refresh chat_counts")
+  if !db.verified_tables.contains("chat_ws_counts") {
+    w206v_must(store::maint_workspace_counts(db, None, 1000) is store::MaintStepped::More(false), "refresh chat_ws_counts")
+  }
+
+  // A) workspace_sums path (empty initial apart, slash-prefixed same-workspace stations).
+  let memo_ws = RowsMemo::new()
+  let list_ws = memo_ws.list_for("delta-ws")
+  let q_empty = store::ChatWindowQuery::{ stations, mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 50 }
+  list_ws.begin(q_empty, f, None, gen=1L, held=true)
+  let t0 = cab_ok(list_ws.count(db, q_empty, f))
+  let _ = cab_ok(list_ws.window_rows(db, q_empty, f, t0, None))
+  let totals0 : Map[String, GroupCounts] = Map::new()
+  cab_ok(list_ws.group_totals(db, q_empty, f, t0, totals0))
+  w206v_must(list_ws.workspace_sums.is_some() && list_ws.group_sums.length() == 0, "workspace_sums hit with group_sums empty")
+
+  // Removing latest row of non-empty group 'alpha' (w1/s0 thread 1, la=9007199254741200) must invalidate workspace_sums.
+  let q_alpha_latest = store::ChatWindowQuery::{ ..q_empty, apart_threads: ["w1/s0\u{1}1"] }
+  memo_ws.invalidate_overlay("w1/s0")
+  let at_ws = sh.ran.length()
+  let p_ws = list_ws.begin_with_apart_shrink(db, q_alpha_latest, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
+  w206v_must(pic_ran(sh, at_ws, "FROM chat_counts") == 0, "0 chat_counts scan on workspace_sums delta")
+  w206v_must(list_ws.workspace_sums.is_none(), "workspace_sums invalidated when non-empty group latest removed")
+  let t_ws_after = cab_ok(list_ws.count(db, q_alpha_latest, f))
+  let _ = cab_ok(list_ws.window_rows(db, q_alpha_latest, f, t_ws_after, p_ws))
+  let totals_ws_after : Map[String, GroupCounts] = Map::new()
+  cab_ok(list_ws.group_totals(db, q_alpha_latest, f, t_ws_after, totals_ws_after))
+  let cold_ws = RowsMemo::new().list_for("cold-ws")
+  cold_ws.begin(q_alpha_latest, f, None, gen=1L, held=true)
+  let t_cold_ws = cab_ok(cold_ws.count(db, q_alpha_latest, f))
+  let totals_cold_ws : Map[String, GroupCounts] = Map::new()
+  cab_ok(cold_ws.group_totals(db, q_alpha_latest, f, t_cold_ws, totals_cold_ws))
+  w206v_must(t_ws_after == t0 - 1 && t_ws_after == t_cold_ws, "workspace_sums count parity")
+  w206v_same_totals(totals_ws_after, totals_cold_ws, "workspace_sums non-empty latest removal")
+
+  // B) Per-station group_sums path (initial non-empty apart -> group_sums.length() > 0).
+  let memo = RowsMemo::new()
+  let list = memo.list_for("delta-st")
+  let q_warm = store::ChatWindowQuery::{ stations, mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: ["w1/s0\u{1}sess-1"], limit: 50 }
+  list.begin(q_warm, f, None, gen=1L, held=true)
+  let t_warm = cab_ok(list.count(db, q_warm, f))
+  let _ = cab_ok(list.window_rows(db, q_warm, f, t_warm, None))
+  let totals_warm : Map[String, GroupCounts] = Map::new()
+  cab_ok(list.group_totals(db, q_warm, f, t_warm, totals_warm))
+  w206v_must(list.workspace_sums.is_none() && list.group_sums.length() > 0, "per-station group_sums warm")
+
+  // Double exclusion: w1/s0 thread 1 already excluded by apart_sessions w1/s0\x01sess-1.
+  let q_double = store::ChatWindowQuery::{ ..q_warm, apart_threads: ["w1/s0\u{1}1"] }
+  memo.invalidate_overlay("w1/s0")
+  let at1 = sh.ran.length()
+  let p1 = list.begin_with_apart_shrink(db, q_double, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
+  w206v_must(p1.is_none() && list.window.is_some(), "double exclusion kept window")
+  w206v_must(cab_ok(list.count(db, q_double, f)) == t_warm, "no double decrement")
+  w206v_must(pic_ran(sh, at1, "FROM chat_counts") == 0, "0 chat_counts scan on double excl")
+
+  // Removing apart_threads while apart_sessions remains -> no premature add-back.
+  memo.invalidate_overlay("w1/s0")
+  let _ = list.begin_with_apart_shrink(db, q_warm, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
+  w206v_must(cab_ok(list.count(db, q_warm, f)) == t_warm, "no premature add-back")
+
+  // Remove latest row of non-empty group 'alpha' in w1/s2 (thread 2001): pending must be set and refreshed accurately.
+  let q_s2_latest = store::ChatWindowQuery::{ ..q_warm, apart_threads: ["w1/s2\u{1}2001"] }
+  memo.invalidate_overlay("w1/s2")
+  let at2 = sh.ran.length()
+  let p2 = list.begin_with_apart_shrink(db, q_s2_latest, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
+  w206v_must(pic_ran(sh, at2, "FROM chat_counts") == 0, "0 chat_counts scan on s2 latest delete")
+  let s2_pending = match list.group_indexes.get("w1/s2") { Some(idx) => idx.pending.contains("alpha"); None => false }
+  w206v_must(s2_pending, "pending set on non-empty group latest removal")
+  let t_s2 = cab_ok(list.count(db, q_s2_latest, f))
+  let _ = cab_ok(list.window_rows(db, q_s2_latest, f, t_s2, p2))
+  let totals_s2 : Map[String, GroupCounts] = Map::new()
+  cab_ok(list.group_totals(db, q_s2_latest, f, t_s2, totals_s2))
+  let cold_s2 = RowsMemo::new().list_for("cold-s2")
+  cold_s2.begin(q_s2_latest, f, None, gen=1L, held=true)
+  let t_cold_s2 = cab_ok(cold_s2.count(db, q_s2_latest, f))
+  let totals_cold_s2 : Map[String, GroupCounts] = Map::new()
+  cab_ok(cold_s2.group_totals(db, q_s2_latest, f, t_cold_s2, totals_cold_s2))
+  w206v_must(t_s2 == t_cold_s2, "s2 latest count parity")
+  w206v_same_totals(totals_s2, totals_cold_s2, "group_sums non-empty latest removal")
+
+  // Delete solo bucket ('solo', cn->0) and undo back.
+  let q_solo = store::ChatWindowQuery::{ ..q_s2_latest, apart_threads: ["w1/s2\u{1}2001", "w1/s5\u{1}7777"] }
+  memo.invalidate_overlay("w1/s5")
+  let p3 = list.begin_with_apart_shrink(db, q_solo, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
+  let t_solo = cab_ok(list.count(db, q_solo, f))
+  let _ = cab_ok(list.window_rows(db, q_solo, f, t_solo, p3))
+  let totals_solo : Map[String, GroupCounts] = Map::new()
+  cab_ok(list.group_totals(db, q_solo, f, t_solo, totals_solo))
+  w206v_must(!totals_solo.contains("project:solo"), "solo group removed when cn==0")
+  memo.invalidate_overlay("w1/s5")
+  let _ = list.begin_with_apart_shrink(db, q_s2_latest, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
+  let t_restored = cab_ok(list.count(db, q_s2_latest, f))
+  let totals_restored : Map[String, GroupCounts] = Map::new()
+  cab_ok(list.group_totals(db, q_s2_latest, f, t_restored, totals_restored))
+  w206v_must(t_restored == t_s2 && totals_restored.contains("project:solo"), "undo restores solo bucket")
+  w206v_must(totals_restored.get("project:solo").unwrap_or(group_counts_zero()).latest_active_at == 9007199254749999L, "undo restores solo latest")
+  sh.dispose()
+}
+
+test "w206 outer BEGIN..ROLLBACK, mid-flight delta SQL error, and apply_apart_shrink_state reset" {
+  // 1) Real outer SQLite BEGIN .. INSERT/UPDATE/DELETE .. ROLLBACK parity on same RowsMemo.
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w206-rb")
+  let stations = w206v_seed_ws(db, 6)
+  pic_exec(db, store::sql_ensure_chat_window_indexes())
+  w206v_must(store::maint_chat_counts(db, None) is store::MaintStepped::More(false), "make chat_counts")
+  db.verified_tables.set("chat_visible", true)
+  let briefs = [make_station(stations[0], "s0", "S0"), make_station(stations[1], "s1", "S1")]
+  let marks = ViewerMarks::new("lin@example.com")
+  let memo = RowsMemo::new()
+  // 1a) Pure `changing` outer BEGIN IMMEDIATE .. db.run(INSERT) .. ROLLBACK (matches Burst::in_tx;
+  // does not touch `chat` or bump `any_table_gen` before ROLLBACK so in-tx hits O(1) apart delta SQL).
+  let before = cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en"))
+  pic_exec(db, "BEGIN IMMEDIATE")
+  pic_run(
+    db,
+    "INSERT INTO changing(station,id,json) VALUES(?,?,?)",
+    [base_codec::json_str("w1/s0"), base_codec::json_int(9), base_codec::json_str("{\"kind\":\"chat.archive\",\"thread\":1,\"archived\":true}")],
+  )
+  memo.invalidate_overlay("w1/s0")
+  let at_tx = sh.ran.length()
+  let in_tx = cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en"))
+  w206v_must(!base_codec::json_eq(before, in_tx), "Scenario A in-tx archive visible")
+  w206v_must(
+    pic_ran(sh, at_tx, "chat_thread") >= 1 && pic_ran(sh, at_tx, "c.thread, c.session") >= 1 && pic_ran(sh, at_tx, "FROM chat_counts") == 0,
+    "Scenario A hit O(1) apart delta SQL without FROM chat_counts scan",
+  )
+  let in_tx_cold = cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en"))
+  w206v_must(base_codec::json_eq(in_tx, in_tx_cold), "Scenario A in-tx memo matches cold")
+  pic_exec(db, "ROLLBACK")
+  let after_rb = cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en"))
+  let cold_rb = cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en"))
+  w206v_must(base_codec::json_eq(before, after_rb) && base_codec::json_eq(after_rb, cold_rb), "Scenario A post-ROLLBACK matches before and cold")
+
+  // 1b) Mixed `changing` + `DELETE FROM chat` outer BEGIN IMMEDIATE .. db.run .. ROLLBACK.
+  pic_exec(db, "BEGIN IMMEDIATE")
+  pic_run(
+    db,
+    "INSERT INTO changing(station,id,json) VALUES(?,?,?)",
+    [base_codec::json_str("w1/s0"), base_codec::json_int(9), base_codec::json_str("{\"kind\":\"chat.archive\",\"thread\":1,\"archived\":true}")],
+  )
+  memo.invalidate_overlay("w1/s0")
+  let at_tx_b = sh.ran.length()
+  let in_tx_b1 = cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en"))
+  w206v_must(!base_codec::json_eq(before, in_tx_b1), "Scenario B step 1 archive visible")
+  w206v_must(
+    pic_ran(sh, at_tx_b, "chat_thread") >= 1 && pic_ran(sh, at_tx_b, "FROM chat_counts") == 0,
+    "Scenario B step 1 hit O(1) apart delta SQL without FROM chat_counts scan",
+  )
+  let in_tx_b1_cold = cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en"))
+  w206v_must(base_codec::json_eq(in_tx_b1, in_tx_b1_cold), "Scenario B step 1 matches cold")
+  pic_run(db, "DELETE FROM chat WHERE station=? AND id=?", [base_codec::json_str("w1/s1"), base_codec::json_str("c-1001")])
+  let in_tx_b2 = cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en"))
+  w206v_must(!base_codec::json_eq(before, in_tx_b2) && !base_codec::json_eq(in_tx_b1, in_tx_b2), "Scenario B step 2 delete visible")
+  let in_tx_b2_cold = cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en"))
+  w206v_must(base_codec::json_eq(in_tx_b2, in_tx_b2_cold), "Scenario B step 2 matches cold")
+  pic_exec(db, "ROLLBACK")
+  let after_rb2 = cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en"))
+  let cold_rb2 = cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en"))
+  w206v_must(base_codec::json_eq(before, after_rb2) && base_codec::json_eq(after_rb2, cold_rb2), "Scenario B post-ROLLBACK matches before and cold")
+  sh.dispose()
+
+  // 2) Mid-flight delta SQL error returns None and leaves cached counts/group_sums/window untouched.
+  let fail_flag = [true]
+  let err_hit = [false]
+  let stand = shell::Shell::stood_in(effect::Runtime::new(), fn(_, _, _, _) {}, fn(op, payload) {
+    if op == "sql.open" {
+      return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+    }
+    if fail_flag[0] && op == "sql.all" {
+      let s = match base_codec::json_get(payload, "sql") { Some(base_codec::Json::Str(v)) => v; _ => "" }
+      if s.contains("chat_thread") || s.contains("chat_session") {
+        err_hit[0] = true
+        return shell::AskResult::Err(shell::ShellError::{ message: "injected delta failure" })
+      }
+    }
+    shell::AskResult::Ok(base_codec::json_arr([]))
+  }, fn(n) { Bytes::new(n) })
+  let fdb = cab_ok(sql::Sql::open(stand, "w206-err"))
+  fdb.verified_tables.set("chat_counts", true)
+  let list_err = ListReads::new()
+  let q_old = store::ChatWindowQuery::{ stations: ["w1/s0"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 10 }
+  let q_new = store::ChatWindowQuery::{ ..q_old, apart_threads: ["w1/s0\u{1}1"] }
+  let f = store::chat_list_filter_none()
+  list_err.query = Some(q_old)
+  list_err.filter = f
+  list_err.count_gen = 5L
+  list_err.window_gen = 5L
+  list_err.counts.set("w1/s0", (10, 2))
+  list_err.group_sums.set("w1/s0", [store::ChatGroupSum::{ unclassified: false, project: "alpha", chat_count: 10, running: 2, asking: 0, unread: 0, alert: 0, active: 0, latest: 100L }])
+  let win_keep = [store::ChatWindowRow::{ station: "w1/s0", archived: 0, id: "c1", pinned_at: None, last_active: 100L, ord: -100.0 }]
+  list_err.window = Some(win_keep)
+  let res_err = list_err.try_apart_delta_and_shrink(fdb, q_new, f, 5L, true)
+  w206v_must(err_hit[0], "injected delta SQL error was actually hit")
+  w206v_must(res_err.is_none(), "delta SQL error returns None")
+  w206v_must(list_err.counts.get("w1/s0") == Some((10, 2)), "counts unmutated after SQL error")
+  w206v_must(list_err.group_sums.get("w1/s0") is Some(gs) && gs.length() == 1 && gs[0].chat_count == 10, "group_sums unmutated after SQL error")
+  w206v_must(list_err.window.is_some(), "window unmutated after SQL error")
+
+  // 3) apply_apart_shrink_state unconditionally clears drop_window() fields and resets tags_ready/tags_checked on tag_gen change.
+  list_err.personal_loose = Some(PersonalLooseSummary::{ rest: group_counts_zero(), extra: Map::new() })
+  list_err.open_read = Some(OpenRead::{ key: "k", window: [], gens: (1L, 1L), row: None })
+  list_err.open_hidden = [base_codec::json_str("h")]
+  list_err.tags_ready = true
+  list_err.tags_checked = true
+  list_err.tag_gen = 1L
+  let _ = list_err.apply_apart_shrink_state(q_new, f, 5L, 2L, Some((win_keep, true)))
+  w206v_must(list_err.personal_loose.is_none() && list_err.open_read.is_none() && list_err.open_hidden.length() == 0, "apply_apart_shrink_state cleared drop_window fields")
+  w206v_must(!list_err.tags_ready && !list_err.tags_checked && list_err.window.is_some(), "tags reset on tag_gen change and window restored")
+  fdb.close()
+}
+
+test "w206 arc_pins project_mode=1 keeps window on non-pin delete and falls back on full-window pin delete" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w206-pins")
+  pic_exec(db, store::sql_ensure_chat_window_indexes())
+  w206v_must(store::maint_chat_counts(db, None) is store::MaintStepped::More(false), "make chat_counts")
+  db.verified_tables.set("chat_visible", true)
+  pic_exec(db, "INSERT INTO chat(station,id,thread,session,archived,pinned_at,last_active,ord,mine,hidden,led,project,json) VALUES" +
+    "('s0','p1',1,'sp1',0,100,100,1,1,0,0,NULL,'{}')," +
+    "('s0','p2',2,'sp2',0,99,99,2,1,0,0,NULL,'{}')," +
+    "('s0','p3',3,'sp3',0,98,98,3,1,0,0,NULL,'{}')," +
+    "('s0','other',4,'so',0,NULL,50,4,1,0,0,'alpha','{}')")
+  let memo = RowsMemo::new()
+  let list = memo.list_for("arc_pins")
+  let f = store::ChatListFilter::{ unread: false, project_mode: 1, project: "", tag: None }
+  let q = store::ChatWindowQuery::{ stations: ["s0"], mine: true, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 2 }
+  list.begin(q, f, None, gen=1L, held=true)
+  let t0 = cab_ok(list.count(db, q, f))
+  let _ = cab_ok(list.window_rows(db, q, f, t0, None))
+
+  memo.invalidate_overlay("s0")
+  let q_other = store::ChatWindowQuery::{ ..q, apart_threads: ["s0\u{1}4"] }
+  let p_other = list.begin_with_apart_shrink(db, q_other, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
+  w206v_must(p_other.is_none() && list.window.is_some(), "arc_pins keeps window on classified archive")
+  let at = sh.ran.length()
+  let rows1 = cab_ok(list.window_rows(db, q_other, f, cab_ok(list.count(db, q_other, f)), p_other))
+  w206v_must(sh.ran.length() == at && rows1.length() == 2 && rows1[0].id == "p1", "0 SQL arc_pins reuse")
+
+  memo.invalidate_overlay("s0")
+  let q_pin = store::ChatWindowQuery::{ ..q, apart_threads: ["s0\u{1}4", "s0\u{1}1"] }
+  let p_pin = list.begin_with_apart_shrink(db, q_pin, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
+  w206v_must(p_pin.is_none() && list.window.is_none(), "arc_pins full-window deletion falls back")
+  let rows2 = cab_ok(list.window_rows(db, q_pin, f, cab_ok(list.count(db, q_pin, f)), p_pin))
+  w206v_must(rows2.length() == 2 && rows2[0].id == "p2" && rows2[1].id == "p3", "arc_pins refilled cleanly")
+  sh.dispose()
+}
+
+test "w206 bidirectional bad-key fallback empty->STX->NUL->empty and real project_chats parity" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w206-nul")
+  let stations = w206v_seed_ws(db, 6)
+  pic_exec(db, store::sql_ensure_chat_window_indexes())
+  w206v_must(store::maint_chat_counts(db, None) is store::MaintStepped::More(false), "make chat_counts")
+  db.verified_tables.set("chat_visible", true)
+  let briefs = [make_station(stations[0], "s0", "S0"), make_station(stations[1], "s1", "S1")]
+  let marks = ViewerMarks::new("lin@example.com")
+  let memo = RowsMemo::new()
+  let initial = cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en"))
+  pic_exec(db, "INSERT INTO changing(station,id,json) VALUES('w1/s0',1,'{\"kind\":\"chat.archive\",\"thread\":1,\"archived\":true}')")
+  memo.invalidate_overlay("w1/s0")
+  let warm_out = cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en"))
+  let cold_out = cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en"))
+  w206v_must(base_codec::json_eq(warm_out, cold_out), "project_chats archive matches cold")
+  w206v_must(!base_codec::json_eq(initial, warm_out), "archive changed output")
+
+  // Bidirectional empty -> STX -> NUL -> empty, verifying list.window.is_none() on bad keys.
+  let list = memo.list_for("nul-fb")
+  let f = store::chat_list_filter_none()
+  let q_base = store::ChatWindowQuery::{ stations: ["w1/s0", "w1/s1"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 10 }
+  list.begin(q_base, f, None, gen=1L, held=true)
+  let _ = cab_ok(list.count(db, q_base, f))
+  let _ = cab_ok(list.window_rows(db, q_base, f, cab_ok(list.count(db, q_base, f)), None))
+  for bad in ["w1/s0\u{1}bad\u{2}x", "w1/s0\u{1}a\u{0}b"] {
+    memo.invalidate_overlay("w1/s0")
+    let q_bad = store::ChatWindowQuery::{ ..q_base, apart_sessions: [bad] }
+    let p_bad = list.begin_with_apart_shrink(db, q_bad, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
+    w206v_must(p_bad.is_none() && list.window.is_none(), "non-canonical key cleared window")
+    let got = cab_ok(list.window_rows(db, q_bad, f, cab_ok(list.count(db, q_bad, f)), p_bad))
+    let cold = cab_ok(store::query_chat_window_filtered(db, q_bad, f))
+    w206v_same_rows(got, cold, "non-canonical fallback parity")
+  }
+  memo.invalidate_overlay("w1/s0")
+  let p_back = list.begin_with_apart_shrink(db, q_base, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
+  let got_back = cab_ok(list.window_rows(db, q_base, f, cab_ok(list.count(db, q_base, f)), p_back))
+  let cold_back = cab_ok(store::query_chat_window_filtered(db, q_base, f))
+  w206v_same_rows(got_back, cold_back, "recovered empty apart parity")
+  sh.dispose()
+}
+
+test "w206 overlay parse memoization, generation bump, SQL error retry, and field-by-field parity" {
+  w206v_must(EMPTY_OVERLAY_FP == overlay_fingerprint(empty_change_overlay()), "EMPTY_OVERLAY_FP exact match")
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w206-ov")
+  pic_exec(db, "INSERT INTO changing(station,id,json) VALUES" +
+    "('s0',1,'{\"kind\":\"chat.archive\",\"thread\":1,\"archived\":true}')," +
+    "('s0',2,'{\"kind\":\"chat.rename\",\"id\":\"c2\",\"title\":\"New\",\"restoreGuard\":true}')," +
+    "('s0',3,'{\"kind\":\"chat.pin\",\"session\":\"sess-3\",\"pinned\":true,\"pinnedAt\":1234}')")
+  let memo = ListOverlayMemo::new()
+  let (_ov1, parsed1) = cab_ok(read_list_overlays_parsed(memo, db, ["s0"], true))
+  w206v_must(parsed1.length() == 2, "restoreGuard skipped")
+  let (_ov2, parsed2) = cab_ok(read_list_overlays_parsed(memo, db, ["s0"], true))
+  w206v_must(physical_equal(parsed1, parsed2), "parsed changing cached across reads")
+
+  // Field-by-field parity against collect_changing_overlays.
+  let (id_a, th_a) = collect_changing_overlays_parsed(parsed1)
+  let raw_rows : Array[store::ChangingRow] = []
+  for item in parsed1 { raw_rows.push(item.0) }
+  let (id_b, th_b) = collect_changing_overlays(raw_rows)
+  w206v_must(id_a.length() == id_b.length() && th_a.length() == th_b.length(), "overlay map sizes")
+  for k in id_b.keys() {
+    w206v_same_overlay(id_a.get(k).unwrap_or(empty_change_overlay()), id_b.get(k).unwrap_or(empty_change_overlay()), "by_id " + k)
+  }
+  for k in th_b.keys() {
+    w206v_same_overlay(th_a.get(k).unwrap_or(empty_change_overlay()), th_b.get(k).unwrap_or(empty_change_overlay()), "by_thread " + k.to_string())
+  }
+  let (ta, sa, tb, sb) : (Array[String], Array[String], Array[String], Array[String]) = ([], [], [], [])
+  changing_apart_parsed("s0", parsed1, ta, sa)
+  changing_apart("s0", raw_rows, tb, sb)
+  w206v_must(ta == tb && sa == sb, "changing_apart_parsed parity")
+
+  // Generation bump on INSERT and DELETE refreshes cached parsed array.
+  pic_exec(db, "INSERT INTO changing(station,id,json) VALUES('s0',4,'{\"kind\":\"chat.rename\",\"id\":\"c4\",\"title\":\"Renamed\"}')")
+  let (_ov3, parsed3) = cab_ok(read_list_overlays_parsed(memo, db, ["s0"], true))
+  w206v_must(!physical_equal(parsed1, parsed3) && parsed3.length() == 3, "INSERT invalidated changing_parsed")
+  pic_exec(db, "DELETE FROM changing WHERE station='s0' AND id=4")
+  let (_ov4, parsed4) = cab_ok(read_list_overlays_parsed(memo, db, ["s0"], true))
+  w206v_must(!physical_equal(parsed3, parsed4) && parsed4.length() == 2, "DELETE invalidated changing_parsed")
+
+  // Mid-flight SQL error returns Err without poisoning retry.
+  let fail_once = [true]
+  let stand = shell::Shell::stood_in(effect::Runtime::new(), fn(_, _, _, _) {}, fn(op, payload) {
+    if op == "sql.open" {
+      return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+    }
+    if op == "sql.all" {
+      let s = match base_codec::json_get(payload, "sql") { Some(base_codec::Json::Str(v)) => v; _ => "" }
+      if fail_once[0] && s.contains("FROM changing") {
+        fail_once[0] = false
+        return shell::AskResult::Err(shell::ShellError::{ message: "transient changing error" })
+      }
+      if s.contains("FROM changing") {
+        return shell::AskResult::Ok(base_codec::json_arr([
+          base_codec::json_arr([base_codec::json_str("s0"), base_codec::json_int(1), base_codec::json_str("{\"kind\":\"chat.archive\",\"thread\":1,\"archived\":true}")]),
+        ]))
+      }
+    }
+    shell::AskResult::Ok(base_codec::json_arr([]))
+  }, fn(n) { Bytes::new(n) })
+  let edb = cab_ok(sql::Sql::open(stand, "w206-ov-err"))
+  let ememo = ListOverlayMemo::new()
+  w206v_must(read_list_overlays_parsed(ememo, edb, ["s0"], true) is sql::SqlResult::Err(_), "mid-flight SQL err returned")
+  let (_eov, eparsed) = cab_ok(read_list_overlays_parsed(ememo, edb, ["s0"], true))
+  w206v_must(eparsed.length() == 1, "retry succeeded after changing SQL error")
+  edb.close()
+
+  let st = make_station("s0", "s0", "S0")
+  let wr = store::ChatWindowRow::{ station: "s0", archived: 0, id: "c1", pinned_at: None, last_active: 1L, ord: 0.0 }
+  let marks = ViewerMarks::new("lin@example.com")
+  let tail = source_meta_tail(st, "hint", ["f1", "f2"])
+  let got_fp = source_meta_with_tail(wr, Some(1), Some(1), EMPTY_OVERLAY_FP, marks, "sl", tail)
+  let want_fp = "1\u{02}" + EMPTY_OVERLAY_FP + "\u{02}" + marks_fingerprint(wr.station, wr.id, Some(1), marks, "sl", Some(1)) + "\u{02}S0\u{02}\u{02}\u{02}hint\u{02}f1\u{03}f2"
+  w206v_must(got_fp == want_fp, "source_meta_with_tail byte-for-byte")
+  sh.dispose()
+}

@@ -59,7 +59,7 @@ test "apart additions preserve the cold window and use covering lookups" {
           let _ = apart_puts(str_data_ptr(line))
           if optimized {
             match scenario {
-              "first" | "middle" | "tail" => wd_check(prefix.is_some() && wd_keyset(sh,before_window) == 1, "tail seek " + scenario)
+              "first" | "middle" | "tail" => wd_check(prefix.is_some() && (wd_keyset(sh, before_window) == 1 || (end - before_window == 1 && sh.ran[before_window].contains("json_extract(j.value, '$[1]')") && sh.ran[before_window].contains("chat_visible"))), "tail seek " + scenario)
               "outside" | "short" | "rename" | "pin" | "nonmine" => wd_check(end == before_window, "held window " + scenario)
               _ => wd_check(prefix.is_none(), "full read " + scenario)
             }

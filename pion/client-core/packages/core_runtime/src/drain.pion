@@ -514,7 +514,7 @@ fn frame_refreshes_left(slots : Array[RuntimeSession]) -> Bool {
   false
 }
 
-fn drain_and_emit(sess : RuntimeSession, whole : Option[Array[String]] = None, call : Option[CallRefresh] = None, yield_first : Bool = false, frame_alone : Bool = false, defer_refreshes : Bool = false) -> Option[Int64] {
+fn drain_and_emit(sess : RuntimeSession, whole : Option[Array[String]] = None, call : Option[CallRefresh] = None, yield_first : Bool = false, frame_alone : Bool = false, defer_refreshes : Bool = false, clean_archive_out : Option[Array[Bool]] = None) -> Option[Int64] {
   let steps = sess.telemetry.steps
   if steps.own_mark < 0L {
     let wake = sess.slots.wake
@@ -525,7 +525,7 @@ fn drain_and_emit(sess : RuntimeSession, whole : Option[Array[String]] = None, c
         wake.pending = true
         return Some(sess.sh.rt.now())
       }
-      return drain_turn(sess, whole, all_slots(sess), call=call, yield_first=yield_first, frame_only=true)
+      return drain_turn(sess, whole, all_slots(sess), call=call, yield_first=yield_first, frame_only=true, clean_archive_out=clean_archive_out)
     }
     let outer = wake.started
     if outer < 0L { wake.started = pion_core_mono_us() }
@@ -533,7 +533,7 @@ fn drain_and_emit(sess : RuntimeSession, whole : Option[Array[String]] = None, c
     wake.opened = false
     wake.pending = false
     let slots = all_slots(sess)
-    let due = drain_turn(sess, whole, slots, call=call, yield_first=yield_first)
+    let due = drain_turn(sess, whole, slots, call=call, yield_first=yield_first, clean_archive_out=clean_archive_out)
     wake.draining = false
     wake.started = outer
     // The last tasks may have opened an account or dirtied a frame already visited.
@@ -550,7 +550,7 @@ fn drain_and_emit(sess : RuntimeSession, whole : Option[Array[String]] = None, c
   // (inside an app's message: its drain a step of its own too, `drain_in:<the message's step>`, so a message that
   // held the thread says whether its own work or its drain did)
   let from = pion_core_mono_us()
-  let due = drain_turn(sess, whole, all_slots(sess), call=call, yield_first=yield_first, frame_alone=frame_alone, defer_refreshes=defer_refreshes)
+  let due = drain_turn(sess, whole, all_slots(sess), call=call, yield_first=yield_first, frame_alone=frame_alone, defer_refreshes=defer_refreshes, clean_archive_out=clean_archive_out)
   steps.note_part("drain_in", steps.taking, from, pion_core_mono_us())
   // (a route its own tasks told is the message's, no step of a wake's)
   let _ = answering_of(slot_dev(sess))
@@ -577,15 +577,21 @@ fn drain_giving_way(sess : RuntimeSession, whole : Option[Array[String]] = None,
 /// left to the wake after it (`core_pion.c` asks one as a message ends), run there a task a step under `WAKE_SLICE_US`
 /// and the app's messages, as `client.wake`'s is (`drain_wake_call`). Taken in a wake, a drain as any.
 fn drain_frame_alone(sess : RuntimeSession, whole : Option[Array[String]] = None, call : Option[CallRefresh] = None, defer_refreshes : Bool = false) -> Unit {
+  let _ = drain_frame_alone_archive(sess, whole=whole, call=call, defer_refreshes=defer_refreshes)
+}
+
+fn drain_frame_alone_archive(sess : RuntimeSession, whole : Option[Array[String]] = None, call : Option[CallRefresh] = None, defer_refreshes : Bool = false) -> Bool {
   let steps = sess.telemetry.steps
-  let own = steps.own_mark
-  if own < 0L {
+  if steps.own_mark < 0L {
     let _ = drain_and_emit(sess, whole=whole, call=call)
-    return
+    return false
   }
+  let own = steps.own_mark
+  let arch_out : Array[Bool] = [false]
   steps.own_mark = sess.sh.rt.ready_mark()
-  let _ = drain_and_emit(sess, whole=whole, call=call, frame_alone=true, defer_refreshes=defer_refreshes)
+  let _ = drain_and_emit(sess, whole=whole, call=call, frame_alone=true, defer_refreshes=defer_refreshes, clean_archive_out=Some(arch_out))
   steps.own_mark = own
+  arch_out[0]
 }
 
 /// Whether a subscription gives way to the app's messages waiting (`drain_giving_way`): any but a chat's.
@@ -601,7 +607,7 @@ fn sub_gives_way(req : protocol::CoreRequest) -> Bool {
 /// into one wake while `app_waits() == false`, so UI frames flush promptly and `core.held` stays bounded.
 let WAKE_SLICE_US : Int64 = 32000L
 
-fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]], slots : Array[RuntimeSession], call : Option[CallRefresh] = None, yield_first : Bool = false, frame_only : Bool = false, frame_alone : Bool = false, defer_refreshes : Bool = false) -> Option[Int64] {
+fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]], slots : Array[RuntimeSession], call : Option[CallRefresh] = None, yield_first : Bool = false, frame_only : Bool = false, frame_alone : Bool = false, defer_refreshes : Bool = false, clean_archive_out : Option[Array[Bool]] = None) -> Option[Int64] {
   // (one shell for every account's slot: what it answered may be any slot's, each slot's frame drained after it)
   let dev = slot_dev(sess)
   let epochs : Array[Int64] = []
@@ -632,7 +638,7 @@ fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]], slots : Arra
   for i in 0..<slots.length() {
     let caller = physical_equal(slots[i], sess)
     if !slots[i].stopped && drain_slot_frame(
-      slots[i], epochs[i], if caller { whole } else { None }, wake_from=wake_from, call=if caller { call } else { None }, yield_first=caller && yield_first, defer_refreshes=caller && defer_refreshes,
+      slots[i], epochs[i], if caller { whole } else { None }, wake_from=wake_from, call=if caller { call } else { None }, yield_first=caller && yield_first, defer_refreshes=caller && defer_refreshes, clean_archive_out=if caller { clean_archive_out } else { None },
     ) {
       drained = true
     }
@@ -838,6 +844,7 @@ fn drain_slot_frame(
   call : Option[CallRefresh] = None,
   yield_first : Bool = false,
   defer_refreshes : Bool = false,
+  clean_archive_out : Option[Array[Bool]] = None,
 ) -> Bool {
   // (the pages the app left behind as it was hidden, shown again by a message other than `client.focus`, which says
   // them itself as it ends: each in its turn, or at once where no frame says anything, `refresh_unseen_later`)
@@ -1147,7 +1154,30 @@ fn drain_slot_frame(
     sess.core.router.active_subs_named("chat").length() == 0
     c.frame_clean_send = clean_send
   }
-  if !defer_refreshes || !clean_send || sess.refreshes.left() > FRAME_REFRESHES_MOST {
+  let clean_archive = match call {
+    Some(c) => c.name == "chat.archive" &&
+    c.no_prior &&
+    c.single &&
+    c.events == 1 &&
+    evs_len == 1 &&
+    (c.lists.is_some() || c.sliced.is_some()) &&
+    !had_dirty_pages &&
+    dirty_names.length() == 0 &&
+    touched.length() == 0 &&
+    !focus_any &&
+    !passwords_any &&
+    !ways_any &&
+    !ws_renames_any &&
+    !lock_any &&
+    !full_any &&
+    told_any == 0 &&
+    sess.core.router.active_subs_named("chats").length() == 0
+    None => false
+  }
+  if clean_archive_out is Some(out) && out.length() > 0 {
+    out[0] = clean_archive
+  }
+  if !defer_refreshes || !(clean_send || clean_archive) || sess.refreshes.left() > FRAME_REFRESHES_MOST {
     let _ = run_frame_refreshes(sess, whole=whole, wake_from=wake_from, yield_first=yield_first)
   }
   if targets.length() > 0 { sess.core.end_focus_bindings() }
