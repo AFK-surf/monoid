@@ -527,8 +527,8 @@ fn ClientCore::inbox_collect_woken_snoozes(
   state : InboxState,
   prev_kept : Option[Map[String, InboxKept]],
   now : Int64,
-) -> Array[(String, Int64)] {
-  let out : Array[(String, Int64)] = []
+) -> Array[(String, Int64, Bool)] {
+  let out : Array[(String, Int64, Bool)] = []
   for k in state.snoozed.keys() {
     match state.snoozed.get(k) {
       Some(e) if e.until > 0L && e.until <= now => {
@@ -571,7 +571,20 @@ fn ClientCore::inbox_collect_woken_snoozes(
         if kept_opt.is_none() && !is_marked {
           continue
         }
-        out.push((key, e.until))
+        let existing_asgn = match kept_opt {
+          Some(ke) => inbox_kept_is_assigned(ke)
+          None => false
+        }
+        let wake_asgn = if existing_asgn {
+          true
+        } else {
+          match self.inbox_key_keep_decision("", key, undo=false) {
+            InboxKeepDecision::SkipNonMine => continue
+            InboxKeepDecision::KeepAssigned => true
+            InboxKeepDecision::KeepPlain | InboxKeepDecision::RestoreAssigned => false
+          }
+        }
+        out.push((key, e.until, wake_asgn))
       }
       _ => ()
     }
@@ -593,8 +606,7 @@ fn ClientCore::inbox_record_woken_snoozes(self : ClientCore, now : Int64) -> Uni
     }
     let woken : Array[(String, Option[Int64], Int64, Bool)] = []
     for entry in collected {
-      let existing_asgn = match st.kept.get(entry.0) { Some(ke) => inbox_kept_is_assigned(ke); None => false }
-      woken.push((entry.0, None, entry.1, existing_asgn))
+      woken.push((entry.0, None, entry.1, entry.2))
     }
     let _ = self.inbox_auto_keep_batch_checked(ws, woken)
   }

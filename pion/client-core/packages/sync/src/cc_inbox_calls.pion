@@ -1,6 +1,6 @@
 // Inbox RPC call handlers and pending-key resolution (`inbox.dismiss`, `inbox.snooze`, `inbox.keep`, `inbox.clearRead`).
 
-let INBOX_REMOVED_ASSIGNED_MOST : Int = 256
+let INBOX_REMOVED_ASSIGNED_MOST : Int = 512
 
 enum InboxKeepDecision {
   KeepPlain
@@ -78,13 +78,13 @@ fn ClientCore::inbox_assigned_removed_keys(self : ClientCore, cur : InboxState, 
 
 fn ClientCore::inbox_remember_removed_assigned(self : ClientCore, ws : String, keys : Array[String]) -> Unit {
   if keys.length() == 0 { return }
+  self.inbox_handled_bind()
   let m = self.inbox_memo.removed_assigned
+  if m.length() + keys.length() > INBOX_REMOVED_ASSIGNED_MOST {
+    m.clear()
+  }
   for k in keys {
-    let mk = ws + "\u{1}" + k
-    if !m.contains(mk) && m.length() >= INBOX_REMOVED_ASSIGNED_MOST {
-      m.clear()
-    }
-    m.set(mk, true)
+    m.set(ws + "\u{1}" + k, true)
   }
 }
 

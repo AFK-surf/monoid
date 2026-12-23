@@ -950,10 +950,10 @@ fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : 
       held_cur = with_actor
       let mut counter = raw_merged.kept_ctx.get(actor).unwrap_or(0L)
       for entry in woken {
-        let (key, until) = entry
+        let (key, until, wake_asgn) = entry
         let (at, seq, assigned) = match raw_merged.kept.get(key) {
-          Some(existing) => (if existing.at > until { existing.at } else { until }, existing.seq, inbox_kept_is_assigned(existing))
-          None => (until, None, false)
+          Some(existing) => (if existing.at > until { existing.at } else { until }, existing.seq, inbox_kept_is_assigned(existing) || wake_asgn)
+          None => (until, None, wake_asgn)
         }
         counter += 1L
         raw_merged.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor, counter, at, seq, assigned }]))

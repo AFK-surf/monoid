@@ -1036,3 +1036,153 @@ test "inbox_mine_created: inbox.clearRead on 5 vs 50 distinct assigned keys scal
     "clearRead SQL count must scale linearly (not quadratically): sql_5=" + sql_5.to_string() + " sql_50=" + sql_50.to_string(),
   )
 }
+
+test "inbox_mine_created: expired snooze on device B after old-station assignedDots stripping never overwrites device A assigned dot" {
+  let rt = effect::Runtime::new()
+  let (core_a, _st_a, s_a) = imc_open(rt)
+  core_a.viewer_marks = views::ViewerMarks::new("alice@example.com")
+  core_a.viewer_sub = "u-alice"
+  let station = pcs_address(1)
+  let _ = bp_call(core_a, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let assigned_row = "{\"id\":\"snz-relay\",\"session\":\"snz-relay\",\"thread\":601,\"title\":\"Snoozed Assigned\",\"mineOf\":[{\"email\":\"bob@example.com\"}],\"creator\":{\"email\":\"bob@example.com\"},\"lastActiveAt\":9600,\"last\":{\"seq\":4},\"card\":{\"seq\":4,\"card\":{\"type\":\"options\",\"assignee\":\"alice@example.com\",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"}]},\"message\":{\"text\":\"Approve?\",\"authorName\":\"agent\"}}}"
+  imc_feed_sse_row(core_a, assigned_row)
+  let _ = bp_call(core_a, 2, "decision.close", "{\"station\":\"" + station + "\",\"thread\":601,\"seq\":4,\"option\":\"OK\"}")
+  let closed_row = "{\"id\":\"snz-relay\",\"session\":\"snz-relay\",\"thread\":601,\"title\":\"Snoozed Assigned\",\"mineOf\":[{\"email\":\"bob@example.com\"}],\"creator\":{\"email\":\"bob@example.com\"},\"lastActiveAt\":9600,\"last\":{\"seq\":4}}"
+  imc_feed_sse_row(core_a, closed_row)
+  // Device A snoozes snz-relay until 1005000 (current now = 1000000)
+  let _ = bp_call(core_a, 3, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("snz-relay") + "\",\"until\":1005000}")
+
+  // Old station strips assignedDots before delivering to blank device B
+  let state_a = core_a.inbox_state_shown(OPS_WS)
+  let stripped = inbox_state_copy(Some(state_a))
+  for k in stripped.kept.keys() {
+    match stripped.kept.get(k) {
+      Some(e) => {
+        let plain_dots : Array[KeptDot] = []
+        for d in e.dots {
+          plain_dots.push(KeptDot::{ actor: d.actor, counter: d.counter, at: d.at, seq: d.seq, assigned: false })
+        }
+        stripped.kept.set(k, inbox_kept_of_dots(plain_dots))
+      }
+      None => ()
+    }
+  }
+  let (core_b, _st_b, s_b) = imc_open(rt)
+  core_b.viewer_marks = views::ViewerMarks::new("alice@example.com")
+  core_b.viewer_sub = "u-alice"
+  core_b.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1010000L })
+  let _ = bp_call(core_b, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  imc_feed_sse_row(core_b, closed_row)
+  let sub_b = core_b.progress_who(OPS_WS).unwrap_or("u-alice")
+  // Path 1 (inbox_take at expired now=1010000) + Path 2 (inbox_record_woken_snoozes at 1010000) + unrelated local write
+  match core_b.inbox_take(OPS_WS, sub_b, stripped, None) {
+    Ok(_) => ()
+    Err(e) => panic("device B take stripped: " + e)
+  }
+  core_b.inbox_record_woken_snoozes(1010000L)
+  let _ = bp_call(core_b, 2, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("unrelated-b") + "\",\"until\":2000000}")
+  let state_b = core_b.inbox_state_shown(OPS_WS)
+  // Device B must NOT have replaced snz-relay's kept entry at until=1005000
+  imc_must(
+    match state_b.kept.get(imc_key("snz-relay")) {
+      Some(e) => e.at < 1005000L
+      None => true
+    },
+    "device B must not wake stripped !mine cardless snooze",
+  )
+
+  // Timing 1: Device A merges B before A's snooze expires -> A's assigned dot intact
+  let sub_a = core_a.progress_who(OPS_WS).unwrap_or("u-alice")
+  match core_a.inbox_take(OPS_WS, sub_a, state_b, None) {
+    Ok(_) => ()
+    Err(e) => panic("device A merge B before expiry: " + e)
+  }
+  imc_must(
+    match core_a.inbox_state_shown(OPS_WS).kept.get(imc_key("snz-relay")) {
+      Some(e) => inbox_kept_is_assigned(e)
+      None => false
+    },
+    "device A assigned dot survives B merge before expiry",
+  )
+
+  // Advance A past snooze expiry -> A wakes snz-relay at 1005000 WITH assignedDots and displays it
+  core_a.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1010000L })
+  core_a.inbox_record_woken_snoozes(1010000L)
+  imc_must(
+    match core_a.inbox_state_shown(OPS_WS).kept.get(imc_key("snz-relay")) {
+      Some(e) => inbox_kept_is_assigned(e) && e.at == 1005000L
+      None => false
+    },
+    "device A wakes snooze with assignedDots at until=1005000",
+  )
+  imc_must(imc_marks(core_a).contains("\"snz-relay\""), "device A displays woken assigned item")
+
+  // Timing 2: Device A merges B again after A woke -> assigned dot and display remain intact
+  match core_a.inbox_take(OPS_WS, sub_a, state_b, None) {
+    Ok(_) => ()
+    Err(e) => panic("device A merge B after expiry: " + e)
+  }
+  imc_must(
+    match core_a.inbox_state_shown(OPS_WS).kept.get(imc_key("snz-relay")) {
+      Some(e) => inbox_kept_is_assigned(e) && e.at == 1005000L
+      None => false
+    },
+    "device A assigned dot survives B merge after expiry",
+  )
+  imc_must(imc_marks(core_a).contains("\"snz-relay\""), "device A still displays woken assigned item after post-expiry merge")
+  s_b.dispose()
+  s_a.dispose()
+}
+
+test "inbox_mine_created: inbox_remember_removed_assigned batch capacity check preserves all items in the same clearRead batch" {
+  let rt = effect::Runtime::new()
+  let (core, _st, s) = imc_open(rt)
+  core.viewer_marks = views::ViewerMarks::new("alice@example.com")
+  core.viewer_sub = "u-alice"
+  let station = pcs_address(1)
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let row1 = "{\"id\":\"cap-1\",\"session\":\"cap-1\",\"thread\":611,\"title\":\"Cap 1\",\"mineOf\":[{\"email\":\"bob@example.com\"}],\"creator\":{\"email\":\"bob@example.com\"},\"lastActiveAt\":9700,\"last\":{\"seq\":2},\"card\":{\"seq\":2,\"card\":{\"type\":\"options\",\"assignee\":\"alice@example.com\",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"}]},\"message\":{\"text\":\"Approve 1\",\"authorName\":\"agent\"}}}"
+  let row2 = "{\"id\":\"cap-2\",\"session\":\"cap-2\",\"thread\":612,\"title\":\"Cap 2\",\"mineOf\":[{\"email\":\"bob@example.com\"}],\"creator\":{\"email\":\"bob@example.com\"},\"lastActiveAt\":9701,\"last\":{\"seq\":2},\"card\":{\"seq\":2,\"card\":{\"type\":\"options\",\"assignee\":\"alice@example.com\",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"}]},\"message\":{\"text\":\"Approve 2\",\"authorName\":\"agent\"}}}"
+  imc_feed_sse_row(core, row1)
+  imc_feed_sse_row(core, row2)
+  let _ = bp_call(core, 2, "decision.close", "{\"station\":\"" + station + "\",\"thread\":611,\"seq\":2,\"option\":\"OK\"}")
+  let _ = bp_call(core, 3, "decision.close", "{\"station\":\"" + station + "\",\"thread\":612,\"seq\":2,\"option\":\"OK\"}")
+  let closed1 = "{\"id\":\"cap-1\",\"session\":\"cap-1\",\"thread\":611,\"title\":\"Cap 1\",\"mineOf\":[{\"email\":\"bob@example.com\"}],\"creator\":{\"email\":\"bob@example.com\"},\"lastActiveAt\":9700,\"last\":{\"seq\":2}}"
+  let closed2 = "{\"id\":\"cap-2\",\"session\":\"cap-2\",\"thread\":612,\"title\":\"Cap 2\",\"mineOf\":[{\"email\":\"bob@example.com\"}],\"creator\":{\"email\":\"bob@example.com\"},\"lastActiveAt\":9701,\"last\":{\"seq\":2}}"
+  imc_feed_sse_row(core, closed1)
+  imc_feed_sse_row(core, closed2)
+  let marks_before = imc_marks(core)
+  imc_must(marks_before.contains("\"cap-1\"") && marks_before.contains("\"cap-2\""), "both cap-1 and cap-2 visible before clearRead")
+
+  // Pre-fill removed_assigned to INBOX_REMOVED_ASSIGNED_MOST - 1
+  let mut i = 0
+  while i < INBOX_REMOVED_ASSIGNED_MOST - 1 {
+    core.inbox_memo.removed_assigned.set(OPS_WS + "\u{1}" + imc_key("prefill-" + i.to_string()), true)
+    i = i + 1
+  }
+  // Single clearRead removes both cap-1 and cap-2
+  let _ = bp_call(core, 4, "inbox.clearRead", "{\"workspace\":\"" + OPS_WS + "\",\"keys\":[\"" + imc_key("cap-1") + "\",\"" + imc_key("cap-2") + "\"]}")
+  imc_must(!imc_marks(core).contains("\"cap-1\"") && !imc_marks(core).contains("\"cap-2\""), "both cleared")
+
+  // Undo both -> BOTH must restore with assignedDots (batch clear happened before loop, never mid-batch)
+  let _ = bp_call(core, 5, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("cap-1") + "\",\"undo\":true}")
+  let _ = bp_call(core, 6, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("cap-2") + "\",\"undo\":true}")
+  let kept = core.inbox_state_shown(OPS_WS).kept
+  imc_must(
+    match kept.get(imc_key("cap-1")) {
+      Some(e) => inbox_kept_is_assigned(e)
+      None => false
+    },
+    "cap-1 restored with assignedDots",
+  )
+  imc_must(
+    match kept.get(imc_key("cap-2")) {
+      Some(e) => inbox_kept_is_assigned(e)
+      None => false
+    },
+    "cap-2 restored with assignedDots",
+  )
+  let marks = imc_marks(core)
+  imc_must(marks.contains("\"cap-1\"") && marks.contains("\"cap-2\""), "both cap-1 and cap-2 visible after undo: " + marks)
+  s.dispose()
+}
