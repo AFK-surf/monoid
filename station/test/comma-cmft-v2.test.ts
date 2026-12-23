@@ -283,8 +283,6 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
       // simulate the actor taking it up by marking `delivered_at`.
       assert.equal(store.deliveryPending(thread, n, sessions[0]!), true, "pending delivery row must already exist in DB");
       store.db.prepare("UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3").run(store.now(), thread, n);
-      const entryRow = store.db.prepare("SELECT ts FROM entries WHERE thread = ?1 AND n = ?2 LIMIT 1").get(thread, n) as { ts?: string } | undefined;
-      if (entryRow?.ts) cmftRef?.confirmTurnFrames(sessions[0]!, null, [entryRow.ts]);
     },
     notifySessionChanged: async (key: string, restart = true) => {
       restarted.push({ key, restart });
@@ -303,7 +301,6 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
   } as any;
 
   let surfaceRef: CommaSurface | null = null;
-  let cmftRef: CmftConnectRuntime | null = null;
   // The turn's heartbeat runs on this hand-driven clock: `beat()` is 2 minutes passing.
   const heartbeats: { ms: number; f: () => void; stopped: boolean }[] = [];
   const beat = () => heartbeats.filter((h) => !h.stopped).forEach((h) => h.f());
@@ -329,7 +326,6 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
       return client;
     },
   });
-  cmftRef = cmft;
   cmft.start();
 
   // Global MCP tool with same server prefix `cft__reply_to_user` + `cft__legacy_only` to verify shadowing!
@@ -500,7 +496,6 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
       )
       .run("turn-1", chatKey, turn1StartedAt);
     store.setRunning(chatKey, true);
-    cmft.confirmTurnFrames(chatKey, "turn-1", ["msg-1"]);
     assert.equal(notifications.some((n) => n.method === "cmft.draft" && n.params.status === "working"), true);
 
     const reply2 = await fakeWs.ask("cmft.dispatch", {

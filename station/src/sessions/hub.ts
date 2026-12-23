@@ -667,7 +667,7 @@ export class Hub {
   private extraInstructionsReader: ((key: string) => string) | null = null;
   private hostIsolatedReader: ((key: string) => boolean) | null = null;
   private handoverReopenReader: ((key: string) => boolean) | null = null;
-  private turnFramesHook: ((key: string, turnId: string | null, frameIds: readonly string[], accepted: boolean) => void) | null = null;
+  private turnFramesHook: ((key: string, turnId: string, frameIds: readonly string[]) => void) | null = null;
 
   /// Installs the persistent Comma task-memory lookup (`comma/module.ts`), surviving socket reconnects.
   setTaskMemory(reader: ((key: string) => CommaMemory | null) | null): void {
@@ -695,7 +695,7 @@ export class Hub {
     this.handoverReopenReader = reader;
   }
 
-  setTurnFramesHook(hook: ((key: string, turnId: string | null, frameIds: readonly string[], accepted: boolean) => void) | null): void {
+  setTurnFramesHook(hook: ((key: string, turnId: string, frameIds: readonly string[]) => void) | null): void {
     this.turnFramesHook = hook;
   }
 
@@ -4543,7 +4543,7 @@ export class Hub {
       siteInstructions: () => this.options.siteInstructions ?? "",
       extraInstructions: (key) => this.extraInstructionsReader?.(key) ?? "",
       hostIsolated: (key) => this.hostIsolatedReader?.(key) ?? false,
-      onTurnFrames: (key, turnId, frameIds, accepted) => this.turnFramesHook?.(key, turnId, frameIds, accepted),
+      onTurnFrames: (key, turnId, frameIds) => this.turnFramesHook?.(key, turnId, frameIds),
       channelPromptText: (key, msgId) => {
         if (!key.startsWith("channel:") || msgId === "") return null;
         try {

@@ -1,9 +1,14 @@
 // Deterministic tests for Tightened Route D (`/v1/connect` live-turn per-frame `CmftMcpToken` selection):
 // 1. Cross-channel concurrent A/B: direct dot & double-underscore + 1-layer `cft_tool_call`, non-generalized tools, unnamed default.
-// 2. Race barrier: latch between `store.markDelivered` and `steer=false` + `wakePendingOnReplay` never overwrites A or grants B authority.
-// 3. Cross-turn freeze & boundaries: same-ms frozen clock across turn end, dropped `idle`, handover adoption, late old ACK, empty Turn 2.
+// 2. Race barrier & Turn 2 handoff: latch between `store.markDelivered` and `steer=false` + replay preserves staged B for Turn 2.
+// 3. Cross-turn freeze & boundaries: same-ms frozen clock across turn end, dropped `idle`, handover adoption, late/empty ACK,
+//    and empty Turn 2 unnamed `task.create` fail-closed (0 upstream calls).
 // 4. Concurrency & transport isolation: barrier-synchronized concurrent 404 session reinit retries, HTTP `text/event-stream` response,
 //    50/51 `_meta` truncation boundary, unknown/ambiguous `source_message_id`, connection URL change, and `type: "sse"` exclusion.
+// 5. Real file-DB & MbActor lifecycle: auto-nudge `running=true` turn rotation, direct SQLite `actor_store.pion` rollback
+//    reconciliation, and real `MbActor` overlapping `pendingAndFormat` + `steer=false` -> Turn 2 delivery.
+// 6. Capacity & scope isolation: 513-frame overflow keeping #1/#2 ambiguity & stable first 50, `staged` >128 overflow fail-closed,
+//    and full Worker / `swarm_task_request` exclusion.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -12,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { CmftConnectRuntime, cmftConnectSessionKey } from "../src/comma/cmft.ts";
+import { ActorsProgram } from "../src/sessions/mb-actor.ts";
 import { Store } from "../src/store/store.ts";
 import { RemoteMcpClient, type McpClient, type UpstreamTool } from "../src/tools/managed-mcp-client.ts";
 
@@ -78,6 +84,7 @@ function setupHarness(opts?: {
   const clock: Json = { currentTimeMillisUnsafe: nowFn, unsafeCurrentTimeMillis: nowFn };
   const store = Store.open(join(dir, "stillfail.db"), null, clock);
   const clients: RecordingMcpClient[] = [];
+  const clientsByKey = new Map<string, RecordingMcpClient[]>();
   const notifications: { method: string; params: Record<string, unknown> }[] = [];
   const makeFakeHub = (): Json => ({
     config: () => ({
@@ -94,6 +101,7 @@ function setupHarness(opts?: {
   });
   const fakeHub = makeFakeHub();
   let serverOrigin = "https://comma.example";
+  let lastDispatchKey = "";
   const rt = new CmftConnectRuntime({
     store,
     hub: fakeHub,
@@ -108,6 +116,9 @@ function setupHarness(opts?: {
           makeClient: (name, cfg) => {
             const c = new RecordingMcpClient(name, cfg.url, cfg.headers ?? {});
             clients.push(c);
+            const arr = clientsByKey.get(lastDispatchKey) ?? [];
+            arr.push(c);
+            clientsByKey.set(lastDispatchKey, arr);
             return c;
           },
         }),
@@ -116,10 +127,19 @@ function setupHarness(opts?: {
   const threadKey = "cmft:router:proj-tt";
   const chatKey = cmftConnectSessionKey("comma-tt", threadKey);
 
-  const dispatch = (frameId: string, srcId: string, token: string, url = `${serverOrigin}/api/cft/mcp`, type: "http" | "sse" = "http") =>
-    rt.dispatch("comma-tt", serverOrigin, "ws-1", {
+  const dispatchCustom = (
+    customThreadKey: string,
+    frameId: string,
+    srcId: string,
+    token: string,
+    extraMeta: Record<string, unknown> = {},
+    url = `${serverOrigin}/api/cft/mcp`,
+    type: "http" | "sse" = "http",
+  ) => {
+    lastDispatchKey = cmftConnectSessionKey("comma-tt", customThreadKey);
+    return rt.dispatch("comma-tt", serverOrigin, "ws-1", {
       id: frameId,
-      thread_key: threadKey,
+      thread_key: customThreadKey,
       text: `msg ${frameId}`,
       outbound_mode: "mcp_only",
       metadata: {
@@ -129,26 +149,58 @@ function setupHarness(opts?: {
         cft_session_id: "cft-tt",
         role: "router",
         sender_email: "alice@example.com",
+        ...extraMeta,
       },
       session_mcp: {
         cft: { type, url, auth: "bearer", token },
       },
     });
+  };
 
+  const dispatch = (frameId: string, srcId: string, token: string, url = `${serverOrigin}/api/cft/mcp`, type: "http" | "sse" = "http") =>
+    dispatchCustom(threadKey, frameId, srcId, token, {}, url, type);
+
+  let currentTurnId: string | null = null;
+  const startTurnFor = (key: string, turnId: string) => {
+    store.startTurnFor(turnId, key, "input", { profile: "p1", person: "alice@example.com", thread: null });
+    store.setRunning(key, true);
+  };
   const startTurn = (turnId: string) => {
-    store.startTurnFor(turnId, chatKey, "input", { profile: "p1", person: "alice@example.com", thread: null });
-    store.setRunning(chatKey, true);
+    currentTurnId = turnId;
+    startTurnFor(chatKey, turnId);
   };
 
   const endTurn = () => {
+    if (currentTurnId !== null) {
+      store.endTurn(currentTurnId, "completed", null, "all_done", null);
+      currentTurnId = null;
+    }
     store.setRunning(chatKey, false);
   };
 
-  const callTool = async (origName: string, args: Record<string, unknown>) => {
+  const callToolOn = async (key: string, origName: string, args: Record<string, unknown>) => {
     const bare = origName.startsWith("cft__") ? origName.slice(5) : origName;
-    const t = rt.sessionToolsFor(chatKey).tools.find((x) => x.description === `[cft] orig:${bare}`);
+    const t = rt.sessionToolsFor(key).tools.find((x) => x.description === `[cft] orig:${bare}`);
     assert.ok(t?.content, `missing tool ${origName} (bare=${bare})`);
-    return await t.content(chatKey, args);
+    return await t.content(key, args);
+  };
+
+  const callTool = (origName: string, args: Record<string, unknown>) => callToolOn(chatKey, origName, args);
+
+  const markDeliveredFrames = (key: string, frameIds: readonly string[]) => {
+    const marks: { thread: number; n: number; apart: boolean }[] = [];
+    for (const id of frameIds) {
+      const r = store.db
+        .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts=?2")
+        .get(key, id) as { thread: number; n: number } | undefined;
+      if (r) marks.push({ thread: r.thread, n: r.n, apart: false });
+    }
+    if (marks.length > 0) store.markDelivered(key, marks);
+  };
+
+  const confirmFrames = (turnId: string, frameIds: readonly string[], key = chatKey) => {
+    markDeliveredFrames(key, frameIds);
+    rt.confirmTurnFrames(key, turnId, frameIds);
   };
 
   return {
@@ -156,13 +208,19 @@ function setupHarness(opts?: {
     store,
     rt,
     clients,
+    clientsByKey,
     notifications,
     chatKey,
     setServerOrigin: (u: string) => { serverOrigin = u; },
     dispatch,
+    dispatchCustom,
+    markDeliveredFrames,
+    confirmFrames,
     startTurn,
+    startTurnFor,
     endTurn,
     callTool,
+    callToolOn,
     cleanup: async () => {
       await rt.close();
       store.close();
@@ -176,13 +234,12 @@ test("group 1: cross-channel concurrent A/B direct, double-underscore, cft_tool_
   try {
     await h.dispatch("frame-A", "src-A", "tok-A");
     h.startTurn("turn-1");
-    h.rt.confirmTurnFrames(h.chatKey, "turn-1", ["frame-A"]);
+    h.confirmFrames("turn-1", ["frame-A"]);
 
     await h.dispatch("frame-B", "src-B", "tok-B");
-    h.rt.confirmTurnFrames(h.chatKey, "turn-1", ["frame-B"]);
+    h.confirmFrames("turn-1", ["frame-B"]);
 
     const client = h.clients[0]!;
-    // Direct dot tool: A -> tok-A, B -> tok-B.
     const rDotA = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-A" });
     assert.notEqual(rDotA.isError, true);
     assert.equal(client.calls.at(-1)!.auth, "Bearer tok-A");
@@ -192,12 +249,10 @@ test("group 1: cross-channel concurrent A/B direct, double-underscore, cft_tool_
     assert.notEqual(rDotB.isError, true);
     assert.equal(client.calls.at(-1)!.auth, "Bearer tok-B");
 
-    // Direct double-underscore tool: A -> tok-A.
     const rUsA = await h.callTool("cft__im_api__internal__task__create", { source_message_id: "src-A" });
     assert.notEqual(rUsA.isError, true);
     assert.equal(client.calls.at(-1)!.auth, "Bearer tok-A");
 
-    // One-layer cft_tool_call wrapper (dot & double-underscore): A -> tok-A.
     const rWrapDotA = await h.callTool("cft__cft_tool_call", {
       name: "im_api.internal.task.create",
       arguments: { source_message_id: "src-A" },
@@ -212,7 +267,6 @@ test("group 1: cross-channel concurrent A/B direct, double-underscore, cft_tool_
     assert.notEqual(rWrapUsA.isError, true);
     assert.equal(client.calls.at(-1)!.auth, "Bearer tok-A");
 
-    // Non-generalized tools NEVER switch to A; they use last confirmed frame B.
     for (const tool of ["cft__im_api.internal.send_message", "cft__oauth.start", "cft__task_request.create", "cft__slack_reply"]) {
       const r = await h.callTool(tool, { source_message_id: "src-A" });
       assert.notEqual(r.isError, true);
@@ -225,7 +279,6 @@ test("group 1: cross-channel concurrent A/B direct, double-underscore, cft_tool_
     assert.notEqual(rWrapSend.isError, true);
     assert.equal(client.calls.at(-1)!.auth, "Bearer tok-B");
 
-    // Unnamed task.create uses last confirmed frame B.
     const rUnnamed = await h.callTool("cft__im_api.internal.task.create", {});
     assert.notEqual(rUnnamed.isError, true);
     assert.equal(client.calls.at(-1)!.auth, "Bearer tok-B");
@@ -234,10 +287,14 @@ test("group 1: cross-channel concurrent A/B direct, double-underscore, cft_tool_
   }
 });
 
-test("group 2: race barrier between markDelivered and steer=false + wakePendingOnReplay never overwrites A or grants B authority", async () => {
+test("group 2: race barrier between markDelivered and steer=false preserves staged B for Turn 2 without leaking into Turn 1", async () => {
   const h = setupHarness();
   try {
     await h.dispatch("frame-A", "src-A", "tok-A");
+    const rowA = h.store.db
+      .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts='frame-A'")
+      .get(h.chatKey) as { thread: number; n: number };
+    h.store.markDelivered(h.chatKey, [{ thread: rowA.thread, n: rowA.n, apart: false }]);
     h.startTurn("turn-1");
     h.rt.confirmTurnFrames(h.chatKey, "turn-1", ["frame-A"]);
 
@@ -246,8 +303,6 @@ test("group 2: race barrier between markDelivered and steer=false + wakePendingO
     const client = h.clients[0]!;
     assert.equal(client.headers.Authorization, "Bearer tok-A", "syncSessionServers must not overwrite active turn headers before confirm");
 
-    // Find delivery B and simulate the exact Node `pump_steer_k` race window:
-    // markDelivered commits BEFORE `agent.steer` resolves `false`, holding at an explicit Promise barrier.
     const rowB = h.store.db
       .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts='frame-B'")
       .get(h.chatKey) as { thread: number; n: number };
@@ -259,21 +314,18 @@ test("group 2: race barrier between markDelivered and steer=false + wakePendingO
     const steerTask = (async () => {
       steerStarted.resolve();
       await releaseSteer.promise;
-      // Steer returns false -> rejectTurnFrames + markUndelivered rollback.
-      h.rt.rejectTurnFrames(h.chatKey, "turn-1", ["frame-B"]);
+      // Steer returns false -> markUndelivered rollback (frame-B stays in stagedFrames for Turn 2!).
       h.store.markUndelivered(h.chatKey, [{ thread: rowB.thread, n: rowB.n, apart: false }]);
     })();
 
     await steerStarted.promise;
 
-    // While HELD at the barrier (B already has delivered_at in SQLite, steer not yet resolved):
-    // 1. Concurrent unnamed call STILL uses A's header and _meta is strictly ["src-A"].
+    // While HELD at the barrier (B has delivered_at in SQLite, steer not yet resolved):
     const rMidUnnamed = await h.callTool("cft__im_api.internal.send_message", { text: "hello" });
     assert.notEqual(rMidUnnamed.isError, true);
     assert.equal(client.calls.at(-1)!.auth, "Bearer tok-A");
     assert.deepEqual(client.calls.at(-1)!.meta?.source_message_ids, ["src-A"]);
 
-    // 2. Explicit task.create(source_message_id: B) fails closed with ZERO upstream call.
     const beforeCalls = client.calls.length;
     const rMidB = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-B" });
     assert.equal(rMidB.isError, true);
@@ -284,7 +336,7 @@ test("group 2: race barrier between markDelivered and steer=false + wakePendingO
     await steerTask;
     await h.dispatch("frame-B", "src-B", "tok-B");
 
-    // After steer=false + replay: unnamed call STILL uses A, _meta stays ["src-A"], explicit B STILL fails closed.
+    // Turn 1 STILL uses A, _meta stays ["src-A"], explicit B STILL fails closed.
     const rAfterUnnamed = await h.callTool("cft__im_api.internal.task.create", {});
     assert.notEqual(rAfterUnnamed.isError, true);
     assert.equal(client.calls.at(-1)!.auth, "Bearer tok-A");
@@ -293,13 +345,33 @@ test("group 2: race barrier between markDelivered and steer=false + wakePendingO
     const beforeCalls2 = client.calls.length;
     const rAfterB = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-B" });
     assert.equal(rAfterB.isError, true);
-    assert.equal(client.calls.length, beforeCalls2, "rejected B must never gain authority after replay");
+    assert.equal(client.calls.length, beforeCalls2, "rejected B must never gain authority in Turn 1");
+
+    // End Turn 1 -> start Turn 2 -> markDelivered + confirm frame-B -> Turn 2 succeeds with tok-B!
+    h.endTurn();
+    h.store.markDelivered(h.chatKey, [{ thread: rowB.thread, n: rowB.n, apart: false }]);
+    h.startTurn("turn-2");
+    h.rt.confirmTurnFrames(h.chatKey, "turn-2", ["frame-B"]);
+
+    const rTurn2B = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-B" });
+    assert.notEqual(rTurn2B.isError, true);
+    assert.equal(client.calls.at(-1)!.auth, "Bearer tok-B");
+    assert.deepEqual(client.calls.at(-1)!.meta?.source_message_ids, ["src-B"]);
+
+    const rTurn2Unnamed = await h.callTool("cft__im_api.internal.task.create", {});
+    assert.notEqual(rTurn2Unnamed.isError, true);
+    assert.equal(client.calls.at(-1)!.auth, "Bearer tok-B");
+
+    const beforeOldA = client.calls.length;
+    const rTurn2OldA = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-A" });
+    assert.equal(rTurn2OldA.isError, true);
+    assert.equal(client.calls.length, beforeOldA, "Turn 2 must refuse old Turn 1 A");
   } finally {
     await h.cleanup();
   }
 });
 
-test("group 3: frozen same-ms clock across turn end, dropped idle, handover adoption, late old ACK, and empty Turn 2", async () => {
+test("group 3: frozen same-ms clock across turn end, dropped idle, handover adoption, late/empty ACK, and empty Turn 2 unnamed fail-closed", async () => {
   const frozenMs = 1_700_001_000_000;
   let allowIdle = false;
   const h = setupHarness({
@@ -309,35 +381,50 @@ test("group 3: frozen same-ms clock across turn end, dropped idle, handover adop
   try {
     await h.dispatch("frame-A", "src-A", "tok-A");
     h.startTurn("turn-1");
-    h.rt.confirmTurnFrames(h.chatKey, "turn-1", ["frame-A"]);
+    h.confirmFrames("turn-1", ["frame-A"]);
 
     const client = h.clients[0]!;
     const ok1 = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-A" });
     assert.notEqual(ok1.isError, true);
     assert.equal(client.calls.at(-1)!.auth, "Bearer tok-A");
 
-    // End Turn 1 at the EXACT SAME frozenMs while `idle` send FAILS (`sendNotificationOk() === false`).
+    // End Turn 1 at the EXACT SAME frozenMs while `idle` send FAILS.
     h.endTurn();
     assert.ok(h.notifications.some((n) => n.method === "cmft.draft" && n.params.status === "idle"), "idle attempted");
     const callsAfterEnd = client.calls.length;
     const failEnded = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-A" });
     assert.equal(failEnded.isError, true, "ended turn must fail closed even when idle send failed");
+    const failEndedUnnamed = await h.callTool("cft__im_api.internal.task.create", {});
+    assert.equal(failEndedUnnamed.isError, true, "ended turn must refuse unnamed task.create");
     assert.equal(client.calls.length, callsAfterEnd);
 
     // Start empty Turn 2 at the EXACT SAME frozenMs (no new CMFT frames).
     allowIdle = true;
     h.startTurn("turn-2");
-    // Late old ACK referencing turn-1 must be ignored during turn-2.
+    // Late old ACK referencing turn-1 AND empty turnId ACK must BOTH be ignored during turn-2.
     h.rt.confirmTurnFrames(h.chatKey, "turn-1", ["frame-A"]);
+    h.rt.confirmTurnFrames(h.chatKey, "", ["frame-A"]);
     const failEmpty2 = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-A" });
     assert.equal(failEmpty2.isError, true, "empty Turn 2 must fail closed and ignore late old ACK");
-    assert.equal(client.calls.length, callsAfterEnd);
-    // Unnamed call in empty Turn 2 sees empty _meta.source_message_ids (never falls back to SQLite).
+
+    // Empty Turn 2 unnamed task.create (direct & wrapped) MUST fail closed with ZERO upstream requests!
+    const failEmpty2Unnamed = await h.callTool("cft__im_api.internal.task.create", {});
+    assert.equal(failEmpty2Unnamed.isError, true, "empty Turn 2 unnamed task.create must fail closed");
+    const failEmpty2WrapUnnamed = await h.callTool("cft__cft_tool_call", {
+      name: "im_api.internal.task.create",
+      arguments: {},
+    });
+    assert.equal(failEmpty2WrapUnnamed.isError, true, "empty Turn 2 wrapped unnamed task.create must fail closed");
+    assert.equal(client.calls.length, callsAfterEnd, "none of the empty Turn 2 task.create refusals may reach upstream");
+
+    // Non-task.create call in empty Turn 2 sees empty _meta.source_message_ids and frozen connection headers.
     const rEmptyMeta = await h.callTool("cft__im_api.internal.send_message", { text: "ping" });
     assert.notEqual(rEmptyMeta.isError, true);
     assert.deepEqual(client.calls.at(-1)!.meta?.source_message_ids, []);
+    assert.equal(client.calls.at(-1)!.auth, "Bearer tok-A");
 
-    // Restart/handover adoption: fresh runtime calls start() with running=1 in SQLite -> adopted turn refuses per-frame A.
+    // Restart/handover adoption: fresh runtime calls start() with running=1 in SQLite -> adopted turn refuses explicit & unnamed task.create.
+    const adoptedClients: RecordingMcpClient[] = [];
     const rt2 = new CmftConnectRuntime({
       store: h.store,
       hub: {
@@ -355,7 +442,11 @@ test("group 3: frozen same-ms clock across turn end, dropped idle, handover adop
       } as Json,
       dataDir: h.dir,
       sendNotification: () => true,
-      makeClient: (name, cfg) => new RecordingMcpClient(name, cfg.url, cfg.headers ?? {}),
+      makeClient: (name, cfg) => {
+        const c = new RecordingMcpClient(name, cfg.url, cfg.headers ?? {});
+        adoptedClients.push(c);
+        return c;
+      },
     });
     rt2.start();
     await rt2.syncSessionServers(h.chatKey, [
@@ -363,7 +454,10 @@ test("group 3: frozen same-ms clock across turn end, dropped idle, handover adop
     ]);
     const adoptedTool = rt2.sessionToolsFor(h.chatKey).tools.find((x) => x.description === "[cft] orig:im_api.internal.task.create")!;
     const failAdopted = await adoptedTool.content!(h.chatKey, { source_message_id: "src-A" });
-    assert.equal(failAdopted.isError, true, "adopted turn after handover must fail closed for per-frame source_message_id");
+    assert.equal(failAdopted.isError, true, "adopted turn after handover must fail closed for explicit task.create");
+    const failAdoptedUnnamed = await adoptedTool.content!(h.chatKey, {});
+    assert.equal(failAdoptedUnnamed.isError, true, "adopted turn after handover must fail closed for unnamed task.create");
+    assert.equal(adoptedClients[0]!.calls.length, 0, "adopted fail-closed calls must not hit upstream");
     await rt2.close();
   } finally {
     await h.cleanup();
@@ -375,10 +469,10 @@ test("group 4: 50/51 boundary, unknown/ambiguous IDs, URL change, sse exclusion,
   try {
     await h.dispatch("f-1", "src-1", "tok-1");
     h.startTurn("turn-1");
-    h.rt.confirmTurnFrames(h.chatKey, "turn-1", ["f-1"]);
+    h.confirmFrames("turn-1", ["f-1"]);
     for (let i = 2; i <= 51; i++) {
       await h.dispatch(`f-${i}`, `src-${i}`, `tok-${i}`);
-      h.rt.confirmTurnFrames(h.chatKey, "turn-1", [`f-${i}`]);
+      h.confirmFrames("turn-1", [`f-${i}`]);
     }
     const client = h.clients[0]!;
     const r50 = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-50" });
@@ -392,19 +486,20 @@ test("group 4: 50/51 boundary, unknown/ambiguous IDs, URL change, sse exclusion,
     const rUnk = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-unknown" });
     assert.equal(rUnk.isError, true, "unknown ID must fail closed");
 
-    // Ambiguous duplicate source_message_id in same active turn -> fail closed!
     await h.dispatch("f-dup", "src-10", "tok-dup");
-    h.rt.confirmTurnFrames(h.chatKey, "turn-1", ["f-dup"]);
+    h.confirmFrames("turn-1", ["f-dup"]);
     const rDup = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-10" });
     assert.equal(rDup.isError, true, "ambiguous duplicate source_message_id must fail closed");
     assert.equal(client.calls.length, beforeErrs, "none of the fail-closed calls may reach upstream");
 
-    // URL change -> old-URL frame fails closed.
+    // URL change -> old-URL frame & unnamed task.create (still bound to old URL) fail closed.
     await h.dispatch("f-v2", "src-v2", "tok-v2", "https://comma.example/api/cft/mcp-v2", "http");
     const rOldUrl = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-50" });
     assert.equal(rOldUrl.isError, true, "old-URL frame must fail closed after URL change");
+    const rUnnamedOldUrl = await h.callTool("cft__im_api.internal.task.create", {});
+    assert.equal(rUnnamedOldUrl.isError, true, "unnamed task.create must fail closed on URL mismatch");
 
-    // Transport type="sse" excluded from Route D override (passes through without per-frame override).
+    // Transport type="sse" excluded from Route D override.
     await h.dispatch("f-sse", "src-sse", "tok-sse", "https://comma.example/api/cft/sse", "sse");
     const sseClient = h.clients.at(-1)!;
     const rSse = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-50" });
@@ -480,7 +575,6 @@ test("group 4: 50/51 boundary, unknown/ambiguous IDs, URL change, sse exclusion,
     const pA = remote.callTool("im_api.internal.task.create", { who: "A" }, undefined, undefined, { Authorization: "Bearer tok-A" });
     const pB = remote.callTool("im_api.internal.task.create", { who: "B" }, undefined, undefined, { Authorization: "Bearer tok-B" });
 
-    // Hold BOTH calls at the 404 barrier, mutate shared headers to tok-C, then release both.
     await Promise.all([arrivedA.promise, arrivedB.promise]);
     remote.updateHeaders({ Authorization: "Bearer tok-C" });
     release404.resolve();
@@ -495,11 +589,269 @@ test("group 4: 50/51 boundary, unknown/ambiguous IDs, URL change, sse exclusion,
       if (c.who === "B") assert.equal(c.auth, "Bearer tok-B");
     }
 
-    // Confirm shared headers remained tok-C (unmutated by A or B overrides).
     const resShared = await remote.callTool("im_api.internal.send_message", { who: "S" });
     assert.equal((resShared.content[0] as { text: string }).text, "S:Bearer tok-C:sid-2");
   } finally {
     await remote.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("group 5: auto-nudge running=true rotation, direct SQLite rollback reconciliation, and real MbActor prompt/steer binding", async () => {
+  // 5a. Auto-nudge continuous turn rotation while `sessions.running` stays true.
+  const h = setupHarness();
+  try {
+    await h.dispatch("frame-A", "src-A", "tok-A");
+    const rowA = h.store.db
+      .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts='frame-A'")
+      .get(h.chatKey) as { thread: number; n: number };
+    h.store.markDelivered(h.chatKey, [{ thread: rowA.thread, n: rowA.n, apart: false }]);
+    h.startTurn("turn-1");
+    h.rt.confirmTurnFrames(h.chatKey, "turn-1", ["frame-A"]);
+
+    const client = h.clients[0]!;
+    const ok1 = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-A" });
+    assert.notEqual(ok1.isError, true);
+    assert.equal(client.calls.at(-1)!.auth, "Bearer tok-A");
+
+    // Rotate Turn 1 -> Turn 2 WITHOUT toggling `sessions.running` to false (auto-nudge pattern).
+    h.store.endTurn("turn-1", "completed", null, "all_done", null);
+    h.store.startTurnFor("turn-2", h.chatKey, "nudge", { profile: "p1", person: "alice@example.com", thread: null });
+    h.store.notify(h.chatKey);
+
+    const callsAtRotate = client.calls.length;
+    const failOldA = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-A" });
+    assert.equal(failOldA.isError, true, "auto-nudge Turn 2 must refuse old Turn 1 A");
+    const failUnnamed = await h.callTool("cft__im_api.internal.task.create", {});
+    assert.equal(failUnnamed.isError, true, "empty auto-nudge Turn 2 must refuse unnamed task.create");
+    assert.equal(client.calls.length, callsAtRotate, "zero upstream calls on fail-closed auto-nudge Turn 2");
+
+    // New frame B arrives and confirms on Turn 2 -> succeeds with tok-B!
+    await h.dispatch("frame-B", "src-B", "tok-B");
+    const rowB = h.store.db
+      .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts='frame-B'")
+      .get(h.chatKey) as { thread: number; n: number };
+    h.store.markDelivered(h.chatKey, [{ thread: rowB.thread, n: rowB.n, apart: false }]);
+    h.rt.confirmTurnFrames(h.chatKey, "turn-2", ["frame-B"]);
+    const ok2 = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-B" });
+    assert.notEqual(ok2.isError, true);
+    assert.equal(client.calls.at(-1)!.auth, "Bearer tok-B");
+    assert.deepEqual(client.calls.at(-1)!.meta?.source_message_ids, ["src-B"]);
+
+    // 5b. Direct SQLite rollback simulating `actor_store.pion:913-945` `requeue_unread_steered_k`.
+    await h.dispatch("frame-C", "src-C", "tok-C");
+    const rowC = h.store.db
+      .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts='frame-C'")
+      .get(h.chatKey) as { thread: number; n: number };
+    h.store.markDelivered(h.chatKey, [{ thread: rowC.thread, n: rowC.n, apart: false }]);
+    h.rt.confirmTurnFrames(h.chatKey, "turn-2", ["frame-C"]);
+    const okC = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-C" });
+    assert.notEqual(okC.isError, true);
+    assert.equal(client.calls.at(-1)!.auth, "Bearer tok-C");
+    assert.deepEqual(client.calls.at(-1)!.meta?.source_message_ids, ["src-B", "src-C"]);
+
+    // Bypass TS `store.markUndelivered` and directly UPDATE SQLite + emit session notification (exact file-DB Pion path).
+    h.store.db
+      .prepare("UPDATE deliveries SET delivered_at = NULL WHERE thread = ?1 AND n = ?2 AND session = ?3")
+      .run(rowC.thread, rowC.n, h.chatKey);
+    h.store.notify(h.chatKey);
+
+    const callsAfterRollback = client.calls.length;
+    const failC = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-C" });
+    assert.equal(failC.isError, true, "direct SQLite rollback must immediately revoke C in Turn 2");
+    assert.equal(client.calls.length, callsAfterRollback, "revoked C must not hit upstream");
+
+    const rAfterRollbackUnnamed = await h.callTool("cft__im_api.internal.task.create", {});
+    assert.notEqual(rAfterRollbackUnnamed.isError, true);
+    assert.equal(client.calls.at(-1)!.auth, "Bearer tok-B", "unnamed reverts to tok-B after C rollback");
+    assert.deepEqual(client.calls.at(-1)!.meta?.source_message_ids, ["src-B"], "_meta reverts to [src-B] after C rollback");
+
+    // End Turn 2 -> start Turn 3 -> re-deliver rolled-back C -> Turn 3 succeeds with tok-C!
+    h.store.endTurn("turn-2", "completed", null, "all_done", null);
+    h.store.setRunning(h.chatKey, false);
+    h.store.markDelivered(h.chatKey, [{ thread: rowC.thread, n: rowC.n, apart: false }]);
+    h.startTurn("turn-3");
+    h.rt.confirmTurnFrames(h.chatKey, "turn-3", ["frame-C"]);
+    const ok3C = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-C" });
+    assert.notEqual(ok3C.isError, true);
+    assert.equal(client.calls.at(-1)!.auth, "Bearer tok-C");
+    assert.deepEqual(client.calls.at(-1)!.meta?.source_message_ids, ["src-C"]);
+  } finally {
+    await h.cleanup();
+  }
+
+  // 5c. Real file-DB `Store` + real `MbActor` (`ActorsProgram.openForTest`): overlapping `pendingAndFormat` + `steer=false` -> Turn 2.
+  const h2 = setupHarness();
+  let receive!: (frame: Json) => void;
+  const posted: Json[] = [];
+  const program = ActorsProgram.openForTest(
+    {
+      use(user: Json) { receive = user.said; },
+      post(frame: Json) { posted.push(frame); return true; },
+      hold() {},
+      release() {},
+      kill() {},
+    } as Json,
+    { currentTimeMillisUnsafe: () => 1_700_001_000_000 } as Json,
+  );
+  try {
+    await h2.dispatch("mb-A", "src-mb-A", "tok-mb-A");
+    const rowA = h2.store.db
+      .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts='mb-A'")
+      .get(h2.chatKey) as { thread: number; n: number };
+
+    let steerResult = false;
+    const session = {
+      prompt: async (_text: string) => null,
+      steer: async (_text: string) => steerResult,
+      dispose: async () => {},
+      snapshot: () => null,
+      detach: () => {},
+      busy: () => false,
+    };
+    const actor = program.actor(h2.chatKey, "claude", {
+      store: h2.store,
+      chat: () => undefined,
+      deliveryCardState: async () => null,
+      pendingDeliveries: async (k: string) => h2.store.pendingMessages(k),
+      onTurnFrames: (k: string, t: string, fs: readonly string[]) => h2.rt.confirmTurnFrames(k, t, fs),
+    } as Json);
+    const ready = actor.adopt({ runtime: "claude" } as Json, session as Json, "");
+    const adoption = posted.at(-1);
+    receive({ returned: adoption.call, value: null });
+    await ready;
+    const handle = adoption.args[1].handle as number;
+
+    const askRpc = async (rpc: number, fn: string, args: Json[]) => {
+      receive({ rpc, actor: h2.chatKey, fn, args });
+      for (;;) {
+        const ans = posted.find((x) => x.answer === rpc);
+        if (ans) return ans;
+        await new Promise((r) => setImmediate(r));
+      }
+    };
+
+    // Format batch A (`mb-A`), then before prompt finishes, mark A delivered and dispatch & format overlapping batch B (`mb-B`).
+    h2.startTurn("mb-turn-1");
+    receive({ mirror: h2.chatKey, state: { queued: 0, seen: 0, turn: "mb-turn-1", stale: false, warm: true, deferredEnd: false, codexUpdate: false, agent: handle, idleSince: 0, notices: 0, waiting: false, refill: false, toolsRetry: false, startFailed: false, unread: [], identity: null, runtime: "claude", closed: false } });
+    const fmtA = await askRpc(1, "node.pendingAndFormat", [false]);
+    h2.store.markDelivered(h2.chatKey, [{ thread: rowA.thread, n: rowA.n, apart: false }]);
+
+    await h2.dispatch("mb-B", "src-mb-B", "tok-mb-B");
+    const rowB = h2.store.db
+      .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts='mb-B'")
+      .get(h2.chatKey) as { thread: number; n: number };
+    const fmtB = await askRpc(2, "node.pendingAndFormat", [false]);
+    assert.ok(fmtA.value.text && fmtB.value.text && fmtA.value.text !== fmtB.value.text, "distinct formatted batches");
+
+    // Prompt sends batch A (wrapped in system header) -> must confirm ONLY mb-A (overlapping fmtB must NOT clobber!).
+    await askRpc(3, "agent.prompt", [handle, `System header\n\n${fmtA.value.text}`]);
+    const client = h2.clients[0]!;
+    const rA = await h2.callTool("cft__im_api.internal.task.create", { source_message_id: "src-mb-A" });
+    assert.notEqual(rA.isError, true);
+    assert.equal(client.calls.at(-1)!.auth, "Bearer tok-mb-A");
+    assert.deepEqual(client.calls.at(-1)!.meta?.source_message_ids, ["src-mb-A"]);
+
+    // Steer sends batch B -> returns false -> must NOT confirm mb-B in Turn 1, and must keep mb-B staged for Turn 2!
+    steerResult = false;
+    h2.store.markDelivered(h2.chatKey, [{ thread: rowB.thread, n: rowB.n, apart: false }]);
+    const stRes = await askRpc(4, "agent.steer", [handle, `[2026-12-23] ${fmtB.value.text}`]);
+    assert.equal(stRes.value, false);
+    h2.store.markUndelivered(h2.chatKey, [{ thread: rowB.thread, n: rowB.n, apart: false }]);
+
+    const failB1 = await h2.callTool("cft__im_api.internal.task.create", { source_message_id: "src-mb-B" });
+    assert.equal(failB1.isError, true, "rejected steer B fails closed in Turn 1");
+
+    // End Turn 1 -> start Turn 2 -> format & prompt B -> Turn 2 succeeds with tok-mb-B!
+    h2.endTurn();
+    h2.startTurn("mb-turn-2");
+    receive({ mirror: h2.chatKey, state: { queued: 0, seen: 0, turn: "mb-turn-2", stale: false, warm: true, deferredEnd: false, codexUpdate: false, agent: handle, idleSince: 0, notices: 0, waiting: false, refill: false, toolsRetry: false, startFailed: false, unread: [], identity: null, runtime: "claude", closed: false } });
+    const fmtB2 = await askRpc(5, "node.pendingAndFormat", [false]);
+    h2.store.markDelivered(h2.chatKey, [{ thread: rowB.thread, n: rowB.n, apart: false }]);
+    await askRpc(6, "agent.prompt", [handle, `System header\n\n${fmtB2.value.text}`]);
+
+    const rB2 = await h2.callTool("cft__im_api.internal.task.create", { source_message_id: "src-mb-B" });
+    assert.notEqual(rB2.isError, true);
+    assert.equal(client.calls.at(-1)!.auth, "Bearer tok-mb-B");
+    assert.deepEqual(client.calls.at(-1)!.meta?.source_message_ids, ["src-mb-B"]);
+  } finally {
+    await program.close();
+    await h2.cleanup();
+  }
+});
+
+test("group 6: 513-frame overflow stability, staged>128 overflow fail-closed, and Worker + swarm_task_request exclusion", async () => {
+  const h = setupHarness();
+  try {
+    // 6a. 513 confirmed frames where #1 & #2 share `src-1` and #3..#513 are unique.
+    await h.dispatch("f513-1", "src-1", "tok-1");
+    h.startTurn("turn-513");
+    h.confirmFrames("turn-513", ["f513-1"]);
+    for (let i = 2; i <= 513; i++) {
+      const sid = i === 2 ? "src-1" : `src-${i}`;
+      await h.dispatch(`f513-${i}`, sid, `tok-${i}`);
+      h.confirmFrames("turn-513", [`f513-${i}`]);
+    }
+    const client = h.clients[0]!;
+    const beforeAmb = client.calls.length;
+    const rAmb = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-1" });
+    assert.equal(rAmb.isError, true, "#1/#2 duplicate stays permanently ambiguous after 513 frames");
+    const r52 = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-52" });
+    assert.equal(r52.isError, true, "51st unique ID (src-52) fails closed");
+    assert.equal(client.calls.length, beforeAmb, "zero upstream calls for fail-closed 513 overflow checks");
+
+    const r51 = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-51" });
+    assert.notEqual(r51.isError, true);
+    assert.equal(client.calls.at(-1)!.auth, "Bearer tok-51");
+    assert.equal((client.calls.at(-1)!.meta?.source_message_ids as string[]).length, 50);
+
+    const rUnnamed = await h.callTool("cft__im_api.internal.task.create", {});
+    assert.notEqual(rUnnamed.isError, true);
+    assert.equal(client.calls.at(-1)!.auth, "Bearer tok-513");
+
+    // 6b. `staged` > 128 overflow latches `overflowed` and fails closed on explicit source_message_id.
+    const ovThread = "cmft:router:proj-ov";
+    const ovKey = cmftConnectSessionKey("comma-tt", ovThread);
+    for (let i = 1; i <= 129; i++) {
+      await h.dispatchCustom(ovThread, `fov-${i}`, `ov-${i}`, `tok-ov-${i}`);
+    }
+    h.startTurnFor(ovKey, "turn-ov");
+    h.confirmFrames("turn-ov", ["fov-129"], ovKey);
+    const ovClient = h.clientsByKey.get(ovKey)![0]!;
+    const beforeOv = ovClient.calls.length;
+    const rOv = await h.callToolOn(ovKey, "cft__im_api.internal.task.create", { source_message_id: "ov-129" });
+    assert.equal(rOv.isError, true, "staged > 128 overflow must fail closed on explicit source_message_id");
+    assert.equal(ovClient.calls.length, beforeOv);
+
+    // 6c. Worker & swarm_task_request completely bypass Route D.
+    const cases: { threadKey: string; meta: Record<string, unknown> }[] = [
+      { threadKey: "cmft:worker:proj-w:agent-w", meta: { role: "worker" } },
+      { threadKey: "cmft:router:proj-rw", meta: { role: "worker" } },
+      { threadKey: "cmft:swarm_request:proj-sr", meta: { role: "router" } },
+      { threadKey: "cmft:router:proj-rsr", meta: { role: "router", event_kind: "swarm_task_request" } },
+    ];
+    for (let idx = 0; idx < cases.length; idx++) {
+      const c = cases[idx]!;
+      const k = cmftConnectSessionKey("comma-tt", c.threadKey);
+      await h.dispatchCustom(c.threadKey, `non-1-${idx}`, `src-non-1-${idx}`, "tok-1", c.meta);
+      h.startTurnFor(k, `turn-non-${idx}`);
+      const row1 = h.store.db
+        .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts=?2")
+        .get(k, `non-1-${idx}`) as { thread: number; n: number };
+      h.store.markDelivered(k, [{ thread: row1.thread, n: row1.n, apart: false }]);
+
+      // Second frame arrives during active turn -> headers update in-place immediately (no Route D hold!).
+      await h.dispatchCustom(c.threadKey, `non-2-${idx}`, `src-non-2-${idx}`, "tok-2", c.meta);
+      const cli = h.clientsByKey.get(k)![0]!;
+      assert.equal(cli.headers.Authorization, "Bearer tok-2", `non-ordinary updates headers in-place: ${c.threadKey}`);
+
+      // Calls pass through unmodified with pre-PR SQLite _meta paging (even without confirmTurnFrames).
+      const rPass = await h.callToolOn(k, "cft__im_api.internal.task.create", { source_message_id: "src-anything" });
+      assert.notEqual(rPass.isError, true, `non-ordinary bypasses Route D: ${c.threadKey}`);
+      assert.equal(cli.calls.at(-1)!.auth, "Bearer tok-2");
+      assert.deepEqual(cli.calls.at(-1)!.meta?.source_message_ids, [`src-non-1-${idx}`]);
+    }
+  } finally {
+    await h.cleanup();
   }
 });

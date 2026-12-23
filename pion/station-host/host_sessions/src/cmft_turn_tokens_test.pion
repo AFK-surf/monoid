@@ -1,35 +1,45 @@
 // Deterministic tests for Tightened Route D (`/v1/connect` live-turn per-frame `CmftMcpToken` selection):
 // 1. Cross-channel concurrent A/B: direct dot & double-underscore + 1-layer `cft_tool_call`, non-generalized tools, unnamed default.
-// 2. Race barrier: unconfirmed / steer-rejected frame B + `cmft_wake_replayed` never overwrites A or gains B authority.
-// 3. Cross-turn freeze & boundaries: same-ms frozen clock across turn end, dropped `idle`, handover adoption, late old ACK, empty Turn 2.
-// 4. Concurrency & transport isolation: barrier-synchronized concurrent 404 session reinit retries, HTTP `text/event-stream` response,
-//    50/51 `_meta` truncation boundary, unknown/ambiguous `source_message_id`, connection URL change, and `type: "sse"` exclusion.
+// 2. Race barrier & Turn 2 handoff: unconfirmed / steer-rejected frame B + `cmft_wake_replayed` never overwrites A or gains B
+//    authority in Turn 1, retains B in `staged` for Turn 2, clears Bearer tokens before `settling`, and delivers B on Turn 2.
+// 3. Cross-turn freeze & boundaries: same-ms frozen clock across turn end, dropped `idle`, handover adoption, late/empty ACK,
+//    and empty Turn 2 unnamed `task.create` fail-closed (0 upstream submit).
+// 4. Concurrency & transport isolation: barrier-synchronized concurrent 404 session reinit retries with full HTTP framing reads,
+//    HTTP `text/event-stream` response, 50/51 `_meta` truncation boundary, unknown/ambiguous IDs, URL change, and `type: "sse"` exclusion.
+// 5. Capacity & scope isolation: 513-frame overflow keeping #1/#2 ambiguity & stable first 50, `staged` >128 overflow fail-closed,
+//    and full Worker / `swarm_task_request` bypass.
 import "base_codec"
 import "host_connects"
 import "host_http"
 import "host_runtime"
 import "sql_db"
 import "station_connects"
+import "station_store"
 import "station_sys"
 
-fn tt_seed_session(db : sql_db::Db, dir : String, key : String, now : Int64) -> Map[String, base_codec::Json] {
-  let meta = "{\"project_id\":\"proj-tt\",\"agent_id\":\"agent-tt\",\"cft_session_id\":\"cft-tt\",\"role\":\"router\"}"
+fn tt_seed_custom_session(db : sql_db::Db, dir : String, key : String, thread_key : String, meta : String, thread_id : Int64, now : Int64) -> Map[String, base_codec::Json] {
+  let tok = "tok-tt-" + thread_id.to_string()
   debug_assert(db.run(
-    "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,running,created_at,last_active_at,ws,told_notes) VALUES(?1,'channel','all','TT','alice@example.com','claude','p1',?2,'tok-tt',1,?3,?3,'ws-1',207)",
-    [base_codec::json_str(key), base_codec::json_str(dir), sql_db::int64_to_json(now)],
+    "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,running,created_at,last_active_at,ws,told_notes) VALUES(?1,'channel','all','TT','alice@example.com','claude','p1',?2,?4,1,?3,?3,'ws-1',207)",
+    [base_codec::json_str(key), base_codec::json_str(dir), sql_db::int64_to_json(now), base_codec::json_str(tok)],
   ).is_ok(), "seed session")
   debug_assert(db.run(
-    "INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:router:proj-tt','mcp_only',1,'','{}',?2,'connect','comma-tt',?3)",
-    [base_codec::json_str(key), base_codec::json_str(meta), sql_db::int64_to_json(now)],
+    "INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,?2,'mcp_only',1,'','{}',?3,'connect','comma-tt',?4)",
+    [base_codec::json_str(key), base_codec::json_str(thread_key), base_codec::json_str(meta), sql_db::int64_to_json(now)],
   ).is_ok(), "seed cc")
   debug_assert(db.run(
-    "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT',?1,?1,?2)",
-    [base_codec::json_str(key), sql_db::int64_to_json(now)],
+    "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(?1,'chat','CHAT',?2,?2,?3)",
+    [sql_db::int64_to_json(thread_id), base_codec::json_str(key), sql_db::int64_to_json(now)],
   ).is_ok(), "seed thread")
   match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     _ => panic("missing seeded session")
   }
+}
+
+fn tt_seed_session(db : sql_db::Db, dir : String, key : String, now : Int64) -> Map[String, base_codec::Json] {
+  let meta = "{\"project_id\":\"proj-tt\",\"agent_id\":\"agent-tt\",\"cft_session_id\":\"cft-tt\",\"role\":\"router\"}"
+  tt_seed_custom_session(db, dir, key, "cmft:router:proj-tt", meta, 1L, now)
 }
 
 fn tt_seed_turn(db : sql_db::Db, owner : TurnOwner, key : String, srow : Map[String, base_codec::Json], turn_id : String, now : Int64) -> Unit {
@@ -41,24 +51,30 @@ fn tt_seed_turn(db : sql_db::Db, owner : TurnOwner, key : String, srow : Map[Str
   cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, srow, prep, now, now, turn_id=turn_id)
 }
 
-fn tt_seed_frame(db : sql_db::Db, owner : TurnOwner, key : String, n : Int64, frame_id : String, src_id : String, url : String, bearer : String, now : Int64) -> InputMark {
+fn tt_seed_frame_on(db : sql_db::Db, owner : TurnOwner, key : String, thread_id : Int64, thread_key : String, n : Int64, frame_id : String, src_id : String, url : String, bearer : String, now : Int64, stage : Bool) -> InputMark {
   let meta = base_codec::json_obj([("source_message_id", base_codec::json_str(src_id)), ("sender", base_codec::json_str("alice@example.com"))])
   let mjson = base_codec::json_stringify(meta)
   debug_assert(db.run(
-    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message',?2,'person','alice@example.com','hi',?3)",
-    [sql_db::int64_to_json(n), base_codec::json_str(frame_id), sql_db::int64_to_json(now)],
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,?2,'message',?3,'person','alice@example.com','hi',?4)",
+    [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(n), base_codec::json_str(frame_id), sql_db::int64_to_json(now)],
   ).is_ok(), "seed entry")
   debug_assert(db.run(
-    "INSERT INTO deliveries(thread,n,session) VALUES(1,?1,?2)",
-    [sql_db::int64_to_json(n), base_codec::json_str(key)],
+    "INSERT INTO deliveries(thread,n,session) VALUES(?1,?2,?3)",
+    [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(n), base_codec::json_str(key)],
   ).is_ok(), "seed delivery")
   debug_assert(db.run(
-    "INSERT INTO cloud_channel_inbound(id,chat_key,thread_key,metadata_json,prompt_text,at) VALUES(?1,?2,'cmft:router:proj-tt',?3,'hi',?4)",
-    [base_codec::json_str(frame_id), base_codec::json_str(key), base_codec::json_str(mjson), sql_db::int64_to_json(now)],
+    "INSERT INTO cloud_channel_inbound(id,chat_key,thread_key,metadata_json,prompt_text,at) VALUES(?1,?2,?3,?4,'hi',?5)",
+    [base_codec::json_str(frame_id), base_codec::json_str(key), base_codec::json_str(thread_key), base_codec::json_str(mjson), sql_db::int64_to_json(now)],
   ).is_ok(), "seed inbound")
-  let headers = if bearer != "" { [("Authorization", "Bearer " + bearer)] } else { [] }
-  owner.cmft.stage_frame(key, CmftFrameToken::{ frame_id, thread: 1L, n, metadata: meta, source_message_id: src_id, cft_url: url, cft_headers: headers })
-  InputMark::{ letter: false, thread: sql_db::int64_to_json(1L), n: sql_db::int64_to_json(n) }
+  if stage {
+    let headers = if bearer != "" { [("Authorization", "Bearer " + bearer)] } else { [] }
+    owner.cmft.stage_frame(key, CmftFrameToken::{ frame_id, thread: thread_id, n, metadata: meta, source_message_id: src_id, cft_url: url, cft_headers: headers })
+  }
+  InputMark::{ letter: false, thread: sql_db::int64_to_json(thread_id), n: sql_db::int64_to_json(n) }
+}
+
+fn tt_seed_frame(db : sql_db::Db, owner : TurnOwner, key : String, n : Int64, frame_id : String, src_id : String, url : String, bearer : String, now : Int64) -> InputMark {
+  tt_seed_frame_on(db, owner, key, 1L, "cmft:router:proj-tt", n, frame_id, src_id, url, bearer, now, true)
 }
 
 fn tt_mount_cft(owner : TurnOwner, key : String, kind : String, url : String, bearer : String, now : Int64) -> CmftMcpConn {
@@ -96,6 +112,38 @@ fn tt_ok_auth(r : Result[Option[Array[(String, String)]], String]) -> String {
   match r { Ok(h) => tt_auth_of(h); Err(e) => panic("expected Ok headers, got Err: " + e) }
 }
 
+fn tt_parse_nonneg(s : String) -> Int {
+  let mut acc = 0
+  for i in 0..<s.length() {
+    let ch = s.slice(i, i + 1)
+    let d = if ch == "0" { 0 } else if ch == "1" { 1 } else if ch == "2" { 2 } else if ch == "3" { 3 } else if ch == "4" { 4 } else if ch == "5" { 5 } else if ch == "6" { 6 } else if ch == "7" { 7 } else if ch == "8" { 8 } else if ch == "9" { 9 } else { return acc }
+    acc = acc * 10 + d
+  }
+  acc
+}
+
+fn tt_read_http_req(w : World, peer : Int) -> String {
+  let mut buf = ""
+  while true {
+    let sep = buf.index_of("\r\n\r\n")
+    if sep >= 0 {
+      let head = buf.slice(0, sep)
+      let mut want = 0
+      for line in head.split("\r\n") {
+        let colon = line.index_of(":")
+        if colon > 0 && station_common::ascii_lower(line.slice(0, colon).trim()) == "content-length" {
+          want = tt_parse_nonneg(line.slice(colon + 1, line.length()).trim())
+        }
+      }
+      if buf.length() - (sep + 4) >= want { return buf }
+    }
+    let chunk = tcp_read(w, peer, 16384)
+    if chunk == "" { return buf }
+    buf = buf + chunk
+  }
+  buf
+}
+
 test "cmft_turn_tokens group 1: cross-channel A/B direct, double-underscore, cft_tool_call, non-generalized tools, and unnamed default" (w : World) {
   station_sys::set_world(w)
   let dir = lrm_tmp_dir("sf-cmft-tt-g1")
@@ -116,64 +164,44 @@ test "cmft_turn_tokens group 1: cross-channel A/B direct, double-underscore, cft
   debug_assert(acknowledge(db, owner, key, run, now).is_ok(), "ack B")
 
   let meta = match cmft_call_meta(db, owner, key) { Ok(m) => m; Err(e) => panic("meta: " + e) }
-  let ids = match meta { Some(m) => string_items(prop(m, "source_message_ids")); None => [] }
+  let ids = tt_meta_ids(meta)
   debug_assert(ids == ["src-A", "src-B"], "single source of truth _meta ids: " + ids.join(","))
 
   // Direct dot tool naming A -> tok-A; naming B -> tok-B.
   let args_a = base_codec::json_obj([("source_message_id", base_codec::json_str("src-A"))])
   let args_b = base_codec::json_obj([("source_message_id", base_codec::json_str("src-B"))])
-  match cmft_call_headers(owner, key, "cft", conn, "im_api.internal.task.create", args_a, meta) {
-    Ok(h) => debug_assert(tt_auth_of(h) == "Bearer tok-A", "dot task.create A gets tok-A")
-    Err(e) => panic("dot A: " + e)
-  }
-  match cmft_call_headers(owner, key, "cft", conn, "im_api.internal.task.create", args_b, meta) {
-    Ok(h) => debug_assert(tt_auth_of(h) == "Bearer tok-B", "dot task.create B gets tok-B")
-    Err(e) => panic("dot B: " + e)
-  }
+  debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", args_a)) == "Bearer tok-A", "dot task.create A gets tok-A")
+  debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", args_b)) == "Bearer tok-B", "dot task.create B gets tok-B")
 
   // Direct double-underscore tool naming A -> tok-A.
-  match cmft_call_headers(owner, key, "cft", conn, "im_api__internal__task__create", args_a, meta) {
-    Ok(h) => debug_assert(tt_auth_of(h) == "Bearer tok-A", "underscore task.create A gets tok-A")
-    Err(e) => panic("underscore A: " + e)
-  }
+  debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, "im_api__internal__task__create", args_a)) == "Bearer tok-A", "underscore task.create A gets tok-A")
 
   // One-layer cft_tool_call wrapper (dot & double-underscore) naming A -> tok-A.
   let wrap_dot_a = base_codec::json_obj([("name", base_codec::json_str("im_api.internal.task.create")), ("arguments", args_a)])
   let wrap_us_a = base_codec::json_obj([("name", base_codec::json_str("im_api__internal__task__create")), ("arguments", args_a)])
-  match cmft_call_headers(owner, key, "cft", conn, "cft_tool_call", wrap_dot_a, meta) {
-    Ok(h) => debug_assert(tt_auth_of(h) == "Bearer tok-A", "cft_tool_call dot A gets tok-A")
-    Err(e) => panic("wrap dot A: " + e)
-  }
-  match cmft_call_headers(owner, key, "cft", conn, "cft_tool_call", wrap_us_a, meta) {
-    Ok(h) => debug_assert(tt_auth_of(h) == "Bearer tok-A", "cft_tool_call underscore A gets tok-A")
-    Err(e) => panic("wrap underscore A: " + e)
-  }
+  debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, "cft_tool_call", wrap_dot_a)) == "Bearer tok-A", "cft_tool_call dot A gets tok-A")
+  debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, "cft_tool_call", wrap_us_a)) == "Bearer tok-A", "cft_tool_call underscore A gets tok-A")
 
   // Non-generalized tools (send_message, oauth.start, task_request.create, slack_reply) NEVER switch to A; use last confirmed B.
   for tool in ["im_api.internal.send_message", "oauth.start", "task_request.create", "slack_reply"] {
-    match cmft_call_headers(owner, key, "cft", conn, tool, args_a, meta) {
-      Ok(h) => debug_assert(tt_auth_of(h) == "Bearer tok-B", tool + " must stay on last confirmed B")
-      Err(e) => panic(tool + ": " + e)
-    }
+    debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, tool, args_a)) == "Bearer tok-B", tool + " must stay on last confirmed B")
   }
   let wrap_send_a = base_codec::json_obj([("name", base_codec::json_str("im_api.internal.send_message")), ("arguments", args_a)])
-  match cmft_call_headers(owner, key, "cft", conn, "cft_tool_call", wrap_send_a, meta) {
-    Ok(h) => debug_assert(tt_auth_of(h) == "Bearer tok-B", "wrapped send_message must stay on last confirmed B")
-    Err(e) => panic("wrap send: " + e)
-  }
+  debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, "cft_tool_call", wrap_send_a)) == "Bearer tok-B", "wrapped send_message must stay on last confirmed B")
 
-  // Unnamed task.create uses last confirmed frame (B).
-  match cmft_call_headers(owner, key, "cft", conn, "im_api.internal.task.create", base_codec::json_obj([]), meta) {
-    Ok(h) => debug_assert(tt_auth_of(h) == "Bearer tok-B", "unnamed task.create uses last confirmed B")
-    Err(e) => panic("unnamed: " + e)
-  }
+  // Unnamed task.create (direct & wrapped) uses last confirmed frame (B).
+  debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", base_codec::json_obj([]))) == "Bearer tok-B", "unnamed task.create uses last confirmed B")
+  let wrap_unnamed = base_codec::json_obj([("name", base_codec::json_str("im_api.internal.task.create")), ("arguments", base_codec::json_obj([]))])
+  debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, "cft_tool_call", wrap_unnamed)) == "Bearer tok-B", "wrapped unnamed task.create uses last confirmed B")
   db.close()
 }
 
-test "cmft_turn_tokens group 2: steer rejection + cmft_wake_replayed never overwrites A or grants B authority" (w : World) {
+test "cmft_turn_tokens group 2: steer rejection + cmft_wake_replayed preserves staged B for Turn 2 and clears settling tokens" (w : World) {
   station_sys::set_world(w)
   let dir = lrm_tmp_dir("sf-cmft-tt-g2")
-  let db = cmft_iso_seed_db()
+  let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  debug_assert(cmft_ensure_tables(db).is_ok(), "cmft schema")
   let owner = wt_test_owner(dir)
   let key = "channel:c:comma-tt:cmft:router:proj-tt"
   let url = "https://comma.example/api/cft/mcp"
@@ -196,36 +224,63 @@ test "cmft_turn_tokens group 2: steer rejection + cmft_wake_replayed never overw
   debug_assert(tt_auth_of(Some(conn.get_headers())) == "Bearer tok-A", "mount must not overwrite active turn conn headers before confirm")
   let meta_mid = match cmft_call_meta(db, owner, key) { Ok(m) => m; Err(e) => panic(e) }
   debug_assert(tt_meta_ids(meta_mid) == ["src-A"], "unconfirmed B excluded from _meta")
-  match cmft_call_headers(owner, key, "cft", conn, "im_api.internal.send_message", base_codec::json_obj([]), meta_mid) {
-    Ok(h) => debug_assert(tt_auth_of(h) == "Bearer tok-A", "unnamed call during pending steer stays on A")
-    Err(e) => panic(e)
-  }
+  debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.send_message", base_codec::json_obj([]))) == "Bearer tok-A", "unnamed call during pending steer stays on A")
   let args_b = base_codec::json_obj([("source_message_id", base_codec::json_str("src-B"))])
-  debug_assert(cmft_call_headers(owner, key, "cft", conn, "im_api.internal.task.create", args_b, meta_mid).is_err(), "unconfirmed B fails closed")
+  debug_assert(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", args_b).is_err(), "unconfirmed B fails closed")
 
-  // Steer rejected -> B immediately evicted from staged; cmft_wake_replayed must NOT revive or promote B.
+  // Steer rejected -> B stays in `staged` for Turn 2, `run.steerable = false`, and `cmft_wake_replayed` does NOT promote B into Turn 1.
   handle_turn_steer_rejected(owner, key, "turn-1")
-  debug_assert(!owner.cmft.staged.contains(key), "rejected B evicted from staged")
-  debug_assert(cmft_inbound_delivery_pending(db, key, "frame-B"), "B remains pending in SQLite for replay check")
-  // Confirming after rejection (as if replay/re-ack tried) has nothing staged to promote.
-  owner.cmft.confirm_deliveries(key, "turn-1", [mark_b])
+  debug_assert(!run.steerable && run.pending is None, "steer rejected clears pending and disables steerable")
+  debug_assert(owner.cmft.staged.contains(key), "steer rejection keeps B in staged for Turn 2")
+  debug_assert(cmft_inbound_delivery_pending(db, key, "frame-B"), "B remains pending in SQLite for Turn 2")
+
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(dir, admin)
+  scope(w, fn(s : Scope) -> Unit {
+    cmft_wake_replayed(w, s, engine, db, owner, key, "frame-B")
+  })
+  engine.close()
+  admin.stop()
+
   let meta_after = match cmft_call_meta(db, owner, key) { Ok(m) => m; Err(e) => panic(e) }
-  debug_assert(tt_meta_ids(meta_after) == ["src-A"], "rejected B stays out of _meta")
-  match cmft_call_headers(owner, key, "cft", conn, "im_api.internal.task.create", base_codec::json_obj([]), meta_after) {
-    Ok(h) => debug_assert(tt_auth_of(h) == "Bearer tok-A", "unnamed call after steer rejection stays on A")
-    Err(e) => panic(e)
-  }
-  debug_assert(cmft_call_headers(owner, key, "cft", conn, "im_api.internal.task.create", args_b, meta_after).is_err(), "rejected B fails closed")
-  // Submit path returns immediate isError without touching pool.
+  debug_assert(tt_meta_ids(meta_after) == ["src-A"], "rejected B stays out of Turn 1 _meta after cmft_wake_replayed")
+  debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", base_codec::json_obj([]))) == "Bearer tok-A", "unnamed call after steer rejection stays on A")
+  debug_assert(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", args_b).is_err(), "rejected B fails closed in Turn 1")
   let ch : Channel[host_http::Reply] = Channel::new(1)
   match cmft_submit_call(db, owner, key, "cft", conn, "im_api.internal.task.create", args_b, "1", host_http::Pending::waiting(ch)) {
     Some(res) => debug_assert(prop(res, "isError") is Bool(true), "rejected B fails closed with isError")
     None => panic("rejected B must not submit MCP call")
   }
+
+  // End Turn 1 -> verify Bearer token fields cleared before pushing CmftSettling (P2-1), even while settling waits on flush_gen.
+  let ended_turn = owner.cmft.turns[key]
+  let _ = owner.active.remove(key)
+  cmft_turn_ended_at(db, owner, key, "turn-1", 99L, now + 10L, now + 10L)
+  debug_assert(ended_turn.first50_tokens.length() == 0 && ended_turn.last_confirmed is None && ended_turn.first50_ids.length() == 0 && ended_turn.id_counts.length() == 0, "turn ended clears all Bearer token maps before settling")
+  debug_assert(owner.cmft.settling.length() == 1, "settling holds Turn 1 entry while flush_gen pending")
+  for st in owner.cmft.settling {
+    debug_assert(st.turn.first50_tokens.length() == 0 && st.turn.last_confirmed is None, "settling queue holds zero Bearer tokens")
+  }
+  owner.cmft.settling.clear()
+
+  // Start Turn 2 -> acknowledge staged B -> Turn 2 succeeds with tok-B and refuses old A!
+  tt_seed_turn(db, owner, key, srow, "turn-2", now + 20L)
+  let run2 = Running::{ ..r2_make_run("cc2", "turn-2", ["cc2"]), steerable: true, pending: Some(tt_pending_of([mark_b])) }
+  owner.active.set(key, run2)
+  debug_assert(acknowledge(db, owner, key, run2, now + 20L).is_ok(), "ack B on Turn 2")
+
+  let meta2 = match cmft_call_meta(db, owner, key) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(tt_meta_ids(meta2) == ["src-B"], "Turn 2 _meta has src-B: " + tt_meta_ids(meta2).join(","))
+  debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", args_b)) == "Bearer tok-B", "Turn 2 explicit B gets tok-B")
+  debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", base_codec::json_obj([]))) == "Bearer tok-B", "Turn 2 unnamed task.create gets tok-B")
+  debug_assert(tt_auth_of(Some(conn.get_headers())) == "Bearer tok-B", "Turn 2 updates conn headers to tok-B upon confirmation")
+  let args_a = base_codec::json_obj([("source_message_id", base_codec::json_str("src-A"))])
+  debug_assert(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", args_a).is_err(), "Turn 2 refuses old Turn 1 A")
   db.close()
 }
 
-test "cmft_turn_tokens group 3: frozen same-ms clock across turn end, dropped idle, adoption, late old ACK, and empty Turn 2" (w : World) {
+test "cmft_turn_tokens group 3: frozen same-ms clock across turn end, dropped idle, adoption, late/empty ACK, and empty Turn 2 unnamed fail-closed" (w : World) {
   station_sys::set_world(w)
   let dir = lrm_tmp_dir("sf-cmft-tt-g3")
   let db = cmft_iso_seed_db()
@@ -246,8 +301,7 @@ test "cmft_turn_tokens group 3: frozen same-ms clock across turn end, dropped id
   let run = Running::{ ..r2_make_run("cc1", "turn-1", ["cc1"]), steerable: true, pending: Some(tt_pending_of([mark_a])) }
   debug_assert(acknowledge(db, owner, key, run, frozen_ms).is_ok(), "ack A at frozen_ms")
   let args_a = base_codec::json_obj([("source_message_id", base_codec::json_str("src-A"))])
-  let meta1 = match cmft_call_meta(db, owner, key) { Ok(m) => m; Err(e) => panic(e) }
-  debug_assert(tt_ok_auth(cmft_call_headers(owner, key, "cft", conn, "im_api.internal.task.create", args_a, meta1)) == "Bearer tok-A", "A works in Turn 1")
+  debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", args_a)) == "Bearer tok-A", "A works in Turn 1")
 
   // End Turn 1 at the EXACT SAME frozen_ms while `idle` delivery FAILS (bridge closed -> buffered in pending_idle).
   cmft_turn_ended_at(db, owner, key, "turn-1", 0L, frozen_ms, frozen_ms)
@@ -255,23 +309,40 @@ test "cmft_turn_tokens group 3: frozen same-ms clock across turn end, dropped id
   debug_assert(!owner.cmft.turns.contains(key), "Turn 1 cleared immediately despite dropped idle")
   let meta_ended = match cmft_call_meta(db, owner, key) { Ok(m) => m; Err(e) => panic(e) }
   debug_assert(tt_meta_ids(meta_ended).length() == 0, "ended turn has empty _meta")
-  debug_assert(cmft_call_headers(owner, key, "cft", conn, "im_api.internal.task.create", args_a, meta_ended).is_err(), "ended turn with dropped idle refuses old A")
+  debug_assert(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", args_a).is_err(), "ended turn refuses old A")
+  debug_assert(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", base_codec::json_obj([])).is_err(), "ended turn refuses unnamed task.create")
 
   // Empty Turn 2 starts at the EXACT SAME frozen_ms (no new CMFT frames).
   tt_seed_turn(db, owner, key, srow, "turn-2", frozen_ms)
-  // Late old ACK with turn-1 must be ignored on turn-2 even if a frame is staged.
+  // Late old ACK with turn-1 and empty-turnId ACK must BOTH be ignored on turn-2.
   let mark_stale = tt_seed_frame(db, owner, key, 2L, "frame-stale", "src-A", url, "tok-A", frozen_ms)
   owner.cmft.confirm_deliveries(key, "turn-1", [mark_stale])
+  owner.cmft.confirm_deliveries(key, "", [mark_stale])
   let meta2 = match cmft_call_meta(db, owner, key) { Ok(m) => m; Err(e) => panic(e) }
-  debug_assert(tt_meta_ids(meta2).length() == 0, "empty Turn 2 rejects late old ACK and never falls back to SQLite")
-  debug_assert(cmft_call_headers(owner, key, "cft", conn, "im_api.internal.task.create", args_a, meta2).is_err(), "empty Turn 2 refuses old A")
+  debug_assert(tt_meta_ids(meta2).length() == 0, "empty Turn 2 rejects late & empty ACKs and never falls back to SQLite")
+  debug_assert(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", args_a).is_err(), "empty Turn 2 refuses old A")
 
-  // Restart/handover adoption: drop Turn 2 and adopt running turn -> adopted turn cannot prove live credentials -> refuses old A.
+  // Empty Turn 2 unnamed task.create (direct & wrapped) MUST fail closed with zero upstream submission!
+  let ch1 : Channel[host_http::Reply] = Channel::new(1)
+  match cmft_submit_call(db, owner, key, "cft", conn, "im_api.internal.task.create", base_codec::json_obj([]), "u1", host_http::Pending::waiting(ch1)) {
+    Some(res) => debug_assert(prop(res, "isError") is Bool(true), "empty Turn 2 unnamed task.create fails closed")
+    None => panic("empty Turn 2 unnamed task.create must not submit upstream")
+  }
+  let wrap_unnamed = base_codec::json_obj([("name", base_codec::json_str("im_api.internal.task.create")), ("arguments", base_codec::json_obj([]))])
+  let ch2 : Channel[host_http::Reply] = Channel::new(1)
+  match cmft_submit_call(db, owner, key, "cft", conn, "cft_tool_call", wrap_unnamed, "u2", host_http::Pending::waiting(ch2)) {
+    Some(res) => debug_assert(prop(res, "isError") is Bool(true), "empty Turn 2 wrapped unnamed task.create fails closed")
+    None => panic("empty Turn 2 wrapped unnamed task.create must not submit upstream")
+  }
+  // Non-task.create tools in empty Turn 2 still receive frozen entry connection headers.
+  debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.send_message", base_codec::json_obj([]))) == "Bearer tok-A", "empty Turn 2 send_message freezes entry conn headers")
+
+  // Restart/handover adoption: drop Turn 2 and adopt running turn -> adopted turn refuses both explicit and unnamed task.create.
   let _ = owner.cmft.turns.remove(key)
   cmft_adopt_running_turn_at(db, owner, key, srow, frozen_ms, frozen_ms)
   debug_assert(owner.cmft.turns.contains(key) && owner.cmft.turns[key].adopted, "turn adopted")
-  let meta_adopted = match cmft_call_meta(db, owner, key) { Ok(m) => m; Err(e) => panic(e) }
-  debug_assert(cmft_call_headers(owner, key, "cft", conn, "im_api.internal.task.create", args_a, meta_adopted).is_err(), "adopted turn refuses per-frame A")
+  debug_assert(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", args_a).is_err(), "adopted turn refuses explicit task.create")
+  debug_assert(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", base_codec::json_obj([])).is_err(), "adopted turn refuses unnamed task.create")
   db.close()
 }
 
@@ -294,34 +365,34 @@ test "cmft_turn_tokens group 4: 50/51 boundary, unknown/ambiguous IDs, URL chang
   }
   let run = Running::{ ..r2_make_run("cc1", "turn-1", ["cc1"]), steerable: true, pending: Some(tt_pending_of(marks)) }
   debug_assert(acknowledge(db, owner, key, run, now).is_ok(), "ack 51 frames")
-  let meta51 = match cmft_call_meta(db, owner, key) { Ok(m) => m; Err(e) => panic(e) }
   let a50 = base_codec::json_obj([("source_message_id", base_codec::json_str("src-50"))])
   let a51 = base_codec::json_obj([("source_message_id", base_codec::json_str("src-51"))])
   let a_unk = base_codec::json_obj([("source_message_id", base_codec::json_str("src-unknown"))])
-  debug_assert(tt_ok_auth(cmft_call_headers(owner, key, "cft", conn, "im_api.internal.task.create", a50, meta51)) == "Bearer tok-50", "50th ID succeeds")
-  debug_assert(cmft_call_headers(owner, key, "cft", conn, "im_api.internal.task.create", a51, meta51).is_err(), "51st ID fails closed")
-  debug_assert(cmft_call_headers(owner, key, "cft", conn, "im_api.internal.task.create", a_unk, meta51).is_err(), "unknown ID fails closed")
+  debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", a50)) == "Bearer tok-50", "50th ID succeeds")
+  debug_assert(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", a51).is_err(), "51st ID fails closed")
+  debug_assert(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", a_unk).is_err(), "unknown ID fails closed")
 
   // Ambiguous source_message_id (second frame reuses src-10 -> 2 matches -> fail closed!).
   let dup_mark = tt_seed_frame(db, owner, key, 52L, "f-dup", "src-10", url, "tok-dup", now)
   run.pending = Some(tt_pending_of([dup_mark]))
   debug_assert(acknowledge(db, owner, key, run, now).is_ok(), "ack dup")
   let a10 = base_codec::json_obj([("source_message_id", base_codec::json_str("src-10"))])
-  debug_assert(cmft_call_headers(owner, key, "cft", conn, "im_api.internal.task.create", a10, meta51).is_err(), "ambiguous duplicate source_message_id fails closed")
+  debug_assert(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", a10).is_err(), "ambiguous duplicate source_message_id fails closed")
 
-  // URL change -> old-URL frame fails closed.
+  // URL change -> old-URL frame & unnamed task.create (still pointing to old URL) fail closed.
   let conn_v2 = tt_mount_cft(owner, key, "http", "https://comma.example/api/cft/mcp-v2", "tok-v2", now)
-  debug_assert(cmft_call_headers(owner, key, "cft", conn_v2, "im_api.internal.task.create", a50, meta51).is_err(), "old-URL frame fails closed after URL change")
+  debug_assert(cmft_call_headers(db, owner, key, "cft", conn_v2, "im_api.internal.task.create", a50).is_err(), "old-URL frame fails closed after URL change")
+  debug_assert(cmft_call_headers(db, owner, key, "cft", conn_v2, "im_api.internal.task.create", base_codec::json_obj([])).is_err(), "unnamed task.create fails closed on URL mismatch")
 
   // Transport type="sse" excluded from override.
   let conn_sse = tt_mount_cft(owner, key, "sse", url, "tok-sse", now)
-  match cmft_call_headers(owner, key, "cft", conn_sse, "im_api.internal.task.create", a50, meta51) {
+  match cmft_call_headers(db, owner, key, "cft", conn_sse, "im_api.internal.task.create", a50) {
     Ok(None) => ()
     _ => panic("type=sse must not use Route D override")
   }
   db.close()
 
-  // Real loopback HTTP server: concurrent 404 session reinit retries + text/event-stream response + zero shared header mutation.
+  // Real loopback HTTP server: full header+body framing read, concurrent 404 session reinit retries + text/event-stream response.
   let lfd = tcp_listen(w, "127.0.0.1", 0)
   debug_assert(lfd >= 0, "tcp_listen")
   let port = tcp_local_port(w, lfd)
@@ -333,7 +404,6 @@ test "cmft_turn_tokens group 4: 50/51 boundary, unknown/ambiguous IDs, URL chang
   let res_b : Channel[String] = Channel::new(1)
   let seen_auths : Mutex[Array[(String, String)]] = Mutex::new([])
   let init_count = AtomicInt::new(0)
-  let expired_phase = AtomicInt::new(0)
   let srv_done = AtomicInt::new(0)
 
   scope(w, fn(s : Scope) -> Unit {
@@ -342,7 +412,7 @@ test "cmft_turn_tokens group 4: 50/51 boundary, unknown/ambiguous IDs, URL chang
         let peer = tcp_accept(w, lfd)
         if peer < 0 { break }
         spawn(s, fn() -> Unit {
-          let raw = tcp_read(w, peer, 16384)
+          let raw = tt_read_http_req(w, peer)
           let mut auth = ""
           let mut sid = ""
           let mut body = ""
@@ -371,12 +441,10 @@ test "cmft_turn_tokens group 4: 50/51 boundary, unknown/ambiguous IDs, URL chang
             let who = field(prop(prop(msg, "params"), "arguments"), "who")
             seen_auths.with_lock(fn(xs) { xs.push((who + ":" + sid, auth)) })
             if sid == "sid-1" {
-              // Synchronize both concurrent calls at the 404 barrier before releasing both!
               let _ = arrived.send(who)
               let _ = release_404.recv()
               let _ = tcp_write(w, peer, "HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nexpired")
             } else {
-              // Return HTTP text/event-stream SSE response for call B, JSON for call A.
               let payload = base_codec::json_stringify(base_codec::json_obj([
                 ("jsonrpc", base_codec::json_str("2.0")), ("id", id_j),
                 ("result", base_codec::json_obj([("content", base_codec::json_arr([base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str(who + ":" + auth + ":" + sid))])]))])),
@@ -396,11 +464,7 @@ test "cmft_turn_tokens group 4: 50/51 boundary, unknown/ambiguous IDs, URL chang
       }
     })
 
-    // Initial handshake establishes sid-1.
     debug_assert(live_conn.initialize_http(w, 5000).is_ok(), "init sid-1")
-    expired_phase.store(1)
-
-    // Launch two concurrent calls with distinct per-call header snapshots (tok-A and tok-B).
     spawn(s, fn() -> Unit {
       let r = live_conn.call(w, "im_api.internal.task.create", base_codec::json_obj([("who", base_codec::json_str("A"))]), None, headers_override=Some([("Authorization", "Bearer tok-A")]))
       let _ = res_a.send(base_codec::json_stringify(r))
@@ -410,7 +474,6 @@ test "cmft_turn_tokens group 4: 50/51 boundary, unknown/ambiguous IDs, URL chang
       let _ = res_b.send(base_codec::json_stringify(r))
     })
 
-    // Wait until BOTH calls are held at the 404 barrier, mutate shared conn headers to tok-C, then release both.
     let _ = arrived.recv()
     let _ = arrived.recv()
     live_conn.set_headers([("Authorization", "Bearer tok-C")])
@@ -424,7 +487,6 @@ test "cmft_turn_tokens group 4: 50/51 boundary, unknown/ambiguous IDs, URL chang
     debug_assert(tt_auth_of(Some(live_conn.get_headers())) == "Bearer tok-C", "shared conn.state.headers untouched by overrides")
     debug_assert(init_count.load() == 2, "singleflight 404 reinit ran exactly once: " + init_count.load().to_string())
 
-    // Verify zero cross-contamination on both initial 404 attempts and post-reinit retries.
     seen_auths.with_lock(fn(xs) {
       debug_assert(xs.length() == 4, "2 initial + 2 retried calls")
       for item in xs {
@@ -433,7 +495,6 @@ test "cmft_turn_tokens group 4: 50/51 boundary, unknown/ambiguous IDs, URL chang
       }
     })
 
-    // Exercise `CmftMcpWork::CallWith` + `cmft_encode_headers` / `cmft_decode_headers` end-to-end across WaitPool job runner.
     let job_ch : Channel[host_http::Reply] = Channel::new(1)
     let job = CmftMcpJob::new(
       live_conn,
@@ -456,4 +517,81 @@ test "cmft_turn_tokens group 4: 50/51 boundary, unknown/ambiguous IDs, URL chang
     let _ = host_connects::http_request_head_cancel(w, host_runtime::CancelToken::new(), "GET", http_url, [], "", 500)
   })
   tcp_close(w, lfd)
+}
+
+test "cmft_turn_tokens group 5: 513-frame overflow stability, staged>128 overflow fail-closed, and Worker + swarm_task_request exclusion" (w : World) {
+  station_sys::set_world(w)
+  let dir = lrm_tmp_dir("sf-cmft-tt-g5")
+  let db = cmft_iso_seed_db()
+  let owner = wt_test_owner(dir)
+  let url = "https://comma.example/api/cft/mcp"
+  let now = 1700001000000L
+
+  // 5a: 513 confirmed frames where #1 & #2 share `src-1` and #3..#513 are unique -> #1/#2 stay ambiguous, first50 stays stable.
+  let key = "channel:c:comma-tt:cmft:router:proj-513"
+  let srow = tt_seed_custom_session(db, dir, key, "cmft:router:proj-513", "{\"project_id\":\"proj-513\",\"agent_id\":\"agent-tt\",\"cft_session_id\":\"cft-tt\",\"role\":\"router\"}", 10L, now)
+  let conn = tt_mount_cft(owner, key, "http", url, "tok-init", now)
+  tt_seed_turn(db, owner, key, srow, "turn-513", now)
+  let run = Running::{ ..r2_make_run("cc513", "turn-513", ["cc513"]), steerable: true, pending: None }
+
+  let mut batch : Array[InputMark] = []
+  for i in 1..=513 {
+    let sid = if i <= 2 { "src-1" } else { "src-" + i.to_string() }
+    batch.push(tt_seed_frame_on(db, owner, key, 10L, "cmft:router:proj-513", i.to_int64(), "f513-" + i.to_string(), sid, url, "tok-" + i.to_string(), now, true))
+    if batch.length() == 64 || i == 513 {
+      run.pending = Some(tt_pending_of(batch))
+      debug_assert(acknowledge(db, owner, key, run, now).is_ok(), "ack 513 batch")
+      batch = []
+    }
+  }
+  let meta513 = match cmft_call_meta(db, owner, key) { Ok(m) => m; Err(e) => panic(e) }
+  let ids513 = tt_meta_ids(meta513)
+  debug_assert(ids513.length() == 50 && ids513[0] == "src-1" && ids513[49] == "src-51", "stable first 50 after 513 frames")
+  debug_assert(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", base_codec::json_obj([("source_message_id", base_codec::json_str("src-1"))])).is_err(), "#1/#2 duplicate stays permanently ambiguous after 513 frames")
+  debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", base_codec::json_obj([("source_message_id", base_codec::json_str("src-51"))]))) == "Bearer tok-51", "50th unique ID (src-51) stays selectable")
+  debug_assert(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", base_codec::json_obj([("source_message_id", base_codec::json_str("src-52"))])).is_err(), "51st unique ID (src-52) fails closed")
+  debug_assert(tt_ok_auth(cmft_call_headers(db, owner, key, "cft", conn, "im_api.internal.task.create", base_codec::json_obj([]))) == "Bearer tok-513", "unnamed task.create uses last_confirmed (#513)")
+
+  // 5b: `staged` > 128 overflow latches `overflowed = true` and fails closed on explicit source_message_id.
+  let ov_key = "channel:c:comma-tt:cmft:router:proj-ov"
+  let ov_srow = tt_seed_custom_session(db, dir, ov_key, "cmft:router:proj-ov", "{\"role\":\"router\"}", 11L, now)
+  let ov_conn = tt_mount_cft(owner, ov_key, "http", url, "tok-init", now)
+  let mut last_mark = InputMark::{ letter: false, thread: sql_db::int64_to_json(11L), n: sql_db::int64_to_json(1L) }
+  for i in 1..=129 {
+    last_mark = tt_seed_frame_on(db, owner, ov_key, 11L, "cmft:router:proj-ov", i.to_int64(), "fov-" + i.to_string(), "ov-" + i.to_string(), url, "tok-ov-" + i.to_string(), now, true)
+  }
+  tt_seed_turn(db, owner, ov_key, ov_srow, "turn-ov", now)
+  let ov_run = Running::{ ..r2_make_run("ccov", "turn-ov", ["ccov"]), steerable: true, pending: Some(tt_pending_of([last_mark])) }
+  debug_assert(acknowledge(db, owner, ov_key, ov_run, now).is_ok(), "ack overflow frame")
+  debug_assert(cmft_call_headers(db, owner, ov_key, "cft", ov_conn, "im_api.internal.task.create", base_codec::json_obj([("source_message_id", base_codec::json_str("ov-129"))])).is_err(), "staged overflow fails closed on explicit source_message_id")
+
+  // 5c: Worker & swarm_task_request completely bypass Route D.
+  let non_ordinary : Array[(String, String, String, Int64)] = [
+    ("channel:c:comma-tt:cmft:worker:proj-w:agent-w", "cmft:worker:proj-w:agent-w", "{\"role\":\"worker\"}", 20L),
+    ("channel:c:comma-tt:cmft:router:proj-rw", "cmft:router:proj-rw", "{\"role\":\"worker\"}", 21L),
+    ("channel:c:comma-tt:cmft:swarm_request:proj-sr", "cmft:swarm_request:proj-sr", "{\"role\":\"router\"}", 22L),
+    ("channel:c:comma-tt:cmft:router:proj-rsr", "cmft:router:proj-rsr", "{\"role\":\"router\",\"event_kind\":\"swarm_task_request\"}", 23L),
+  ]
+  for case_item in non_ordinary {
+    let (ckey, ctkey, cmeta, ctid) = case_item
+    let meta_j = match base_codec::json_parse(cmeta) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+    debug_assert(!cmft_is_ordinary_router(meta_j, ctkey), "must NOT classify as ordinary router: " + ctkey)
+    let csrow = tt_seed_custom_session(db, dir, ckey, ctkey, cmeta, ctid, now)
+    let cconn = tt_mount_cft(owner, ckey, "http", url, "tok-1", now)
+    tt_seed_turn(db, owner, ckey, csrow, "turn-" + ctid.to_string(), now)
+    // Mount updates headers in-place during active turn (no Route D hold).
+    owner.cmft.mount(ckey, [CmftMcpSpec::{ name: "cft", kind: "http", url, headers: [("Authorization", "Bearer tok-2")] }], now)
+    debug_assert(tt_auth_of(Some(cconn.get_headers())) == "Bearer tok-2", "non-ordinary router updates headers in-place during active turn: " + ctkey)
+    // Deliver a frame in SQLite without Route D staging -> _meta reads via SQLite paging and call_headers returns Ok(None).
+    let m1 = tt_seed_frame_on(db, owner, ckey, ctid, ctkey, 1L, "fn-" + ctid.to_string(), "src-non-" + ctid.to_string(), url, "tok-2", now + 5L, false)
+    let crun = Running::{ ..r2_make_run("ccn", "turn-" + ctid.to_string(), ["ccn"]), steerable: true, pending: Some(tt_pending_of([m1])) }
+    debug_assert(acknowledge(db, owner, ckey, crun, now + 5L).is_ok(), "ack non-ordinary")
+    let cmeta_out = match cmft_call_meta(db, owner, ckey) { Ok(m) => m; Err(e) => panic(e) }
+    debug_assert(tt_meta_ids(cmeta_out) == ["src-non-" + ctid.to_string()], "non-ordinary router uses pre-PR SQLite _meta paging: " + ctkey)
+    match cmft_call_headers(db, owner, ckey, "cft", cconn, "im_api.internal.task.create", base_codec::json_obj([("source_message_id", base_codec::json_str("src-unknown"))])) {
+      Ok(None) => ()
+      _ => panic("non-ordinary router must bypass Route D header interception: " + ctkey)
+    }
+  }
+  db.close()
 }

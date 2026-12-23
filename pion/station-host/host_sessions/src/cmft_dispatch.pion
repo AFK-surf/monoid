@@ -369,13 +369,15 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
     cmft_wake_replayed(w, s, engine, db, owner, key, msg.id)
     return Ok(ok)
   }
-  let mut cft_url = ""
-  let mut cft_headers : Array[(String, String)] = []
-  match mcp {
-    Some(specs) => { for sp in specs { if sp.name == "cft" && sp.kind == "http" { cft_url = sp.url; cft_headers = clone_headers(sp.headers); break } } }
-    None => ()
+  if cmft_is_ordinary_router(msg.metadata, msg.thread_key) {
+    let mut cft_url = ""
+    let mut cft_headers : Array[(String, String)] = []
+    match mcp {
+      Some(specs) => { for sp in specs { if sp.name == "cft" && sp.kind == "http" { cft_url = sp.url; cft_headers = clone_headers(sp.headers); break } } }
+      None => ()
+    }
+    owner.cmft.stage_frame(key, CmftFrameToken::{ frame_id: msg.id, thread: tid, n: entry_n, metadata: msg.metadata, source_message_id: field(msg.metadata, "source_message_id").trim(), cft_url, cft_headers })
   }
-  owner.cmft.stage_frame(key, CmftFrameToken::{ frame_id: msg.id, thread: tid, n: entry_n, metadata: msg.metadata, source_message_id: field(msg.metadata, "source_message_id").trim(), cft_url, cft_headers })
   // (its instructions, runs or host isolation changed: its process opened again before the turn)
   if existed && (instr_changed || cfg_changed || mode_changed) { cmft_reopen(owner, key) }
   if msg.session_mcp.is_some() { let _ = owner.cmft.hydrated_empty.remove(key) }

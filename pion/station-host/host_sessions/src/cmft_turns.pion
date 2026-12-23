@@ -41,6 +41,7 @@ struct CmftTurn {
   seq : Int64
   turn_id : String
   adopted : Bool
+  ordinary_router : Bool
   key : String
   thread_key : String
   connect_id : String
@@ -56,7 +57,11 @@ struct CmftTurn {
   after_rowid : Int64
   base : CmftUsage
   buckets : Map[String, (String, Bool, Int64)]
-  confirmed : Array[CmftFrameToken]
+  first50_ids : Array[String]
+  id_counts : Map[String, Int]
+  first50_tokens : Map[String, CmftFrameToken]
+  mut last_confirmed : Option[CmftFrameToken]
+  mut overflowed : Bool
   mut tool_calls : Int
   mut preview : String
   mut last_draft_ms : Int64
@@ -213,11 +218,15 @@ fn cmft_turn_started_on(db : sql_db::Db, state : CmftState, bridge : host_connec
     _ => ()
   }
   state.seq = state.seq + 1L
+  let tk = { let s = text_column(cc, "thread_key"); if s != "" { s } else { station_connects::cloud_channel_thread_key(key).unwrap_or("") } }
+  let ordinary_router = cmft_is_ordinary_router(meta, tk)
   let t = CmftTurn::{
-    seq: state.seq, turn_id: tid, adopted, key, thread_key: { let tk = text_column(cc, "thread_key"); if tk != "" { tk } else { station_connects::cloud_channel_thread_key(key).unwrap_or("") } },
+    seq: state.seq, turn_id: tid, adopted, ordinary_router, key, thread_key: tk,
     connect_id: text_column(cc, "connect_id"), project_id: field(meta, "project_id").trim(), agent_id: field(meta, "agent_id").trim(),
     cft_session_id: field(meta, "cft_session_id").trim(), role: field(meta, "role").trim(), conversation_id: field(meta, "conversation_id").trim(),
-    runtime: text_column(row, "runtime"), model: text_column(row, "model"), started_at: started, after_at, after_rowid, base: cur, buckets, confirmed: [],
+    runtime: text_column(row, "runtime"), model: text_column(row, "model"), started_at: started, after_at, after_rowid, base: cur, buckets,
+    first50_ids: [], id_counts: Map::new(), first50_tokens: Map::new(), last_confirmed: None,
+    overflowed: ordinary_router && !adopted && state.staged_overflow.contains(key),
     tool_calls: 0, preview: "", last_draft_ms: 0L, last_sent: "", suppress: kind == "title" || kind == "nudge", text_steps: [], tool_steps: [],
     heartbeat_at: now_mono + CMFT_DRAFT_HEARTBEAT_MS,
   }
@@ -315,6 +324,10 @@ fn cmft_turn_ended_at(db : sql_db::Db, owner : TurnOwner, key : String, turn_id 
   }
   if t.preview != "" && t.preview != t.last_sent { owner.cmft.draft(owner, t, "working", t.preview, now, None) }
   owner.cmft.draft(owner, t, "idle", "", now, None)
+  t.first50_ids.clear()
+  t.id_counts.clear()
+  t.first50_tokens.clear()
+  t.last_confirmed = None
   let st = CmftSettling::{ turn: t, turn_id, ended_at: now, flush_gen, retry_at_mono: 0L, backoff_ms: CMFT_USAGE_RETRY_MIN_MS }
   owner.cmft.settling.push(st)
   let _ = cmft_settle_tick_on(db, owner.cmft, owner.comma_bridge, now_mono)
