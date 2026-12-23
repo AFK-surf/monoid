@@ -422,11 +422,31 @@ run_with_retry() {
 
 case "$part" in
   api|admin)
+    set -- "$part"
+    # An older private revision remains a valid rollback and uses its own admin builder.
+    if [ "$part" = admin ] && [ "${STILLFAIL_CLOUD:-}" = monoid ] && [ -f "$ent/admin/build-web.sh" ]; then
+      tools_temp="${RUNNER_TEMP:-$work/runner-temp}"
+      mkdir -p "$tools_temp"
+      : > "$log"
+      rc=0
+      (
+        read_token=${PION_TOKEN:-}
+        strip_deploy_secrets
+        unset STILLFAIL_DEPLOY_DIR
+        cd "$ent" || exit 1
+        RUNNER_TEMP="$tools_temp" PION_TOKEN="$read_token" bash scripts/web-tools.sh || exit 1
+        unset read_token
+        . "$tools_temp/org-tools/env" || exit 1
+        STILLFAIL_ADMIN_UI=invar python3 cloud/deploy.py --build-only admin
+      ) >> "$log" 2>&1 || rc=$?
+      if [ "$rc" -ne 0 ]; then fail_step "admin build" "$rc"; fi
+      set -- --skip-build "$part"
+    fi
     unset PION_TOKEN
     if [ "$dry_run" = 1 ]; then
-      run_with_retry "$part" python3 "$ent/cloud/deploy.py" --dry-run "$part"
+      run_with_retry "$part" python3 "$ent/cloud/deploy.py" --dry-run "$@"
     else
-      run_with_retry "$part" python3 "$ent/cloud/deploy.py" "$part"
+      run_with_retry "$part" python3 "$ent/cloud/deploy.py" "$@"
     fi
     ;;
   org)

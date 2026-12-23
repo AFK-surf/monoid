@@ -47,6 +47,7 @@ type FixtureOpts = {
   withCloudModules?: boolean;
   withCloudWrangler?: boolean;
   withDist?: boolean;
+  withAdminBuilder?: boolean;
   withPreDeployCheck?: boolean;
   useRealGit?: boolean;
 };
@@ -154,6 +155,10 @@ if (process.env.FAKE_GIT_FAIL === "1" && args.includes("fetch")) {
 }
 if (args[0] === "init" && args[1] === "-q" && args[2]) {
   fs.mkdirSync(path.join(args[2], ".git"), { recursive: true });
+  if (${Boolean(opts.withAdminBuilder)}) {
+    fs.mkdirSync(path.join(args[2], "admin"), { recursive: true });
+    fs.writeFileSync(path.join(args[2], "admin", "build-web.sh"), "");
+  }
   if (${opts.withPreDeployCheck !== false}) {
     const scriptsDir = path.join(args[2], "scripts");
     fs.mkdirSync(scriptsDir, { recursive: true });
@@ -747,6 +752,28 @@ test("runs pre-deploy-check.sh with target part on --dry-run and proceeds to dep
       assert.equal(check.stillfailCloud, extraEnv.STILLFAIL_CLOUD);
     } else {
       assert.equal(check.stillfailCloud, null);
+    }
+  }
+});
+
+test("only Monoid with a compatible private revision prebuilds admin assets", (t) => {
+  for (const [cloud, withAdminBuilder, expected] of [
+    ["monoid", true, true], ["monoid", false, false], ["", true, false],
+  ] as const) {
+    const f = setupFixture({ withAdminBuilder });
+    t.after(f.cleanup);
+    const result = f.run(["--dry-run", "admin"], { STILLFAIL_CLOUD: cloud, PION_TOKEN: "fixture" });
+    assert.equal(result.status, 0, result.stderr);
+    const calls = f.readTrace().filter((c) => c.tool === "python3");
+    assert.deepEqual(calls.map((c) => c.args.slice(1)), expected
+      ? [["--build-only", "admin"], ["--dry-run", "--skip-build", "admin"]]
+      : [["--dry-run", "admin"]]);
+    if (expected) {
+      const [build] = calls;
+      assert.equal(build.hasPionTokenEnv, false);
+      assert.equal(build.hasDeployKeyEnv, false);
+      assert.equal(build.cfTokenSet, false);
+      assert.deepEqual(build.deployFiles, []);
     }
   }
 });
