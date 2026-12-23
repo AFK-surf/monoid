@@ -213,257 +213,275 @@ fn gc_build_delta(
       Some(t) => t
       None => return Ok(None)
     }
-    let tws = gc_str(thread, "ws")
-    if tws != b.ws || !garden_eligible_ws(tws) { return Ok(None) }
-    match base_codec::json_get(thread, "cloud_evicted_at") {
-      Some(base_codec::Json::Num(_, _)) => return Ok(None)
-      _ => ()
-    }
-    let page_lim = GARDEN_DELTA_PAGE_ROWS
+    gc_build_delta_loaded(station_db, sync_db, caps, b, home_ws, thread_id, thread, cur, address)
+  })
+}
 
-    // 1. Entries (PK prefix scan).
-    let entry_rows : Array[base_codec::Json] = []
-    let e_trunc = match station_db.all(
-      "SELECT * FROM entries WHERE thread = ?1 AND n > ?2 ORDER BY n ASC LIMIT " + (page_lim + 1).to_string(),
-      [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(cur.state.entry_n)],
+fn gc_build_delta_loaded(
+  station_db : sql_db::Db,
+  sync_db : sql_db::Db,
+  caps : GcStationCaps,
+  b : GcBinding,
+  home_ws : String,
+  thread_id : Int64,
+  thread : base_codec::Json,
+  cur : GcThreadCursorRow,
+  address : String,
+) -> Result[Option[GcDeltaPlan], String] {
+  let tws = gc_str(thread, "ws")
+  if tws != b.ws || !garden_eligible_ws(tws) { return Ok(None) }
+  match base_codec::json_get(thread, "cloud_evicted_at") {
+    Some(base_codec::Json::Num(_, _)) => return Ok(None)
+    _ => ()
+  }
+  let page_lim = GARDEN_DELTA_PAGE_ROWS
+
+  // 1. Entries (PK prefix scan).
+  let entry_rows : Array[base_codec::Json] = []
+  let e_trunc = match station_db.all(
+    "SELECT * FROM entries WHERE thread = ?1 AND n > ?2 ORDER BY n ASC LIMIT " + (page_lim + 1).to_string(),
+    [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(cur.state.entry_n)],
+  ) {
+    Ok(rows) => {
+      let trunc = rows.length() > page_lim
+      let take = if trunc { page_lim } else { rows.length() }
+      for i in 0..<take { entry_rows.push(gc_row_to_json(rows[i])) }
+      trunc
+    }
+    Err(e) => return Err(e.message)
+  }
+
+  // 2. Letters (PK prefix scan, optional table; project only read columns and defer `letter_deliveries` to `way=="in"`).
+  let letter_rows : Array[base_codec::Json] = []
+  let l_trunc = if caps.has_letters {
+    match station_db.all(
+      "SELECT n, author_kind, author, text, attachments, at, letter FROM letters WHERE thread = ?1 AND n > ?2 ORDER BY n ASC LIMIT " + (page_lim + 1).to_string(),
+      [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(cur.state.letter_n)],
     ) {
       Ok(rows) => {
         let trunc = rows.length() > page_lim
         let take = if trunc { page_lim } else { rows.length() }
-        for i in 0..<take { entry_rows.push(gc_row_to_json(rows[i])) }
+        for i in 0..<take { letter_rows.push(gc_row_to_json(rows[i])) }
         trunc
       }
       Err(e) => return Err(e.message)
     }
+  } else {
+    false
+  }
 
-    // 2. Letters (PK prefix scan, optional table).
-    let letter_rows : Array[base_codec::Json] = []
-    let l_trunc = if caps.has_letters {
-      let rec_col = if caps.has_letter_deliveries {
-        "(SELECT session FROM letter_deliveries d WHERE d.thread = l.thread AND d.n = l.n LIMIT 1) AS recipient"
-      } else {
-        "'' AS recipient"
-      }
-      match station_db.all(
-        "SELECT l.*, " + rec_col + " FROM letters l WHERE l.thread = ?1 AND l.n > ?2 ORDER BY l.n ASC LIMIT " + (page_lim + 1).to_string(),
-        [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(cur.state.letter_n)],
-      ) {
-        Ok(rows) => {
-          let trunc = rows.length() > page_lim
-          let take = if trunc { page_lim } else { rows.length() }
-          for i in 0..<take { letter_rows.push(gc_row_to_json(rows[i])) }
-          trunc
-        }
-        Err(e) => return Err(e.message)
-      }
+  // 3. Declared ended turns: separate initial chronological replay (`turn_seq == 0`, frozen `seq <= ceiling`
+  //    ordered by `(ended_at ASC, turn_id ASC)`) from incremental `turn_sync_seq` updates (`seq > turn_seq`).
+  let mut eff_hist_ceiling = 0L
+  let mut eff_hist_at = 0L
+  let mut eff_hist_id = ""
+  let mut base_turn_seq = cur.state.turn_seq
+  let (turn_rows, t_trunc) = if cur.state.turn_seq == 0L {
+    let ceiling = if cur.state.turn_hist_ceiling > 0L {
+      cur.state.turn_hist_ceiling
     } else {
-      false
+      gc_max_turn_seq(station_db, caps, thread_id)?
     }
-
-    // 3. Declared ended turns: separate initial chronological replay (`turn_seq == 0`, frozen `seq <= ceiling`
-    //    ordered by `(ended_at ASC, turn_id ASC)`) from incremental `turn_sync_seq` updates (`seq > turn_seq`).
-    let mut eff_hist_ceiling = 0L
-    let mut eff_hist_at = 0L
-    let mut eff_hist_id = ""
-    let mut base_turn_seq = cur.state.turn_seq
-    let (turn_rows, t_trunc) = if cur.state.turn_seq == 0L {
-      let ceiling = if cur.state.turn_hist_ceiling > 0L {
-        cur.state.turn_hist_ceiling
+    if ceiling == 0L {
+      ([], false)
+    } else {
+      let h_at = if cur.state.turn_hist_ceiling > 0L { cur.state.turn_hist_at } else { 0L }
+      let h_id = if cur.state.turn_hist_ceiling > 0L { cur.state.turn_hist_id } else { "" }
+      let (hrows, htrunc) = gc_query_turns_hist_page(station_db, caps, thread_id, ceiling, h_at, h_id, page_lim)?
+      if hrows.length() == 0 && !htrunc {
+        // Historical slice exhausted (e.g. remaining rows were updated past `ceiling`): fall through to incremental.
+        base_turn_seq = ceiling
+        gc_query_turns_page(station_db, caps, thread_id, ceiling, page_lim)?
       } else {
-        gc_max_turn_seq(station_db, caps, thread_id)?
+        eff_hist_ceiling = ceiling
+        eff_hist_at = h_at
+        eff_hist_id = h_id
+        (hrows, htrunc)
       }
-      if ceiling == 0L {
-        ([], false)
-      } else {
-        let h_at = if cur.state.turn_hist_ceiling > 0L { cur.state.turn_hist_at } else { 0L }
-        let h_id = if cur.state.turn_hist_ceiling > 0L { cur.state.turn_hist_id } else { "" }
-        let (hrows, htrunc) = gc_query_turns_hist_page(station_db, caps, thread_id, ceiling, h_at, h_id, page_lim)?
-        if hrows.length() == 0 && !htrunc {
-          // Historical slice exhausted (e.g. remaining rows were updated past `ceiling`): fall through to incremental.
-          base_turn_seq = ceiling
-          gc_query_turns_page(station_db, caps, thread_id, ceiling, page_lim)?
+    }
+  } else {
+    gc_query_turns_page(station_db, caps, thread_id, cur.state.turn_seq, page_lim)?
+  }
+
+  if cur.garden_chat_id == "" && !gc_has_watermarks(cur.state) && entry_rows.length() == 0 && letter_rows.length() == 0 && turn_rows.length() == 0 {
+    return Ok(None)
+  }
+
+  let parent = gc_parent_of(station_db, sync_db, caps, b.target_key, home_ws, thread_id, thread_home=Some(gc_clean(gc_str(thread, "home"))))?
+  let meta_line = garden_truncate_record(gc_monoid_meta(thread, parent))
+  let meta_hash = gc_sha256_str(meta_line)
+  let meta_changed = cur.state.meta_hash == "" || meta_hash != cur.state.meta_hash
+  let links_text = gc_thread_links_text(station_db, caps, thread_id)?
+  let links_hash = gc_sha256_str(links_text)
+  let links_changed = links_hash != cur.state.links_hash
+  let has_link_lines = links_changed && links_text != ""
+  if !meta_changed && !links_changed && entry_rows.length() == 0 && letter_rows.length() == 0 && turn_rows.length() == 0 && base_turn_seq == cur.state.turn_seq {
+    return Ok(None)
+  }
+
+  let chains : Map[String, Array[base_codec::Json]] = Map::new()
+  let peers : Map[String, String] = Map::new()
+
+  // Encode each stream independently with monotonic `eff_at = max(prev_eff_at, raw_at)`.
+  let e_items : Array[GcStreamItem] = []
+  let mut e_prev_at = 0L
+  for row in entry_rows {
+    let raw_at = gc_i64(row, "at")
+    let eff_at = if raw_at > e_prev_at { raw_at } else { e_prev_at }
+    e_prev_at = eff_at
+    let session = if gc_str(row, "author_kind") == "agent" {
+      gc_runtime_at(station_db, caps, chains, gc_str(row, "author"), raw_at)?
+    } else { None }
+    let lines : Array[String] = []
+    for l in gc_monoid_entry(row, session) { lines.push(garden_truncate_record(l)) }
+    e_items.push(GcStreamItem::{ eff_at: eff_at, entry_n: gc_i64(row, "n"), letter_n: 0L, turn_at: 0L, turn_seq: 0L, turn_id: "", lines: lines })
+  }
+
+  let l_items : Array[GcStreamItem] = []
+  let mut l_prev_at = 0L
+  for row in letter_rows {
+    let raw_at = gc_i64(row, "at")
+    let eff_at = if raw_at > l_prev_at { raw_at } else { l_prev_at }
+    l_prev_at = eff_at
+    let letter_n = gc_i64(row, "n")
+    let mut lines : Array[String] = []
+    match gc_parse_json(gc_str(row, "letter")) {
+      Some(letter) => {
+        let whose = if gc_str(letter, "way") == "in" {
+          if caps.has_letter_deliveries {
+            gc_letter_recipient(station_db, thread_id, letter_n)?
+          } else {
+            ""
+          }
         } else {
-          eff_hist_ceiling = ceiling
-          eff_hist_at = h_at
-          eff_hist_id = h_id
-          (hrows, htrunc)
+          gc_str(row, "author")
         }
+        let peer = gc_peer_address(station_db, caps.has_letters, peers, home_ws, gc_str(letter, "link"))?
+        let rt = gc_runtime_at(station_db, caps, chains, whose, raw_at)?
+        let encoded = gc_monoid_letter(row, rt, peer)
+        if encoded != "" { lines = [garden_truncate_record(encoded)] }
       }
+      None => ()
+    }
+    l_items.push(GcStreamItem::{ eff_at: eff_at, entry_n: 0L, letter_n: letter_n, turn_at: 0L, turn_seq: 0L, turn_id: "", lines: lines })
+  }
+
+  let t_items : Array[GcStreamItem] = []
+  let mut t_prev_at = 0L
+  for row in turn_rows {
+    let raw_at = gc_i64(row, "ended_at")
+    let eff_at = if raw_at > t_prev_at { raw_at } else { t_prev_at }
+    t_prev_at = eff_at
+    let rt = gc_runtime_at(station_db, caps, chains, gc_str(row, "session_key"), raw_at)?
+    let encoded = gc_monoid_turn(row, rt)
+    let lines : Array[String] = if encoded != "" { [garden_truncate_record(encoded)] } else { [] }
+    t_items.push(GcStreamItem::{ eff_at: eff_at, entry_n: 0L, letter_n: 0L, turn_at: raw_at, turn_seq: gc_i64(row, "sync_seq"), turn_id: gc_str(row, "id"), lines: lines })
+  }
+
+  // Strict 3-way monotonic prefix merge (`rank`: entry=0, letter=1, turn=2).
+  // Stops as soon as any truncated stream exhausts its fetched page so unsent rows
+  // in that stream cannot be overtaken by another stream at the same or later timestamp.
+  let sb = StringBuilder::new()
+  let mut total_bytes = 0
+  if meta_changed {
+    sb.write_string(meta_line + "\n")
+    total_bytes = total_bytes + meta_line.to_bytes().length() + 1
+  }
+  if has_link_lines {
+    sb.write_string(links_text)
+    total_bytes = total_bytes + links_text.to_bytes().length()
+  }
+  let mut ei = 0
+  let mut li = 0
+  let mut ti = 0
+  let mut new_e = cur.state.entry_n
+  let mut new_l = cur.state.letter_n
+  let mut new_turn_at = cur.state.turn_at
+  let mut new_turn_seq = base_turn_seq
+  let mut new_hist_at = eff_hist_at
+  let mut new_hist_id = eff_hist_id
+  let mut packed_count = 0
+  while ei < e_items.length() || li < l_items.length() || ti < t_items.length() {
+    if (e_trunc && ei >= e_items.length()) || (l_trunc && li >= l_items.length()) || (t_trunc && ti >= t_items.length()) {
+      break
+    }
+    let mut pick = -1
+    let mut pick_at = 0L
+    if ei < e_items.length() {
+      pick = 0
+      pick_at = e_items[ei].eff_at
+    }
+    if li < l_items.length() && (pick < 0 || l_items[li].eff_at < pick_at) {
+      pick = 1
+      pick_at = l_items[li].eff_at
+    }
+    if ti < t_items.length() && (pick < 0 || t_items[ti].eff_at < pick_at) {
+      pick = 2
+      pick_at = t_items[ti].eff_at
+    }
+    let item = if pick == 0 { e_items[ei] } else if pick == 1 { l_items[li] } else { t_items[ti] }
+    let item_bytes = gc_lines_bytes(item.lines)
+    if packed_count > 0 && total_bytes + item_bytes > GARDEN_SEGMENT_MAX_BYTES { break }
+    for l in item.lines { sb.write_string(l + "\n") }
+    total_bytes = total_bytes + item_bytes
+    packed_count = packed_count + 1
+    if pick == 0 {
+      new_e = item.entry_n
+      ei = ei + 1
+    } else if pick == 1 {
+      new_l = item.letter_n
+      li = li + 1
     } else {
-      gc_query_turns_page(station_db, caps, thread_id, cur.state.turn_seq, page_lim)?
-    }
-
-    if cur.garden_chat_id == "" && !gc_has_watermarks(cur.state) && entry_rows.length() == 0 && letter_rows.length() == 0 && turn_rows.length() == 0 {
-      return Ok(None)
-    }
-
-    let parent = gc_parent_of(station_db, sync_db, caps, b.target_key, home_ws, thread_id)?
-    let meta_line = garden_truncate_record(gc_monoid_meta(thread, parent))
-    let meta_hash = gc_sha256_str(meta_line)
-    let meta_changed = cur.state.meta_hash == "" || meta_hash != cur.state.meta_hash
-    let links_text = gc_thread_links_text(station_db, caps, thread_id)?
-    let links_hash = gc_sha256_str(links_text)
-    let links_changed = links_hash != cur.state.links_hash
-    let has_link_lines = links_changed && links_text != ""
-    if !meta_changed && !links_changed && entry_rows.length() == 0 && letter_rows.length() == 0 && turn_rows.length() == 0 && base_turn_seq == cur.state.turn_seq {
-      return Ok(None)
-    }
-
-    let chains : Map[String, Array[base_codec::Json]] = Map::new()
-    let peers : Map[String, String] = Map::new()
-
-    // Encode each stream independently with monotonic `eff_at = max(prev_eff_at, raw_at)`.
-    let e_items : Array[GcStreamItem] = []
-    let mut e_prev_at = 0L
-    for row in entry_rows {
-      let raw_at = gc_i64(row, "at")
-      let eff_at = if raw_at > e_prev_at { raw_at } else { e_prev_at }
-      e_prev_at = eff_at
-      let session = if gc_str(row, "author_kind") == "agent" {
-        gc_runtime_at(station_db, caps, chains, gc_str(row, "author"), raw_at)?
-      } else { None }
-      let lines : Array[String] = []
-      for l in gc_monoid_entry(row, session) { lines.push(garden_truncate_record(l)) }
-      e_items.push(GcStreamItem::{ eff_at: eff_at, entry_n: gc_i64(row, "n"), letter_n: 0L, turn_at: 0L, turn_seq: 0L, turn_id: "", lines: lines })
-    }
-
-    let l_items : Array[GcStreamItem] = []
-    let mut l_prev_at = 0L
-    for row in letter_rows {
-      let raw_at = gc_i64(row, "at")
-      let eff_at = if raw_at > l_prev_at { raw_at } else { l_prev_at }
-      l_prev_at = eff_at
-      let mut lines : Array[String] = []
-      match gc_parse_json(gc_str(row, "letter")) {
-        Some(letter) => {
-          let whose = if gc_str(letter, "way") == "in" { gc_str(row, "recipient") } else { gc_str(row, "author") }
-          let peer = gc_peer_address(station_db, caps.has_letters, peers, home_ws, gc_str(letter, "link"))?
-          let rt = gc_runtime_at(station_db, caps, chains, whose, raw_at)?
-          let encoded = gc_monoid_letter(row, rt, peer)
-          if encoded != "" { lines = [garden_truncate_record(encoded)] }
-        }
-        None => ()
-      }
-      l_items.push(GcStreamItem::{ eff_at: eff_at, entry_n: 0L, letter_n: gc_i64(row, "n"), turn_at: 0L, turn_seq: 0L, turn_id: "", lines: lines })
-    }
-
-    let t_items : Array[GcStreamItem] = []
-    let mut t_prev_at = 0L
-    for row in turn_rows {
-      let raw_at = gc_i64(row, "ended_at")
-      let eff_at = if raw_at > t_prev_at { raw_at } else { t_prev_at }
-      t_prev_at = eff_at
-      let rt = gc_runtime_at(station_db, caps, chains, gc_str(row, "session_key"), raw_at)?
-      let encoded = gc_monoid_turn(row, rt)
-      let lines : Array[String] = if encoded != "" { [garden_truncate_record(encoded)] } else { [] }
-      t_items.push(GcStreamItem::{ eff_at: eff_at, entry_n: 0L, letter_n: 0L, turn_at: raw_at, turn_seq: gc_i64(row, "sync_seq"), turn_id: gc_str(row, "id"), lines: lines })
-    }
-
-    // Strict 3-way monotonic prefix merge (`rank`: entry=0, letter=1, turn=2).
-    // Stops as soon as any truncated stream exhausts its fetched page so unsent rows
-    // in that stream cannot be overtaken by another stream at the same or later timestamp.
-    let sb = StringBuilder::new()
-    let mut total_bytes = 0
-    if meta_changed {
-      sb.write_string(meta_line + "\n")
-      total_bytes = total_bytes + meta_line.to_bytes().length() + 1
-    }
-    if has_link_lines {
-      sb.write_string(links_text)
-      total_bytes = total_bytes + links_text.to_bytes().length()
-    }
-    let mut ei = 0
-    let mut li = 0
-    let mut ti = 0
-    let mut new_e = cur.state.entry_n
-    let mut new_l = cur.state.letter_n
-    let mut new_turn_at = cur.state.turn_at
-    let mut new_turn_seq = base_turn_seq
-    let mut new_hist_at = eff_hist_at
-    let mut new_hist_id = eff_hist_id
-    let mut packed_count = 0
-    while ei < e_items.length() || li < l_items.length() || ti < t_items.length() {
-      if (e_trunc && ei >= e_items.length()) || (l_trunc && li >= l_items.length()) || (t_trunc && ti >= t_items.length()) {
-        break
-      }
-      let mut pick = -1
-      let mut pick_at = 0L
-      if ei < e_items.length() {
-        pick = 0
-        pick_at = e_items[ei].eff_at
-      }
-      if li < l_items.length() && (pick < 0 || l_items[li].eff_at < pick_at) {
-        pick = 1
-        pick_at = l_items[li].eff_at
-      }
-      if ti < t_items.length() && (pick < 0 || t_items[ti].eff_at < pick_at) {
-        pick = 2
-        pick_at = t_items[ti].eff_at
-      }
-      let item = if pick == 0 { e_items[ei] } else if pick == 1 { l_items[li] } else { t_items[ti] }
-      let item_bytes = gc_lines_bytes(item.lines)
-      if packed_count > 0 && total_bytes + item_bytes > GARDEN_SEGMENT_MAX_BYTES { break }
-      for l in item.lines { sb.write_string(l + "\n") }
-      total_bytes = total_bytes + item_bytes
-      packed_count = packed_count + 1
-      if pick == 0 {
-        new_e = item.entry_n
-        ei = ei + 1
-      } else if pick == 1 {
-        new_l = item.letter_n
-        li = li + 1
+      if item.turn_at > new_turn_at { new_turn_at = item.turn_at }
+      if eff_hist_ceiling > 0L {
+        new_hist_at = item.turn_at
+        new_hist_id = item.turn_id
       } else {
-        if item.turn_at > new_turn_at { new_turn_at = item.turn_at }
-        if eff_hist_ceiling > 0L {
-          new_hist_at = item.turn_at
-          new_hist_id = item.turn_id
-        } else {
-          new_turn_seq = item.turn_seq
-        }
-        ti = ti + 1
+        new_turn_seq = item.turn_seq
       }
+      ti = ti + 1
     }
+  }
 
-    let mut next_hist_ceiling = 0L
-    let mut next_hist_at = 0L
-    let mut next_hist_id = ""
-    let mut post_hist_more = false
-    if eff_hist_ceiling > 0L {
-      if !t_trunc && ti == t_items.length() {
-        new_turn_seq = eff_hist_ceiling
-        let (post_rows, _) = gc_query_turns_page(station_db, caps, thread_id, eff_hist_ceiling, 1)?
-        if post_rows.length() > 0 { post_hist_more = true }
-      } else {
-        next_hist_ceiling = eff_hist_ceiling
-        next_hist_at = new_hist_at
-        next_hist_id = new_hist_id
-      }
-    }
-
-    let payload = sb.to_string()
-    let next_meta_seq = if payload != "" { cur.state.meta_seq + 1L } else { cur.state.meta_seq }
-    let idem_key = if payload != "" {
-      garden_idempotency_key(address, payload, cur.state.entry_n, new_e, cur.state.letter_n, new_l, new_turn_at, next_meta_seq)
+  let mut next_hist_ceiling = 0L
+  let mut next_hist_at = 0L
+  let mut next_hist_id = ""
+  let mut post_hist_more = false
+  if eff_hist_ceiling > 0L {
+    if !t_trunc && ti == t_items.length() {
+      new_turn_seq = eff_hist_ceiling
+      let (post_rows, _) = gc_query_turns_page(station_db, caps, thread_id, eff_hist_ceiling, 1)?
+      if post_rows.length() > 0 { post_hist_more = true }
     } else {
-      ""
+      next_hist_ceiling = eff_hist_ceiling
+      next_hist_at = new_hist_at
+      next_hist_id = new_hist_id
     }
-    let has_more = e_trunc || l_trunc || t_trunc || post_hist_more || ei < e_items.length() || li < l_items.length() || ti < t_items.length()
-    Ok(Some(GcDeltaPlan::{
-      payload: payload,
-      idem_key: idem_key,
-      next_state: GardenCursorState::{
-        entry_n: new_e,
-        letter_n: new_l,
-        turn_at: new_turn_at,
-        turn_seq: new_turn_seq,
-        turn_hist_ceiling: next_hist_ceiling,
-        turn_hist_at: next_hist_at,
-        turn_hist_id: next_hist_id,
-        meta_hash: meta_hash,
-        links_hash: links_hash,
-        meta_seq: next_meta_seq,
-      },
-      has_more: has_more,
-    }))
-  })
+  }
+
+  let payload = sb.to_string()
+  let next_meta_seq = if payload != "" { cur.state.meta_seq + 1L } else { cur.state.meta_seq }
+  let idem_key = if payload != "" {
+    garden_idempotency_key(address, payload, cur.state.entry_n, new_e, cur.state.letter_n, new_l, new_turn_at, next_meta_seq)
+  } else {
+    ""
+  }
+  let has_more = e_trunc || l_trunc || t_trunc || post_hist_more || ei < e_items.length() || li < l_items.length() || ti < t_items.length()
+  Ok(Some(GcDeltaPlan::{
+    payload: payload,
+    idem_key: idem_key,
+    next_state: GardenCursorState::{
+      entry_n: new_e,
+      letter_n: new_l,
+      turn_at: new_turn_at,
+      turn_seq: new_turn_seq,
+      turn_hist_ceiling: next_hist_ceiling,
+      turn_hist_at: next_hist_at,
+      turn_hist_id: next_hist_id,
+      meta_hash: meta_hash,
+      links_hash: links_hash,
+      meta_seq: next_meta_seq,
+    },
+    has_more: has_more,
+  }))
 }

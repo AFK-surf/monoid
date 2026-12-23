@@ -55,7 +55,6 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
   let stop_ptr = Some(gc_stop_word_at(self.stop_word))
   let mut station_opt : Option[sql_db::Db] = None
   let mut sync_opt : Option[sql_db::Db] = None
-  let mut backfill_cache : Map[String, Array[Int64]] = Map::new()
   let mut known_targets : Map[String, Int64] = Map::new()
   let mut adopt_sessions : Map[String, Map[Int64, GcAdoptSession]] = Map::new()
   let mut adopt_limits : Map[String, Map[Int64, Int]] = Map::new()
@@ -67,7 +66,6 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
     match station_opt { Some(d) => d.close(); None => () }
     sync_opt = None
     station_opt = None
-    backfill_cache = Map::new()
     known_targets = Map::new()
     adopt_sessions = Map::new()
     adopt_limits = Map::new()
@@ -154,7 +152,7 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
         continue
       }
     }
-    // Lazily ensure `turn_sync_seq` is installed and historical backfill has completed (1000 rows/tx)
+    // Lazily ensure `turn_sync_seq` is installed and historical backfill has completed (`GARDEN_TURN_SYNC_SEQ_BATCH` rows/tx)
     // before syncing any thread, so non-Garden stations pay zero startup cost and missing tables never return empty turns.
     if !turns_ready {
       match gc_turn_sync_seq_complete(station_db, caps) {
@@ -167,7 +165,7 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
             }
             Ok(false) => {
               // timer: yield briefly between batched historical turn_sync_seq backfill transactions.
-              let _ = self.wake.recv_timeout(10L)
+              let _ = self.wake.recv_timeout(GARDEN_TURN_SYNC_SEQ_YIELD_MS)
               continue
             }
             Err(msg) => {
@@ -199,7 +197,6 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
     for k in known_targets.keys() {
       if !active_set.contains(k) {
         let _ = known_targets.remove(k)
-        let _ = backfill_cache.remove(k)
         let _ = adopt_sessions.remove(k)
         let _ = adopt_limits.remove(k)
       }
@@ -209,7 +206,6 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
         match gc_upsert_target(sync_db, b.target_key, b.ws, b.garden, now_wall, true) {
           Ok(_) => {
             known_targets.set(b.target_key, b.gen)
-            let _ = backfill_cache.remove(b.target_key)
             let _ = adopt_sessions.remove(b.target_key)
             let _ = adopt_limits.remove(b.target_key)
           }
@@ -401,107 +397,68 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
             if earliest_wait < 0L || GARDEN_RETRY_BASE_MS < earliest_wait { earliest_wait = GARDEN_RETRY_BASE_MS }
             break
           }
-          let mut queue = backfill_cache.get(b.target_key).unwrap_or([])
-          if queue.length() == 0 {
-            match gc_next_backfill_batch(station_db, target.last_backfill_thread, GARDEN_BACKFILL_BATCH) {
-              Ok(ids) => queue = ids
-              Err(_) => { local_db_err = true; break }
-            }
+          let queue = match gc_next_backfill_batch(station_db, caps.has_letters, home_ws, target.last_backfill_thread, GARDEN_BACKFILL_BATCH) {
+            Ok(cands) => cands
+            Err(_) => { local_db_err = true; break }
           }
           if queue.length() == 0 {
             if gc_update_target_backfill(sync_db, b.target_key, true, 0L, target.last_backfill_thread, clock_now_ms(w)).is_err() {
               local_db_err = true
               break
             }
-            let _ = backfill_cache.remove(b.target_key)
             backfill_rr_idx = (idx + 1) % n_bind
             did_work = true
             break
           }
-          // Skip up to one cached batch of threads belonging to other/skipped/evicted workspaces
-          // so target B is never starved behind target A's earlier thread IDs.
+          // Skip other-ws and unchanged/pure-skip threads in one fresh PK batch (zero per-candidate gc_load_thread
+          // and zero cross-round cached `ws`), flushing `last_backfill_thread` once per batch/break or atomically with
+          // the cursor write on synced threads.
           let mut q_idx = 0
           let mut skipped_to = -1L
-          let mut found_tid = -1L
+          let mut adv_step = false
           while q_idx < queue.length() {
+            if host_runtime::cancelled(b.cancel) || self.stopped.load() != 0 {
+              break
+            }
             let cand = queue[q_idx]
-            match gc_load_thread(station_db, caps.has_letters, home_ws, cand) {
-              Ok(Some(th)) => {
-                let tws = gc_str(th, "ws")
-                let evicted = gc_i64(th, "cloud_evicted_at") > 0L
-                if !evicted && tws == b.ws && garden_eligible_ws(tws) {
-                  found_tid = cand
-                  break
-                }
-                skipped_to = cand
+            if cand.ws != b.ws || !garden_eligible_ws(cand.ws) {
+              skipped_to = cand.id
+              q_idx = q_idx + 1
+              continue
+            }
+            let step = gc_sync_one_thread(
+              self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, cand.id, false, clock_now_ms(w), backfill_tid=Some(cand.id),
+            )
+            match step {
+              GcSyncStep::SettledAdvanced | GcSyncStep::DeferredAdvanced => {
+                // Cursor and targets.last_backfill_thread were committed atomically in one transaction.
+                adv_step = true
+                break
+              }
+              GcSyncStep::Settled => {
+                skipped_to = cand.id
                 q_idx = q_idx + 1
               }
-              Ok(None) => {
-                skipped_to = cand
-                q_idx = q_idx + 1
-              }
-              Err(_) => {
+              GcSyncStep::More => break
+              GcSyncStep::LocalDbErr => {
                 local_db_err = true
                 break
+              }
+              GcSyncStep::Deferred => {
+                if gc_target_pause_left(self, b.target_key, b.garden.token, clock_now_ms(w)) <= 0L && !host_runtime::cancelled(b.cancel) {
+                  skipped_to = cand.id
+                  q_idx = q_idx + 1
+                } else {
+                  break
+                }
               }
             }
           }
           if local_db_err { break }
-          let rem_from_found : Array[Int64] = []
-          for i in q_idx..<queue.length() { rem_from_found.push(queue[i]) }
-          if found_tid < 0L {
-            if skipped_to >= 0L {
-              if gc_update_target_backfill(sync_db, b.target_key, false, 0L, skipped_to, clock_now_ms(w)).is_err() {
-                backfill_cache.set(b.target_key, queue)
-                local_db_err = true
-                break
-              }
-            }
-            backfill_cache.set(b.target_key, [])
-            backfill_rr_idx = (idx + 1) % n_bind
-            did_work = true
-            break
-          }
-          if skipped_to >= 0L {
+          if !adv_step && skipped_to >= 0L {
             if gc_update_target_backfill(sync_db, b.target_key, false, 0L, skipped_to, clock_now_ms(w)).is_err() {
-              backfill_cache.set(b.target_key, queue)
               local_db_err = true
               break
-            }
-          }
-          let tid = found_tid
-          let rest : Array[Int64] = []
-          for i in (q_idx + 1)..<queue.length() { rest.push(queue[i]) }
-          let step = gc_sync_one_thread(self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, tid, false, clock_now_ms(w))
-          match step {
-            GcSyncStep::Settled => {
-              if gc_update_target_backfill(sync_db, b.target_key, false, 0L, tid, clock_now_ms(w)).is_err() {
-                backfill_cache.set(b.target_key, rem_from_found)
-                local_db_err = true
-                break
-              }
-              backfill_cache.set(b.target_key, rest)
-            }
-            GcSyncStep::More => {
-              // Keep `tid` at head of cache until remaining segments settle.
-              backfill_cache.set(b.target_key, rem_from_found)
-            }
-            GcSyncStep::LocalDbErr => {
-              backfill_cache.set(b.target_key, rem_from_found)
-              local_db_err = true
-              break
-            }
-            GcSyncStep::Deferred => {
-              if gc_target_pause_left(self, b.target_key, b.garden.token, clock_now_ms(w)) <= 0L && !host_runtime::cancelled(b.cancel) {
-                if gc_update_target_backfill(sync_db, b.target_key, false, 0L, tid, clock_now_ms(w)).is_err() {
-                  backfill_cache.set(b.target_key, rem_from_found)
-                  local_db_err = true
-                  break
-                }
-                backfill_cache.set(b.target_key, rest)
-              } else {
-                backfill_cache.set(b.target_key, rem_from_found)
-              }
             }
           }
           backfill_rr_idx = (idx + 1) % n_bind
