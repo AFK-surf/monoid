@@ -4029,6 +4029,203 @@ class MainPushTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(mock_sleep.call_count, 0)
 
+class PlanLaneGatesTest(unittest.TestCase):
+    """Execute pion-ui.yml plan lane-gate steps directly so tests cannot drift from the workflow."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            cls.workflow = fh.read()
+        cls.plan_job = cls.workflow.split("  plan:\n", 1)[1].split("\n  pion-ui-check:\n", 1)[0]
+
+    @classmethod
+    def _step_script(cls, step_id: str) -> str:
+        m = re.search(
+            rf"      - name: [^\n]+\n        id: {re.escape(step_id)}\n        run: \|\n((?:          .*\n|\n)+)",
+            cls.plan_job,
+        )
+        if not m:
+            raise AssertionError(f"missing plan step id: {step_id}")
+        lines = m.group(1).splitlines()
+        return "\n".join(line[10:] if line.startswith("          ") else "" for line in lines) + "\n"
+
+    def _run_gate(
+        self,
+        step_id: str,
+        output_name: str,
+        event: str,
+        paths: list[str] | None = None,
+        *,
+        with_ok: bool = True,
+        write_changed: bool = True,
+    ) -> str:
+        script = self._step_script(step_id)
+        with tempfile.TemporaryDirectory() as tmp:
+            gh_out = os.path.join(tmp, "github_output")
+            if write_changed and paths is not None:
+                with open(os.path.join(tmp, "changed.z"), "wb") as fh:
+                    fh.write(b"".join(p.encode("utf-8") + b"\0" for p in paths))
+            if with_ok:
+                with open(os.path.join(tmp, "changed.z.ok"), "wb"):
+                    pass
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "RUNNER_TEMP": tmp,
+                "GITHUB_OUTPUT": gh_out,
+                "GITHUB_EVENT_NAME": event,
+            }
+            res = subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"{step_id} failed: {res.stdout}\n{res.stderr}")
+            with open(gh_out, encoding="utf-8") as fh:
+                lines = [ln.strip() for ln in fh if ln.strip()]
+            self.assertEqual(len(lines), 1, f"{step_id} wrote unexpected outputs: {lines}")
+            prefix = f"{output_name}="
+            self.assertTrue(lines[0].startswith(prefix), lines[0])
+            return lines[0][len(prefix):]
+
+    def test_all_lane_gates_fail_closed_and_match_exact_closures(self) -> None:
+        specs = [
+            (
+                "py-java",
+                "py_java",
+                [
+                    "pion/app/scripts/check-android-java.py",
+                    "pion/app/scripts/test_check_android_java.py",
+                    "pion/app/scripts/android-pion.sh",
+                    "pion/app/scripts/env.sh",
+                    "pion/app/pion.lock",
+                    ".github/workflows/pion-ui.yml",
+                    "pion/app/android/Main.java",
+                ],
+                [
+                    "README.md",
+                    "pion/app/android_notes.txt",
+                    "pion/app/scripts/build-stillfail.sh",
+                    "pion/ui/pion.lock",
+                ],
+            ),
+            (
+                "py-git-co",
+                "py_git_co",
+                [
+                    "pion/app/scripts/test_prune_pion_git_cache.py",
+                    "pion/app/scripts/prune_pion_git_cache.py",
+                    "pion/app/scripts/test_pion_git_checkouts.py",
+                    "pion/app/scripts/pion_git_checkouts.sh",
+                    "pion/app/scripts/win_git_cache.py",
+                    ".github/ensure-win-unzip.sh",
+                    ".github/workflows/pion-ui.yml",
+                    ".github/actions/pion-ui/action.yml",
+                    "pion/app/pion.lock",
+                    "pion/ui/pion.lock",
+                ],
+                [
+                    "README.md",
+                    "pion/app/scripts/build-stillfail.sh",
+                    "pion/app/scripts/check-shell-syntax.py",
+                    ".github/actions/natives/action.yml",
+                ],
+            ),
+            (
+                "py-git-sh",
+                "py_git_sh",
+                [
+                    "pion/app/scripts/check-shell-syntax.py",
+                    "pion/app/scripts/test_check_shell_syntax.py",
+                    ".github/workflows/pion-ui.yml",
+                    "pion/app/scripts/build-stillfail.sh",
+                    "pion/app/scripts/new-helper.sh",
+                ],
+                [
+                    "README.md",
+                    "pion/app/scripts/check-android-java.py",
+                    "scripts/with-timeout.sh",
+                    "pion/app/scripts/foo.sh.bak",
+                ],
+            ),
+            (
+                "core-calls",
+                "core_calls",
+                [
+                    "pion/app/pion.lock",
+                    "pion/base/packages/shell/native/win_pthread.h",
+                    ".github/workflows/pion-ui.yml",
+                    "pion/client-core/packages/core_runtime/native/core_app_calls.h",
+                    "pion/client-core/packages/core_abi/native/listen_api.h",
+                ],
+                [
+                    "README.md",
+                    "pion/ui/pion.lock",
+                    "pion/base/packages/shell/native/shell_pion.c",
+                    "pion/app/packages/sfreplay/native/pion_sfreplay_trace.c",
+                    "pion/client-core/packages/core_runtime/src/drain.pion",
+                ],
+            ),
+            (
+                "static-b",
+                "static_b",
+                [
+                    "pion/client-core/packages/core_runtime/native/env_renamed.h",
+                    "pion/client-core/packages/core_runtime/native/core_data_dir.h",
+                    ".github/workflows/pion-ui.yml",
+                    "pion/client-core/packages/core_abi/native/core_api.h",
+                    "pion/app/packages/core/native/pion_core_engine.h",
+                    "pion/app/packages/sfreplay/native/pion_sfreplay_trace.c",
+                    "pion/app/packages/sfscreens/native/pion_sfscreens_text.c",
+                    "pion/app/packages/stillfail/native/pion_stillfail_stub.c",
+                    "pion/app/packages/stillfail_host/native/stillfail_host_glue.c",
+                    "pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c",
+                    "pion/app/native/station_home.h",
+                ],
+                [
+                    "README.md",
+                    "bin/stillfail.ps1",
+                    "pion/client-core/packages/core_runtime/native/core_app_calls.h",
+                    "pion/app/packages/sfbase/src/a.pion",
+                ],
+            ),
+            (
+                "static-c",
+                "static_c",
+                [
+                    "pion/client-core/packages/core_runtime/native/env_renamed.h",
+                    "pion/client-core/packages/core_runtime/native/core_data_dir.h",
+                    "bin/stillfail.ps1",
+                    ".github/workflows/pion-ui.yml",
+                    "pion/client-core/packages/core_abi/native/core_api.h",
+                    "pion/app/packages/core/native/pion_core_engine.h",
+                    "pion/app/packages/stillfail_host/native/speech_pcm_test.c",
+                    "pion/app/native/station_uninstall_test.c",
+                ],
+                [
+                    "README.md",
+                    "pion/app/packages/sfreplay/native/pion_sfreplay_trace.c",
+                    "pion/app/packages/sfscreens/native/pion_sfscreens_text.c",
+                    "pion/client-core/packages/core_runtime/native/core_app_calls.h",
+                ],
+            ),
+        ]
+        for step_id, out_name, positives, negatives in specs:
+            with self.subTest(gate=step_id):
+                # Non-PR/MG events always fail closed.
+                for ev in ("push", "schedule", "workflow_dispatch", ""):
+                    self.assertEqual(self._run_gate(step_id, out_name, ev, ["README.md"]), "true", ev)
+                # Missing marker or missing diff file always fails closed.
+                for ev in ("pull_request", "merge_group"):
+                    self.assertEqual(
+                        self._run_gate(step_id, out_name, ev, ["README.md"], with_ok=False), "true"
+                    )
+                    self.assertEqual(
+                        self._run_gate(step_id, out_name, ev, None, with_ok=True, write_changed=False), "true"
+                    )
+                    for p in positives:
+                        self.assertEqual(self._run_gate(step_id, out_name, ev, [p]), "true", f"{ev} {p}")
+                        self.assertEqual(
+                            self._run_gate(step_id, out_name, ev, ["README.md", p]), "true", f"{ev} mix {p}"
+                        )
+                    self.assertEqual(self._run_gate(step_id, out_name, ev, negatives), "false", ev)
+
+
 _SHARD_RESULT = "TEST_CI_PLAN_PION_UI_SHARD"
 
 

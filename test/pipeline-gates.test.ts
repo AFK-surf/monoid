@@ -3009,13 +3009,13 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
   assert.doesNotMatch(jobBlock(pionUi, "pion-app-pages-motion"), /sfreplay_flows/);
 });
 
-test("pion-ui: test_check_android_java heavy E2E path gate fails closed and keeps full input list", () => {
+test("pion-ui: test_check_android_java whole-lane path gate fails closed and keeps full input list", () => {
   const planJob = jobBlock(pionUi, "plan");
-  assert.match(planJob, /py_java_e2e:\s*\$\{\{\s*steps\.py-java-e2e\.outputs\.py_java_e2e\s*\}\}/);
-  assert.match(planJob, /id:\s*py-java-e2e/);
+  assert.match(planJob, /py_java:\s*\$\{\{\s*steps\.py-java\.outputs\.py_java\s*\}\}/);
+  assert.match(planJob, /id:\s*py-java\n/);
   assert.match(planJob, /changed\.z\.ok/);
   assert.match(planJob, /sys\.exit\(1 if hit else 0\)/);
-  assert.match(planJob, /then\s*\n\s*echo "py_java_e2e=false" >> "\$GITHUB_OUTPUT"\s*\n\s*else\s*\n\s*echo "py_java_e2e=true" >> "\$GITHUB_OUTPUT"/);
+  assert.match(planJob, /then\s*\n\s*echo "py_java=false" >> "\$GITHUB_OUTPUT"\s*\n\s*else\s*\n\s*echo "py_java=true" >> "\$GITHUB_OUTPUT"/);
   for (const required of [
     "pion/app/scripts/check-android-java.py",
     "pion/app/scripts/test_check_android_java.py",
@@ -3025,14 +3025,15 @@ test("pion-ui: test_check_android_java heavy E2E path gate fails closed and keep
     ".github/workflows/pion-ui.yml",
     "pion/app/android/",
   ]) {
-    assert.ok(planJob.includes(required), `py-java-e2e gate missing input ${required}`);
+    assert.ok(planJob.includes(required), `py-java gate missing input ${required}`);
   }
   const uiCheck = jobBlock(pionUi, "pion-ui-check");
-  assert.match(uiCheck, /PY_JAVA_E2E:\s*\$\{\{\s*needs\.plan\.outputs\.py_java_e2e\s*\}\}/);
-  assert.match(uiCheck, /"\$\{PY_JAVA_E2E:-true\}"\s*=\s*"false"/);
-  assert.match(uiCheck, /STILLFAIL_SKIP_ANDROID_JAVA_E2E=1/);
+  assert.match(uiCheck, /PY_JAVA:\s*\$\{\{\s*needs\.plan\.outputs\.py_java\s*\}\}/);
+  assert.match(uiCheck, /"\$\{PY_JAVA:-true\}"\s*=\s*"false"/);
+  assert.match(uiCheck, /py_java: skipped \(unchanged inputs\)/);
+  assert.doesNotMatch(uiCheck, /STILLFAIL_SKIP_ANDROID_JAVA_E2E/);
   // Host build keeps running the real check-android-java.py gate unconditionally.
-  assert.doesNotMatch(jobBlock(pionUi, "pion-app-host-build"), /STILLFAIL_SKIP_ANDROID_JAVA_E2E|py_java_e2e/);
+  assert.doesNotMatch(jobBlock(pionUi, "pion-app-host-build"), /STILLFAIL_SKIP_ANDROID_JAVA_E2E|py_java/);
 });
 
 test("hardened checkout steps bound promisor hangs with 1m timeout, .git cleanup, and retry", () => {
@@ -3620,6 +3621,79 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
         "pion/updater/packages/",
         "pion/base/packages/base_codec/",
         ".github/actions/natives/",
+      ],
+    },
+    {
+      out: "py_git_co",
+      id: "py-git-co",
+      env: "PY_GIT_CO",
+      inputs: [
+        "pion/app/scripts/test_prune_pion_git_cache.py",
+        "pion/app/scripts/prune_pion_git_cache.py",
+        "pion/app/scripts/test_pion_git_checkouts.py",
+        "pion/app/scripts/pion_git_checkouts.sh",
+        "pion/app/scripts/win_git_cache.py",
+        ".github/ensure-win-unzip.sh",
+        ".github/workflows/pion-ui.yml",
+        ".github/actions/pion-ui/action.yml",
+        "pion/app/pion.lock",
+        "pion/ui/pion.lock",
+      ],
+    },
+    {
+      out: "py_git_sh",
+      id: "py-git-sh",
+      env: "PY_GIT_SH",
+      inputs: [
+        "pion/app/scripts/check-shell-syntax.py",
+        "pion/app/scripts/test_check_shell_syntax.py",
+        ".github/workflows/pion-ui.yml",
+        'p.startswith("pion/app/scripts/") and p.endswith(".sh")',
+      ],
+    },
+    {
+      out: "core_calls",
+      id: "core-calls",
+      env: "CORE_CALLS",
+      inputs: [
+        "pion/app/pion.lock",
+        "pion/base/packages/shell/native/win_pthread.h",
+        ".github/workflows/pion-ui.yml",
+        "pion/client-core/packages/core_runtime/native/",
+        "pion/client-core/packages/core_abi/native/",
+      ],
+    },
+    {
+      out: "static_b",
+      id: "static-b",
+      env: "STATIC_B",
+      inputs: [
+        "pion/client-core/packages/core_runtime/native/env_renamed.h",
+        "pion/client-core/packages/core_runtime/native/core_data_dir.h",
+        ".github/workflows/pion-ui.yml",
+        "pion/client-core/packages/core_abi/native/",
+        "pion/app/packages/core/native/",
+        "pion/app/packages/sfreplay/native/",
+        "pion/app/packages/sfscreens/native/",
+        "pion/app/packages/stillfail/native/",
+        "pion/app/packages/stillfail_host/native/",
+        "pion/app/packages/sf_smoke/native/",
+        "pion/app/native/",
+      ],
+    },
+    {
+      out: "static_c",
+      id: "static-c",
+      env: "STATIC_C",
+      inputs: [
+        "pion/client-core/packages/core_runtime/native/env_renamed.h",
+        "pion/client-core/packages/core_runtime/native/core_data_dir.h",
+        "bin/stillfail.ps1",
+        ".github/workflows/pion-ui.yml",
+        "pion/client-core/packages/core_abi/native/",
+        "pion/app/packages/core/native/",
+        "pion/app/packages/stillfail_host/native/",
+        "pion/app/native/",
       ],
     },
   ];
