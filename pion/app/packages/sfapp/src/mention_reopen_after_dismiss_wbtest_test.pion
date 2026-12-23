@@ -1,0 +1,349 @@
+import "codec"
+import "collections"
+import "motion"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "sfpages"
+import "signals"
+import "ui"
+
+///|
+fn w91_edit(was : String, was_sel : (Int, Int), now : String, sel : (Int, Int), by : ui::FieldEditBy) -> ui::FieldEdit {
+  ui::FieldEdit::{
+    was: was,
+    was_selection: was_sel,
+    now: now,
+    selection: sel,
+    by: by,
+    removed_spans: [],
+  }
+}
+
+///|
+fn w91_skill_src(asked : signals::Ref[Int]) -> sfbase::Source {
+  let base = sffixture::fixture("chat")
+  sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "skill.at" {
+        asked.v += 1
+        let text = settings::text(Some(params), "text")
+        if text.starts_with("/") {
+          let query = if text.length() > 1 {
+            match text {
+              "/foo" => "foo"
+              "/oo" => "oo"
+              _ => ""
+            }
+          } else {
+            ""
+          }
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+            ("at", codec::Json::Object(collections::ordered_map_from_array([
+              ("start", codec::Json::Number(0.0, Option::None)),
+              ("query", codec::Json::String(query)),
+            ]))),
+          ]))))
+        } else {
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Null)]))))
+        }
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+}
+
+///|
+test "w91 refs_edited: @ and # reopen on same-text and shared-prefix replacements, ignore non-replace edits" {
+  new_run()
+  let src = sffixture::fixture("chat")
+  let prefixes = ["@", "#"]
+  for prefix in prefixes {
+    let key = "w91:refs:" + prefix
+    let field = ui::Field::new()
+    sfbase::refs_follow(src, key, field)
+
+    // Same-text typed replacement: select prefix, type prefix.
+    field.set(prefix, caret=1)
+    sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit("", (0, 0), prefix, (1, 1), ui::FieldEditBy::Typed), stations=true)
+    sfbase::refs_close(key)
+    if !sfbase::refs_closed(key, 0) { panic("expected closed=0 for " + prefix) }
+    sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(prefix, (0, 1), prefix, (1, 1), ui::FieldEditBy::Typed), stations=true)
+    if sfbase::refs_closed(key, 0) { panic("expected same-text typed replace to reopen " + prefix) }
+    if !(sfbase::refs_at(key) is Some((0, "", _))) { panic("expected refs_at open after same-text typed replace " + prefix) }
+
+    // Same-text pasted replacement.
+    sfbase::refs_close(key)
+    sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(prefix, (0, 1), prefix, (1, 1), ui::FieldEditBy::Pasted), stations=true)
+    if sfbase::refs_closed(key, 0) { panic("expected same-text pasted replace to reopen " + prefix) }
+
+    // Negative cases: Pointed, collapsed caret move, Shift+Right expansion, Left collapse inside token.
+    sfbase::refs_close(key)
+    sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(prefix, (0, 1), prefix, (1, 1), ui::FieldEditBy::Pointed), stations=true)
+    if !sfbase::refs_closed(key, 0) { panic("expected Pointed not to reopen " + prefix) }
+    sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(prefix, (0, 0), prefix, (1, 1), ui::FieldEditBy::Typed), stations=true)
+    if !sfbase::refs_closed(key, 0) { panic("expected collapsed caret move not to reopen " + prefix) }
+    sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(prefix, (0, 0), prefix, (0, 1), ui::FieldEditBy::Typed), stations=true)
+    if !sfbase::refs_closed(key, 0) { panic("expected selection expansion not to reopen " + prefix) }
+    let full = prefix + "foo"
+    field.set(full, caret=1)
+    sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(full, (1, 3), full, (1, 1), ui::FieldEditBy::Typed), stations=true)
+    if !sfbase::refs_closed(key, 0) { panic("expected Left collapse inside token not to reopen " + prefix) }
+
+    // Shared-prefix full replacement: "<prefix>foo" -> "<prefix>".
+    field.set(prefix, caret=1)
+    sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(full, (0, 4), prefix, (1, 1), ui::FieldEditBy::Typed), stations=true)
+    if sfbase::refs_closed(key, 0) { panic("expected full shared-prefix replace to reopen " + prefix) }
+
+    // Shared-prefix partial replacement: "<prefix>foo" with (0,2) selected -> "<prefix>oo".
+    sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(prefix, (0, 0), prefix, (1, 1), ui::FieldEditBy::Typed), stations=true)
+    sfbase::refs_close(key)
+    let partial = prefix + "oo"
+    field.set(partial, caret=1)
+    sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(full, (0, 2), partial, (1, 1), ui::FieldEditBy::Typed), stations=true)
+    if sfbase::refs_closed(key, 0) { panic("expected partial shared-prefix replace to reopen " + prefix) }
+
+    // Backward selection replacement (1, 0) -> (1, 1).
+    field.set(prefix, caret=1)
+    sfbase::refs_close(key)
+    sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(prefix, (1, 0), prefix, (1, 1), ui::FieldEditBy::Typed), stations=true)
+    if sfbase::refs_closed(key, 0) { panic("expected backward selection replace to reopen " + prefix) }
+
+    sfbase::refs_drop(key)
+  }
+}
+
+///|
+test "w91 skills_edited: / reopens on same-text and shared-prefix replacements, ignores non-replace edits" {
+  new_run()
+  let asked = signals::ref_new(0)
+  let src = w91_skill_src(asked)
+  let key = "w91:skills:edit"
+  let field = ui::Field::new()
+  sfbase::skills_follow(key, field)
+
+  field.set("/", caret=1)
+  sfbase::skills_edited(src, key, field, w91_edit("", (0, 0), "/", (1, 1), ui::FieldEditBy::Typed))
+  sfbase::skills_close(key)
+  if !sfbase::skills_closed(key, 0) { panic("expected skill closed=0") }
+
+  // Negative cases: Pointed, collapsed caret move, Shift+Right expansion, Left collapse inside token.
+  sfbase::skills_edited(src, key, field, w91_edit("/", (0, 1), "/", (1, 1), ui::FieldEditBy::Pointed))
+  if !sfbase::skills_closed(key, 0) { panic("expected Pointed not to reopen /") }
+  sfbase::skills_edited(src, key, field, w91_edit("/", (1, 1), "/", (1, 1), ui::FieldEditBy::Typed))
+  if !sfbase::skills_closed(key, 0) { panic("expected collapsed move not to reopen /") }
+  sfbase::skills_edited(src, key, field, w91_edit("/", (0, 0), "/", (0, 1), ui::FieldEditBy::Typed))
+  if !sfbase::skills_closed(key, 0) { panic("expected Shift selection expansion not to reopen /") }
+  field.set("/foo", caret=1)
+  sfbase::skills_edited(src, key, field, w91_edit("/foo", (1, 3), "/foo", (1, 1), ui::FieldEditBy::Typed))
+  if !sfbase::skills_closed(key, 0) { panic("expected Left collapse inside token not to reopen /") }
+  field.set("/", caret=1)
+
+  // Same-text typed replacement.
+  sfbase::skills_edited(src, key, field, w91_edit("/", (0, 1), "/", (1, 1), ui::FieldEditBy::Typed))
+  if sfbase::skills_closed(key, 0) { panic("expected same-text typed replace to reopen /") }
+  if !(sfbase::skills_at(key) is Some((0, ""))) { panic("expected skills_at open after same-text typed replace") }
+
+  // Same-text pasted replacement.
+  sfbase::skills_close(key)
+  sfbase::skills_edited(src, key, field, w91_edit("/", (0, 1), "/", (1, 1), ui::FieldEditBy::Pasted))
+  if sfbase::skills_closed(key, 0) { panic("expected same-text pasted replace to reopen /") }
+
+  // Shared-prefix full replacement: "/foo" -> "/".
+  sfbase::skills_close(key)
+  sfbase::skills_edited(src, key, field, w91_edit("/foo", (0, 4), "/", (1, 1), ui::FieldEditBy::Typed))
+  if sfbase::skills_closed(key, 0) { panic("expected full shared-prefix replace to reopen /") }
+
+  // Shared-prefix partial replacement: "/foo" with (0,2) selected -> "/oo".
+  sfbase::skills_close(key)
+  field.set("/oo", caret=1)
+  sfbase::skills_edited(src, key, field, w91_edit("/foo", (0, 2), "/oo", (1, 1), ui::FieldEditBy::Typed))
+  if sfbase::skills_closed(key, 0) { panic("expected partial shared-prefix replace to reopen /") }
+}
+
+///|
+test "w91 refs_apply_serialized empty string clears stale closed state and skills_follow drops old effect" {
+  new_run()
+  let src = sffixture::fixture("chat")
+  let ref_key = "w91:empty-clear"
+  let ref_field = ui::Field::new()
+  // No refs_follow effect here so field.set("") leaves closed=0 stale before refs_apply_serialized runs.
+  ref_field.set("@", caret=1)
+  sfbase::refs_edited(src, ref_key, ref_field, "ws1/st1", false, w91_edit("", (0, 0), "@", (1, 1), ui::FieldEditBy::Typed), stations=true)
+  sfbase::refs_close(ref_key)
+  ref_field.set("")
+  if !sfbase::refs_closed(ref_key, 0) { panic("expected precondition stale closed=0") }
+  let changed = sfbase::refs_apply_serialized(ref_key, ref_field, "")
+  if changed { panic("expected refs_apply_serialized empty noop to return false") }
+  if sfbase::refs_closed(ref_key, 0) { panic("expected refs_apply_serialized empty noop to clear stale closed=0") }
+
+  // Repeated skills_follow must dispose the old field's effect so clearing f1 does not clear f2's closed state.
+  let skill_key = "w91:skills-follow"
+  let f1 = ui::Field::new()
+  let f2 = ui::Field::new()
+  f1.set("/", caret=1)
+  f2.set("/", caret=1)
+  sfbase::skills_follow(skill_key, f1)
+  sfbase::skills_follow(skill_key, f2)
+  let asked = signals::ref_new(0)
+  sfbase::skills_edited(w91_skill_src(asked), skill_key, f2, w91_edit("", (0, 0), "/", (1, 1), ui::FieldEditBy::Typed))
+  sfbase::skills_close(skill_key)
+  if !sfbase::skills_closed(skill_key, 0) { panic("expected precondition f2 skill closed=0") }
+  f1.set("")
+  if !sfbase::skills_closed(skill_key, 0) { panic("expected clearing replaced f1 not to clear f2 skill closed state") }
+}
+
+///|
+test "w91 composer recall_back, outbox_edit, and Given::Followed clear stale menu state" {
+  let mine = codec::Json::Object(collections::ordered_map_from_array([
+    ("items", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("m1")),
+        ("seq", codec::Json::Number(1.0, Option::None)),
+        ("text", codec::Json::String("@foo")),
+        ("when", codec::Json::String("now")),
+      ])),
+    ])),
+    ("first", codec::Json::True),
+    ("ceiling", codec::Json::Number(1.0, Option::None)),
+  ]))
+  new_run()
+  let base_src = sffixture::fixture("chat")
+  let src = sfbase::Source::{
+    ..base_src,
+    call: fn(name, params, done) {
+      if name == "chat.said.mine" {
+        done(Ok(mine))
+      } else if name == "composer.recall" {
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("edits", codec::Json::Object(collections::ordered_map_new()))]))))
+      } else {
+        (base_src.call)(name, params, done)
+      }
+    },
+  }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Draft test", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t2 = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/mention_reopen_after_dismiss_wbtest_test.pion@stillfail")
+  t2.run_for(ui::move_most_ms)
+  t2.tap_text("发消息")
+  let page = sfbase::page_source_for_chat(src, r)
+  let w = signals::untracked(fn() { sfbase::writing(page, "ws1/st1:s-c1") })
+
+  // outbox_edit with empty outgoing text keeps "@" at index 0; stale closed=0 must still be cleared.
+  t2.type_text("@")
+  t2.run_for(motion::pop_ms)
+  t2.key(ui::key_escape)
+  t2.run_for(motion::pop_out_ms)
+  if !sfbase::refs_closed(w.key, 0) { panic("expected closed=0 before outbox_edit") }
+  sfpages::outbox_edit(page, w.key, sfbase::Outgoing::{
+    id: "o1",
+    text: "",
+    words: Option::None,
+    attachments: [],
+    quotes: [],
+    state: "failed",
+    error: "err",
+    joined: false,
+    followed: false,
+    seq: 0.0,
+    time: Option::None,
+    waits: "",
+    progress: Option::None,
+    uploads: [],
+    created_at: 0.0,
+    refused: true,
+    held: false,
+    unsure: false,
+  }, fn() { })
+  t2.frame()
+  if sfbase::refs_closed(w.key, 0) { panic("expected outbox_edit to clear stale refs closed state") }
+
+  // Given::Followed with empty string keeps "@" at index 0; stale closed=0 must still be cleared.
+  t2.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t2.type_text("@")
+  t2.run_for(motion::pop_ms)
+  t2.key(ui::key_escape)
+  t2.run_for(motion::pop_out_ms)
+  if !sfbase::refs_closed(w.key, 0) { panic("expected closed=0 before Given::Followed") }
+  sfbase::draft_give(w.key, sfbase::Given::Followed(""))
+  t2.run_for(ui::move_most_ms)
+  if sfbase::refs_closed(w.key, 0) { panic("expected Given::Followed to clear stale refs closed state") }
+
+  // recall_back via put_kept: dismiss @ in recalled message, then Down back to kept draft "@".
+  t2.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t2.type_text("@")
+  t2.run_for(motion::pop_ms)
+  t2.key(ui::key_escape)
+  t2.run_for(motion::pop_out_ms)
+  t2.key(ui::key_code_up)
+  t2.run_for(ui::move_most_ms)
+  if w.field.text() != "@foo" { panic("expected recalled text @foo, got: " + w.field.text()) }
+  t2.type_text("x")
+  t2.run_for(motion::pop_ms)
+  t2.key(ui::key_escape)
+  t2.run_for(motion::pop_out_ms)
+  if !sfbase::refs_closed(w.key, 0) { panic("expected closed=0 on recalled @foox") }
+  t2.key(ui::key_code_down)
+  t2.run_for(ui::move_most_ms)
+  if w.field.text() != "@" { panic("expected draft restored to @, got: " + w.field.text()) }
+  if sfbase::refs_closed(w.key, 0) { panic("expected recall_back put_kept to clear stale refs closed state") }
+}
+
+///|
+test "w91 e2e composer offers_node: @ and / reopen after Escape and selection replace, not on non-replace" {
+  let calls : Array[Made] = []
+  let t = skill_chat_tester(calls, "agy", session="s-agy")
+  t.draw()
+  t.tap_text("发消息")
+
+  // @ flow: dismiss then immediate Cmd+A -> @ same-text replace (no prior Left move).
+  t.type_text("@")
+  t.run_for(motion::pop_ms)
+  if !(t.find("引用对话") is Some(_)) { panic("expected @ menu open initially") }
+  t.key(ui::key_escape)
+  t.run_for(motion::pop_out_ms)
+  if !(t.find("引用对话") is Option::None) { panic("expected @ menu dismissed after Escape") }
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.type_text("@")
+  t.run_for(motion::pop_ms)
+  if !(t.find("引用对话") is Some(_)) { panic("expected @ menu reopened after Cmd+A then @") }
+  // Shared-prefix replace: @foo dismissed; non-replace Left collapse and Shift+Right expansion stay closed.
+  t.type_text("foo")
+  t.run_for(motion::pop_ms)
+  t.key(ui::key_escape)
+  t.run_for(motion::pop_out_ms)
+  t.key(ui::key_code_left)
+  t.run_for(motion::pop_ms)
+  if !(t.find("引用对话") is Option::None) { panic("expected @ menu still closed after Left inside @foo") }
+  t.key(ui::key_code_right, mods=ui::mod_shift_key)
+  t.run_for(motion::pop_ms)
+  if !(t.find("引用对话") is Option::None) { panic("expected @ menu still closed after Shift+Right inside @foo") }
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.type_text("@")
+  t.run_for(motion::pop_ms)
+  if !(t.find("引用对话") is Some(_)) { panic("expected @ menu reopened after replacing @foo with @") }
+
+  // / flow
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.type_text("/")
+  t.run_for(motion::pop_ms)
+  if !(t.find("调用 Skill · Antigravity") is Some(_)) { panic("expected / skill menu open initially") }
+  t.key(ui::key_escape)
+  t.run_for(motion::pop_out_ms)
+  if !(t.find("调用 Skill · Antigravity") is Option::None) { panic("expected / menu dismissed after Escape") }
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.type_text("/")
+  t.run_for(motion::pop_ms)
+  if !(t.find("调用 Skill · Antigravity") is Some(_)) { panic("expected / menu reopened after Cmd+A then /") }
+  t.type_text("sw")
+  t.run_for(motion::pop_ms)
+  t.key(ui::key_escape)
+  t.run_for(motion::pop_out_ms)
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.type_text("/")
+  t.run_for(motion::pop_ms)
+  if !(t.find("调用 Skill · Antigravity") is Some(_)) { panic("expected / menu reopened after replacing /sw with /") }
+}

@@ -112,6 +112,8 @@ pub fn outbox_edit(src : sfbase::Source, key : String, now : sfbase::Outgoing, d
     utf16::trim_end(held) + "\n" + now.text
   }
   w.field.set(merged)
+  sfbase::refs_clear_menu(w.key)
+  sfbase::skills_put(w.key)
   sfbase::writing_text(src, w, merged)
   let quoted = signals::untracked(fn() { w.quotes.get() })
   for q in now.quotes {
@@ -216,6 +218,8 @@ fn given_into(src : sfbase::Source, station : String, w : sfbase::Writing, no_fi
     .Followed(words) => {
       let said = followed_words(w, words)
       w.field.set(said)
+      sfbase::refs_clear_menu(w.key)
+      sfbase::skills_put(w.key)
       sfbase::writing_text(src, w, said)
       w.field.focus()
     }

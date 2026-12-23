@@ -230,14 +230,19 @@ pub fn refs_apply_serialized(key : String, input : ui::Field, serialized : Strin
   f.input = Some(input)
   let current = words::serialize_mentions(refs_shown_of(f, input.text(), input.spans()))
   if current == serialized {
-    match caret {
-      Option::None => return false
+    let same_caret = match caret {
+      Option::None => true
       Some(c) => {
         let (a, b) = input.selection()
-        if a == c && b == c {
-          return false
-        }
+        a == c && b == c
       }
+    }
+    if same_caret {
+      if serialized == "" && !(closed_kept is Some(true)) {
+        f.at.set(Option::None)
+        f.closed.set(-1)
+      }
+      return false
     }
   }
   let shown = words::parse_mentions(serialized, origin=cloud_origin())
@@ -655,6 +660,10 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, _here : String
   let (anchor, caret) = e.selection
   if now == was {
     if anchor == caret {
+      let reopen_at = edit_reopen_at(e)
+      if reopen_at >= 0 {
+        refs_reopen_from(f, reopen_at)
+      }
       refs_update_at(f, input, stations)
     } else {
       f.at.set(Option::None)
@@ -662,7 +671,10 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, _here : String
     return
   }
   let (start, took, put) = e.span()
-  refs_reopen_from(f, start)
+  let reopen_at = edit_reopen_at(e)
+  if reopen_at >= 0 {
+    refs_reopen_from(f, reopen_at)
+  }
   let spans = input.spans()
   let ranges = if (now.contains("`") || now.contains("~")) && (!spans.is_empty() || put - start > 1) {
     words::code_ranges_in(now)
@@ -851,6 +863,39 @@ fn refs_find_outside_spans(haystack : String, needle : String, spans : Array[ui:
     }
   }
   Option::None
+}
+
+///|
+/// Earliest UTF-16 offset where `e` may have replaced a dismissed trigger (`@`, `#`, `/`), or `-1` when the edit did
+/// not replace text (pointer moves, collapsed caret navigation, selection expansion, or collapsing back to `was_lo`).
+pub fn edit_reopen_at(e : ui::FieldEdit) -> Int {
+  let (wa, wb) = e.was_selection
+  let was_lo = if wa < wb { wa } else { wb }
+  let was_hi = if wa < wb { wb } else { wa }
+  let replaced = was_lo < was_hi && (e.by == ui::FieldEditBy::Typed || e.by == ui::FieldEditBy::Pasted)
+  if e.now == e.was {
+    let (anchor, caret) = e.selection
+    if anchor == caret && caret == was_hi && replaced {
+      was_lo
+    } else {
+      -1
+    }
+  } else {
+    let (start, _, _) = e.span()
+    if replaced && was_lo < start { was_lo } else { start }
+  }
+}
+
+///|
+/// Clears draft `key`'s open or dismissed `@`/`#` trigger state without touching field text, spans, or undo history.
+pub fn refs_clear_menu(key : String) -> Unit {
+  match collections::ordered_map_get_mapkey(ref_fields, key) {
+    Some(f) => {
+      f.at.set(Option::None)
+      f.closed.set(-1)
+    }
+    Option::None => ()
+  }
 }
 
 ///|

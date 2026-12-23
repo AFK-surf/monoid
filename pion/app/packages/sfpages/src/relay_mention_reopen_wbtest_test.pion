@@ -1,0 +1,278 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "utf16"
+
+///|
+fn w91_relay_mentions(note : String) -> codec::Json {
+  let make_row = fn(id : String, name : String, note_text : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String(id)),
+      ("name", codec::Json::String(name)),
+      ("note", codec::Json::String(note_text)),
+    ]))
+  }
+  let mk = fn(at : Int, query : String, rows : Array[codec::Json]) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("at", codec::Json::Number(at.to_double(), Option::None)),
+      ("query", codec::Json::String(query)),
+      ("rows", codec::Json::Array(rows)),
+    ]))
+  }
+  if note == "@" {
+    mk(0, "", [make_row("U1", "alice", "@alice "), make_row("U2", "bob", "@bob ")])
+  } else if note == "@a" {
+    mk(0, "a", [make_row("U1", "alice", "@alice ")])
+  } else if note == "@al" {
+    mk(0, "al", [make_row("U1", "alice", "@alice ")])
+  } else if note == "@alice" {
+    mk(0, "alice", [make_row("U1", "alice", "@alice ")])
+  } else if note == "@alice " {
+    mk(0, "alice ", [])
+  } else if note == "@b" {
+    mk(0, "b", [make_row("U2", "bob", "@bob ")])
+  } else if note == "@lice" {
+    mk(0, "lice", [make_row("U1", "alice", "@alice ")])
+  } else if note == "" {
+    mk(-1, "", [])
+  } else {
+    mk(-1, "", [])
+  }
+}
+
+///|
+fn w91_relay_source() -> sfbase::Source {
+  let base = sffixture::fixture("home")
+  let row = codec::Json::Object(collections::ordered_map_from_array([
+    ("key", codec::Json::String("slack:T/C1")),
+    ("connect", codec::Json::String("slack-1")),
+    ("kind", codec::Json::String("slack")),
+    ("place", codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String("C1")),
+      ("name", codec::Json::String("#dev")),
+      ("kind", codec::Json::String("channel")),
+    ]))),
+    ("name", codec::Json::String("#dev")),
+    ("note", codec::Json::String("new thread")),
+    ("aside", codec::Json::Null),
+  ]))
+  let connects = codec::Json::Object(collections::ordered_map_from_array([
+    ("connects", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("id", codec::Json::String("slack-1")),
+        ("kind", codec::Json::String("slack")),
+        ("name", codec::Json::String("Helper")),
+        ("team", codec::Json::String("Acme")),
+        ("places", codec::Json::Array([])),
+      ])),
+    ])),
+  ]))
+  let people = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String("U1")),
+      ("name", codec::Json::String("alice")),
+    ])),
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String("U2")),
+      ("name", codec::Json::String("bob")),
+    ])),
+  ])
+  sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      match name {
+        "chat.relayPlaces" => done(Ok(connects))
+        "chat.relayView" => {
+          let view = collections::ordered_map_from_array([
+            ("link", codec::Json::Null),
+            ("bot", codec::Json::String("slack-1")),
+            ("bots", codec::Json::Array([])),
+            ("rows", codec::Json::Array([row])),
+            ("recent", codec::Json::True),
+            ("total", codec::Json::Number(1.0, Option::None)),
+            ("empty", codec::Json::Null),
+            ("unread", codec::Json::Array([])),
+          ])
+          if settings::text(Some(params), "place") != "" {
+            view.set("via", codec::Json::Object(collections::ordered_map_from_array([
+              ("bot", codec::Json::String("slack-1")),
+              ("joins", codec::Json::False),
+              ("bots", codec::Json::Array([
+                codec::Json::Object(collections::ordered_map_from_array([
+                  ("id", codec::Json::String("slack-1")),
+                  ("label", codec::Json::String("Helper")),
+                  ("state", codec::Json::String("in")),
+                ])),
+              ])),
+            ])))
+          }
+          done(Ok(codec::Json::Object(view)))
+        }
+        "chat.relayPeople" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("people", people)]))))
+        "chat.relayMentions" => done(Ok(w91_relay_mentions(settings::text(Some(params), "note"))))
+        _ => (base.call)(name, params, done)
+      }
+    },
+  }
+}
+
+///|
+fn w91_relay_tester() -> ui::Tester {
+  sf::set_words(sfbase::fill)
+  sfbase::relay_reset()
+  let src = w91_relay_source()
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    sfbase::relay_open(src, "ws1/st1", 1.0)
+    relay_body(root, src)
+  }, w=640.0, h=640.0, platform=0, loc="src/sfpages/relay_mention_reopen_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("#dev")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+fn w91_relay_open_count() -> Int {
+  sfbase::relay_mentions_now().length()
+}
+
+///|
+test "w91 relay note: delete and retype @ after dismiss or pick reopens mention list" {
+  let t = w91_relay_tester()
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  if w91_relay_open_count() != 2 {
+    panic("expected 2 relay mention candidates on initial @")
+  }
+  // Dismiss at index 0.
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if w91_relay_open_count() != 0 {
+    panic("expected relay mentions closed after Escape")
+  }
+  // Delete @ to empty and retype @.
+  t.key(ui::key_code_backspace)
+  t.run_for(ui::move_most_ms)
+  if sfbase::relaying.mention_closed.get() != -1 {
+    panic("expected mention_closed cleared after deleting @")
+  }
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  if w91_relay_open_count() != 2 {
+    panic("expected relay mentions to reopen after deleting and retyping @")
+  }
+  // Pick alice (sets mention_closed=0), delete whole mention, retype @.
+  match t.rect_of("alice") {
+    Some((px, py, pw, ph)) => t.tap(px + pw / 2.0, py + ph / 2.0)
+    Option::None => panic("expected alice option rendered before pick")
+  }
+  t.run_for(ui::move_most_ms)
+  if sfbase::relaying.note.text() != "@alice " {
+    panic("expected picked member text @alice , got: " + sfbase::relaying.note.text())
+  }
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.key(ui::key_code_backspace)
+  t.run_for(ui::move_most_ms)
+  if sfbase::relaying.mention_closed.get() != -1 {
+    panic("expected mention_closed cleared after deleting picked mention")
+  }
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  if w91_relay_open_count() != 2 {
+    panic("expected relay mentions to reopen after deleting picked mention and retyping @")
+  }
+}
+
+///|
+test "w91 relay note: selecting and replacing @ or @alice with @ reopens, while cursor moves do not" {
+  let t = w91_relay_tester()
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if sfbase::relaying.mention_closed.get() != 0 {
+    panic("expected mention_closed=0 after Escape")
+  }
+
+  // Negative: collapsed caret moves and Shift+Right expansion must not reopen.
+  t.key(ui::key_code_left)
+  t.run_for(ui::move_most_ms)
+  if sfbase::relaying.mention_closed.get() != 0 {
+    panic("expected collapsed Left move not to clear mention_closed")
+  }
+  t.key(ui::key_code_right, mods=ui::mod_shift_key)
+  t.run_for(ui::move_most_ms)
+  if sfbase::relaying.mention_closed.get() != 0 {
+    panic("expected Shift+Right expansion not to clear mention_closed")
+  }
+  // Collapsing selection back to start with Left must not clear mention_closed.
+  t.key(ui::key_code_left)
+  t.run_for(ui::move_most_ms)
+  if sfbase::relaying.mention_closed.get() != 0 {
+    panic("expected Left collapse to was_lo not to clear mention_closed")
+  }
+
+  // Same-text typed replacement: Cmd+A then @.
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  if w91_relay_open_count() != 2 {
+    panic("expected relay mentions to reopen after Cmd+A then typing @")
+  }
+
+  // Same-text pasted replacement: dismiss, Cmd+A, paste @.
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.paste("@")
+  t.run_for(ui::move_most_ms)
+  if w91_relay_open_count() != 2 {
+    panic("expected relay mentions to reopen after Cmd+A then pasting @")
+  }
+
+  // Shared-prefix full replacement: @alice dismissed, Cmd+A, type @.
+  t.type_text("alice")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  if w91_relay_open_count() != 2 {
+    panic("expected relay mentions to reopen after replacing @alice with @")
+  }
+
+  // Shared-prefix partial replacement: @alice dismissed, select (0,2), type @.
+  t.type_text("alice")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  t.ime_select(0, 2)
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  if w91_relay_open_count() != 1 {
+    panic("expected relay mentions to reopen after replacing @a prefix of @alice with @, note=" + sfbase::relaying.note.text())
+  }
+
+  // Negative: pointer click on dismissed @ must not reopen.
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  match t.rect_of("@lice") {
+    Some((rx, ry, rw, rh)) => {
+      t.tap(rx + rw / 2.0, ry + rh / 2.0)
+      t.run_for(ui::move_most_ms)
+      if sfbase::relaying.mention_closed.get() != 0 {
+        panic("expected pointer click not to clear mention_closed")
+      }
+    }
+    Option::None => ()
+  }
+}

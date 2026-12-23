@@ -397,6 +397,7 @@ fn writing_cache_trim(kept : Writing) -> Unit {
       if collections::ordered_map_get_mapkey(writings, cached.key) is Some(w) && physical_equal(w, cached.value) {
         writings.remove(cached.key)
         refs_drop(cached.key)
+        skills_drop(cached.key)
       }
     }
   })

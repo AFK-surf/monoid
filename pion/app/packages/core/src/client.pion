@@ -1471,7 +1471,21 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
   let look = subscribe_key(topic, params)
   match collections::ordered_map_get_mapkey(self.by_key, look) {
     Some(s) => {
-      if direct { s.direct = true }
+      if direct {
+        s.direct = true
+        if s.retiring {
+          s.retiring = false
+          s.clear_retirement_watch()
+          let mut i = 0
+          while i < self.retire_due.length() {
+            if self.retire_due[i] == (s.id, self.epoch) {
+              collections::arr_remove(self.retire_due, i) |> ignore
+            } else {
+              i += 1
+            }
+          }
+        }
+      }
       s
     }
     Option::None => {

@@ -14,7 +14,7 @@ import "view"
 
 ///|
 /// A line to type in in `parent`, a small one a mouse's row high (input_bar_node, which says the rest, and `high`'s).
-pub fn input_node(parent : view::View, field : ui::Field, placeholder? : String, label? : String, shorter? : Array[String], secret? : Bool, placeholder_by? : () -> String, disabled? : () -> Bool, invalid? : () -> Bool, small? : Bool, high? : Double, solid? : Bool, leaves? : Array[Int], submitted? : (String) -> Unit, edited? : (String) -> Unit, end? : (view::View) -> Unit, lead? : (view::View) -> Unit, card_words? : Bool, inset? : Double, words? : ui::TextSize) -> view::View {
+pub fn input_node(parent : view::View, field : ui::Field, placeholder? : String, label? : String, shorter? : Array[String], secret? : Bool, placeholder_by? : () -> String, disabled? : () -> Bool, invalid? : () -> Bool, small? : Bool, high? : Double, solid? : Bool, leaves? : Array[Int], submitted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (ui::FieldEdit) -> Unit, end? : (view::View) -> Unit, lead? : (view::View) -> Unit, card_words? : Bool, inset? : Double, words? : ui::TextSize) -> view::View {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let label = match label { Some(v) => v, None => "" }
   let shorter = match shorter { Some(v) => v, None => [] }
@@ -25,7 +25,7 @@ pub fn input_node(parent : view::View, field : ui::Field, placeholder? : String,
   let leaves = match leaves { Some(v) => v, None => [] }
   let card_words = match card_words { Some(v) => v, None => false }
 
-  input_bar_node(parent, field, placeholder=placeholder, label=label, shorter=shorter, secret=secret, placeholder_by?=placeholder_by, disabled=disabled, invalid?=invalid, small=small, high?=high, solid=solid, leaves=leaves, submitted?=submitted, edited?=edited, end?=end, lead?=lead, card_words=card_words, inset?=inset, words?=words)
+  input_bar_node(parent, field, placeholder=placeholder, label=label, shorter=shorter, secret=secret, placeholder_by?=placeholder_by, disabled=disabled, invalid?=invalid, small=small, high?=high, solid=solid, leaves=leaves, submitted?=submitted, edited?=edited, edit?=edit, end?=end, lead?=lead, card_words=card_words, inset?=inset, words?=words)
 }
 
 ///|
@@ -46,7 +46,7 @@ pub fn input_node(parent : view::View, field : ui::Field, placeholder? : String,
 /// card_foot_words's: as far in at its sides as that corner leaves a button's). `inset`: its words that far in at its
 /// sides, where they line up with words beside it (in place of `card_words`'). `words`: its words that size and line, in
 /// place of the body's (a card's field among words of that size). The field's node (what the focus is given to).
-pub fn input_bar_node(parent : view::View, field : ui::Field, placeholder? : String, label? : String, shorter? : Array[String], secret? : Bool, placeholder_by? : () -> String, disabled? : () -> Bool, description? : () -> String, error? : () -> String, invalid? : () -> Bool, read_only? : () -> Bool, small? : Bool, high? : Double, solid? : Bool, leaves? : Array[Int], submitted? : (String) -> Unit, edited? : (String) -> Unit, end? : (view::View) -> Unit, lead? : (view::View) -> Unit, card_words? : Bool, inset? : Double, words? : ui::TextSize) -> view::View {
+pub fn input_bar_node(parent : view::View, field : ui::Field, placeholder? : String, label? : String, shorter? : Array[String], secret? : Bool, placeholder_by? : () -> String, disabled? : () -> Bool, description? : () -> String, error? : () -> String, invalid? : () -> Bool, read_only? : () -> Bool, small? : Bool, high? : Double, solid? : Bool, leaves? : Array[Int], submitted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (ui::FieldEdit) -> Unit, end? : (view::View) -> Unit, lead? : (view::View) -> Unit, card_words? : Bool, inset? : Double, words? : ui::TextSize) -> view::View {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let label = match label { Some(v) => v, None => "" }
   let shorter = match shorter { Some(v) => v, None => [] }
@@ -97,7 +97,7 @@ pub fn input_bar_node(parent : view::View, field : ui::Field, placeholder? : Str
       }, loc="src/controls/field_node.pion@ui") |> ignore
       Option::None => ()
     }
-    let typed = ui::field(f, field, placeholder=placeholder, placeholder_by?=placeholder_by, shorter=shorter, line=line, max_lines=1, enter_sends=true, label=label, secret=secret, leaves=leaves, submitted?=submitted, edited?=edited, size_by=fn() {
+    let typed = ui::field(f, field, placeholder=placeholder, placeholder_by?=placeholder_by, shorter=shorter, line=line, max_lines=1, enter_sends=true, label=label, secret=secret, leaves=leaves, submitted?=submitted, edited?=edited, edit?=edit, size_by=fn() {
       match words {
         Some(w) => ui::tree_theme().text_size(w).0
         Option::None => theme().t.body

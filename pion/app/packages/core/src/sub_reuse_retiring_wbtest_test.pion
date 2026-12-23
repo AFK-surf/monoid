@@ -1,0 +1,152 @@
+import "codec"
+import "collections"
+import "signals"
+
+///|
+fn w91_sub_recorder() -> (Client, Array[codec::Json]) {
+  let sent : Array[codec::Json] = []
+  let c = Client::new(fn(s) {
+    sent.push(match codec::parse_json(s) {
+      Ok(v) => v
+      Err(_) => codec::Json::Null
+    })
+  })
+  (c, sent)
+}
+
+///|
+fn w91_unsub_count(sent : Array[codec::Json], id : Int) -> Int {
+  let mut count = 0
+  for msg in sent {
+    match msg {
+      codec::Json::Object(o) => {
+        let is_unsub = collections::ordered_map_get_mapkey(o, "unsubscribe") == Some(codec::Json::True)
+        let same_id = match collections::ordered_map_get_mapkey(o, "id") {
+          Some(codec::Json::Number(n, _)) => n.to_int() == id
+          _ => false
+        }
+        if is_unsub && same_id {
+          count += 1
+        }
+      }
+      _ => ()
+    }
+  }
+  count
+}
+
+///|
+test "w91 subscribe_as direct reuse cancels retiring sub and prevents queued retire_due kill" {
+  let (c, sent) = w91_sub_recorder()
+  let params = collections::ordered_map_from_array([("query", codec::Json::String("hi"))])
+  let seen = signals::computed(fn(_) { c.follow_topic("chatSearch", params=params).version }, loc="src/core/sub_reuse_retiring_wbtest_test.pion@stillfail")
+  seen.get() |> ignore
+  let s = collections::opt_unwrap(c.peek_topic("chatSearch", params=params))
+  let id = s.id
+
+  signals::start_batch()
+  c.release_topic("chatSearch", params=params)
+  if !s.retiring {
+    panic("expected sub to enter retiring after release_topic")
+  }
+  // Drop the graph reader so on_unwatched enqueues (s.id, c.epoch) in retire_due.
+  seen.dispose()
+  let reused = c.subscribe("chatSearch", params=params)
+  if !physical_equal(reused, s) {
+    panic("expected subscribe to reuse existing sub")
+  }
+  if reused.retiring {
+    panic("expected direct reuse to clear retiring flag")
+  }
+  signals::end_batch()
+
+  if w91_unsub_count(sent, id) != 0 {
+    panic("reused sub was unsubscribed by queued retire_due")
+  }
+  match c.peek_topic("chatSearch", params=params) {
+    Some(cur) if physical_equal(cur, s) => ()
+    _ => panic("expected reused sub to stay registered in by_key")
+  }
+  if s.retiring {
+    panic("expected reused sub retiring flag to stay false after flush")
+  }
+
+  c.unsubscribe(reused)
+  if w91_unsub_count(sent, id) != 1 {
+    panic("expected later unsubscribe to end reused sub once")
+  }
+  if !(c.peek_topic("chatSearch", params=params) is Option::None) {
+    panic("expected sub removed from by_key after final unsubscribe")
+  }
+}
+
+///|
+test "w91 follow_topic reuse survives queued retire_due and still retires when last reader leaves" {
+  let (c, sent) = w91_sub_recorder()
+  let params = collections::ordered_map_from_array([("query", codec::Json::String("alice"))])
+  let seen = signals::computed(fn(_) { c.follow_topic("chatSearch", params=params).version }, loc="src/core/sub_reuse_retiring_wbtest_test.pion@stillfail")
+  seen.get() |> ignore
+  let s = collections::opt_unwrap(c.peek_topic("chatSearch", params=params))
+  let id = s.id
+
+  signals::start_batch()
+  c.release_topic("chatSearch", params=params)
+  seen.dispose()
+  // Reuse through follow_topic inside a new graph reader before after_flush drains retire_due.
+  let seen2 = signals::computed(fn(_) { c.follow_topic("chatSearch", params=params).version }, loc="src/core/sub_reuse_retiring_wbtest_test.pion@stillfail")
+  seen2.get() |> ignore
+  signals::end_batch()
+
+  if w91_unsub_count(sent, id) != 0 {
+    panic("expected follow_topic reuse of retiring sub to survive retire_due flush")
+  }
+  match c.peek_topic("chatSearch", params=params) {
+    Some(cur) if physical_equal(cur, s) => ()
+    _ => panic("expected reused sub to remain alive in by_key")
+  }
+  if !s.retiring {
+    panic("expected follow_topic reuse to keep retiring flag so last graph reader still ends sub")
+  }
+
+  seen2.dispose()
+  if w91_unsub_count(sent, id) != 1 {
+    panic("expected reused sub to unsubscribe once its last graph reader disposes")
+  }
+  if !(c.peek_topic("chatSearch", params=params) is Option::None) {
+    panic("expected sub removed from by_key after last graph reader disposes")
+  }
+}
+
+///|
+test "w91 subscribe_as reuse clears retirement_watch when sub is still watched" {
+  let (c, sent) = w91_sub_recorder()
+  let params = collections::ordered_map_from_array([("query", codec::Json::String("plan"))])
+  let seen = signals::computed(fn(_) { c.follow_topic("chatSearch", params=params).version }, loc="src/core/sub_reuse_retiring_wbtest_test.pion@stillfail")
+  seen.get() |> ignore
+  let s = collections::opt_unwrap(c.peek_topic("chatSearch", params=params))
+  let id = s.id
+
+  c.release_topic("chatSearch", params=params)
+  if !s.retiring {
+    panic("expected sub to be retiring while watched")
+  }
+  let reused = c.subscribe("chatSearch", params=params)
+  if reused.retiring {
+    panic("expected subscribe to clear retiring even while watched")
+  }
+  // If retirement_watch was left attached, disposing seen pushes (id, epoch) onto retire_due.
+  signals::start_batch()
+  seen.dispose()
+  if !c.retire_due.is_empty() {
+    panic("expected cleared retirement_watch not to enqueue retire_due after reuse")
+  }
+  signals::end_batch()
+
+  if w91_unsub_count(sent, id) != 0 {
+    panic("expected direct-reused sub to remain subscribed")
+  }
+  c.unsubscribe(reused)
+  if w91_unsub_count(sent, id) != 1 {
+    panic("expected unsubscribe to close reused sub once")
+  }
+}
