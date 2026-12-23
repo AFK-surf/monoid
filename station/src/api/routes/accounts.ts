@@ -159,6 +159,10 @@ export const routes = ({ accounts, sharing, overview }: AccountsRouteDeps): Rout
     ),
     route("POST", /^\/*profiles\/+([^/]+)\/+check(?:\/.*)?$/, (r, [id]) => answer(async (a) => ok(await a.askedCheck(segment(id!), r.lang, input(r).byPerson === true, undefined, r.viewer)))),
     route("GET", /^\/*profiles\/+([^/]+)\/+fusion(?:\/.*)?$/, (_r, [id]) => answer((a) => ok({ fusion: a.fusionView(segment(id!)) }))),
+    // Short-lived Codex access token for QCC (never exports refresh_token or id_token; allowed on console-managed/pool subscriptions).
+    route("POST", /^\/*profiles\/+([^/]+)\/+codex-token(?:\/.*)?$/, (r, [id]) =>
+      answer(async (a) => ok(await a.codexToken(segment(id!), input(r).forceRefresh === true, r.viewer))),
+    ),
     route("POST", /^\/*profiles\/+([^/]+)\/+reset-quota(?:\/.*)?$/, (r, [id]) =>
       answer(async (a) => {
         const key = idempotencyKey(r);

@@ -1082,6 +1082,61 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     // (what its viewers ask of the page, said before any page of nodes is made: a text a reader of nodes reads as it is
     // made read by the core, viewer_host.mbt)
     sf::set_viewer_host(viewer_host_of(src))
+    // Wire QCC Profile subscription leasing and clock here so background refresh works even when Settings is closed.
+    settings::skydive_set_now_ms(fn() { signals::untracked(src.now).to_int64() })
+    settings::skydive_set_profile_lease_requester(fn(station : String, id : String, _label : String, force_refresh : Bool) {
+      let params = codec::Json::Object(collections::ordered_map_from_array([
+        ("station", codec::Json::String(station)),
+        ("id", codec::Json::String(id)),
+        ("forceRefresh", if force_refresh { codec::Json::True } else { codec::Json::False }),
+      ]))
+      (src.call)("profile.codexToken", params, fn(res) {
+        settings::skydive_lease_clear_in_flight()
+        let cur = settings::skydive_state_untracked()
+        if cur.auth_source != "profile" || cur.auth_profile_station != station || cur.auth_profile_id != id {
+          return
+        }
+        match res {
+          Ok(j) => {
+            let access_token = settings::text(Some(j), "access_token")
+            if access_token == "" {
+              let now_ms = signals::untracked(src.now).to_int64()
+              let valid_bg_lease = !force_refresh && cur.auth_status == "signed_in" && cur.auth_expires_at_ms > 0L && now_ms > 0L && cur.auth_expires_at_ms > now_ms
+              if !valid_bg_lease {
+                settings::skydive_update_state(fn(s) {
+                  settings::SkydiveUiState::{ ..s, auth_status: "error", auth_error: "Missing access token from station" }
+                })
+              }
+              return
+            }
+            let account_id = settings::text(Some(j), "account_id")
+            let sub = settings::text(Some(j), "sub")
+            let email = settings::text(Some(j), "email")
+            let expires_at_ms = settings::number(Some(j), "expires_at_ms").to_int64()
+            (settings::skydive_actions().auth_apply_lease)(access_token, account_id, sub, email, expires_at_ms)
+          }
+          Err(e) => {
+            let now_ms = signals::untracked(src.now).to_int64()
+            let valid_bg_lease = !force_refresh && cur.auth_status == "signed_in" && cur.auth_expires_at_ms > 0L && now_ms > 0L && cur.auth_expires_at_ms > now_ms
+            if valid_bg_lease {
+              return
+            }
+            let msg = {
+              let m = settings::text(Some(e), "message")
+              if m != "" {
+                m
+              } else {
+                let err = settings::text(Some(e), "error")
+                if err != "" { err } else { "Failed to obtain Codex access token" }
+              }
+            }
+            settings::skydive_update_state(fn(s) {
+              settings::SkydiveUiState::{ ..s, auth_status: "error", auth_error: msg }
+            })
+          }
+        }
+      })
+    })
   }
   host_reacts(root, wid, fn() { sfbase::local_space_seen(src) }, fn(seen) { sfbase::local_space_step(src, seen) })
   host_reacts(root, wid, fn() { sfpages::local_new_account(src) }, fn(account) { sfpages::local_new_account_made(src, account) })

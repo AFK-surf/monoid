@@ -1025,6 +1025,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
   let data = owner.data
   codex_serving_told(data,profile,true)
   codex_rate_limits_register(data,profile,slot,account.rate_limits,account.draining)
+  codex_renew_register(data,profile,slot,account.renew,account.renew_asked,account.draining)
   let sessions = request.input.sessions
   spawn(s,fn() -> Unit {
     let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:2,ready:false}
@@ -1033,6 +1034,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
       None => codex_actor(w,account,move spec,state,request)
     }
     if result.is_err() && !state.ready { let _ = sessions.send(Request::Ended(request.input.key,request.input.turn,Some("Codex initialization failed"),TurnFailKind::Other)); wake() }
+    codex_renew_unregister(data,profile,slot)
     codex_rate_limits_unregister(data,profile,slot)
     codex_serving_told(data,profile,false)
     if sessions.send(Request::AccountClosed(profile, slot)) { wake() }

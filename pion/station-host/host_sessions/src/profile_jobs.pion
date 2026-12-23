@@ -57,6 +57,9 @@ enum ProfileWork {
   LoginDeviceStart(String,Int64,String,String,host_runtime::CancelToken,Option[String])
   LoginPoll(String,Int64,String,String,String,String,String,String,String,host_runtime::CancelToken,Option[String])
   LoginFinish(String,Int64,String,String,String,Bool,String,String,String,String,Int64,Option[String],host_runtime::CancelToken,LoginCommitGate,Option[String])
+  // Short-lived Codex access token minted for a member (`POST /profiles/:id/codex-token`):
+  // (profile_id, profile_json, viewer_workspace, force_refresh).
+  CodexToken(String,String,String,Bool)
   // Off-actor removal of an unused temporary login home directory.
   RemoveLoginHome(String)
   FinalizeKiroAside(Int, Option[Int64], String, Int64)
@@ -129,6 +132,8 @@ pub enum ProfileDone {
   CloudPushed(String,String,Int64)
   // An off-actor `PushCloudBatches` job finished (Ok or Err) for workspace key `ws_key`.
   CloudBatchesDone(String)
+  // Codex token response: (ask_token, http_status, json_body). Never carries refresh_token or id_token.
+  CodexTokenReady(Int64,Int,String)
   // Interactive HTTP/OAuth login results.
   LoginDeviceStarted(String,Int64,Result[(String,String,String,Int64,Int64,String,String),String])
   LoginPolled(String,Int64,InteractivePollOutcome)
@@ -414,6 +419,11 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
       self.run_login_finish(id, run_id, provider, runtime, login_cancel, fn(kind : InteractiveLoginKind) -> Result[LoginSettled, (String, String)] {
         run_interactive_finish_and_settle(w, login_cancel, gate, self.data, id, kind, runtime, home, fresh, device_id, auth_base, access, refresh, expires_in_ms, org, proxy_url=proxy_url)
       })
+    }
+    CodexToken(id,profile_json,ws,force_refresh) => {
+      let prof = match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+      let (st, body) = codex_token_fetch(w, self.stop, self.data, self.share, id, prof, ws, force_refresh, clock_now_ms(w))
+      self.told(CodexTokenReady(self.ask, st, body))
     }
     RemoveLoginHome(path) => {
       if path != "" { let _ = (station_jobs::sys_fs().remove_dir_all)(path) }

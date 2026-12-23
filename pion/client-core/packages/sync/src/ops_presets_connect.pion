@@ -287,6 +287,22 @@ fn ops_preset_profile_request(op : String, params : base_codec::Json) -> OpResul
       effect: OpEffect::None,
     })
   }
+  if op == "profile.codexToken" {
+    let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    let id_enc = match p_at(params, "id") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    let body = match base_codec::json_get(params, "forceRefresh") {
+      Some(base_codec::Json::Bool(fr)) => Some(base_codec::json_obj([("forceRefresh", base_codec::json_bool(fr))]))
+      _ => None
+    }
+    return OpResult::Ok(OpRequest::{
+      target: OpTarget::Station(station),
+      method: "POST",
+      path: "/profiles/" + id_enc + "/codex-token",
+      body: body,
+      fallback: None,
+      effect: OpEffect::None,
+    })
+  }
   if op == "profile.login" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let id_enc = match p_at(params, "id") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }

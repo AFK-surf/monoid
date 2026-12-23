@@ -41,6 +41,7 @@ import { cleanEndpoint, endpoints, find, groupOf, LEGACY, SOURCES } from "../age
 import { type Viewer, managesStation } from "../mesh/credential.ts";
 import { pidAlive } from "../ops/group.ts";
 import { sees } from "../store/rows.ts";
+import { codexTokenAdmit, mintCodexToken, type CodexTokenPayload } from "./codex-token.ts";
 import { COLAB_SERVICE_ID, type ColabPoolEntry, colabPool, colabPoolActive, colabQuotaWithPool } from "./colab.ts";
 import { maskValue, setLoginEgressOverride, startEnv, withProfileEgress } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
@@ -327,6 +328,7 @@ export type CodexAccess = {
   resetQuota(profile: Profile, key: string): Promise<Json>;
   models(profile: Profile): Promise<{ models: string[]; efforts: Map<string, string[]>; defaults?: Map<string, string>; ultrafastModels?: string[] }>;
   loginChanged?(profileId: string): Promise<void>;
+  renewLogin?(profileId: string): Promise<boolean>;
 };
 
 export type AccountsDeps = {
@@ -4681,6 +4683,24 @@ export class Accounts {
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
     if (borrowed(profile)) return null;
     return this.checks.get(id)?.fusion ?? null;
+  }
+
+  /// POST /profiles/:id/codex-token: mint a short-lived Codex access token for a member without exporting refresh_token or id_token.
+  async codexToken(id: string, forceRefresh: boolean, viewer: Viewer): Promise<CodexTokenPayload> {
+    const profile = this.profile(id);
+    const homeWs = (this.deps.workspaces?.() ?? [])[0] ?? null;
+    const refused = codexTokenAdmit(profile, id, viewer, homeWs);
+    if (refused) throw new Refusal(refused.status, refused.message);
+    const res = await withProfileEgress(id, () =>
+      mintCodexToken(profile!, forceRefresh, {
+        env: this.env,
+        now: () => this.background.now(),
+        codexRenewRunning: async (pid) => (await this.deps.codex?.()?.renewLogin?.(pid)) === true,
+        lendCodex: this.deps.shared?.lendCodex ? (p, rejected) => this.deps.shared!.lendCodex!(p, rejected) : undefined,
+      }),
+    );
+    if (!res.ok) throw new Refusal(res.status, res.message);
+    return res.body;
   }
 
   /// The workspaces the station joined, its home one left out.

@@ -4174,6 +4174,11 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "stations" if fleet_mode(mode) => Some(fleet_stations_topic())
     // (远程 at real size: twenty machines online, remote20_fixture.pion)
     "stations" if remote20_mode(mode) => Some(remote20_stations_topic())
+    "stations" if mode == "settings-skydive" || mode == "settings-skydive-dialog" =>
+    Some(codec::Json::Array([
+      obj([("station", str("ws1/mac1")), ("id", str("mac1")), ("name", str("Home-Mac")), ("online", codec::Json::True), ("link", obj([("state", str("online"))])), ("problems", codec::Json::Array([]))]),
+      obj([("station", str("ws1/pool1")), ("id", str("pool1")), ("name", str("Team-Pool")), ("online", codec::Json::True), ("link", obj([("state", str("online"))])), ("problems", codec::Json::Array([]))]),
+    ]))
     "stations" =>
     if fx_no_station(mode) {
       Some(codec::Json::Array([]))
@@ -4500,6 +4505,68 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     // (a workspace with no station yet: no profile on any, settings-first-station)
     "profiles" if fx_no_station(mode) =>
     Some(obj([("items", codec::Json::Array([])), ("attention", codec::Json::Number(0.0, Option::None)), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::True)])), ("manages", codec::Json::True)]))
+    "profiles" if mode == "settings-skydive" || mode == "settings-skydive-dialog" =>
+    Some(obj([
+      ("items", codec::Json::Array([
+        obj([
+          ("key", str("sub:codex:lin@example.com")),
+          ("group", str("chatgpt")),
+          ("groupTitle", str("ChatGPT 订阅")),
+          ("station", str("ws1/mac1")),
+          ("title", str("lin@example.com")),
+          ("usable", codec::Json::True),
+          ("state", codec::Json::Null),
+          ("look", codec::Json::False),
+          ("profile", obj([
+            ("id", str("cx-mac1")),
+            ("name", str("Codex Pro")),
+            ("email", str("lin@example.com")),
+            ("runtime", str("codex")),
+            ("planText", str("Pro")),
+            ("access", obj([("kind", str("subscription"))])),
+          ])),
+          ("stations", codec::Json::Array([
+            obj([("id", str("mac1")), ("name", str("Home-Mac")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True)]),
+          ])),
+          ("members", codec::Json::Array([
+            obj([("station", str("ws1/mac1")), ("stationId", str("mac1")), ("stationName", str("Home-Mac")), ("profileId", str("cx-mac1")), ("role", str("host")), ("about", str("")), ("usable", codec::Json::True), ("online", codec::Json::True), ("checkTone", str("green"))]),
+          ])),
+          ("places", codec::Json::Array([
+            obj([("station", str("ws1/mac1")), ("stationName", str("Home-Mac")), ("profileId", str("cx-mac1")), ("online", codec::Json::True), ("usable", codec::Json::True), ("sourceName", str("")), ("state", codec::Json::Null)]),
+          ])),
+        ]),
+        obj([
+          ("key", str("sub:codex:alex@example.com")),
+          ("group", str("chatgpt")),
+          ("groupTitle", str("ChatGPT 订阅")),
+          ("station", str("ws1/pool1")),
+          ("title", str("alex@example.com")),
+          ("usable", codec::Json::True),
+          ("state", codec::Json::Null),
+          ("look", codec::Json::False),
+          ("profile", obj([
+            ("id", str("cx-pool")),
+            ("name", str("Codex Pool")),
+            ("email", str("alex@example.com")),
+            ("runtime", str("codex")),
+            ("planText", str("Plus")),
+            ("access", obj([("kind", str("subscription"))])),
+          ])),
+          ("stations", codec::Json::Array([
+            obj([("id", str("pool1")), ("name", str("Team-Pool")), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True)]),
+          ])),
+          ("members", codec::Json::Array([
+            obj([("station", str("ws1/pool1")), ("stationId", str("pool1")), ("stationName", str("Team-Pool")), ("profileId", str("cx-pool")), ("role", str("user")), ("about", str("")), ("usable", codec::Json::True), ("online", codec::Json::True), ("checkTone", str("green"))]),
+          ])),
+          ("places", codec::Json::Array([
+            obj([("station", str("ws1/pool1")), ("stationName", str("Team-Pool")), ("profileId", str("cx-pool")), ("online", codec::Json::True), ("usable", codec::Json::True), ("sourceName", str("")), ("state", codec::Json::Null)]),
+          ])),
+        ]),
+      ])),
+      ("attention", codec::Json::Number(0.0, Option::None)),
+      ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+      ("manages", codec::Json::True),
+    ]))
     "profiles" => {
       let row = fn(p : codec::Json) -> codec::Json {
         // how it is, as the core says it (views/profiles.ts stateOf): its trouble, in its check's words where the check

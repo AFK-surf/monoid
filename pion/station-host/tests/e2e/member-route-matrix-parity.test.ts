@@ -91,6 +91,7 @@ const ROUTES = [
   "POST /memory",
   "POST /presets",
   "POST /presets/clone",
+  "POST /profiles/:p/codex-token",
   "POST /projects/info",
   "POST /projects/merge",
   "POST /projects/rename",
