@@ -326,7 +326,7 @@ test "a chat kept by its thread is taken out by the key 待处理 lists it by" {
   let rt = effect::Runtime::new()
   let (core, _) = pcs_open(rt, 1)
   let station = pcs_address(1)
-  match core.db.run("INSERT OR REPLACE INTO chat (station, id, archived, ord, last_active, thread, json) VALUES (?, 'x', 0, 1, 5000, 7, ?)", params=[base_codec::json_str(station), base_codec::json_str("{\"id\":\"x\",\"thread\":7,\"title\":\"T\",\"lastActiveAt\":5000}")]) {
+  match core.db.run("INSERT OR REPLACE INTO chat (station, id, archived, ord, last_active, thread, json) VALUES (?, 'x', 0, 1, 5000, 7, ?)", params=[base_codec::json_str(station), base_codec::json_str("{\"id\":\"x\",\"thread\":7,\"title\":\"T\",\"mine\":true,\"lastActiveAt\":5000}")]) {
     sql::SqlResult::Err(e) => panic("kept: chat row: " + e.message)
     _ => ()
   }

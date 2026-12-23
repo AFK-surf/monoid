@@ -65,6 +65,7 @@ pub fn ClientCore::inbox_memo_reset_account(self : ClientCore) -> Unit {
   m.sys_primary = ""
   m.handled_db = -1
   m.stale_non_mine.clear()
+  m.removed_assigned.clear()
 }
 
 /// The entries kept handled in `ws` for the person: those written, then those handled not written yet (`handled_pending`),

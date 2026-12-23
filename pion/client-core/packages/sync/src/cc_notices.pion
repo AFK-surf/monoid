@@ -486,8 +486,25 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
   }
   // (whatever handles them after, here or elsewhere, finds their chats in 待处理: kept as they are heard, before any
   // pop-up is decided, so one in front or rested here too; mention-only notices do not enter 待处理)
-  if normal.length() > 0 {
-    self.inbox_keep_heard(normal)
+  if normal.length() > 0 && self.inbox_feature_enabled() {
+    let non_mine : Map[String, Bool] = Map::new()
+    for r in rows {
+      match r.after {
+        Some(a) if !j_bool(a, "mine") => {
+          if r.id.length() > 0 { non_mine.set(r.id, true) }
+          match base_codec::json_get(a, "id") {
+            Some(base_codec::Json::Str(id)) if id.length() > 0 => non_mine.set(id, true)
+            _ => ()
+          }
+          match base_codec::json_get(a, "session") {
+            Some(base_codec::Json::Str(sess)) if sess.length() > 0 => non_mine.set(sess, true)
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    self.inbox_keep_heard(normal, non_mine=Some(non_mine))
   }
   let added : Array[views::NoticeItemInput] = if mention_only.length() == 0 {
     normal

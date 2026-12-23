@@ -19,6 +19,13 @@ import "store"
 import "views"
 import "wire"
 
+fn imc_json(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(e) => panic("imc_json parse failed: " + e)
+  }
+}
+
 fn imc_must(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic("inbox_mine_created_test failed: " + msg)
@@ -233,7 +240,7 @@ test "inbox_mine_created: historical !mine kept entry with legacy v1 chat_row.st
   // Plant a historical (pre-fix, assigned:false) kept entry in inboxState.kept as if synced from an older client
   let sub = core.progress_who(OPS_WS).unwrap_or("u-lin")
   let hist = inbox_state_copy(None)
-  hist.kept.set(imc_key("legacy-other"), inbox_kept_of_dots([KeptDot::{ actor: "old-dev", counter: 1L, at: 6000L, seq: Some(10L) }]))
+  hist.kept.set(imc_key("legacy-other"), inbox_kept_of_dots([KeptDot::{ actor: "old-dev", counter: 1L, at: 6000L, seq: Some(10L), assigned: false }]))
   hist.kept_ctx.set("old-dev", 1L)
   match core.inbox_take(OPS_WS, sub, hist, None) {
     Ok(_) => ()
@@ -279,8 +286,8 @@ test "inbox_mine_created: real assigned card close (!mine via mineOf) persists a
   let _ = bp_call(core, 2, "decision.close", "{\"station\":\"" + station + "\",\"thread\":130,\"seq\":14,\"option\":\"OK\"}")
   let _ = bp_call(core, 3, "decision.answer", "{\"station\":\"" + station + "\",\"thread\":131,\"seq\":15,\"option\":\"Stop\"}")
   let kept1 = core.inbox_state_shown(OPS_WS).kept
-  imc_must(match kept1.get(imc_key("assigned-close")) { Some(e) => e.assigned; None => false }, "decision.close set assigned:true")
-  imc_must(match kept1.get(imc_key("assigned-ans-close")) { Some(e) => e.assigned; None => false }, "decision.answer(close) set assigned:true")
+  imc_must(match kept1.get(imc_key("assigned-close")) { Some(e) => inbox_kept_is_assigned(e); None => false }, "decision.close set assigned dot")
+  imc_must(match kept1.get(imc_key("assigned-ans-close")) { Some(e) => inbox_kept_is_assigned(e); None => false }, "decision.answer(close) set assigned dot")
   // 3. Station sends updated cardless closed rows (no card, no decision, no need, no answeredBy, still mine:false)
   let closed_row1 = "{\"id\":\"assigned-close\",\"session\":\"assigned-close\",\"thread\":130,\"title\":\"Deploy Approval\",\"mineOf\":[{\"email\":\"bob@example.com\"}],\"creator\":{\"email\":\"bob@example.com\"},\"lastActiveAt\":7500,\"last\":{\"seq\":14}}"
   let closed_row2 = "{\"id\":\"assigned-ans-close\",\"session\":\"assigned-ans-close\",\"thread\":131,\"title\":\"Release Gate\",\"mineOf\":[{\"email\":\"bob@example.com\"}],\"creator\":{\"email\":\"bob@example.com\"},\"lastActiveAt\":7600,\"last\":{\"seq\":15}}"
@@ -678,11 +685,20 @@ test "inbox_mine_created: cross-workspace isolation prevents workspace A from mu
   let _ = bp_call(core, 2, "newChat.create", "{\"station\":\"" + st_b + "\",\"key\":\"new:mc-ws-b\"}")
   let _ = bp_call(core, 3, "chat.send", "{\"station\":\"" + st_b + "\",\"session\":\"new:mc-ws-b\",\"text\":\"in B\"}")
   let key_b = "chat:" + st_b + "/new:mc-ws-b"
-  // Try mutating workspace B's pending key through workspace A on all 4 RPCs
-  let _ = bp_call(core, 4, "inbox.keep", "{\"workspace\":\"" + ws_a + "\",\"key\":\"" + key_b + "\",\"remove\":true}")
-  let _ = bp_call(core, 5, "inbox.clearRead", "{\"workspace\":\"" + ws_a + "\",\"keys\":[\"" + key_b + "\"]}")
-  let _ = bp_call(core, 6, "inbox.dismiss", "{\"workspace\":\"" + ws_a + "\",\"key\":\"" + key_b + "\"}")
-  let _ = bp_call(core, 7, "inbox.snooze", "{\"workspace\":\"" + ws_a + "\",\"key\":\"" + key_b + "\",\"until\":2000000}")
+  // Try mutating workspace B's pending key through workspace A on all 4 RPCs -> must reject with invalid_params
+  let r_keep = bp_call(core, 4, "inbox.keep", "{\"workspace\":\"" + ws_a + "\",\"key\":\"" + key_b + "\",\"remove\":true}")
+  let r_clr = bp_call(core, 5, "inbox.clearRead", "{\"workspace\":\"" + ws_a + "\",\"keys\":[\"" + key_b + "\"]}")
+  let r_dis = bp_call(core, 6, "inbox.dismiss", "{\"workspace\":\"" + ws_a + "\",\"key\":\"" + key_b + "\"}")
+  let r_snz = bp_call(core, 7, "inbox.snooze", "{\"workspace\":\"" + ws_a + "\",\"key\":\"" + key_b + "\",\"until\":2000000}")
+  imc_must(r_keep.contains("invalid_params"), "cross-ws inbox.keep rejected: " + r_keep)
+  imc_must(r_clr.contains("invalid_params"), "cross-ws inbox.clearRead rejected: " + r_clr)
+  imc_must(r_dis.contains("invalid_params"), "cross-ws inbox.dismiss rejected: " + r_dis)
+  imc_must(r_snz.contains("invalid_params"), "cross-ws inbox.snooze rejected: " + r_snz)
+  // Neither workspace A's inboxState nor workspace B's pending/inboxState was mutated
+  let st_a = core.inbox_state_shown(ws_a)
+  imc_must(st_a.kept.length() == 0 && st_a.dismissed.length() == 0 && st_a.snoozed.length() == 0, "workspace A inboxState untouched")
+  let st_b_state = core.inbox_state_shown(ws_b)
+  imc_must(st_b_state.kept.length() == 0 && st_b_state.dismissed.length() == 0 && st_b_state.snoozed.length() == 0, "workspace B inboxState untouched")
   match core.local_outbox.pending_of("new:mc-ws-b") {
     Some(op) => imc_must(!op.inbox_done, "workspace A must NOT mutate workspace B pending op.inbox_done")
     None => panic("missing ws_b pending op")
@@ -690,4 +706,183 @@ test "inbox_mine_created: cross-workspace isolation prevents workspace A from mu
   let marks = imc_marks(core)
   imc_must(marks.contains("\"new:mc-ws-b\""), "workspace B pending chat remains visible in workspace B: " + marks)
   s.dispose()
+}
+
+test "inbox_mine_created: mention-only notification click skips !mine chat while assigned card click persists assignedDots and undo restores via removed_assigned" {
+  let rt = effect::Runtime::new()
+  let (core, _st, s) = imc_open(rt)
+  core.viewer_marks = views::ViewerMarks::new("alice@example.com")
+  core.viewer_sub = "u-alice"
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  // 1. Non-participating chat with only an @mention (no decision/failure for alice)
+  let mention_row = "{\"id\":\"mention-only\",\"session\":\"mention-only\",\"thread\":301,\"title\":\"Colleague Mention\",\"mineOf\":[{\"email\":\"bob@example.com\"}],\"creator\":{\"email\":\"bob@example.com\"},\"lastActiveAt\":8100,\"last\":{\"seq\":5},\"mentionedSeq\":5}"
+  imc_feed_sse_row(core, mention_row)
+  // Clicking the notification triggers inbox.keep { workspace, key, seq }
+  let r_mention = bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("mention-only") + "\",\"seq\":5}")
+  imc_must(r_mention.contains("\"ok\":true"), "mention-only inbox.keep succeeds as no-op: " + r_mention)
+  imc_must(!core.inbox_state_shown(OPS_WS).kept.contains(imc_key("mention-only")), "mention-only !mine chat must NOT enter inboxState.kept")
+  imc_must(!imc_marks(core).contains("\"mention-only\""), "mention-only !mine chat must NOT appear in workspaceMarks")
+
+  // 2. Non-participating chat with a card assigned to alice
+  let assigned_row = "{\"id\":\"assigned-notif\",\"session\":\"assigned-notif\",\"thread\":302,\"title\":\"Assigned Card\",\"mineOf\":[{\"email\":\"bob@example.com\"}],\"creator\":{\"email\":\"bob@example.com\"},\"lastActiveAt\":8200,\"last\":{\"seq\":6},\"card\":{\"seq\":6,\"card\":{\"type\":\"options\",\"assignee\":\"alice@example.com\",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"}]},\"message\":{\"text\":\"Please approve\",\"authorName\":\"agent\"}}}"
+  imc_feed_sse_row(core, assigned_row)
+  let _ = bp_call(core, 3, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("assigned-notif") + "\",\"seq\":6}")
+  imc_must(
+    match core.inbox_state_shown(OPS_WS).kept.get(imc_key("assigned-notif")) {
+      Some(e) => inbox_kept_is_assigned(e)
+      None => false
+    },
+    "assigned card notification click persists assigned dot",
+  )
+  // Card closes (row becomes cardless !mine)
+  let closed_row = "{\"id\":\"assigned-notif\",\"session\":\"assigned-notif\",\"thread\":302,\"title\":\"Assigned Card\",\"mineOf\":[{\"email\":\"bob@example.com\"}],\"creator\":{\"email\":\"bob@example.com\"},\"lastActiveAt\":8200,\"last\":{\"seq\":6}}"
+  imc_feed_sse_row(core, closed_row)
+  imc_must(imc_marks(core).contains("\"assigned-notif\""), "assigned item remains visible after card closes")
+  // Remove then undo -> restored via removed_assigned memo
+  let _ = bp_call(core, 4, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("assigned-notif") + "\",\"remove\":true}")
+  imc_must(!imc_marks(core).contains("\"assigned-notif\""), "removed assigned item")
+  let _ = bp_call(core, 5, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("assigned-notif") + "\"}")
+  imc_must(
+    match core.inbox_state_shown(OPS_WS).kept.get(imc_key("assigned-notif")) {
+      Some(e) => inbox_kept_is_assigned(e)
+      None => false
+    },
+    "undo restores assigned dot via removed_assigned",
+  )
+  imc_must(imc_marks(core).contains("\"assigned-notif\""), "restored assigned item visible in workspaceMarks")
+
+  // Reopen DB: mention-only still absent, assigned-notif still present
+  let sub = core.progress_who(OPS_WS).unwrap_or("u-alice")
+  let (core2, _st2) = imc_reopen_same_db(rt, core.db, "alice@example.com", sub)
+  let marks2 = imc_marks(core2)
+  imc_must(!marks2.contains("\"mention-only\"") && marks2.contains("\"assigned-notif\""), "reopen preserves mention-only skip and assigned-notif keep: " + marks2)
+  s.dispose()
+}
+
+test "inbox_mine_created: dot-level assignedDots ORSWOT satisfies 3-way associativity, old-station echo preservation, and strict validation" {
+  let parse = fn(s : String) -> InboxState {
+    match inbox_state_of(imc_json(s)) {
+      Ok(st) => st
+      Err(e) => panic("parse inbox_state: " + e)
+    }
+  }
+  let state_a = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":10,\"dots\":[[\"a\",1,10]],\"assignedDots\":[[\"a\",1]]}},\"keptCtx\":{\"a\":1}}")
+  let state_b = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":20,\"dots\":[[\"b\",1,20]]}},\"keptCtx\":{\"b\":1}}")
+  let state_c = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{},\"keptCtx\":{\"a\":1}}")
+  let left = inbox_merge(inbox_merge(state_a, state_b, 0L), state_c, 0L)
+  let right = inbox_merge(state_a, inbox_merge(state_b, state_c, 0L), 0L)
+  imc_must(inbox_canonical(left) == inbox_canonical(right), "3-way associativity failed: " + inbox_canonical(left) + " vs " + inbox_canonical(right))
+  imc_must(!inbox_canonical(left).contains("assignedDots"), "removed assigned dot must not leak onto plain dot: " + inbox_canonical(left))
+
+  // Old-station echo (strips assignedDots on same dot) preserves assignedDots on merge
+  let echo = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":10,\"dots\":[[\"a\",1,10]]}},\"keptCtx\":{\"a\":1}}")
+  let merged_echo = inbox_merge(state_a, echo, 0L)
+  imc_must(inbox_canonical(merged_echo).contains("\"assignedDots\":[[\"a\",1]]"), "old-station echo preserves assignedDots: " + inbox_canonical(merged_echo))
+
+  // Invalid assignedDots rejected
+  let bad = imc_json("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":10,\"dots\":[[\"a\",1,10]],\"assignedDots\":[[\"a\",0]]}}}")
+  match inbox_state_of(bad) {
+    Ok(_) => panic("expected invalid assignedDots to fail")
+    Err(e) => imc_must(e.contains("assignedDots"), "unexpected error: " + e)
+  }
+}
+
+test "inbox_mine_created: mixed clearRead single-transaction failure rolls back both inboxState and pending inboxDone atomically" {
+  let rt = effect::Runtime::new()
+  let (core, _st, s) = imc_open(rt)
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let station = pcs_address(1)
+  // 1. Seed one ordinary read kept chat
+  let row_keep = "{\"id\":\"keep-tx-1\",\"session\":\"keep-tx-1\",\"thread\":310,\"title\":\"Keep TX\",\"mine\":true,\"unread\":true,\"lastActiveAt\":9000,\"last\":{\"seq\":2}}"
+  imc_feed_sse_row(core, row_keep)
+  let _ = bp_call(core, 2, "chat.read", "{\"station\":\"" + station + "\",\"thread\":310,\"seq\":2}")
+  imc_must(core.inbox_state_shown(OPS_WS).kept.contains(imc_key("keep-tx-1")), "ordinary chat kept")
+  // 2. Seed one Phase A pending chat
+  let _ = bp_call(core, 3, "newChat.create", "{\"station\":\"" + station + "\",\"key\":\"new:mc-tx-1\"}")
+  let _ = bp_call(core, 4, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"new:mc-tx-1\",\"text\":\"hi tx\"}")
+  // 3. Inject SQLite trigger failure on pending table write
+  let _ = core.db.run(
+    "CREATE TEMP TRIGGER fail_pending_ins BEFORE INSERT ON pending BEGIN SELECT RAISE(ABORT, 'inject_pending_fail'); END",
+    params=[],
+  )
+  let _ = core.db.run(
+    "CREATE TEMP TRIGGER fail_pending_upd BEFORE UPDATE ON pending BEGIN SELECT RAISE(ABORT, 'inject_pending_fail'); END",
+    params=[],
+  )
+  // 4. Mixed inbox.clearRead targeting both the ordinary kept chat and the pending chat -> must fail atomically
+  let r_clr = bp_call(
+    core,
+    5,
+    "inbox.clearRead",
+    "{\"workspace\":\"" + OPS_WS + "\",\"keys\":[\"" + imc_key("keep-tx-1") + "\",\"" + imc_key("new:mc-tx-1") + "\"]}",
+  )
+  imc_must(r_clr.contains("sql_error"), "mixed clearRead must return sql_error on pending write failure: " + r_clr)
+  imc_must(core.inbox_state_shown(OPS_WS).kept.contains(imc_key("keep-tx-1")), "ordinary kept chat NOT removed on rollback")
+  match core.local_outbox.pending_of("new:mc-tx-1") {
+    Some(op) => imc_must(!op.inbox_done, "pending op.inbox_done rolled back to false")
+    None => panic("missing pending op")
+  }
+  // 5. Drop triggers and reopen DB -> both items still intact and consistent
+  let _ = core.db.run("DROP TRIGGER fail_pending_ins", params=[])
+  let _ = core.db.run("DROP TRIGGER fail_pending_upd", params=[])
+  let sub = core.progress_who(OPS_WS).unwrap_or("u-lin")
+  let (core2, _st2) = imc_reopen_same_db(rt, core.db, "lin@example.com", sub)
+  imc_must(core2.inbox_state_shown(OPS_WS).kept.contains(imc_key("keep-tx-1")), "reopen preserves ordinary kept chat")
+  match core2.local_outbox.pending_of("new:mc-tx-1") {
+    Some(op) => imc_must(!op.inbox_done, "reopen preserves pending inbox_done=false")
+    None => panic("missing pending op after reopen")
+  }
+  s.dispose()
+}
+
+test "inbox_mine_created: inbox_keep_heard uses constant SQL count independent of notice batch size (5 vs 50 mixed mine/!mine)" {
+  let run_batch = fn(n : Int) -> Int {
+    let rt = effect::Runtime::new()
+    let (core, _st, s) = imc_open(rt)
+    core.viewer_marks = views::ViewerMarks::new("alice@example.com")
+    core.viewer_sub = "u-alice"
+    let station = pcs_address(1)
+    let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+    let rows : Array[RowTold] = []
+    let mut i = 0
+    while i < n {
+      let sid = "nb-" + i.to_string()
+      let is_mine = i % 2 == 0
+      let raw_json = if is_mine {
+        "{\"id\":\"" + sid + "\",\"session\":\"" + sid + "\",\"thread\":" + (400 + i).to_string() + ",\"title\":\"Mine " + i.to_string() + "\",\"mine\":true,\"unread\":true,\"lastActiveAt\":9500,\"last\":{\"seq\":2}}"
+      } else {
+        "{\"id\":\"" + sid + "\",\"session\":\"" + sid + "\",\"thread\":" + (400 + i).to_string() + ",\"title\":\"Assigned " + i.to_string() + "\",\"mine\":false,\"unread\":false,\"lastActiveAt\":9500,\"last\":{\"seq\":2},\"card\":{\"seq\":2,\"card\":{\"type\":\"options\",\"assignee\":\"alice@example.com\",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"}]},\"message\":{\"text\":\"Approve\",\"authorName\":\"agent\"}}}"
+      }
+      let after = imc_json(raw_json)
+      rows.push(RowTold::{ opened: None, counts: None, id: sid, before: None, after: Some(after) })
+      i = i + 1
+    }
+    let from = s.ran.length()
+    core.notices_rows_changed(station, rows, false)
+    let sql_n = s.ran.length() - from
+    // Verify both mine (plain) and !mine (assigned) items were kept properly
+    let kept = core.inbox_state_shown(OPS_WS).kept
+    imc_must(
+      match kept.get(imc_key("nb-0")) {
+        Some(e) => !inbox_kept_is_assigned(e)
+        None => false
+      },
+      "mine notice kept without assigned",
+    )
+    imc_must(
+      match kept.get(imc_key("nb-1")) {
+        Some(e) => inbox_kept_is_assigned(e)
+        None => false
+      },
+      "!mine assigned notice kept with assigned dot",
+    )
+    s.dispose()
+    sql_n
+  }
+  let sql_5 = run_batch(5)
+  let sql_50 = run_batch(50)
+  imc_must(
+    sql_5 == sql_50,
+    "inbox_keep_heard SQL count must be constant across batch size: sql_5=" + sql_5.to_string() + " sql_50=" + sql_50.to_string(),
+  )
 }

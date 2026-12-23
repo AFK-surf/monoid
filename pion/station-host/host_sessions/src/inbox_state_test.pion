@@ -188,7 +188,7 @@ test "the chats kept: three devices' 256 long keys merge under the body a statio
   if again.body.contains(gone) { panic("the one taken out stays out") }
 }
 
-test "the chats kept: assigned round-trips, merges on live dots only, never resurrects from removed dots, and omits when false" {
+test "the chats kept: assignedDots round-trips, satisfies 3-way associativity, preserves old-station echo, and omits when empty" {
   let parse = fn(text : String) -> InboxState {
     match base_codec::json_parse(text) {
       Ok(j) => match inbox_state_of(j) { Ok(s) => s; Err(e) => panic(e) }
@@ -196,28 +196,40 @@ test "the chats kept: assigned round-trips, merges on live dots only, never resu
     }
   }
   let plain = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":10,\"dots\":[[\"d1\",1,10]]}}}")
-  if ib_kept_text(plain).contains("assigned") { panic("plain must omit assigned") }
-  let asgn = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":10,\"assigned\":true,\"dots\":[[\"d1\",1,10]]}}}")
-  if !ib_kept_text(asgn).contains("\"assigned\":true") { panic("assigned must serialize true") }
-  // Invalid non-boolean assigned rejected
-  match base_codec::json_parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":10,\"assigned\":\"yes\"}}}") {
-    Ok(j) => match inbox_state_of(j) {
-      Ok(_) => panic("non-boolean assigned must be refused")
-      Err(e) => if !e.contains("kept.assigned must be a boolean") { panic("unexpected err: " + e) }
+  if ib_kept_text(plain).contains("assignedDots") { panic("plain must omit assignedDots") }
+  let asgn = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":10,\"dots\":[[\"d1\",1,10]],\"assignedDots\":[[\"d1\",1]]}}}")
+  if !ib_kept_text(asgn).contains("\"assignedDots\":[[\"d1\",1]]") { panic("assignedDots must serialize: " + ib_kept_text(asgn)) }
+  // Invalid assignedDots rejected
+  for bad in [
+    "{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":10,\"dots\":[[\"d1\",1,10]],\"assignedDots\":[]}}}",
+    "{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":10,\"dots\":[[\"d1\",1,10]],\"assignedDots\":[[\"d1\",0]]}}}",
+    "{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":10,\"dots\":[[\"d1\",1,10]],\"assignedDots\":\"yes\"}}}",
+  ] {
+    match base_codec::json_parse(bad) {
+      Ok(j) => match inbox_state_of(j) {
+        Ok(_) => panic("invalid assignedDots must be refused: " + bad)
+        Err(e) => if !e.contains("kept.assignedDots must be [actor, counter]") { panic("unexpected err: " + e) }
+      }
+      Err(_) => panic("bad json")
     }
-    Err(_) => panic("bad json")
   }
-  // Same dots, one side assigned -> merged has assigned: true
-  let m_same = merge_inbox_state(plain, asgn, 0L)
-  if !ib_kept_text(m_same).contains("\"assigned\":true") { panic("same dots must merge assigned") }
-  // Side A assigned dot (d1,1) observed-removed by side B (keptCtx d1:1) with new dot (d2,1) -> must NOT resurrect assigned
-  let side_a = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":10,\"assigned\":true,\"dots\":[[\"d1\",1,10]]}},\"keptCtx\":{\"d1\":1}}")
-  let side_b = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":20,\"dots\":[[\"d2\",1,20]]}},\"keptCtx\":{\"d1\":1,\"d2\":1}}")
-  let m_no_res = merge_inbox_state(side_a, side_b, 0L)
-  if ib_kept_text(m_no_res).contains("assigned") { panic("removed dot must not resurrect assigned: " + ib_kept_text(m_no_res)) }
-  // Dotless legacy entries OR assigned
-  let leg_a = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"L\":{\"at\":10,\"assigned\":true}}}")
-  let leg_b = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"L\":{\"at\":20}}}")
-  let m_leg = merge_inbox_state(leg_a, leg_b, 0L)
-  if !ib_kept_text(m_leg).contains("\"assigned\":true") { panic("legacy entries must OR assigned: " + ib_kept_text(m_leg)) }
+  // Old-station echo (same dot without assignedDots) merged with local assigned dot preserves assignedDots
+  let m_echo = merge_inbox_state(asgn, plain, 0L)
+  if !ib_kept_text(m_echo).contains("\"assignedDots\":[[\"d1\",1]]") { panic("same dot echo must keep assignedDots: " + ib_kept_text(m_echo)) }
+  // 3-way associativity: A holds a1(assigned), B holds b1(plain), C observed & removed a1 -> (A+B)+C == A+(B+C) with only b1 and no assignedDots
+  let a = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"K\":{\"at\":10,\"dots\":[[\"a\",1,10]],\"assignedDots\":[[\"a\",1]]}},\"keptCtx\":{\"a\":1}}")
+  let b = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"K\":{\"at\":20,\"dots\":[[\"b\",1,20]]}},\"keptCtx\":{\"b\":1}}")
+  let c = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"keptCtx\":{\"a\":1}}")
+  let left = merge_inbox_state(merge_inbox_state(a, b, 0L), c, 0L)
+  let right = merge_inbox_state(a, merge_inbox_state(b, c, 0L), 0L)
+  let left_t = ib_kept_text(left)
+  let right_t = ib_kept_text(right)
+  if left_t != right_t { panic("not associative: " + left_t + " vs " + right_t) }
+  if left_t.contains("assignedDots") || !left_t.contains("\"b\",1,20") || left_t.contains("\"a\",1,10") {
+    panic("expected only plain b1: " + left_t)
+  }
+  // Remove then re-assign with a new dot survives sync
+  let reasgn = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"K\":{\"at\":30,\"dots\":[[\"a\",2,30]],\"assignedDots\":[[\"a\",2]]}},\"keptCtx\":{\"a\":2}}")
+  let after_re = merge_inbox_state(left, reasgn, 0L)
+  if !ib_kept_text(after_re).contains("\"assignedDots\":[[\"a\",2]]") { panic("re-assign must keep a2 assigned: " + ib_kept_text(after_re)) }
 }

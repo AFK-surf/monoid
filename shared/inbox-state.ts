@@ -15,12 +15,15 @@ export type InboxSnoozed = { until: number; at: number; wakeSeq?: number };
 
 /// Who kept a chat and when: a device's actor, its counter there, the time (ms) and the message read up to where said.
 export type KeptDot = [string, number, number] | [string, number, number, number];
+/// Reference to a specific dot (`[actor, counter]`) carrying viewer-assigned provenance.
+export type KeptDotRef = [string, number];
 
 /// One chat kept in the inbox once read: its dots (every keeping of it not seen taken out, by actor and counter), and
 /// what they say of it, made of them: `at` the latest of their times (what it is ordered and evicted by), `seq` the
-/// furthest read. `deleted` is read and taken as nothing (no tombstone is ever written: a chat taken out is left out,
-/// its dots still in the context).
-export type InboxKept = { at: number; seq?: number; dots?: KeptDot[]; assigned?: true; deleted?: true };
+/// furthest read. `assignedDots` lists the `[actor, counter]` subset of `dots` kept via viewer assignment (omitted when
+/// empty). `deleted` is read and taken as nothing (no tombstone is ever written: a chat taken out is left out, its dots
+/// still in the context).
+export type InboxKept = { at: number; seq?: number; dots?: KeptDot[]; assignedDots?: KeptDotRef[]; deleted?: true };
 
 /// A person's inbox state for one workspace (`GET/PUT /inbox-state`). `kept` is left out where empty, so a state with
 /// none reads and writes the same bytes as before it.
@@ -105,10 +108,22 @@ export function inboxStateOf(raw: unknown): InboxState {
       if (e.deleted !== undefined && typeof e.deleted !== "boolean") {
         throw new RecordRefusal("inboxState: kept.deleted must be a boolean");
       }
-      if (e.assigned !== undefined && typeof e.assigned !== "boolean") {
-        throw new RecordRefusal("inboxState: kept.assigned must be a boolean");
+      let assignedDots: KeptDotRef[] | undefined;
+      if (e.assignedDots !== undefined) {
+        if (!Array.isArray(e.assignedDots) || e.assignedDots.length === 0 || e.assignedDots.length > DOTS_MOST) {
+          throw new RecordRefusal("inboxState: kept.assignedDots must be [actor, counter]");
+        }
+        assignedDots = [];
+        for (const d of e.assignedDots as unknown[]) {
+          if (
+            !Array.isArray(d) || d.length !== 2 || typeof d[0] !== "string" || d[0].length === 0 ||
+            d[0].length > INBOX_ACTOR_MOST || !count(d[1], 1)
+          ) {
+            throw new RecordRefusal("inboxState: kept.assignedDots must be [actor, counter]");
+          }
+          assignedDots.push([d[0], d[1]]);
+        }
       }
-      const assigned = e.assigned === true;
       let dots: KeptDot[] | undefined;
       if (e.dots !== undefined) {
         if (!Array.isArray(e.dots) || e.dots.length === 0 || e.dots.length > DOTS_MOST) throw new RecordRefusal("inboxState: kept.dots must be 1 to 64 dots");
@@ -125,7 +140,7 @@ export function inboxStateOf(raw: unknown): InboxState {
       }
       // (a tombstone of before is nothing: what is taken out is left out)
       if (e.deleted === true) continue;
-      kept[k] = dots !== undefined ? keptOfDots(dots, assigned) : keptEntry(e.at, e.seq as number | undefined, assigned);
+      kept[k] = dots !== undefined ? keptOfDots(dots, assignedDots) : keptEntry(e.at, e.seq as number | undefined);
     }
   }
   const ctx: Record<string, number> = {};
@@ -145,20 +160,22 @@ export function inboxStateOf(raw: unknown): InboxState {
   return trimInboxState(withKept({ v: 1, dismissed, snoozed }, kept, ctx), 0);
 }
 
-/// A kept entry of no dot (one from before dots) in its one shape: `{at, seq?, assigned?}`.
-export function keptEntry(at: number, seq: number | undefined, assigned = false): InboxKept {
-  const out: InboxKept = seq !== undefined ? { at, seq } : { at };
-  if (assigned) out.assigned = true;
-  return out;
+/// A kept entry of no dot (one from before dots) in its one shape: `{at, seq?}`.
+export function keptEntry(at: number, seq: number | undefined): InboxKept {
+  return seq !== undefined ? { at, seq } : { at };
 }
 
 function dotBefore(a: KeptDot, b: KeptDot): number {
   return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1];
 }
 
+function dotRefKey(actor: string, counter: number): string {
+  return `${actor}\u0000${counter}`;
+}
+
 /// A kept entry of `dots` (at least one): the dots by actor then counter, one of each (the later time, the further
-/// read), its `at` and `seq` made of them.
-export function keptOfDots(dots: KeptDot[], assigned = false): InboxKept {
+/// read), its `at` and `seq` made of them, and `assignedDots` normalized to the sorted subset present in `dots`.
+export function keptOfDots(dots: KeptDot[], assignedDots?: KeptDotRef[]): InboxKept {
   const sorted = [...dots].sort(dotBefore);
   const out: KeptDot[] = [];
   for (const d of sorted) {
@@ -171,12 +188,18 @@ export function keptOfDots(dots: KeptDot[], assigned = false): InboxKept {
   }
   let at = 0;
   let seq: number | undefined;
+  const asgnSet = new Set<string>();
+  if (assignedDots !== undefined) {
+    for (const ref of assignedDots) asgnSet.add(dotRefKey(ref[0], ref[1]));
+  }
+  const asgnOut: KeptDotRef[] = [];
   for (const d of out) {
     if (d[2] > at) at = d[2];
     if (d.length === 4 && (seq === undefined || d[3] > seq)) seq = d[3];
+    if (asgnSet.has(dotRefKey(d[0], d[1]))) asgnOut.push([d[0], d[1]]);
   }
   const res: InboxKept = seq !== undefined ? { at, seq, dots: out } : { at, dots: out };
-  if (assigned) res.assigned = true;
+  if (asgnOut.length > 0) res.assignedDots = asgnOut;
   return res;
 }
 
@@ -320,22 +343,31 @@ export function mergeKept(a: InboxState, b: InboxState): { kept: Record<string, 
     const da = ea?.dots ?? [];
     const db = eb?.dots ?? [];
     const has = (ds: KeptDot[], d: KeptDot) => ds.some((x) => x[0] === d[0] && x[1] === d[1]);
+    const asgnA = new Set<string>();
+    for (const ref of ea?.assignedDots ?? []) asgnA.add(dotRefKey(ref[0], ref[1]));
+    const asgnB = new Set<string>();
+    for (const ref of eb?.assignedDots ?? []) asgnB.add(dotRefKey(ref[0], ref[1]));
     const live: KeptDot[] = [];
-    let fromA = false;
-    let fromB = false;
-    for (const d of da) if (has(db, d) || d[1] > (cb[d[0]] ?? 0)) { live.push(d); fromA = true; }
-    for (const d of db) if (has(da, d) || d[1] > (ca[d[0]] ?? 0)) { live.push(d); fromB = true; }
+    const liveAsgn: KeptDotRef[] = [];
+    for (const d of da) {
+      if (has(db, d) || d[1] > (cb[d[0]] ?? 0)) {
+        live.push(d);
+        if (asgnA.has(dotRefKey(d[0], d[1]))) liveAsgn.push([d[0], d[1]]);
+      }
+    }
+    for (const d of db) {
+      if (has(da, d) || d[1] > (ca[d[0]] ?? 0)) {
+        live.push(d);
+        if (asgnB.has(dotRefKey(d[0], d[1]))) liveAsgn.push([d[0], d[1]]);
+      }
+    }
     if (live.length > 0) {
-      const assigned = (fromA && ea?.assigned === true) || (fromB && eb?.assigned === true);
-      kept[k] = keptOfDots(live, assigned);
+      kept[k] = keptOfDots(live, liveAsgn);
       continue;
     }
     const la = ea !== undefined && ea.dots === undefined ? ea : undefined;
     const lb = eb !== undefined && eb.dots === undefined ? eb : undefined;
-    if (la !== undefined && lb !== undefined) {
-      const w = newerKept(la, lb);
-      kept[k] = keptEntry(w.at, w.seq, la.assigned === true || lb.assigned === true);
-    }
+    if (la !== undefined && lb !== undefined) kept[k] = newerKept(la, lb);
     else if (la !== undefined) kept[k] = la;
     else if (lb !== undefined) kept[k] = lb;
   }

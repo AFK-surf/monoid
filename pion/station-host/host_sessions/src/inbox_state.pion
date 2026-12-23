@@ -29,6 +29,7 @@ struct KeptDot {
   counter : Int64
   at : Int64
   seq : Option[Int64]
+  assigned : Bool
 }
 
 /// A chat kept in the inbox once read (`InboxKept`): its dots by actor then counter (none: one from before dots), `at`
@@ -37,7 +38,6 @@ struct InboxKept {
   at : Int64
   seq : Option[Int64]
   dots : Array[KeptDot]
-  assigned : Bool
 }
 
 /// `kept` is left out of the record where empty, so a state with none is the bytes it was before.
@@ -60,7 +60,7 @@ fn kept_dot_before(a : KeptDot, b : KeptDot) -> Int {
 
 /// A kept entry of `dots` (`keptOfDots`): by actor then counter, one of each (the later time, the further read), its
 /// `at` and `seq` made of them.
-fn inbox_kept_of_dots(dots : Array[KeptDot], assigned~ : Bool = false) -> InboxKept {
+fn inbox_kept_of_dots(dots : Array[KeptDot]) -> InboxKept {
   let sorted : Array[KeptDot] = []
   for d in dots {
     sorted.push(d)
@@ -81,7 +81,7 @@ fn inbox_kept_of_dots(dots : Array[KeptDot], assigned~ : Bool = false) -> InboxK
         (Some(x),None) => Some(x)
         (None,y) => y
       }
-      out[n - 1] = KeptDot::{actor:d.actor,counter:d.counter,at:if last.at >= d.at { last.at } else { d.at },seq:seq}
+      out[n - 1] = KeptDot::{actor:d.actor,counter:d.counter,at:if last.at >= d.at { last.at } else { d.at },seq:seq,assigned:last.assigned || d.assigned}
     } else {
       out.push(d)
     }
@@ -92,7 +92,7 @@ fn inbox_kept_of_dots(dots : Array[KeptDot], assigned~ : Bool = false) -> InboxK
     if d.at > at { at = d.at }
     match d.seq { Some(q) => seq = match seq { Some(x) if x >= q => Some(x); _ => Some(q) }; None => () }
   }
-  InboxKept::{at:at,seq:seq,dots:out,assigned:assigned}
+  InboxKept::{at:at,seq:seq,dots:out}
 }
 
 fn inbox_dismissed_json(e : InboxDismissed) -> base_codec::Json {
@@ -112,14 +112,18 @@ fn inbox_kept_json(e : InboxKept) -> base_codec::Json {
   match e.seq { Some(q) => fields.push(("seq",base_codec::json_int64(q))); None => () }
   if e.dots.length() > 0 {
     let ds : Array[base_codec::Json] = []
+    let asgn_ds : Array[base_codec::Json] = []
     for d in e.dots {
       let parts = [base_codec::json_str(d.actor),base_codec::json_int64(d.counter),base_codec::json_int64(d.at)]
       match d.seq { Some(q) => parts.push(base_codec::json_int64(q)); None => () }
       ds.push(base_codec::json_arr(parts))
+      if d.assigned {
+        asgn_ds.push(base_codec::json_arr([base_codec::json_str(d.actor),base_codec::json_int64(d.counter)]))
+      }
     }
     fields.push(("dots",base_codec::json_arr(ds)))
+    if asgn_ds.length() > 0 { fields.push(("assignedDots",base_codec::json_arr(asgn_ds))) }
   }
-  if e.assigned { fields.push(("assigned",base_codec::json_bool(true))) }
   base_codec::json_obj(fields)
 }
 
@@ -218,10 +222,21 @@ fn inbox_state_of(raw : base_codec::Json) -> Result[InboxState,String] {
           Some(Bool(b)) => b
           Some(_) => return Err("inboxState: kept.deleted must be a boolean")
         }
-        let assigned = match base_codec::json_get(kv.1,"assigned") {
-          None => false
-          Some(Bool(b)) => b
-          Some(_) => return Err("inboxState: kept.assigned must be a boolean")
+        let asgn_set : Map[String,Bool] = Map::new()
+        match base_codec::json_get(kv.1,"assignedDots") {
+          None => ()
+          Some(Arr(ds)) if ds.length() > 0 && ds.length() <= INBOX_STATE_DOTS_MOST => {
+            for d in ds {
+              match d {
+                Arr(xs) if xs.length() == 2 => match (xs[0],safe_count(Some(xs[1]),1L)) {
+                  (Str(a),Some(c)) if a.length() > 0 && a.length() <= INBOX_STATE_ACTOR_MOST => asgn_set.set(a + "\u{0}" + c.to_string(),true)
+                  _ => return Err("inboxState: kept.assignedDots must be [actor, counter]")
+                }
+                _ => return Err("inboxState: kept.assignedDots must be [actor, counter]")
+              }
+            }
+          }
+          Some(_) => return Err("inboxState: kept.assignedDots must be [actor, counter]")
         }
         let dots : Option[Array[KeptDot]] = match base_codec::json_get(kv.1,"dots") {
           None => None
@@ -231,10 +246,11 @@ fn inbox_state_of(raw : base_codec::Json) -> Result[InboxState,String] {
               let dot = match d {
                 Arr(xs) if xs.length() == 3 || xs.length() == 4 => match (xs[0],safe_count(Some(xs[1]),1L),safe_count(Some(xs[2]),0L)) {
                   (Str(a),Some(c),Some(t)) if a.length() > 0 && a.length() <= INBOX_STATE_ACTOR_MOST => {
+                    let is_asgn = asgn_set.contains(a + "\u{0}" + c.to_string())
                     if xs.length() == 4 {
-                      match safe_count(Some(xs[3]),0L) { Some(q) => Some(KeptDot::{actor:a,counter:c,at:t,seq:Some(q)}); None => None }
+                      match safe_count(Some(xs[3]),0L) { Some(q) => Some(KeptDot::{actor:a,counter:c,at:t,seq:Some(q),assigned:is_asgn}); None => None }
                     } else {
-                      Some(KeptDot::{actor:a,counter:c,at:t,seq:None})
+                      Some(KeptDot::{actor:a,counter:c,at:t,seq:None,assigned:is_asgn})
                     }
                   }
                   _ => None
@@ -252,7 +268,7 @@ fn inbox_state_of(raw : base_codec::Json) -> Result[InboxState,String] {
         }
         // (a tombstone of before is nothing: what is taken out is left out)
         if deleted { continue }
-        kept.push((k,match dots { Some(ds) => inbox_kept_of_dots(ds,assigned=assigned); None => InboxKept::{at:at,seq:seq,dots:[],assigned:assigned} }))
+        kept.push((k,match dots { Some(ds) => inbox_kept_of_dots(ds); None => InboxKept::{at:at,seq:seq,dots:[]} }))
       }
     }
     Some(_) => return Err("inboxState: kept must be an object")
@@ -527,23 +543,16 @@ fn merge_inbox_state(a : InboxState, b : InboxState, now_ms : Int64) -> InboxSta
     let da = match ea { Some(e) => e.dots; None => [] }
     let db = match eb { Some(e) => e.dots; None => [] }
     let live : Array[KeptDot] = []
-    let mut from_a = false
-    let mut from_b = false
-    for d in da { if kept_dots_have(db,d) || d.counter > cb.get(d.actor).unwrap_or(0L) { live.push(d); from_a = true } }
-    for d in db { if kept_dots_have(da,d) || d.counter > ca.get(d.actor).unwrap_or(0L) { live.push(d); from_b = true } }
+    for d in da { if kept_dots_have(db,d) || d.counter > cb.get(d.actor).unwrap_or(0L) { live.push(d) } }
+    for d in db { if kept_dots_have(da,d) || d.counter > ca.get(d.actor).unwrap_or(0L) { live.push(d) } }
     if live.length() > 0 {
-      let a_asgn = match ea { Some(e) => e.assigned; None => false }
-      let b_asgn = match eb { Some(e) => e.assigned; None => false }
-      k_map.set(k,inbox_kept_of_dots(live,assigned=(from_a && a_asgn) || (from_b && b_asgn)))
+      k_map.set(k,inbox_kept_of_dots(live))
       continue
     }
     let la = match ea { Some(e) if e.dots.length() == 0 => Some(e); _ => None }
     let lb = match eb { Some(e) if e.dots.length() == 0 => Some(e); _ => None }
     match (la,lb) {
-      (Some(x),Some(y)) => {
-        let w = newer_inbox_kept(x,y)
-        k_map.set(k,InboxKept::{at:w.at,seq:w.seq,dots:[],assigned:x.assigned || y.assigned})
-      }
+      (Some(x),Some(y)) => k_map.set(k,newer_inbox_kept(x,y))
       (Some(x),None) => k_map.set(k,x)
       (None,Some(y)) => k_map.set(k,y)
       (None,None) => ()

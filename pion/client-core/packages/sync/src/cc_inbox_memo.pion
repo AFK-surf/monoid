@@ -127,6 +127,8 @@ struct InboxMemo {
   mut handled_db : Int
   /// Historical `!mine` kept keys detected during projection, reclaimed on the next local inbox write / clearRead.
   stale_non_mine : Map[String, Array[(String, Int64)]]
+  /// Assigned `!mine` kept keys removed locally, remembered in memory for undo (`inbox.keep { remove: false }`).
+  removed_assigned : Map[String, Bool]
   /// No item: shared, never written.
   no_ats : Array[Int64]
   no_items : Array[base_codec::Json]
@@ -139,6 +141,7 @@ fn InboxMemo::new() -> InboxMemo {
     handled_gone: Map::new(), handled_pending: Map::new(), sys_until: Map::new(), sys_joined: [], sys_primary: "",
     sys_settling: Map::new(), handled_db: -1,
     stale_non_mine: Map::new(),
+    removed_assigned: Map::new(),
     no_ats: [],
     no_items: [],
   }

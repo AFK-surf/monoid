@@ -226,7 +226,7 @@ test "marks_kept_read_items asks as many statements for 50 kept chats as for 5, 
 fn ikb_state(keys : Array[String]) -> InboxState {
   let st = inbox_empty()
   for i, k in keys {
-    st.kept.set(k, InboxKept::{ at: 100L + i.to_int64(), seq: if i % 2 == 0 { Some(i.to_int64()) } else { None }, dots: [], assigned: false })
+    st.kept.set(k, InboxKept::{ at: 100L + i.to_int64(), seq: if i % 2 == 0 { Some(i.to_int64()) } else { None }, dots: [] })
   }
   st
 }

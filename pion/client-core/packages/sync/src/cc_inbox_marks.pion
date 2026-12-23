@@ -1095,14 +1095,14 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
       Some(e) => {
         let had = match base {
           Some(h) => match h.per_key.get(key) {
-            Some(one) => !h.dirty_keys.contains(key) && one.at == e.at && one.seq == e.seq && one.assigned == e.assigned
+            Some(one) => !h.dirty_keys.contains(key) && one.at == e.at && one.seq == e.seq && one.assigned == inbox_kept_is_assigned(e)
             None => false
           }
           None => false
         }
         if !had {
           entries.push((key, e.at, e.seq))
-          if e.assigned {
+          if inbox_kept_is_assigned(e) {
             let m = match assigned_map {
               Some(existing) => existing
               None => {
@@ -1139,7 +1139,7 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
   let stale_seen : Map[String, Bool] = Map::new()
   for sk in resolved.stale_non_mine_keys {
     match state.kept.get(sk) {
-      Some(e) if !e.assigned && !stale_seen.contains(sk) => {
+      Some(e) if !inbox_kept_is_assigned(e) && !stale_seen.contains(sk) => {
         stale_seen.set(sk, true)
         stale_next.push((sk, e.at))
       }
@@ -1152,7 +1152,7 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
         let sk = pair.0
         if !stale_seen.contains(sk) && !per_key.contains(sk) && !h.dirty_keys.contains(sk) {
           match state.kept.get(sk) {
-            Some(e) if !e.assigned && e.at == pair.1 => {
+            Some(e) if !inbox_kept_is_assigned(e) && e.at == pair.1 => {
               stale_seen.set(sk, true)
               stale_next.push((sk, e.at))
             }
@@ -1177,8 +1177,8 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
           None => {
             // (as it was read before: `entries` left it out only where it is held)
             let o = match base {
-              Some(h) => h.per_key.get(key).unwrap_or(InboxKeptOne::{ archive_dep: None, moved_dep: None, at: e.at, seq: e.seq, assigned: e.assigned, item: None })
-              None => InboxKeptOne::{ archive_dep: None, moved_dep: None, at: e.at, seq: e.seq, assigned: e.assigned, item: None }
+              Some(h) => h.per_key.get(key).unwrap_or(InboxKeptOne::{ archive_dep: None, moved_dep: None, at: e.at, seq: e.seq, assigned: inbox_kept_is_assigned(e), item: None })
+              None => InboxKeptOne::{ archive_dep: None, moved_dep: None, at: e.at, seq: e.seq, assigned: inbox_kept_is_assigned(e), item: None }
             }
             per_key.set(key, o)
             o
@@ -1221,7 +1221,7 @@ fn ClientCore::inbox_kept_items_each(self : ClientCore, ws : String, state : Inb
   let me = self.viewer_me_json()
   for key in keys {
     match state.kept.get(key) {
-      Some(e) => match views::marks_kept_read_item(self.db, self.workspace_marks, ws, key, e.at, e.seq, self.lang, me=me, assigned=e.assigned) {
+      Some(e) => match views::marks_kept_read_item(self.db, self.workspace_marks, ws, key, e.at, e.seq, self.lang, me=me, assigned=inbox_kept_is_assigned(e)) {
         sql::SqlResult::Ok(Some(item)) => found.push((key, e, item))
         _ => ()
       }
@@ -1232,7 +1232,7 @@ fn ClientCore::inbox_kept_items_each(self : ClientCore, ws : String, state : Inb
 }
 
 fn inbox_kept_eq(a : InboxKept, b : InboxKept) -> Bool {
-  a.at == b.at && a.seq == b.seq && a.assigned == b.assigned && inbox_dots_equal(a.dots, b.dots)
+  a.at == b.at && a.seq == b.seq && inbox_dots_equal(a.dots, b.dots)
 }
 
 /// The items of `found` (in their keys' order), one a chat: of two keys of one chat, the one kept later.
