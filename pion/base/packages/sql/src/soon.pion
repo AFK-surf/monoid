@@ -43,6 +43,7 @@ pub fn Sql::in_soon_tx[T](
       }
     }
   }
+  let batch_before = self.soon_batches
   self.in_soon_depth += 1
   let losses_before = self.soon_losses
   let res = f(Burst::in_step(self))
@@ -58,7 +59,7 @@ pub fn Sql::in_soon_tx[T](
       }
     }
     SqlResult::Err(e) => {
-      if self.soon_open { self.rollback_soon() }
+      if self.soon_open && self.soon_batches == batch_before { self.rollback_soon() }
       SqlResult::Err(e)
     }
   }
