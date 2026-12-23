@@ -2373,6 +2373,41 @@ test "wide: ⌘V with a picture or files on the clipboard puts them in as files 
 }
 
 ///|
+test "wide: a folder copied in the Finder and pasted goes into the draft by this machine's station and its path, a file beside it as a file; where this machine is no station of the workspace it is said so, its name not left as words" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat")
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  let draft = fn() { collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)) }
+  let paste = fn(files : Array[(String, Bytes)], text : String, folders : Array[String]) {
+    t.clipboard_gives_files(files, text=text, folders=folders)
+    t.key(ui::key_of_char('v'), mods=ui::mod_cmd)
+    t.frame()
+    t.frame()
+    t.frame()
+  }
+  t.tap_text("发消息")
+  // no station of this workspace: said, nothing put in
+  sfbase::machine_here.v = Some("ws2/st9")
+  paste([], "项目", ["/Users/lin/项目"])
+  if !(collections::arr_iter(t.words()).any(fn(w) { w.0.contains("这台 Mac 还没接入当前 workspace") })) { panic("a folder this machine cannot give: not said") }
+  if !(collections::opt_map(draft(), fn(d) { d.files.get().length() == 0 && d.text.get() == "" }).unwrap_or(true)) { panic("a folder this machine cannot give: something put in") }
+  // a station of it: the folder by its path, the file beside it read
+  sfbase::machine_here.v = Some("ws1/st1")
+  paste([("说明.txt", "a".to_bytes())], "说明.txt\n项目", ["/Users/lin/项目"])
+  match draft() {
+    Some(d) => {
+      let files = d.files.get()
+      if !(files.length() == 2 && d.text.get() == "") { panic("pasted: \{files.length()} files, words \{d.text.get()}") }
+      let folder = collections::arr_filter(files, fn(f) { !(settings::field(Some(f), "ref") is Option::None) })
+      if !(folder.length() == 1) { panic("the folder is not one by its path") }
+      let at = settings::field(Some(folder[0]), "ref")
+      if !(settings::text(at, "station") == "ws1/st1" && settings::text(at, "path") == "/Users/lin/项目" && settings::text(at, "mode") == "path" && settings::flag(at, "dir")) { panic("the folder's station and path") }
+    }
+    Option::None => panic("no draft")
+  }
+}
+
+///|
 test "wide: an agent's card over its picture beside its message (AgentCard.tsx), laid out as the web's over the window" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat-agent-card")

@@ -17,15 +17,14 @@ pub enum WaitingPress {
 ///|
 /// A file waiting in the composer as its card in `parent` (file_card's `composer`, as nodes): its capsule as tall as a
 /// picture's tile beside it (56), round as what waits in the composer is (`corner()`), on composer_card's ground (one
-/// `named` by its path, none, its edge dashed in the strong line); its mark (a folder's where `dir`, red where it
+/// named by its path too: its `meta` says so); its mark (a folder's where `dir`, red where it
 /// failed), its `title` (else its name, cut short in its middle, never its extension) over what it says (`meta`; where
 /// it `fails`, why, in red; going up, how far: `going`); a spinner where its mark is while it goes up and how far is not
 /// known yet (`spins`); `retry` its ↻ and `restore` its ✎ at its end. `opens`: a press on it opens what it is (the hover
 /// ground under the pointer). Its tip `tip`. What is pressed told `on_press`. The card's node.
 
-pub fn file_waiting_node(parent : view::View, tips : sf::TipLayer, name : () -> String, title : () -> String, meta : () -> String, corner : () -> Double, on_press : (WaitingPress) -> Unit, tip? : () -> String, dir? : () -> Bool, named? : () -> Bool, fails? : () -> Bool, spins? : () -> Bool, retry? : () -> Bool, restore? : () -> Bool, opens? : () -> Bool, loc~ : String = "") -> view::View {
+pub fn file_waiting_node(parent : view::View, tips : sf::TipLayer, name : () -> String, title : () -> String, meta : () -> String, corner : () -> Double, on_press : (WaitingPress) -> Unit, tip? : () -> String, dir? : () -> Bool, fails? : () -> Bool, spins? : () -> Bool, retry? : () -> Bool, restore? : () -> Bool, opens? : () -> Bool, loc~ : String = "") -> view::View {
   let dir = match dir { Some(v) => v, None => fn() { false } }
-  let named = match named { Some(v) => v, None => fn() { false } }
   let fails = match fails { Some(v) => v, None => fn() { false } }
   let spins = match spins { Some(v) => v, None => fn() { false } }
   let retry = match retry { Some(v) => v, None => fn() { false } }
@@ -33,13 +32,9 @@ pub fn file_waiting_node(parent : view::View, tips : sf::TipLayer, name : () -> 
   let opens = match opens { Some(v) => v, None => fn() { false } }
 
   parent.box(made_for=loc, fn(card) {
-    sf::style_node(card, fn() { if named() { card_waiting_node() } else { card_waiting_node().then(sf::composer_card()) } }, loc="src/sfbase/composer_waiting_node.pion@stillfail")
-    // (round as what waits is; one named by its path no ground of its own, its edge dashed in the strong line)
-    card
-    .radius(.By(corner), loc="src/sfbase/composer_waiting_node.pion@stillfail")
-    .edge(.By(fn() { if named() { (1.0, sf::theme().p.line_strong) } else { (0.0, 0L) } }), loc="src/sfbase/composer_waiting_node.pion@stillfail")
-    .edge_dashed(.By(named), loc="src/sfbase/composer_waiting_node.pion@stillfail")
-    |> ignore
+    sf::style_node(card, fn() { card_waiting_node().then(sf::composer_card()) }, loc="src/sfbase/composer_waiting_node.pion@stillfail")
+    // (round as what waits is)
+    card.radius(.By(corner), loc="src/sfbase/composer_waiting_node.pion@stillfail") |> ignore
     sf::hover_ground_node(card, on=opens)
     card.says(.By(fn() { Some(view::said(.Group, label=if title() != "" { title() } else { name() })) }), loc="src/sfbase/composer_waiting_node.pion@stillfail") |> ignore
     sf::tip_node(tips, card, match tip {
