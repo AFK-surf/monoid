@@ -297,15 +297,117 @@ pub enum Request {
   AccountLeaseDone(AccountLeaseJobDone)
 }
 
+pub let MCP_LANE_CAPACITY : Int = 256
+let MCP_BURST_CAP : Int = 8
+let MCP_REJECT_WARN_INTERVAL_MS : Int64 = 5000L
+
+struct McpRejectState {
+  warned : Bool
+  last_warn_ms : Int64
+  dropped : Int
+}
+
+// Dedicated bounded MCP queue (`BoundedChan`, zero extra OS wake fd) so `/mcp*` bursts and cold starts are never
+// starved or rejected with HTTP 503 when the shared 128-slot sessions mailbox fills up.
+pub struct McpLane {
+  pub ch : host_runtime::BoundedChan[Request]
+  burst : AtomicInt
+  closed : AtomicInt
+  rejects : Mutex[McpRejectState]
+}
+
+pub fn McpLane::new(capacity : Int = MCP_LANE_CAPACITY) -> McpLane {
+  McpLane::{
+    ch: host_runtime::BoundedChan::new(capacity),
+    burst: AtomicInt::new(0),
+    closed: AtomicInt::new(0),
+    rejects: Mutex::new(McpRejectState::{ warned: false, last_warn_ms: 0L, dropped: 0 }),
+  }
+}
+
+pub fn McpLane::try_send(self : McpLane, req : Request) -> Bool {
+  self.ch.try_send(move req)
+}
+
+pub fn McpLane::is_closed(self : McpLane) -> Bool {
+  self.closed.load() != 0
+}
+
+pub fn McpLane::close(self : McpLane) -> Unit {
+  self.closed.store(1)
+  self.ch.close()
+}
+
+fn McpLane::record_reject(self : McpLane, now_ms : Int64) -> Option[Int] {
+  let mut emit : Option[Int] = None
+  self.rejects.update(fn(st : McpRejectState) -> McpRejectState {
+    let total = st.dropped + 1
+    if !st.warned || now_ms - st.last_warn_ms >= MCP_REJECT_WARN_INTERVAL_MS {
+      emit = Some(total)
+      McpRejectState::{ warned: true, last_warn_ms: now_ms, dropped: 0 }
+    } else {
+      McpRejectState::{ warned: st.warned, last_warn_ms: st.last_warn_ms, dropped: total }
+    }
+  })
+  emit
+}
+
+fn mcp_busy_reply(done : host_http::Pending, words : String) -> Unit {
+  let body = base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(words))]))
+  let _ = done.send_raw(503, [("Content-Type", "application/json"), ("Retry-After", "1")], body)
+}
+
+fn dispatch_later_with(
+  box : host_runtime::Mailbox[Request],
+  command : Command,
+  done : host_http::Pending,
+  mcp_lane : Option[McpLane],
+  now_ms : () -> Int64,
+  on_mcp_reject : (String, Int) -> Unit,
+) -> Unit {
+  let is_mcp_rpc = (command is Mcp(_,_)) || (command is McpScoped(_,_,_))
+  let is_mcp = is_mcp_rpc || (command is AccountLease(_,_,_,_))
+  let sent = match (is_mcp_rpc, mcp_lane) {
+    (true, Some(lane)) => lane.try_send(Request::Http(command, done))
+    _ => box.try_send(Request::Http(command, done))
+  }
+  if sent { wake() } else {
+    let words = "the station is busy or stopping; try again shortly"
+    if is_mcp {
+      if is_mcp_rpc {
+        if let Some(lane) = mcp_lane {
+          if let Some(dropped) = lane.record_reject(now_ms()) {
+            let reason = if lane.is_closed() { "stopping" } else { "queue_full" }
+            on_mcp_reject(reason, dropped)
+          }
+        }
+      }
+      mcp_busy_reply(done, words)
+    } else {
+      let _ = done.send(host_http::Reply::{status:503,body:words})
+    }
+  }
+}
+
 // What a door or another actor asks of the sessions actor, never waiting on it: refused at once when its mailbox is
 // full (a sessions actor that stalled) or stopped, the door serving its other clients meanwhile.
-fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done : host_http::Pending) -> Unit {
-  let is_mcp = (command is Mcp(_,_)) || (command is McpScoped(_,_,_)) || (command is AccountLease(_,_,_,_))
-  if box.try_send(Request::Http(command, done)) { wake() } else {
-    let words = "the station is busy or stopping; try again shortly"
-    let body = if is_mcp { base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(words))])) } else { words }
-    let _ = done.send(host_http::Reply::{status:503,body:body})
-  }
+fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done : host_http::Pending, mcp_lane : Option[McpLane] = None) -> Unit {
+  dispatch_later_with(
+    box,
+    command,
+    done,
+    mcp_lane,
+    fn() -> Int64 { host_shim::wall_ms() },
+    fn(reason : String, dropped : Int) -> Unit {
+      host_upkeep::station_log_emit_ms(
+        host_shim::wall_ms(),
+        host_upkeep::LogLevel::Warn,
+        "mcp",
+        "mcp request rejected before reaching sessions actor",
+        [("reason", base_codec::json_str(reason)), ("dropped", base_codec::json_int(dropped))],
+      )
+    },
+  )
 }
 
 // The local status socket's pool sign-ins (`/v1/pool/logins*`, api/status.ts), the sessions actor's (pool_logins.pion).
@@ -378,24 +480,24 @@ fn mcp_scope_of(path_scope : String, named : Array[String]) -> Option[String] {
 let MCP_BAD_SCOPE : String = "{\"error\":\"X-Stillfail-Mcp-Scope must be core, plugins or x:<server>, and agree with the path\"}"
 
 // Hands an MCP request on with the scope its path and header ask for (`mcp_scope_of`), or refuses it.
-fn mcp_route(box : host_runtime::Mailbox[Request], req : host_http::Request, path_scope : String) -> host_http::Handler {
+fn mcp_route(box : host_runtime::Mailbox[Request], req : host_http::Request, path_scope : String, mcp_lane : Option[McpLane] = None) -> host_http::Handler {
   let auth = req.head.header("authorization").unwrap_or("")
   let asked = mcp_scope_of(path_scope, req.head.headers_named("x-stillfail-mcp-scope"))
   // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
   host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
     match asked {
       None => { let _ = done.send(host_http::Reply::{status:400,body:MCP_BAD_SCOPE}) }
-      Some(sc) => if sc == "" { dispatch_later(box, Command::Mcp(auth,body), done) } else { dispatch_later(box, Command::McpScoped(auth,body,sc), done) }
+      Some(sc) => if sc == "" { dispatch_later(box, Command::Mcp(auth,body), done, mcp_lane=mcp_lane) } else { dispatch_later(box, Command::McpScoped(auth,body,sc), done, mcp_lane=mcp_lane) }
     }
   })
 }
 
 // Registers `POST /mcp`, `/mcp/core`, `/mcp/plugins` and `/mcp/x/:server` (shared by the TCP agents' door and
 // `<data>/run/mcp.sock`).
-pub fn register_mcp(routes : host_http::Routes, box : host_runtime::Mailbox[Request]) -> Unit {
-  routes.add("POST","/mcp",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "") }))
-  routes.add("POST","/mcp/core",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "core") }))
-  routes.add("POST","/mcp/plugins",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "plugins") }))
+pub fn register_mcp(routes : host_http::Routes, box : host_runtime::Mailbox[Request], mcp_lane : Option[McpLane] = None) -> Unit {
+  routes.add("POST","/mcp",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "", mcp_lane=mcp_lane) }))
+  routes.add("POST","/mcp/core",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "core", mcp_lane=mcp_lane) }))
+  routes.add("POST","/mcp/plugins",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "plugins", mcp_lane=mcp_lane) }))
   routes.pattern("POST","/mcp/x/:server",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
     let parts = req.path.split("/")
     let raw_srv = if parts.length() == 4 { parts[3] } else { "" }
@@ -406,12 +508,12 @@ pub fn register_mcp(routes : host_http::Routes, box : host_runtime::Mailbox[Requ
         let _ = done.send(host_http::Reply::{status:404,body:"{\"error\":\"unknown MCP server\"}"})
       })
     }
-    mcp_route(box, req, "x:" + srv)
+    mcp_route(box, req, "x:" + srv, mcp_lane=mcp_lane)
   }))
 }
 
-pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, data : String = "", xshare : Option[XshareHandle] = None) -> Unit {
-  register_mcp(routes, box)
+pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, data : String = "", xshare : Option[XshareHandle] = None, mcp_lane : Option[McpLane] = None) -> Unit {
+  register_mcp(routes, box, mcp_lane=mcp_lane)
   routes.add("POST","/jobs/notify",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobNotify(auth,text), done) })
