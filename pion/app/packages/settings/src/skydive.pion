@@ -170,7 +170,7 @@ pub struct SkydiveUiActions {
   pub close_capsule : () -> Unit
   pub toggle_capsule : () -> Unit
   pub start_prompt : (String) -> Bool
-  pub send_text : (String) -> Unit
+  pub send_text : (String) -> Bool
   pub set_mic : (Bool) -> Bool
   pub copy_text : (String) -> Unit
   pub pause : () -> Unit
@@ -197,7 +197,7 @@ pub fn skydive_noop_actions() -> SkydiveUiActions {
     close_capsule: fn() { },
     toggle_capsule: fn() { },
     start_prompt: fn(_) { true },
-    send_text: fn(_) { },
+    send_text: fn(_) { true },
     set_mic: fn(_) { true },
     copy_text: fn(_) { },
     pause: fn() { },
@@ -305,12 +305,36 @@ pub fn skydive_profile_lease_needs_refresh(expires_at_ms : Int64, now_ms : Int64
 }
 
 ///|
+/// Clear active session UI fields at an account/profile boundary so stale state cannot leak across accounts.
+pub fn skydive_reset_session_fields(s : SkydiveUiState) -> SkydiveUiState {
+  SkydiveUiState::{
+    ..s,
+    phase: "idle",
+    online: false,
+    paused: false,
+    mic_on: false,
+    activity: "",
+    title: "",
+    speech: "",
+    agent_message: "",
+    level: 0.0,
+    annotations_count: 0,
+    confirm_id: "",
+    confirm_action: "",
+    confirm_remaining_ms: 0,
+    confirm_total_ms: 0,
+    steps: [],
+    step_copies: [],
+  }
+}
+
+///|
 /// Begin binding QCC to a workspace Codex subscription profile and request its initial lease.
 pub fn skydive_profile_bind_start(station : String, id : String, label : String) -> Unit {
   (skydive_actions().auth_clear_lease)()
   skydive_update_state(fn(s) {
     SkydiveUiState::{
-      ..s,
+      ..skydive_reset_session_fields(s),
       auth_source: "profile",
       auth_profile_station: station,
       auth_profile_id: id,
@@ -335,7 +359,7 @@ pub fn skydive_profile_unbind() -> Unit {
   (skydive_actions().auth_logout)()
   skydive_update_state(fn(s) {
     SkydiveUiState::{
-      ..s,
+      ..skydive_reset_session_fields(s),
       auth_source: "",
       auth_profile_station: "",
       auth_profile_id: "",
@@ -1022,9 +1046,12 @@ pub fn skydive_capsule_submit(raw : String) -> Bool {
   }
   let cur = skydive_state_untracked()
   let acts = skydive_actions()
-  if skydive_capsule_is_running(cur) || (cur.phase == "done" && cur.online) {
+  let accepted = if skydive_capsule_is_running(cur) || (cur.phase == "done" && cur.online) {
     (acts.send_text)(trimmed)
-  } else if !(acts.start_prompt)(trimmed) {
+  } else {
+    (acts.start_prompt)(trimmed)
+  }
+  if !accepted {
     return false
   }
   skydive_update_state(fn(s) { skydive_capsule_reduce(s, "submit", trimmed) })

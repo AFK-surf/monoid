@@ -643,3 +643,143 @@ test "skydive capsule composer preserves input when start_prompt rejects and sub
   }
   settings::reset()
 }
+
+test "skydive capsule blocks submit and mic across profile switch even with stale working or done+online state" {
+  let cases = [("working", true), ("done", true)]
+  for c in cases {
+    let stale_phase = c.0
+    let stale_online = c.1
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sf::set_words(sfbase::fill)
+    let ready = signals::ref_new(false)
+    let send_attempts : signals::Ref[Array[String]] = signals::ref_new([])
+    let mic_attempts : signals::Ref[Array[Bool]] = signals::ref_new([])
+    let sent_commands : signals::Ref[Array[String]] = signals::ref_new([])
+    let waiting_msg = "Waiting for workspace Codex subscription authorization"
+    settings::skydive_set_state(settings::SkydiveUiState::{
+      ..settings::skydive_default_state(),
+      supported: true,
+      available: true,
+      running: true,
+      capsule_open: true,
+      auth_source: "profile",
+      auth_profile_station: "ws1/st-a",
+      auth_profile_id: "cx-a",
+      auth_profile_label: "a@example.com (Pro)",
+      auth_status: "signed_in",
+      phase: stale_phase,
+      online: stale_online,
+      mic_on: false,
+      activity: "Profile A activity",
+    })
+    settings::skydive_set_actions(settings::SkydiveUiActions::{
+      ..settings::skydive_noop_actions(),
+      start_prompt: fn(prompt) {
+        if !ready.v {
+          settings::skydive_update_state(fn(s) {
+            settings::SkydiveUiState::{ ..s, last_error: waiting_msg }
+          })
+          return false
+        }
+        sent_commands.v.push("start:" + prompt)
+        true
+      },
+      send_text: fn(prompt) {
+        send_attempts.v.push(prompt)
+        if !ready.v {
+          settings::skydive_update_state(fn(s) {
+            settings::SkydiveUiState::{ ..s, last_error: waiting_msg }
+          })
+          return false
+        }
+        sent_commands.v.push("send:" + prompt)
+        true
+      },
+      set_mic: fn(on) {
+        mic_attempts.v.push(on)
+        if !ready.v {
+          settings::skydive_update_state(fn(s) {
+            settings::SkydiveUiState::{ ..s, last_error: waiting_msg }
+          })
+          return false
+        }
+        sent_commands.v.push("mic:" + on.to_string())
+        true
+      },
+    })
+    // Switching from Profile A to Profile B immediately clears prior session fields.
+    settings::skydive_profile_bind_start("ws1/st-b", "cx-b", "b@example.com (Pro)")
+    let bound = settings::skydive_state_untracked()
+    if bound.phase != "idle" || bound.online || bound.mic_on || bound.auth_profile_id != "cx-b" {
+      panic(stale_phase + ": bind_start did not clear stale session fields before switching to B")
+    }
+    // Deliberately simulate stale helper state remaining on screen before B's lease arrives.
+    settings::skydive_update_state(fn(s) {
+      settings::SkydiveUiState::{ ..s, phase: stale_phase, online: stale_online, mic_on: false }
+    })
+    let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.grow(.Is(1.0)) |> ignore
+      skydive_capsule_node(root, composer_open=true)
+    }, w=480.0, h=440.0, platform=0)
+    t.draw()
+    t.advance(1.0)
+    t.draw()
+    let send_label = sf::t("web-pages.skydive.capsule.send")
+    let type_label = sf::t("web-pages.skydive.capsule.type")
+    let unmute_label = sf::t("web-pages.skydive.capsule.unmute")
+    let mute_label = sf::t("web-pages.skydive.capsule.mute")
+    let field_rect = t.get(.TextField, label=type_label).rect
+    t.tap(field_rect.0 + field_rect.2 / 2.0, field_rect.1 + field_rect.3 / 2.0)
+    t.type_text("Check unread mail")
+    t.draw()
+    // Submit while B's lease is missing: nothing sent, composer stays open and editable.
+    t.key(ui::key_code_enter)
+    t.draw()
+    if send_attempts.v != ["Check unread mail"] || !sent_commands.v.is_empty() {
+      panic(stale_phase + ": expected 1 rejected send_text attempt and 0 sent commands")
+    }
+    if t.query(.Button, label=send_label) is None {
+      panic(stale_phase + ": composer closed when send_text rejected")
+    }
+    if t.get(.TextField, label=type_label).value != "Check unread mail" {
+      panic(stale_phase + ": composer cleared input when send_text rejected")
+    }
+    // Confirm the preserved input remains editable (click right end of field to append).
+    let cur_rect = t.get(.TextField, label=type_label).rect
+    t.tap(cur_rect.0 + cur_rect.2 - 4.0, cur_rect.1 + cur_rect.3 / 2.0)
+    t.type_text(" now")
+    t.draw()
+    let edited_val = t.get(.TextField, label=type_label).value
+    if edited_val != "Check unread mail now" {
+      panic(stale_phase + ": preserved composer text was not editable after rejection, got: " + edited_val)
+    }
+    // Trigger mic on while B's lease is missing: nothing sent and mic_on stays false.
+    t.click(.Button, label=unmute_label)
+    t.draw()
+    if mic_attempts.v != [true] || !sent_commands.v.is_empty() {
+      panic(stale_phase + ": expected 1 rejected set_mic(true) attempt and 0 sent commands")
+    }
+    if settings::skydive_state_untracked().mic_on || t.query(.Button, label=mute_label) is Some(_) {
+      panic(stale_phase + ": rejected set_mic(true) flipped mic_on to true")
+    }
+    // Once Profile B becomes ready, retry sends exactly once, clears input, and closes composer.
+    ready.v = true
+    t.click(.Button, label=send_label)
+    t.draw()
+    if sent_commands.v != ["send:Check unread mail now"] {
+      panic(stale_phase + ": expected exactly 1 sent command after B becomes ready, got " + sent_commands.v.join(","))
+    }
+    if t.query(.Button, label=send_label) is Some(_) {
+      panic(stale_phase + ": composer stayed open after accepted retry")
+    }
+    t.click(.Button, label=type_label)
+    t.draw()
+    if t.get(.TextField, label=type_label).value != "" {
+      panic(stale_phase + ": reopened composer retained previously submitted text")
+    }
+  }
+  settings::reset()
+}
