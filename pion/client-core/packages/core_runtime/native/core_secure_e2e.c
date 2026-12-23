@@ -394,6 +394,12 @@ int32_t pion_core_e2e_hub_timeout_ms(int32_t which) {
   return v != NULL ? atoi(v) : 0;
 }
 
+int32_t pion_core_e2e_trace_export_ms(void) {
+  const char *v = getenv("STILLFAIL_E2E_TRACE_EXPORT_MS");
+  int ms = v != NULL ? atoi(v) : 0;
+  return ms > 0 ? ms : 0;
+}
+
 static pthread_mutex_t g_e2e_trace_mu = PTHREAD_MUTEX_INITIALIZER;
 
 void pion_core_e2e_emit_trace_line(const char *line, int64_t len) {

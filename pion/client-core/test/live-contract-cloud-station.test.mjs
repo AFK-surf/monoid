@@ -335,6 +335,11 @@ async function buildLiveContractDriver() {
     "  const char *v = getenv(names[which]);",
     "  return v ? atoi(v) : 0;",
     "}",
+    "int32_t pion_core_e2e_trace_export_ms(void) {",
+    "  const char *v = getenv(\"STILLFAIL_E2E_TRACE_EXPORT_MS\");",
+    "  int ms = v ? atoi(v) : 0;",
+    "  return ms > 0 ? ms : 0;",
+    "}",
     "void pion_core_e2e_emit_trace_line(const char *line, int64_t len) { (void)line; (void)len; }",
     // (every `ws.open` the core asks the real shell for, its JSON as the shell is handed it, kept where
     // LIVE_CONTRACT_SHELL_OPS names: `shell_pion.c` is built calling this in the shell's place)
@@ -1252,7 +1257,7 @@ function onAbort(t, core, server, state) {
 test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-out as still.fail cloud takes them", { timeout: 60_000 }, async (t) => {
   const cloud = await new Loopback().listen();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-cloud-"));
-  const core = new Core(dataDir, cloud.origin);
+  const core = new Core(dataDir, cloud.origin, { STILLFAIL_E2E_TRACE_EXPORT_MS: "50" });
   const state = {
     step: "start",
     dump: () => {
@@ -1443,7 +1448,7 @@ test("live contract: a two-account startup reports only the mounted account's co
   // (the workspace in view kept as the mounted account's: the other one opens after its first chats, `core.ts`)
   keepStorage(dataDir, "device/prefs", { device: { workspace: WS } });
   keepStorage(dataDir, "device/choice", { workspaceOwners: { [WS]: "u-live" } });
-  const core = new Core(dataDir, cloud.origin);
+  const core = new Core(dataDir, cloud.origin, { STILLFAIL_E2E_TRACE_EXPORT_MS: "50" });
   const state = { step: "startup telemetry" };
   onAbort(t, core, cloud, state);
   try {
@@ -1488,7 +1493,7 @@ test("live contract: device reporting opt-out wins over a populated account pref
     assert.ok(saved.ok !== undefined, JSON.stringify(saved));
     await core.stop();
     fs.writeFileSync(path.join(dataDir, "device%2Fprefs"), JSON.stringify({ device: { reports: "off" } }));
-    core = new Core(dataDir, cloud.origin);
+    core = new Core(dataDir, cloud.origin, { STILLFAIL_E2E_TRACE_EXPORT_MS: "50" });
     onAbort(t, core, cloud, state);
     await core.waitFor((m) => m.id === 0 && m.auth);
     await core.call(2, "client.error", { source: "test", message: "before opt-in" });
@@ -1510,7 +1515,7 @@ test("live contract: telemetry splits UTF-8 request bodies before the Cloud limi
   const cloud = await new Loopback().listen();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-trace-batches-"));
   signedIn(dataDir, cloud);
-  const core = new Core(dataDir, cloud.origin);
+  const core = new Core(dataDir, cloud.origin, { STILLFAIL_E2E_TRACE_EXPORT_MS: "50" });
   const state = { step: "bounded telemetry export" };
   onAbort(t, core, cloud, state);
   try {

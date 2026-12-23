@@ -82,11 +82,7 @@ fn budget_archive_ties(g : Budgets, world : World) -> Result[Unit, String] {
   for size in [1000,2000] {
     let d = g.list(0,10)?
     d.exec("BEGIN")?
-    for n in 0..<size {
-      let i = size-n
-      let id = js("k"+i.to_string())
-      d.put(BA_INSERT,[js(BA_ST),id,ji(i),ji(i),id,js("Chat "+i.to_string()),ji64(BA_NOW),js("{}")])?
-    }
+    d.put("WITH RECURSIVE cnt(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM cnt WHERE n < ?1) INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,json) SELECT ?2,1,'k'||(?3-n),?3-n,?3-n,'k'||(?3-n),'Chat '||(?3-n),1,?4,'{}' FROM cnt",[ji(size-1),js(BA_ST),ji(size),ji64(BA_NOW)])?
     d.exec("COMMIT")?
     ensure(j_i(d.archive(30,jobj([]))?,"total") == size,"archive size")?
     let windows : Array[base_codec::Json] = []
@@ -221,10 +217,7 @@ fn budget_archive_filters(g : Budgets, world : World) -> Result[Unit, String] {
 fn budget_filtered_window(g : Budgets, world : World) -> Result[Unit, String] {
   let d = g.list(0,10)?
   d.exec("BEGIN")?
-  for i in 0..<3000 {
-    let id = "k"+i.to_string()
-    d.archive_row(id,i,10000+i,id,js("big"),["ops"])?
-  }
+  d.put("WITH RECURSIVE cnt(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM cnt WHERE i < 2999) INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) SELECT ?1,1,'k'||i,i,10000+i,'k'||i,'k'||i,1,?2-i*1000,'big','{\"title\":\"k'||i||'\",\"archived\":{\"at\":'||(?2-i*1000)||',\"by\":\"manual\"},\"project\":\"big\",\"tags\":[\"ops\"]}' FROM cnt",[js(BA_ST),ji64(BA_NOW)])?
   d.exec("COMMIT")?
   for i,sub in [jobj([("project", js("big"))]),jobj([("tag", js("ops"))]),jobj([("project", js("big")), ("tag", js("ops"))])] {
     d.log.clear()
@@ -293,11 +286,7 @@ fn budget_rare_tag_steps(g : Budgets, world : World) -> Result[Unit, String] {
   for n in [1000,10000] {
     let d = g.list(0,10)?
     d.exec("BEGIN")?
-    for i in 0..<n {
-      let id = "r"+i.to_string()
-      let tag = if i == n-1 { "rare-tag" } else { "common" }
-      d.archive_row(id,i,30000+i,id,js("monoid"),[tag])?
-    }
+    d.put("WITH RECURSIVE cnt(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM cnt WHERE i < ?1) INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) SELECT ?2,1,'r'||i,i,30000+i,'r'||i,'r'||i,1,?3-i*1000,'monoid','{\"title\":\"r'||i||'\",\"archived\":{\"at\":'||(?3-i*1000)||',\"by\":\"manual\"},\"project\":\"monoid\",\"tags\":[\"'||CASE WHEN i=?1 THEN 'rare-tag' ELSE 'common' END||'\"]}' FROM cnt",[ji(n-1),js(BA_ST),ji64(BA_NOW)])?
     d.exec("COMMIT")?
     for k,sub in [jobj([("tag", js("rare-tag"))]),jobj([("project", js("monoid")), ("tag", js("rare-tag"))])] {
       d.log.clear()
@@ -364,11 +353,7 @@ fn BudgetDb::selective(self : BudgetDb,id : Int,sub : base_codec::Json,index : S
 fn budget_selective_search(g : Budgets, world : World) -> Result[Unit, String] {
   let d = g.list(0,10)?
   d.exec("BEGIN")?
-  for i in 0..<3000 {
-    let title = if i == 2500 { "Target needle-r3 title" } else { "Ordinary archived chat "+i.to_string() }
-    let tag = if i == 2500 || i == 10 { "ops" } else { "common" }
-    d.archive_row("m"+i.to_string(),i,50000+i,title,js("monoid"),[tag])?
-  }
+  d.put("WITH RECURSIVE cnt(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM cnt WHERE i < 2999) INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) SELECT ?1,1,'m'||i,i,50000+i,'m'||i,CASE WHEN i=2500 THEN 'Target needle-r3 title' ELSE 'Ordinary archived chat '||i END,1,?2-i*1000,'monoid','{\"title\":\"'||CASE WHEN i=2500 THEN 'Target needle-r3 title' ELSE 'Ordinary archived chat '||i END||'\",\"archived\":{\"at\":'||(?2-i*1000)||',\"by\":\"manual\"},\"project\":\"monoid\",\"tags\":[\"'||CASE WHEN i IN (10,2500) THEN 'ops' ELSE 'common' END||'\"]}' FROM cnt",[js(BA_ST),ji64(BA_NOW)])?
   d.archive_row("other-proj",3001,99001,"Unrelated title",js("other"),["ops"],age=-5)?
   d.exec("COMMIT")?
   let v = d.selective(161,jobj([("project", js("monoid")), ("q", js("needle-r3"))]),"chat_station_archive_project","m2500")?
@@ -417,10 +402,7 @@ fn budget_unicode_search(g : Budgets, world : World) -> Result[Unit, String] {
 fn budget_filter_name_search(g : Budgets, world : World) -> Result[Unit, String] {
   let d = g.list(0,10)?
   d.exec("BEGIN")?
-  for i in 0..<3000 {
-    let title = if i == 2500 { "One big match here" } else { "Ordinary archived chat "+i.to_string() }
-    d.archive_row("b"+i.to_string(),i,80000+i,title,js("big"),["big"])?
-  }
+  d.put("WITH RECURSIVE cnt(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM cnt WHERE i < 2999) INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) SELECT ?1,1,'b'||i,i,80000+i,'b'||i,CASE WHEN i=2500 THEN 'One big match here' ELSE 'Ordinary archived chat '||i END,1,?2-i*1000,'big','{\"title\":\"'||CASE WHEN i=2500 THEN 'One big match here' ELSE 'Ordinary archived chat '||i END||'\",\"archived\":{\"at\":'||(?2-i*1000)||',\"by\":\"manual\"},\"project\":\"big\",\"tags\":[\"big\"]}' FROM cnt",[js(BA_ST),ji64(BA_NOW)])?
   d.exec("COMMIT")?
   let _ = d.selective(191,jobj([("project", js("big")), ("q", js("big"))]),"chat_station_archive_project","b2500")?
   let _ = d.selective(192,jobj([("tag", js("big")), ("q", js("big"))]),"chat_tag_archive","b2500")?
@@ -431,9 +413,7 @@ fn budget_filter_name_search(g : Budgets, world : World) -> Result[Unit, String]
 fn budget_nul_search(g : Budgets, world : World) -> Result[Unit, String] {
   let d = g.list(0,10)?
   d.exec("BEGIN")?
-  for i in 0..<2999 {
-    d.archive_row("inc"+i.to_string(),i,90000+i,"Incident report "+i.to_string(),js("ops"),["incident"])?
-  }
+  d.put("WITH RECURSIVE cnt(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM cnt WHERE i < 2998) INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) SELECT ?1,1,'inc'||i,i,90000+i,'inc'||i,'Incident report '||i,1,?2-i*1000,'ops','{\"title\":\"Incident report '||i||'\",\"archived\":{\"at\":'||(?2-i*1000)||',\"by\":\"manual\"},\"project\":\"ops\",\"tags\":[\"incident\"]}' FROM cnt",[js(BA_ST),ji64(BA_NOW)])?
   d.archive_row("kit1",2999,95000,"Kit update",js("ops"),["release"],age=3000)?
   d.archive_row("nul1",3000,95001,"Ordinary title",js("ops"),["nul"],age=3001,last=as_text(ba_json("\"prefix\\u0000error\"")))?
   d.exec("COMMIT")?
@@ -485,7 +465,7 @@ fn budget_station_steps(g : Budgets, world : World) -> Result[Unit, String] {
       let i = 10-k
       d.put(insert,[js(BA_ST),js("k"+i.to_string()),ji(i),ji64(BA_NOW)])?
     }
-    for i in 0..<n { d.put(insert,[js("ws/other"),js("k"+i.to_string()),ji(i),ji64(BA_NOW+i.to_int64()+1L)])? }
+    d.put("WITH RECURSIVE cnt(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM cnt WHERE i < ?1) INSERT INTO chat(station, archived, id, ord, archived_mark, archived_at, json) SELECT 'ws/other', 1, 'k'||i, i, 1, ?2+i+1, '{}' FROM cnt",[ji(n-1),ji64(BA_NOW)])?
     d.exec("COMMIT")?
     ba_total(d.archive(30,jobj([]))?,expected,10)?
     let mut windows = 0

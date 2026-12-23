@@ -25,6 +25,7 @@ export function pionCapabilities(mem: PionMemory) {
     pion_core_e2e_trace_requests: () => 0,
     pion_core_e2e_use_mesh: () => 0,
     pion_core_e2e_hub_timeout_ms: (_which: number) => 0,
+    pion_core_e2e_trace_export_ms: () => 0,
     pion_core_e2e_emit_trace_line(_ptr: bigint, _len: bigint) {},
     pion_core_secure_test_asked: () => 0,
     // The web host cannot create native TCP listeners (core_app_calls.h).

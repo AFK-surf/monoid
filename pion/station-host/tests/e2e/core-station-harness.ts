@@ -69,6 +69,7 @@ export function buildCore(): string {
     "  const char *v = which >= 0 && which <= 2 ? getenv(names[which]) : 0;",
     "  return v ? atoi(v) : 0;",
     "}",
+    "int32_t pion_core_e2e_trace_export_ms(void) { return 0; }",
     "void pion_core_e2e_emit_trace_line(const char *line, int64_t len) { (void)line; (void)len; }",
     "",
   ].join("\n"));

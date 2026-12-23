@@ -10,6 +10,15 @@ let TRACE_EXPORT_MS : Int64 = 3000L
 let TRACE_RETRY_MAX_MS : Int64 = 60000L
 let TRACE_EXPORT_BYTES : Int = 524288
 
+// An end-to-end build may shorten the trace export batching window (`core_runtime_bridge.c`: 0 in every app,
+// which keeps `TRACE_EXPORT_MS`).
+extern "C" fn pion_core_e2e_trace_export_ms() -> Int
+
+fn trace_export_ms() -> Int64 {
+  let override_ms = pion_core_e2e_trace_export_ms()
+  if override_ms > 0 { override_ms.to_int64() } else { TRACE_EXPORT_MS }
+}
+
 struct ClientTelemetry {
   mut generation : Int64
   mut due : Option[Int64]
@@ -205,7 +214,7 @@ fn client_telemetry_turn(sess : RuntimeSession, next : Option[Int64], later : Bo
     return next
   }
   let now = sess.sh.rt.now()
-  let due = t.due.unwrap_or(now + TRACE_EXPORT_MS)
+  let due = t.due.unwrap_or(now + trace_export_ms())
   t.due = Some(due)
   // Once backing off, a full queue must still respect the retry deadline.
   if now >= due || (t.retry == 0L && sess.core.client_span_count() >= sync::CLIENT_SPANS_MOST) {
