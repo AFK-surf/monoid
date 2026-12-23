@@ -1387,3 +1387,82 @@ test "words of a line typed after a draft of lines is set empty (sent: writing_t
     if !(ime_lines(key) == 1) { panic("assert_eq failed at desk_composer_wbtest.mbt:1393: " + name) }
   }
 }
+
+///|
+/// Builds a desktop composer with `over_it` absent (`None`), visible at `Some(h)`, or mounted with its child hidden (`collapsed=true`).
+fn desk_over_composer_tester(over_h : Option[Double], collapsed? : Bool) -> ui::Tester {
+  let collapsed = collapsed.unwrap_or(false)
+  new_run()
+  let src = sffixture::fixture("chat")
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sf::set_words(sfbase::fill)
+  ui::Tester::new(fn(c) {
+    sf::set_words(sfbase::fill)
+    let _ = sf::begin(c)
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.keymap(.By(fn() { settings::keymap_of(src.topic("prefs", collections::ordered_map_new()).get().value) })) |> ignore
+    root.box(fn(b) {
+      b
+      .grow(.Is(1.0), loc="src/sfapp/desk_composer_wbtest.mbt")
+      .padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/sfapp/desk_composer_wbtest.mbt")
+      .lies_along(.Is(view::Lies::End), loc="src/sfapp/desk_composer_wbtest.mbt")
+      |> ignore
+      match over_h {
+        Some(h) =>
+        sfpages::chat_composer_node(b, src, r, shows=fn() { true }, tips=sf::TipLayer::new(fn() { Some(root) }), over_it=fn(o) {
+          o.show(fn() { !collapsed }, at_once=true, fn(inner) {
+            inner.height(.Is(Some(h)), loc="src/sfapp/desk_composer_wbtest.mbt") |> ignore
+          }, loc="src/sfapp/desk_composer_wbtest.mbt")
+        }, over_tall=fn() { if collapsed { 0.0 } else { h } })
+        Option::None =>
+        sfpages::chat_composer_node(b, src, r, shows=fn() { true }, tips=sf::TipLayer::new(fn() { Some(root) }))
+      }
+    }, loc="src/sfapp/desk_composer_wbtest.mbt")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfapp/desk_composer_wbtest.mbt")
+  }, w=900.0, h=500.0, platform=0, loc="src/sfapp/desk_composer_wbtest.mbt")
+}
+
+///|
+test "desk composer: / and @ menus sit 8pt above over_it when shown, and 8pt above box when absent or collapsed" {
+  let cases : Array[(String, Option[Double], Bool, Double)] = [
+    ("no over_it", Option::None, false, 8.0),
+    ("visible 36pt over_it", Some(36.0), false, 44.0),
+    ("collapsed short-window over_it", Some(36.0), true, 8.0),
+  ]
+  for c in cases {
+    let (name, over_h, collapsed, want_gap) = c
+    let t = desk_over_composer_tester(over_h, collapsed=collapsed)
+    t.draw()
+    desk_field_tap(t)
+    t.run_for(ui::move_most_ms)
+    let (bx, by, bw, bh) = match sfpages::composer_node_shown(t.time()) {
+      Some(r) => r
+      Option::None => panic("\{name}: no composer box shown")
+    }
+    t.type_text("/")
+    t.run_for(ui::move_most_ms)
+    let (_, sy, _, sh) = t.get(.Dialog, label="调用 Skill").rect
+    let s_gap = by - (sy + sh)
+    if !((s_gap - want_gap).abs() < 0.5) {
+      panic("\{name} (/): gap=\{dmath::format_double_shortest(s_gap)}pt, want \{dmath::format_double_shortest(want_gap)}pt")
+    }
+    t.backspace()
+    t.run_for(ui::move_most_ms)
+    t.type_text("@")
+    t.run_for(ui::move_most_ms)
+    let (_, ry, _, rh) = t.get(.Dialog, label="引用对话").rect
+    let r_gap = by - (ry + rh)
+    if !((r_gap - want_gap).abs() < 0.5) {
+      panic("\{name} (@): gap=\{dmath::format_double_shortest(r_gap)}pt, want \{dmath::format_double_shortest(want_gap)}pt")
+    }
+    // Tapping inside box (empty area between `+` and Send) keeps menu open; tapping outside dismisses it.
+    t.tap(bx + bw / 2.0, by + bh - 12.0)
+    t.run_for(ui::move_most_ms)
+    if !(t.find("引用对话") is Some(_)) { panic("\{name} (@): tap inside box closed menu") }
+    t.tap(20.0, 20.0)
+    t.run_for(motion::pop_out_ms)
+    if !(t.find("引用对话") is Option::None) { panic("\{name} (@): tap outside box did not close menu") }
+  }
+}
