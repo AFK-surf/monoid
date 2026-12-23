@@ -790,7 +790,7 @@ fn pb_label_mark_node(parent : view::View, state : () -> Int, small : Bool) -> U
     }))
     |> ignore
     slot.show(at_once=true, fn() { state() == 2 }, fn(k) {
-      sf::icon_node(k, "check", check_sz, .By(fn() { sf::theme().p.canvas })) |> ignore
+      pb_invar_icon_node(k, "check", check_sz, .By(fn() { sf::theme().p.canvas })) |> ignore
     })
     slot.show(at_once=true, fn() { state() == 1 }, fn(k) {
       k.box(fn(bar) {
@@ -823,7 +823,7 @@ fn pb_label_action_row(parent : view::View, text : () -> String, small : Bool, o
   sf::panel_content_row_node(parent, text, fn(_) { on_press() }, highlighted=sf::lit_node, fn(b) {
     b.row(.Is(true)).min_height(.Is(Some(row_h))).padding(.Is((pad_x, if small { 4.0 } else { 2.0 }, pad_x, if small { 4.0 } else { 2.0 }))).gap(.Is(gap)).lines_up(.Is(Some(.Middle))).radius(.Is(sf::menu_item_corner())) |> ignore
     sf::focus_ring_node(b)
-    sf::icon_node(b, "plus", if small { 15.0 } else { 13.0 }, .By(fn() { sf::theme().p.muted })) |> ignore
+    pb_invar_icon_node(b, "plus", if small { 15.0 } else { 14.0 }, .By(fn() { sf::theme().p.muted })) |> ignore
     b.box(fn(w) {
       w.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
       sf::words_node(w, text, fn() { if small { ui::text_style(size=.Body, color=.Fg, wrap=false, w=.Cut) } else { ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Cut) } }).allow_ellipsis(.Is(true)).min_width(.Is(Some(0.0))) |> ignore
@@ -1073,46 +1073,47 @@ fn pb_labels(edit : ProfileEdit, direct? : Bool, from? : sf::Anchor, known? : ()
     if small {
       // Mobile bottom sheet: borderless soft neutral well (never bordered even on focus).
       v.box(fn(sb) {
-        sb.padding(.Is((10.0, 2.0, 10.0, 8.0))) |> ignore
+        sb.padding(.Is((10.0, 2.0, 10.0, 6.0))) |> ignore
         sb.box(fn(well) {
           well.row(.Is(true)).height(.Is(Some(38.0))).padding(.Is((12.0, 0.0, 8.0, 0.0))).gap(.Is(8.0)).lines_up(.Is(Some(.Middle))).radius(.Is(sf::menu_item_corner())).ground(.By(fn() {
             sf::alpha(sf::theme().p.text, if sf::theme().dark { 0.08 } else { 0.045 })
           })) |> ignore
-          sf::icon_node(well, "search", 15.0, .By(fn() { sf::theme().p.subtle })) |> ignore
+          pb_invar_icon_node(well, "search", 15.0, .By(fn() { sf::theme().p.subtle })) |> ignore
           let typed = ui::field(well, query, placeholder_by=fn() { sf::t("web-pages.labels.search") }, max_lines=1, enter_sends=true, size_by=fn() { sf::theme().t.body }, line=signals::untracked(fn() { sf::theme().t.body_line }), colors_by=fn() {
             let p = sf::theme().p
             (p.text, p.subtle, p.accent)
           }, edited=on_edited, submitted=fn(_) { on_submit() })
           typed.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
           well.show(at_once=true, fn() { raw_query.get() != "" }, fn(cl) {
-            sf::icon_button_node(cl, "close", fn() { sf::t("web-pages.drive.pickClear") }, fn() {
+            pb_invar_icon_button(cl, "close", fn() { sf::t("web-pages.drive.pickClear") }, fn() {
               reset_search()
               error.set("")
-            }, size=24.0, icon_size=12.0) |> ignore
+            }, 24.0, 14.0, fn() { sf::theme().p.subtle })
           })
         }) |> ignore
       }) |> ignore
     } else {
       // Desktop command popover (Linear style): seamless borderless top header + full-bleed hairline.
+      // Pull the borderless header into panel_pad so top and hairline spacing stay symmetric.
       v.box(fn(hdr) {
-        hdr.row(.Is(true)).height(.Is(Some(32.0))).padding(.Is((8.0, 0.0, 4.0, 0.0))).gap(.Is(7.0)).lines_up(.Is(Some(.Middle))) |> ignore
-        sf::icon_node(hdr, "search", 13.0, .By(fn() { sf::theme().p.subtle })) |> ignore
+        hdr.row(.Is(true)).height(.Is(Some(36.0))).margin(.Is((0.0, -sf::panel_pad, 0.0, 0.0))).padding(.Is((8.0, 0.0, 0.0, 0.0))).gap(.Is(7.0)).lines_up(.Is(Some(.Middle))) |> ignore
+        pb_invar_icon_node(hdr, "search", 14.0, .By(fn() { sf::theme().p.subtle })) |> ignore
         let typed = ui::field(hdr, query, placeholder_by=fn() { sf::t("web-pages.labels.search") }, max_lines=1, enter_sends=true, size_by=fn() { sf::theme().t.ui }, line=signals::untracked(fn() { sf::theme().t.ui_line }), colors_by=fn() {
           let p = sf::theme().p
           (p.text, p.subtle, p.accent)
         }, edited=on_edited, submitted=fn(_) { on_submit() })
         typed.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
         hdr.show(at_once=true, fn() { raw_query.get() != "" }, fn(cl) {
-          sf::icon_button_node(cl, "close", fn() { sf::t("web-pages.drive.pickClear") }, fn() {
+          pb_invar_icon_button(cl, "close", fn() { sf::t("web-pages.drive.pickClear") }, fn() {
             reset_search()
             error.set("")
             typed.ask_focus() |> ignore
-          }, size=20.0, icon_size=11.0) |> ignore
+          }, 24.0, 12.0, fn() { sf::theme().p.subtle })
         })
         sf::panel_search_at_hand_node(typed)
       }) |> ignore
       pb_label_rule(v, false, bleed=true)
-      v.box(fn(sp) { sp.height(.Is(Some(3.0))) |> ignore }) |> ignore
+      v.box(fn(sp) { sp.height(.Is(Some(4.0))) |> ignore }) |> ignore
     }
 
     // Standalone tags (e.g. vip)
@@ -1136,13 +1137,14 @@ fn pb_labels(edit : ProfileEdit, direct? : Bool, from? : sf::Anchor, known? : ()
     v.each(group_keys, fn(gk) { gk }, fn(gbox, gk_sig) {
       let gk_val = fn() { gk_sig.get() }
       let hdr_pad_x = if small { 10.0 } else { 8.0 }
-      let hdr_h = if small { 34.0 } else { 24.0 }
-      let add_sz = if small { 36.0 } else { 20.0 }
-      gbox.margin(.Is((0.0, 3.0, 0.0, 0.0))) |> ignore
+      let hdr_pr = 0.0
+      let hdr_h = if small { 36.0 } else { 24.0 }
+      let add_sz = if small { 36.0 } else { 24.0 }
+      gbox.margin(.Is((0.0, if small { 6.0 } else { 4.0 }, 0.0, 0.0))) |> ignore
       gbox.box(fn(hdr) {
-        hdr.row(.Is(true)).min_height(.Is(Some(hdr_h))).padding(.Is((hdr_pad_x, 0.0, 2.0, 0.0))).lines_up(.Is(Some(.Middle))) |> ignore
+        hdr.row(.Is(true)).min_height(.Is(Some(hdr_h))).padding(.Is((hdr_pad_x, 0.0, hdr_pr, 0.0))).lines_up(.Is(Some(.Middle))) |> ignore
         sf::words_node(hdr, gk_val, fn() { proj_picker_section }).grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
-        sf::icon_button_node(hdr, "plus", fn() { sf::t("web-pages.labels.addOption") }, fn() {
+        pb_invar_icon_button(hdr, "plus", fn() { sf::t("web-pages.labels.addOption") }, fn() {
           let gk = signals::untracked(gk_val)
           if adding_group.untracked() == gk {
             adding_group.set("")
@@ -1150,14 +1152,15 @@ fn pb_labels(edit : ProfileEdit, direct? : Bool, from? : sf::Anchor, known? : ()
             option_field.set("")
             adding_group.set(gk)
           }
-        }, size=add_sz, icon_size=if small { 14.0 } else { 12.0 }) |> ignore
+        }, add_sz, if small { 16.0 } else { 13.0 }, fn() { sf::theme().p.subtle })
       }) |> ignore
       gbox.show(at_once=true, fn() { adding_group.get() == gk_val() }, fn(in_row) {
-        let inset = if small { 16.0 } else { 6.0 }
+        let inset = if small { 10.0 } else { 0.0 }
         in_row.padding(.Is((inset, 2.0, inset, 4.0))) |> ignore
         in_row.box(fn(well) {
           let well_h = if small { 38.0 } else { 30.0 }
-          well.row(.Is(true)).height(.Is(Some(well_h))).padding(.Is((10.0, 0.0, 10.0, 0.0))).lines_up(.Is(Some(.Middle))).radius(.Is(sf::menu_item_corner())).ground(.By(fn() {
+          let well_px = if small { 12.0 } else { 8.0 }
+          well.row(.Is(true)).height(.Is(Some(well_h))).padding(.Is((well_px, 0.0, well_px, 0.0))).lines_up(.Is(Some(.Middle))).radius(.Is(sf::menu_item_corner())).ground(.By(fn() {
             sf::alpha(sf::theme().p.text, if sf::theme().dark { 0.08 } else { 0.045 })
           })) |> ignore
           let typed = ui::field(well, option_field, placeholder_by=fn() { sf::t("web-pages.labels.addOption") }, max_lines=1, enter_sends=true, leaves=[ui::key_escape], size_by=fn() { sf::theme().t.ui }, line=signals::untracked(fn() { sf::theme().t.ui_line }), colors_by=fn() {
@@ -1222,22 +1225,23 @@ fn pb_labels(edit : ProfileEdit, direct? : Bool, from? : sf::Anchor, known? : ()
     })
 
     v.show(at_once=true, fn() { error.get() != "" }, fn(e) {
-      e.padding(.Is((if small { 16.0 } else { 10.0 }, 2.0, if small { 16.0 } else { 10.0 }, 2.0))) |> ignore
+      e.padding(.Is((if small { 10.0 } else { 8.0 }, 2.0, if small { 10.0 } else { 8.0 }, 2.0))) |> ignore
       sf::page_said_node(e, fn() { error.get() }, bad=true)
     })
 
     // Linear-clean footer: invisible at rest (avoids duplicating the batch bar's Clear selection button).
     v.show(at_once=true, dirty, fn(foot) {
-      foot.box(fn(sp) { sp.height(.Is(Some(if small { 4.0 } else { 3.0 }))) |> ignore }) |> ignore
+      foot.box(fn(sp) { sp.height(.Is(Some(if small { 6.0 } else { 4.0 }))) |> ignore }) |> ignore
       pb_label_rule(foot, small, bleed=!small)
-      let foot_pad_x = if small { 10.0 } else { 0.0 }
+      let undo_pad_x = if small { 10.0 } else { 8.0 }
+      let foot_pr = if small { 10.0 } else { 0.0 }
       foot.box(fn(bar) {
-        bar.row(.Is(true)).padding(.Is((foot_pad_x, if small { 6.0 } else { 5.0 }, foot_pad_x, if small { 4.0 } else { 0.0 }))).lines_up(.Is(Some(.Middle))).gap(.Is(8.0)) |> ignore
+        bar.row(.Is(true)).padding(.Is((0.0, if small { 8.0 } else { 6.0 }, foot_pr, 0.0))).lines_up(.Is(Some(.Middle))).gap(.Is(8.0)) |> ignore
         sf::button_node(bar, fn() { sf::t("web-pages.labels.undo") }, fn() {
           adds.set([])
           removes.set([])
           error.set("")
-        }, tone=.Ghost, compact=true, pad_x=6.0) |> ignore
+        }, tone=.Ghost, compact=true, pad_x=undo_pad_x) |> ignore
         bar.box(fn(sp) { sp.grow(.Is(1.0)) |> ignore }) |> ignore
         sf::button_node(bar, fn() {
           let n = changed().length()
@@ -1245,6 +1249,18 @@ fn pb_labels(edit : ProfileEdit, direct? : Bool, from? : sf::Anchor, known? : ()
         }, fn() { apply(shut) }, tone=.Ink, compact=true, pad_x=12.0, busy=fn() { edit.batch.busy.get() || edit.batch.sharing.get() }, disabled=fn() { changed().is_empty() }) |> ignore
       }) |> ignore
     })
+
+    if small {
+      // Ensure docked bottom sheet clears the viewport edge / home indicator cleanly in both rest and active states.
+      v.box(fn(sp) {
+        sp.height(.By(fn() {
+          let b = ui::system_bars().bottom
+          let safe = if b > 16.0 { b } else { 16.0 }
+          let extra = safe - sf::panel_pad - 8.0
+          Some(if extra > 0.0 { extra } else { 0.0 })
+        })) |> ignore
+      }) |> ignore
+    }
   }
   match direct {
     Some(true) => sf::panel_nodes(title, content, from=anchor, w=244.0, side=.Top, along=.Start, offset=8.0, heads_itself=true, solid_panel=true)

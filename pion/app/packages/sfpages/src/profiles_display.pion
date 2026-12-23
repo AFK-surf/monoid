@@ -187,10 +187,10 @@ fn pm_filter_pill_node(parent : view::View, f_now : () -> PmFilter, on_flip : ()
     sep(pill)
     // Segment 4: remove button (tight optical end inset)
     sf::action_box_node(pill, fn() { sf::t("common.delete") }, fn(_) { on_remove() }, fn(btn) {
-      btn.row(.Is(true)).width(.Is(Some(26.0))).height(.Is(Some(pill_h))).lines_up(.Is(Some(.Middle))).justify(.Middle) |> ignore
+      btn.row(.Is(true)).width(.Is(Some(24.0))).height(.Is(Some(pill_h))).lines_up(.Is(Some(.Middle))).justify(.Middle) |> ignore
       btn.radius(.By(pill_r)) |> ignore
       sf::hover_ground_node(btn)
-      sf::icon_node(btn, "close", 11.0, .By(fn() { sf::theme().p.subtle })) |> ignore
+      pb_invar_icon_node(btn, "close", 12.0, .By(fn() { sf::theme().p.subtle })) |> ignore
     }) |> ignore
   }) |> ignore
 }
@@ -200,7 +200,7 @@ fn pm_menu_button(bar : view::View, title : () -> String, items : () -> Array[Op
     sf::style_node(btn, fn() { pm_station_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.pion@stillfail")
     sf::hover_ground_node(btn)
     sf::words_node(btn, title, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-    sf::icon_node(btn, "chevron-down", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
+    pb_invar_icon_node(btn, "chevron-down", 14.0, .By(fn() { sf::theme().p.subtle })) |> ignore
   }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
 }
 
