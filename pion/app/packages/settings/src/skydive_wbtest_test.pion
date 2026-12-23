@@ -443,15 +443,18 @@ test "skydive lease refresh lead time, bind/unbind hooks, and reset" {
     ..skydive_noop_actions(),
     auth_logout: fn() { logouts.v.push(skydive_state_untracked().auth_source) },
   })
-  skydive_profile_bind_start("ws1/st-host", "cx-host", "lin@example.com (Pro)")
+  skydive_select_profile("ws1/st-host", "cx-host", "lin@example.com (Pro)")
   let bound = skydive_state_untracked()
-  if bound.auth_source != "profile" || bound.auth_status != "signing_in" || bound.auth_profile_id != "cx-host" {
-    panic("bind_start did not enter profile signing_in state")
+  if bound.auth_source != "profile" || bound.auth_profile_id != "cx-host" {
+    panic("select_profile did not bind profile state")
   }
-  if reqs.v != ["ws1/st-host#cx-host|lin@example.com (Pro)|false"] {
-    panic("bind_start did not call requester once")
+  if !reqs.v.is_empty() {
+    panic("select_profile must not request lease eagerly")
   }
   // In-flight dedup blocks duplicate refresh until timeout elapses or cleared.
+  if !skydive_lease_try_begin(1700000000000L) {
+    panic("first in-flight guard must succeed")
+  }
   if skydive_lease_try_begin(1700000001000L) {
     panic("in-flight guard must block duplicate refresh before 15s timeout")
   }
@@ -465,14 +468,11 @@ test "skydive lease refresh lead time, bind/unbind hooks, and reset" {
   if !skydive_lease_try_begin(1700000020000L) {
     panic("cleared in-flight guard must allow immediate request")
   }
-  skydive_profile_unbind()
-  let unbound = skydive_state_untracked()
-  if unbound.auth_source != "" || unbound.auth_profile_id != "" || unbound.auth_status != "signed_out" {
-    panic("profile_unbind did not clear profile binding")
+  skydive_request_profile_lease("ws1/st-host", "cx-host", "lin@example.com (Pro)", false)
+  if reqs.v != ["ws1/st-host#cx-host|lin@example.com (Pro)|false"] {
+    panic("explicit lease request did not call requester once")
   }
-  if logouts.v != ["profile"] {
-    panic("auth_logout must see auth_source=profile so native bridge skips Keychain delete")
-  }
+  let _ = logouts
   reset()
   skydive_request_profile_lease("ws1/st-host", "cx-host", "x", true)
   if reqs.v.length() != 1 || skydive_now_ms() != 0L {
@@ -537,7 +537,7 @@ test "skydive_codex_profile_choices handles real ProfileRow items without member
   }
 }
 
-test "skydive_profile_bind_start clears prior lease before updating state and resets email/expiry" {
+test "skydive_select_profile clears prior lease before updating state and resets email/expiry" {
   reset()
   let events : signals::Ref[Array[String]] = signals::ref_new([])
   skydive_set_state(SkydiveUiState::{
@@ -560,16 +560,16 @@ test "skydive_profile_bind_start clears prior lease before updating state and re
       events.v.push("clear:" + skydive_state_untracked().auth_profile_id)
     },
   })
-  skydive_profile_bind_start("ws1/st-b", "cx-b", "b@example.com (Pro)")
+  skydive_select_profile("ws1/st-b", "cx-b", "b@example.com (Pro)")
   let next = skydive_state_untracked()
-  if events.v != ["clear:cx-a", "req:ws1/st-b#cx-b"] {
-    panic("expected auth_clear_lease before state update and lease request, got " + events.v.join(","))
+  if events.v != ["clear:cx-a"] {
+    panic("expected auth_clear_lease before state update and zero lease request, got " + events.v.join(","))
   }
   if next.auth_source != "profile" || next.auth_profile_station != "ws1/st-b" || next.auth_profile_id != "cx-b" {
-    panic("bind_start did not switch profile binding to B")
+    panic("select_profile did not switch profile binding to B")
   }
-  if next.auth_status != "signing_in" || next.auth_email != "" || next.auth_error != "" || next.auth_expires_at_ms != 0L {
-    panic("bind_start did not clear stale email/error/expiry and enter signing_in")
+  if next.auth_email != "" || next.auth_error != "" || next.auth_expires_at_ms != 0L {
+    panic("select_profile did not clear stale email/error/expiry")
   }
   reset()
 }
@@ -640,7 +640,7 @@ test "skydive capsule submit and set_mic preserve state when native action rejec
   reset()
 }
 
-test "skydive_profile_bind_start and skydive_profile_unbind reset prior session UI fields" {
+test "skydive_select_profile and skydive_select_standalone reset prior session UI fields" {
   reset()
   let dirty = SkydiveUiState::{
     ..skydive_default_state(),
@@ -651,6 +651,8 @@ test "skydive_profile_bind_start and skydive_profile_unbind reset prior session 
     auth_status: "signed_in",
     auth_email: "a@example.com",
     auth_expires_at_ms: 1700000999000L,
+    standalone_status: "signed_in",
+    standalone_email: "kai@example.com",
     phase: "working",
     online: true,
     paused: true,
@@ -669,40 +671,40 @@ test "skydive_profile_bind_start and skydive_profile_unbind reset prior session 
     step_copies: ["Step A full"],
   }
   skydive_set_state(dirty)
-  skydive_profile_bind_start("ws1/st-b", "cx-b", "b@example.com (Pro)")
+  skydive_select_profile("ws1/st-b", "cx-b", "b@example.com (Pro)")
   let after_bind = skydive_state_untracked()
-  if after_bind.auth_source != "profile" || after_bind.auth_profile_station != "ws1/st-b" || after_bind.auth_profile_id != "cx-b" || after_bind.auth_status != "signing_in" {
-    panic("bind_start did not update auth fields to profile B")
+  if after_bind.auth_source != "profile" || after_bind.auth_profile_station != "ws1/st-b" || after_bind.auth_profile_id != "cx-b" {
+    panic("select_profile did not update auth fields to profile B")
   }
   if after_bind.phase != "idle" || after_bind.online || after_bind.paused || after_bind.mic_on {
-    panic("bind_start did not reset phase/online/paused/mic_on")
+    panic("select_profile did not reset phase/online/paused/mic_on")
   }
   if after_bind.activity != "" || after_bind.title != "" || after_bind.speech != "" || after_bind.agent_message != "" || after_bind.level != 0.0 || after_bind.annotations_count != 0 {
-    panic("bind_start did not reset activity/title/speech/agent_message/level/annotations_count")
+    panic("select_profile did not reset activity/title/speech/agent_message/level/annotations_count")
   }
   if after_bind.confirm_id != "" || after_bind.confirm_action != "" || after_bind.confirm_remaining_ms != 0 || after_bind.confirm_total_ms != 0 {
-    panic("bind_start did not reset confirm fields")
+    panic("select_profile did not reset confirm fields")
   }
   if !after_bind.steps.is_empty() || !after_bind.step_copies.is_empty() {
-    panic("bind_start did not reset steps/step_copies")
+    panic("select_profile did not reset steps/step_copies")
   }
   skydive_set_state(dirty)
-  skydive_profile_unbind()
-  let after_unbind = skydive_state_untracked()
-  if after_unbind.auth_source != "" || after_unbind.auth_profile_id != "" || after_unbind.auth_status != "signed_out" {
-    panic("profile_unbind did not clear auth fields")
+  skydive_select_standalone()
+  let after_local = skydive_state_untracked()
+  if after_local.auth_source != "standalone" || after_local.auth_profile_id != "" || after_local.auth_email != "kai@example.com" {
+    panic("select_standalone did not switch back to standalone account")
   }
-  if after_unbind.phase != "idle" || after_unbind.online || after_unbind.paused || after_unbind.mic_on {
-    panic("profile_unbind did not reset phase/online/paused/mic_on")
+  if after_local.phase != "idle" || after_local.online || after_local.paused || after_local.mic_on {
+    panic("select_standalone did not reset phase/online/paused/mic_on")
   }
-  if after_unbind.activity != "" || after_unbind.title != "" || after_unbind.speech != "" || after_unbind.agent_message != "" || after_unbind.level != 0.0 || after_unbind.annotations_count != 0 {
-    panic("profile_unbind did not reset activity/title/speech/agent_message/level/annotations_count")
+  if after_local.activity != "" || after_local.title != "" || after_local.speech != "" || after_local.agent_message != "" || after_local.level != 0.0 || after_local.annotations_count != 0 {
+    panic("select_standalone did not reset activity/title/speech/agent_message/level/annotations_count")
   }
-  if after_unbind.confirm_id != "" || after_unbind.confirm_action != "" || after_unbind.confirm_remaining_ms != 0 || after_unbind.confirm_total_ms != 0 {
-    panic("profile_unbind did not reset confirm fields")
+  if after_local.confirm_id != "" || after_local.confirm_action != "" || after_local.confirm_remaining_ms != 0 || after_local.confirm_total_ms != 0 {
+    panic("select_standalone did not reset confirm fields")
   }
-  if !after_unbind.steps.is_empty() || !after_unbind.step_copies.is_empty() {
-    panic("profile_unbind did not reset steps/step_copies")
+  if !after_local.steps.is_empty() || !after_local.step_copies.is_empty() {
+    panic("select_standalone did not reset steps/step_copies")
   }
   reset()
 }
@@ -775,6 +777,135 @@ test "skydive capsule submit and set_mic preserve working and done+online state 
     if !skydive_state_untracked().mic_on || mic_calls.v != [true, true] {
       panic(phase + ": accepted set_mic(true) must flip mic_on to true")
     }
+  }
+  reset()
+}
+
+test "skydive pure local account selection never leases, opens capsule, or wipes standalone login" {
+  reset()
+  let reqs : signals::Ref[Array[String]] = signals::ref_new([])
+  let opens : signals::Ref[Int] = signals::ref_new(0)
+  let logouts : signals::Ref[Int] = signals::ref_new(0)
+  let clears : signals::Ref[Int] = signals::ref_new(0)
+  skydive_set_profile_lease_requester(fn(st, id, _label, _force) {
+    reqs.v.push(st + "#" + id)
+  })
+  skydive_set_actions(SkydiveUiActions::{
+    ..skydive_noop_actions(),
+    auth_clear_lease: fn() { clears.v += 1 },
+    auth_logout: fn() { logouts.v += 1 },
+    open_capsule: fn() { opens.v += 1 },
+    toggle_capsule: fn() { opens.v += 1 },
+  })
+  // Seed a signed-in local standalone account.
+  skydive_set_state(SkydiveUiState::{
+    ..skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "standalone",
+    auth_status: "signed_in",
+    auth_email: "kai@example.com",
+    standalone_status: "signed_in",
+    standalone_email: "kai@example.com",
+  })
+  if !skydive_has_ready_account(skydive_state_untracked()) {
+    panic("signed-in standalone account must be ready")
+  }
+  // Switch Local -> Profile A -> Profile B -> Local -> Profile A.
+  skydive_select_profile("ws1/mac1", "cx-a", "lin@example.com (Pro)")
+  let s_a = skydive_state_untracked()
+  if s_a.auth_source != "profile" || s_a.auth_profile_id != "cx-a" || !skydive_has_ready_account(s_a) {
+    panic("select_profile A failed")
+  }
+  if s_a.standalone_status != "signed_in" || s_a.standalone_email != "kai@example.com" {
+    panic("switching to Profile A must preserve standalone login state")
+  }
+  skydive_select_profile("ws1/pool1", "cx-b", "alex@example.com (Plus)")
+  let s_b = skydive_state_untracked()
+  if s_b.auth_source != "profile" || s_b.auth_profile_id != "cx-b" {
+    panic("select_profile B failed")
+  }
+  skydive_select_standalone()
+  let s_local = skydive_state_untracked()
+  if s_local.auth_source != "standalone" || s_local.auth_status != "signed_in" || s_local.auth_email != "kai@example.com" || !skydive_has_ready_account(s_local) {
+    panic("select_standalone must restore local signed-in account")
+  }
+  skydive_select_profile("ws1/mac1", "cx-a", "lin@example.com (Pro)")
+  if !reqs.v.is_empty() {
+    panic("account selection must NEVER call profile.codexToken, got: " + reqs.v.join(","))
+  }
+  if opens.v != 0 {
+    panic("account selection must NEVER open QCC capsule")
+  }
+  if logouts.v != 0 {
+    panic("account selection must NEVER delete local Keychain login")
+  }
+  if clears.v != 4 {
+    panic("expected 4 auth_clear_lease calls across 4 switches, got " + clears.v.to_string())
+  }
+  // Logging out standalone while Profile A is selected preserves Profile A selection.
+  let after_local_logout = skydive_apply_logout_result(skydive_state_untracked(), false, "")
+  if after_local_logout.auth_source != "profile" || after_local_logout.auth_profile_id != "cx-a" {
+    panic("standalone logout while Profile selected must keep Profile selected")
+  }
+  if after_local_logout.standalone_status != "signed_out" || after_local_logout.standalone_email != "" {
+    panic("standalone logout must clear standalone_status and standalone_email")
+  }
+  // Failed standalone logout while Profile A is selected keeps Profile A selected and records error.
+  let after_local_fail = skydive_apply_logout_result(
+    SkydiveUiState::{
+      ..skydive_state_untracked(),
+      standalone_status: "signed_in",
+      standalone_email: "kai@example.com",
+    },
+    false,
+    "keychain busy",
+  )
+  if after_local_fail.auth_source != "profile" || after_local_fail.auth_profile_id != "cx-a" {
+    panic("failed standalone logout while Profile selected must keep Profile selected")
+  }
+  if !after_local_fail.standalone_logout_failed || after_local_fail.standalone_error != "keychain busy" || after_local_fail.standalone_email != "kai@example.com" {
+    panic("failed standalone logout must keep standalone email and record retryable error")
+  }
+  reset()
+}
+
+test "skydive profile lease sequence numbers reject stale ABA callbacks" {
+  reset()
+  skydive_set_state(SkydiveUiState::{
+    ..skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "profile",
+    auth_profile_station: "ws1/mac1",
+    auth_profile_id: "cx-a",
+  })
+  // Case 1: A starts seq1 -> switch B -> switch back A (no new request) -> late seq1 rejected.
+  if !skydive_lease_try_begin(1000L) {
+    panic("expected seq1 begin to succeed")
+  }
+  let seq1 = skydive_lease_start_request()
+  skydive_select_profile("ws1/pool1", "cx-b", "alex@example.com (Plus)")
+  skydive_select_profile("ws1/mac1", "cx-a", "lin@example.com (Pro)")
+  if skydive_lease_finish_if_current(seq1) {
+    panic("stale seq1 must be rejected after A->B->A switch")
+  }
+  // Case 2: A starts seq2 -> late seq1 rejected without clearing seq2 in-flight guard.
+  if !skydive_lease_try_begin(2000L) {
+    panic("expected seq2 begin to succeed after switch cleared guard")
+  }
+  let seq2 = skydive_lease_start_request()
+  if skydive_lease_finish_if_current(seq1) {
+    panic("stale seq1 must not finish seq2")
+  }
+  if skydive_lease_try_begin(2500L) {
+    panic("stale seq1 rejection must preserve seq2 in-flight guard")
+  }
+  if !skydive_lease_finish_if_current(seq2) {
+    panic("current seq2 must finish successfully")
+  }
+  if !skydive_lease_try_begin(3000L) {
+    panic("after seq2 finishes, next lease begin must succeed")
   }
   reset()
 }

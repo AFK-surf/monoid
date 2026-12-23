@@ -249,18 +249,22 @@ fn main() -> Unit {
       sfdesk::chat_window_node(root, src, r, 1)
     } else {
       let fix = native_env("STILLFAIL_FIXTURE")
-      if fix == "settings-skydive" || fix == "settings-skydive-dialog" {
+      if fix == "settings-skydive" || fix == "settings-skydive-dialog" || fix == "settings-skydive-standalone" || fix == "settings-skydive-picker-many" {
+        let use_standalone = fix == "settings-skydive-standalone"
+        let is_many = fix == "settings-skydive-picker-many"
         settings::skydive_set_state(settings::SkydiveUiState::{
           ..settings::skydive_default_state(),
           supported: true,
           available: true,
           running: false,
-          auth_status: "signed_in",
-          auth_email: "lin@example.com",
-          auth_source: "profile",
-          auth_profile_station: "ws1/mac1",
-          auth_profile_id: "cx-mac1",
-          auth_profile_label: "lin@example.com (Pro)",
+          auth_status: if use_standalone { "signed_in" } else { "signed_out" },
+          auth_email: if use_standalone { "kai@example.com" } else { "" },
+          auth_source: if use_standalone { "standalone" } else { "profile" },
+          auth_profile_station: if use_standalone { "" } else { "ws1/mac1" },
+          auth_profile_id: if use_standalone { "" } else if is_many { "cx-0" } else { "cx-mac1" },
+          auth_profile_label: if use_standalone { "" } else { "lin@example.com (Pro)" },
+          standalone_status: if use_standalone { "signed_in" } else { "signed_out" },
+          standalone_email: if use_standalone { "kai@example.com" } else { "" },
           hotkey_enabled: true,
           hotkey_registered: true,
           emergency_stop_registered: false,

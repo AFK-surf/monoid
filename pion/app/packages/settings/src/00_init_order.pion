@@ -3368,28 +3368,23 @@ let words_keys : String =
 "web-pages.settings.workspace.delete\u{1e}" +
 "web-pages.settings.workspace.deleteConfirm\u{1e}" +
 "web-pages.skydive.account.cancelLogin\u{1e}" +
+"web-pages.skydive.account.choose\u{1e}" +
+"web-pages.skydive.account.directDesc\u{1e}" +
+"web-pages.skydive.account.directPending\u{1e}" +
+"web-pages.skydive.account.directSubtitle\u{1e}" +
+"web-pages.skydive.account.directTitle\u{1e}" +
 "web-pages.skydive.account.disconnect\u{1e}" +
+"web-pages.skydive.account.emptyDesc\u{1e}" +
 "web-pages.skydive.account.error\u{1e}" +
 "web-pages.skydive.account.importAction\u{1e}" +
 "web-pages.skydive.account.importHint\u{1e}" +
-"web-pages.skydive.account.importJson\u{1e}" +
 "web-pages.skydive.account.importPlaceholder\u{1e}" +
 "web-pages.skydive.account.importTitle\u{1e}" +
-"web-pages.skydive.account.login\u{1e}" +
-"web-pages.skydive.account.pending\u{1e}" +
-"web-pages.skydive.account.profileSourceDesc\u{1e}" +
-"web-pages.skydive.account.profileSourceEmpty\u{1e}" +
-"web-pages.skydive.account.profileSourceNone\u{1e}" +
-"web-pages.skydive.account.profileSourceNoneEmpty\u{1e}" +
-"web-pages.skydive.account.profileSourceTitle\u{1e}" +
 "web-pages.skydive.account.rowValueOff\u{1e}" +
 "web-pages.skydive.account.rowValueOn\u{1e}" +
-"web-pages.skydive.account.signedIn\u{1e}" +
 "web-pages.skydive.account.signedInUnnamed\u{1e}" +
-"web-pages.skydive.account.signedOut\u{1e}" +
-"web-pages.skydive.account.title\u{1e}" +
-"web-pages.skydive.account.unavailable\u{1e}" +
-"web-pages.skydive.account.usingProfile\u{1e}" +
+"web-pages.skydive.account.useTitle\u{1e}" +
+"web-pages.skydive.account.workspaceSub\u{1e}" +
 "web-pages.skydive.capsule.confirmCancel\u{1e}" +
 "web-pages.skydive.capsule.confirmContinue\u{1e}" +
 "web-pages.skydive.capsule.confirmRemaining\u{1e}" +
@@ -3410,22 +3405,27 @@ let words_keys : String =
 "web-pages.skydive.enable.description\u{1e}" +
 "web-pages.skydive.enable.title\u{1e}" +
 "web-pages.skydive.launch.hide\u{1e}" +
+"web-pages.skydive.launch.needAccount\u{1e}" +
+"web-pages.skydive.launch.open\u{1e}" +
+"web-pages.skydive.launch.readyProfile\u{1e}" +
+"web-pages.skydive.launch.readyStandalone\u{1e}" +
 "web-pages.skydive.launch.start\u{1e}" +
+"web-pages.skydive.launch.title\u{1e}" +
+"web-pages.skydive.launch.unavailable\u{1e}" +
 "web-pages.skydive.reasoning.high\u{1e}" +
 "web-pages.skydive.reasoning.low\u{1e}" +
 "web-pages.skydive.reasoning.medium\u{1e}" +
 "web-pages.skydive.reasoning.title\u{1e}" +
-"web-pages.skydive.section.title\u{1e}" +
+"web-pages.skydive.section.accounts\u{1e}" +
+"web-pages.skydive.section.behavior\u{1e}" +
+"web-pages.skydive.section.control\u{1e}" +
 "web-pages.skydive.shortcut.clear\u{1e}" +
 "web-pages.skydive.shortcut.conflict\u{1e}" +
 "web-pages.skydive.shortcut.description\u{1e}" +
 "web-pages.skydive.shortcut.failed\u{1e}" +
 "web-pages.skydive.shortcut.press\u{1e}" +
 "web-pages.skydive.shortcut.title\u{1e}" +
-"web-pages.skydive.status.connected\u{1e}" +
 "web-pages.skydive.status.failed\u{1e}" +
-"web-pages.skydive.status.off\u{1e}" +
-"web-pages.skydive.status.waiting\u{1e}" +
 "web-pages.skydive.title\u{1e}" +
 "web-pages.skydive.unrestricted.confirmAction\u{1e}" +
 "web-pages.skydive.unrestricted.confirmApprovals\u{1e}" +
@@ -5561,28 +5561,23 @@ let en_packed : String =
 "Delete workspace\u{1e}" +
 "Delete “{name}”?\u{1e}" +
 "Cancel\u{1e}" +
-"Disconnect\u{1e}" +
+"Select account\u{1e}" +
+"Direct sign-in, stored on this device\u{1e}" +
+"Waiting for ChatGPT sign-in in browser\u{1e}" +
+"Direct sign-in\u{1e}" +
+"Sign in to ChatGPT\u{1e}" +
+"Sign out\u{1e}" +
+"Choose a workspace subscription or sign in with ChatGPT\u{1e}" +
 "Sign-in failed: {error}\u{1e}" +
 "Import\u{1e}" +
 "Paste your ChatGPT auth.json contents. Stored securely in your OS keychain and never logged.\u{1e}" +
-"Import auth.json\u{1e}" +
 "{ \"tokens\": { ... } }\u{1e}" +
 "Import auth.json\u{1e}" +
-"Connect ChatGPT\u{1e}" +
-"Finish signing in in your browser.\u{1e}" +
-"Reuse a signed-in workspace GPT subscription without signing in again.\u{1e}" +
-"No online Codex/GPT subscriptions in this workspace. Add one in Profiles.\u{1e}" +
-"None (standalone sign-in)\u{1e}" +
-"No available subscriptions\u{1e}" +
-"GPT subscription from Profiles\u{1e}" +
-"Not connected\u{1e}" +
-"Connected\u{1e}" +
-"Signed in as {email}\u{1e}" +
-"Signed in to ChatGPT\u{1e}" +
-"Connect the ChatGPT account QCC uses.\u{1e}" +
-"ChatGPT account\u{1e}" +
-"This build doesn’t include QCC.\u{1e}" +
-"Using Profile subscription: {label}\u{1e}" +
+"Not set\u{1e}" +
+"Ready\u{1e}" +
+"Local ChatGPT account\u{1e}" +
+"Account\u{1e}" +
+"Workspace subscription\u{1e}" +
 "Cancel\u{1e}" +
 "Continue\u{1e}" +
 "{seconds}s\u{1e}" +
@@ -5600,25 +5595,30 @@ let en_packed : String =
 "Unmute\u{1e}" +
 "QCC watches and says what it would do, but never clicks or types.\u{1e}" +
 "Observe only (Dry Run)\u{1e}" +
-"Shows Quick Control Computer shortcut and overlay for fast desktop control. Off by default.\u{1e}" +
+"Enable the global shortcut and floating control bar.\u{1e}" +
 "Enable Quick Control Computer\u{1e}" +
 "Hide QCC\u{1e}" +
-"Start QCC\u{1e}" +
+"Select or sign in to an account below to launch\u{1e}" +
+"Floating control bar is open\u{1e}" +
+"Uses {label}\u{1e}" +
+"Uses {email}\u{1e}" +
+"Launch QCC\u{1e}" +
+"Launch QCC\u{1e}" +
+"This build doesn’t include QCC.\u{1e}" +
 "High\u{1e}" +
 "Low\u{1e}" +
 "Medium\u{1e}" +
 "Reasoning\u{1e}" +
-"Quick Control Computer\u{1e}" +
+"Account\u{1e}" +
+"Behavior and safety\u{1e}" +
+"Quick Control Computer (QCC)\u{1e}" +
 "Clear shortcut\u{1e}" +
 "This shortcut is already used by another command.\u{1e}" +
 "View and customize the global shortcut.\u{1e}" +
 "Couldn’t register this shortcut. Choose another shortcut.\u{1e}" +
 "Press shortcut\u{1e}" +
 "Shortcut\u{1e}" +
-"Connected\u{1e}" +
 "Failed\u{1e}" +
-"Not connected\u{1e}" +
-"Waiting\u{1e}" +
 "QCC\u{1e}" +
 "I accept the risk, turn on\u{1e}" +
 "Monoid approves every QCC confirmation for you, including high-risk actions that cannot be undone.\u{1e}" +
@@ -7742,28 +7742,23 @@ let ja_packed : String =
 "ワークスペースを削除\u{1e}" +
 "「{name}」を削除しますか？\u{1e}" +
 "キャンセル\u{1e}" +
-"切断\u{1e}" +
+"アカウントを選択\u{1e}" +
+"直接サインイン、認証情報はこの端末のみに保存\u{1e}" +
+"ブラウザでの ChatGPT サインイン完了を待っています\u{1e}" +
+"直接サインイン\u{1e}" +
+"ChatGPT に直接サインイン\u{1e}" +
+"サインアウト\u{1e}" +
+"ワークスペースのサブスクリプションを選択するか ChatGPT でサインイン\u{1e}" +
 "ログイン失敗：{error}\u{1e}" +
 "インポート\u{1e}" +
 "ChatGPT の auth.json の内容を貼り付けてください。OS のキーチェーンに安全に保存され、ログには残りません。\u{1e}" +
-"auth.json をインポート\u{1e}" +
 "{ \"tokens\": { ... } }\u{1e}" +
 "auth.json をインポート\u{1e}" +
-"ChatGPT を接続\u{1e}" +
-"ブラウザでログインを完了してください。\u{1e}" +
-"ワークスペースの GPT サブスクリプションをそのまま使います。\u{1e}" +
-"このワークスペースに利用可能な Codex/GPT サブスクリプションがありません。「Profiles」で追加できます。\u{1e}" +
-"使用しない（単独ログイン）\u{1e}" +
-"利用可能なサブスクリプションなし\u{1e}" +
-"Profiles から GPT サブスクリプションを選択\u{1e}" +
-"未接続\u{1e}" +
-"接続済み\u{1e}" +
-"{email} でログイン中\u{1e}" +
-"ChatGPT にログイン中\u{1e}" +
-"QCC で使う ChatGPT アカウントを接続します。\u{1e}" +
-"ChatGPT アカウント\u{1e}" +
-"このビルドには QCC が含まれていません。\u{1e}" +
-"Profile サブスクリプションを使用中：{label}\u{1e}" +
+"未選択\u{1e}" +
+"準備完了\u{1e}" +
+"ローカル ChatGPT アカウント\u{1e}" +
+"アカウント\u{1e}" +
+"ワークスペース契約\u{1e}" +
 "キャンセル\u{1e}" +
 "続行\u{1e}" +
 "{seconds}秒\u{1e}" +
@@ -7781,25 +7776,30 @@ let ja_packed : String =
 "ミュート解除\u{1e}" +
 "QCC は画面を見て操作予定を伝えるだけで、クリックや入力は行いません。\u{1e}" +
 "観察のみ（ドライラン）\u{1e}" +
-"素早くデスクトップを操作できるグローバルショートカットとオーバーレイを表示します。既定ではオフです。\u{1e}" +
+"グローバルショートカットとフローティング操作バーを有効にします。\u{1e}" +
 "クイック PC 操作（QCC）を有効化\u{1e}" +
-"QCC を閉じる\u{1e}" +
+"QCC を隠す\u{1e}" +
+"下でアカウントを選択またはサインインすると起動できます\u{1e}" +
+"フローティングバーを開いています\u{1e}" +
+"{label} を使用します\u{1e}" +
+"{email} を使用します\u{1e}" +
 "QCC を起動\u{1e}" +
+"QCC を起動\u{1e}" +
+"このビルドには QCC が含まれていません。\u{1e}" +
 "高\u{1e}" +
 "低\u{1e}" +
 "中\u{1e}" +
 "推論レベル\u{1e}" +
-"クイック PC 操作\u{1e}" +
+"アカウント\u{1e}" +
+"動作と安全性\u{1e}" +
+"クイック操作（QCC）\u{1e}" +
 "ショートカットを消去\u{1e}" +
 "このショートカットは他のコマンドで使用されています。\u{1e}" +
 "グローバルショートカットを表示・変更します。\u{1e}" +
 "このショートカットを登録できませんでした。別の組み合わせを選んでください。\u{1e}" +
 "ショートカットを押してください\u{1e}" +
 "ショートカット\u{1e}" +
-"接続済み\u{1e}" +
 "失敗\u{1e}" +
-"未接続\u{1e}" +
-"待機中\u{1e}" +
 "QCC\u{1e}" +
 "リスクを理解してオンにする\u{1e}" +
 "Monoid は取り消せない高リスクな操作を含め、QCC の確認をすべて自動承認します。\u{1e}" +
@@ -9923,28 +9923,23 @@ let ko_packed : String =
 "워크스페이스 삭제\u{1e}" +
 "“{name}” 워크스페이스를 삭제할까요?\u{1e}" +
 "취소\u{1e}" +
-"연결 해제\u{1e}" +
+"계정 선택\u{1e}" +
+"직접 로그인, 자격 증명은 이 기기에만 저장\u{1e}" +
+"브라우저에서 ChatGPT 로그인을 완료하는 중\u{1e}" +
+"직접 로그인\u{1e}" +
+"ChatGPT 직접 로그인\u{1e}" +
+"로그아웃\u{1e}" +
+"워크스페이스 구독을 선택하거나 ChatGPT로 로그인하세요\u{1e}" +
 "로그인 실패: {error}\u{1e}" +
 "가져오기\u{1e}" +
 "ChatGPT auth.json 내용을 붙여 넣으세요. OS 키체인에 안전하게 저장되며 로그에 기록되지 않습니다.\u{1e}" +
-"auth.json 가져오기\u{1e}" +
 "{ \"tokens\": { ... } }\u{1e}" +
 "auth.json 가져오기\u{1e}" +
-"ChatGPT 연결\u{1e}" +
-"브라우저에서 로그인을 완료하세요.\u{1e}" +
-"워크스페이스에 로그인된 GPT 구독을 그대로 사용합니다.\u{1e}" +
-"이 워크스페이스에 사용 가능한 Codex/GPT 구독이 없습니다. 'Profiles'에서 추가할 수 있습니다.\u{1e}" +
-"사용 안 함(개별 로그인)\u{1e}" +
-"사용 가능한 구독 없음\u{1e}" +
-"Profiles에서 GPT 구독 선택\u{1e}" +
-"연결 안 됨\u{1e}" +
-"연결됨\u{1e}" +
-"{email}(으)로 로그인됨\u{1e}" +
-"ChatGPT에 로그인됨\u{1e}" +
-"QCC에서 사용할 ChatGPT 계정을 연결하세요.\u{1e}" +
-"ChatGPT 계정\u{1e}" +
-"이 빌드에는 QCC가 포함되어 있지 않습니다.\u{1e}" +
-"Profile 구독 사용 중: {label}\u{1e}" +
+"선택 안 됨\u{1e}" +
+"준비됨\u{1e}" +
+"로컬 ChatGPT 계정\u{1e}" +
+"계정\u{1e}" +
+"워크스페이스 구독\u{1e}" +
 "취소\u{1e}" +
 "계속\u{1e}" +
 "{seconds}초\u{1e}" +
@@ -9962,25 +9957,30 @@ let ko_packed : String =
 "음소거 해제\u{1e}" +
 "QCC가 화면을 관찰하고 수행할 작업만 설명하며 클릭하거나 입력하지 않습니다.\u{1e}" +
 "관찰 전용(연습 모드)\u{1e}" +
-"빠른 데스크톱 제어를 위한 전역 단축키와 오버레이를 표시합니다. 기본값은 꺼짐입니다.\u{1e}" +
+"전역 단축키와 플로팅 제어 바를 활성화합니다.\u{1e}" +
 "빠른 컴퓨터 제어(QCC) 활성화\u{1e}" +
-"QCC 닫기\u{1e}" +
-"QCC 시작\u{1e}" +
+"QCC 숨기기\u{1e}" +
+"아래에서 계정을 선택하거나 로그인하면 실행할 수 있습니다\u{1e}" +
+"플로팅 제어 바가 열려 있습니다\u{1e}" +
+"{label} 사용\u{1e}" +
+"{email} 사용\u{1e}" +
+"QCC 실행\u{1e}" +
+"QCC 실행\u{1e}" +
+"이 빌드에는 QCC가 포함되어 있지 않습니다.\u{1e}" +
 "높음\u{1e}" +
 "낮음\u{1e}" +
 "중간\u{1e}" +
 "추론 수준\u{1e}" +
-"빠른 컴퓨터 제어\u{1e}" +
+"계정\u{1e}" +
+"동작 및 보안\u{1e}" +
+"빠른 컴퓨터 제어(QCC)\u{1e}" +
 "단축키 지우기\u{1e}" +
 "이 단축키는 이미 다른 명령에서 사용 중입니다.\u{1e}" +
 "전역 단축키를 확인하고 변경합니다.\u{1e}" +
 "이 단축키를 등록할 수 없습니다. 다른 조합을 선택하세요.\u{1e}" +
 "단축키를 누르세요\u{1e}" +
 "단축키\u{1e}" +
-"연결됨\u{1e}" +
 "실패\u{1e}" +
-"연결 안 됨\u{1e}" +
-"대기 중\u{1e}" +
 "QCC\u{1e}" +
 "위험 감수 및 켜기\u{1e}" +
 "Monoid가 되돌릴 수 없는 고위험 작업을 포함하여 QCC의 모든 확인 요청을 자동으로 승인합니다.\u{1e}" +
@@ -12104,28 +12104,23 @@ let zh_packed : String =
 "删除 workspace\u{1e}" +
 "删除「{name}」？\u{1e}" +
 "取消\u{1e}" +
-"断开连接\u{1e}" +
+"选择账号\u{1e}" +
+"直接登录，凭据仅存本机\u{1e}" +
+"等待浏览器完成 ChatGPT 登录\u{1e}" +
+"直接登录\u{1e}" +
+"直接登录 ChatGPT 账号\u{1e}" +
+"退出登录\u{1e}" +
+"选择工作区订阅或直接登录 ChatGPT 账号\u{1e}" +
 "登录失败：{error}\u{1e}" +
 "导入\u{1e}" +
 "粘贴 ChatGPT auth.json 内容。仅安全保存在系统钥匙串中，绝不会写入日志。\u{1e}" +
-"导入 auth.json\u{1e}" +
 "{ \"tokens\": { ... } }\u{1e}" +
 "导入 auth.json\u{1e}" +
-"连接 ChatGPT\u{1e}" +
-"请在浏览器中完成登录。\u{1e}" +
-"复用工作区已登录的 GPT 订阅，无需单独登录。\u{1e}" +
-"当前工作区暂无可用的 Codex/GPT 订阅，可在「Profiles」中添加。\u{1e}" +
-"不使用（独立登录）\u{1e}" +
-"暂无可用订阅\u{1e}" +
-"从 Profiles 选择 GPT 订阅\u{1e}" +
-"未连接\u{1e}" +
-"已连接\u{1e}" +
-"已登录：{email}\u{1e}" +
-"已登录 ChatGPT\u{1e}" +
-"连接 QCC 使用的 ChatGPT 账号。\u{1e}" +
-"ChatGPT 账号\u{1e}" +
-"此版本未包含 QCC。\u{1e}" +
-"使用 Profile 订阅：{label}\u{1e}" +
+"未选择\u{1e}" +
+"已就绪\u{1e}" +
+"本地 ChatGPT 账号\u{1e}" +
+"使用账号\u{1e}" +
+"工作区订阅\u{1e}" +
 "取消\u{1e}" +
 "继续\u{1e}" +
 "{seconds} 秒\u{1e}" +
@@ -12143,25 +12138,30 @@ let zh_packed : String =
 "取消静音\u{1e}" +
 "QCC 只观察并说明会做什么，不会点击或输入。\u{1e}" +
 "仅观察（演练模式）\u{1e}" +
-"启用快捷控电脑（Quick Control Computer）全局快捷键与浮层入口。默认关闭。\u{1e}" +
+"开启全局快捷键与悬浮控制栏入口。\u{1e}" +
 "启用快捷控电脑（QCC）\u{1e}" +
 "收起 QCC\u{1e}" +
-"启动 QCC\u{1e}" +
+"在下方选择或登录可用账号后即可唤起\u{1e}" +
+"悬浮控制栏已打开\u{1e}" +
+"将使用 {label}\u{1e}" +
+"将使用 {email}\u{1e}" +
+"唤起 QCC\u{1e}" +
+"唤起 QCC\u{1e}" +
+"此版本未包含 QCC。\u{1e}" +
 "高\u{1e}" +
 "低\u{1e}" +
 "中\u{1e}" +
 "推理强度\u{1e}" +
-"快捷控电脑\u{1e}" +
+"账号\u{1e}" +
+"行为与安全\u{1e}" +
+"快捷控电脑（QCC）\u{1e}" +
 "清除快捷键\u{1e}" +
 "此快捷键已被其他命令占用。\u{1e}" +
 "查看并自定义全局快捷键。\u{1e}" +
 "无法注册此快捷键，请选择其他组合。\u{1e}" +
 "按下快捷键\u{1e}" +
 "快捷键\u{1e}" +
-"已连接\u{1e}" +
 "失败\u{1e}" +
-"未连接\u{1e}" +
-"等待中\u{1e}" +
 "QCC\u{1e}" +
 "确认开启（已知晓风险）\u{1e}" +
 "Monoid 会自动替你同意 QCC 的所有确认请求，包括无法撤销的高风险操作。\u{1e}" +
@@ -14285,28 +14285,23 @@ let zh_tw_packed : String =
 "刪除 workspace\u{1e}" +
 "刪除「{name}」？\u{1e}" +
 "取消\u{1e}" +
-"中斷連線\u{1e}" +
+"選擇帳號\u{1e}" +
+"直接登入，憑據僅存本機\u{1e}" +
+"等待瀏覽器完成 ChatGPT 登入\u{1e}" +
+"直接登入\u{1e}" +
+"直接登入 ChatGPT 帳號\u{1e}" +
+"登出\u{1e}" +
+"選擇工作區訂閱或直接登入 ChatGPT 帳號\u{1e}" +
 "登入失敗：{error}\u{1e}" +
 "匯入\u{1e}" +
 "貼上 ChatGPT auth.json 內容。僅安全儲存於系統鑰匙圈中，絕不會寫入日誌。\u{1e}" +
-"匯入 auth.json\u{1e}" +
 "{ \"tokens\": { ... } }\u{1e}" +
 "匯入 auth.json\u{1e}" +
-"連接 ChatGPT\u{1e}" +
-"請在瀏覽器中完成登入。\u{1e}" +
-"沿用工作區已登入的 GPT 訂閱，無需單獨登入。\u{1e}" +
-"目前工作區暫無可用的 Codex/GPT 訂閱，可在「Profiles」中新增。\u{1e}" +
-"不使用（獨立登入）\u{1e}" +
-"暫無可用訂閱\u{1e}" +
-"從 Profiles 選擇 GPT 訂閱\u{1e}" +
-"未連線\u{1e}" +
-"已連線\u{1e}" +
-"已登入：{email}\u{1e}" +
-"已登入 ChatGPT\u{1e}" +
-"連接 QCC 使用的 ChatGPT 帳號。\u{1e}" +
-"ChatGPT 帳號\u{1e}" +
-"此版本未包含 QCC。\u{1e}" +
-"使用 Profile 訂閱：{label}\u{1e}" +
+"未選擇\u{1e}" +
+"已就緒\u{1e}" +
+"本機 ChatGPT 帳號\u{1e}" +
+"使用帳號\u{1e}" +
+"工作區訂閱\u{1e}" +
 "取消\u{1e}" +
 "繼續\u{1e}" +
 "{seconds} 秒\u{1e}" +
@@ -14324,25 +14319,30 @@ let zh_tw_packed : String =
 "取消靜音\u{1e}" +
 "QCC 只觀察並說明會做什麼，不會點擊或輸入。\u{1e}" +
 "僅觀察（演練模式）\u{1e}" +
-"啟用快捷控電腦（Quick Control Computer）全域快捷鍵與浮層入口。預設關閉。\u{1e}" +
+"開啟全域快捷鍵與懸浮控制列入口。\u{1e}" +
 "啟用快捷控電腦（QCC）\u{1e}" +
-"收起 QCC\u{1e}" +
-"啟動 QCC\u{1e}" +
+"收合 QCC\u{1e}" +
+"在下方選擇或登入可用帳號後即可喚起\u{1e}" +
+"懸浮控制列已開啟\u{1e}" +
+"將使用 {label}\u{1e}" +
+"將使用 {email}\u{1e}" +
+"喚起 QCC\u{1e}" +
+"喚起 QCC\u{1e}" +
+"此版本未包含 QCC。\u{1e}" +
 "高\u{1e}" +
 "低\u{1e}" +
 "中\u{1e}" +
 "推理強度\u{1e}" +
-"快捷控電腦\u{1e}" +
+"帳號\u{1e}" +
+"行為與安全\u{1e}" +
+"快捷控電腦（QCC）\u{1e}" +
 "清除快捷鍵\u{1e}" +
 "此快捷鍵已被其他指令佔用。\u{1e}" +
 "檢視並自訂全域快捷鍵。\u{1e}" +
 "無法註冊此快捷鍵，請選擇其他組合。\u{1e}" +
 "按下快捷鍵\u{1e}" +
 "快捷鍵\u{1e}" +
-"已連線\u{1e}" +
 "失敗\u{1e}" +
-"未連線\u{1e}" +
-"等待中\u{1e}" +
 "QCC\u{1e}" +
 "確認開啟（已知曉風險）\u{1e}" +
 "Monoid 會自動替你同意 QCC 的所有確認請求，包括無法復原的高風險操作。\u{1e}" +

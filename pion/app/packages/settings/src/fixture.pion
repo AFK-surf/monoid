@@ -2120,7 +2120,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-jobs-unified" | "settings-jobs-queued" | "settings-jobs-dense" => "jobs"
     // (MCP 服务 of a workspace of many stations, each of its cases: fx_mcp_stations)
     _ if m.starts_with("settings-mcp") => "mcp"
-    "settings-skydive-dialog" => "skydive"
+    "settings-skydive-dialog" | "settings-skydive-standalone" | "settings-skydive-picker-many" => "skydive"
     _ =>
     if m.starts_with("settings-") {
       utf16::substr(m, start=9, end=utf16::len(m))
@@ -4206,7 +4206,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "stations" if fleet_mode(mode) => Some(fleet_stations_topic())
     // (远程 at real size: twenty machines online, remote20_fixture.pion)
     "stations" if remote20_mode(mode) => Some(remote20_stations_topic())
-    "stations" if mode == "settings-skydive" || mode == "settings-skydive-dialog" =>
+    "stations" if mode == "settings-skydive" || mode == "settings-skydive-dialog" || mode == "settings-skydive-standalone" || mode == "settings-skydive-picker-many" =>
     Some(codec::Json::Array([
       obj([("station", str("ws1/mac1")), ("id", str("mac1")), ("name", str("Home-Mac")), ("online", codec::Json::True), ("link", obj([("state", str("online"))])), ("problems", codec::Json::Array([]))]),
       obj([("station", str("ws1/pool1")), ("id", str("pool1")), ("name", str("Team-Pool")), ("online", codec::Json::True), ("link", obj([("state", str("online"))])), ("problems", codec::Json::Array([]))]),
@@ -4537,7 +4537,55 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     // (a workspace with no station yet: no profile on any, settings-first-station)
     "profiles" if fx_no_station(mode) =>
     Some(obj([("items", codec::Json::Array([])), ("attention", codec::Json::Number(0.0, Option::None)), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::True)])), ("manages", codec::Json::True)]))
-    "profiles" if mode == "settings-skydive" || mode == "settings-skydive-dialog" =>
+    "profiles" if mode == "settings-skydive-picker-many" => {
+      let names = [
+        "lin", "alex", "mira", "noah", "sana", "omar", "tessa",
+        "dev", "hana", "ravi", "chloe", "yuto", "nadia", "ben",
+      ]
+      let items : Array[codec::Json] = []
+      for i = 0; i < names.length(); i = i + 1 {
+        let email = names[i] + "@example.com"
+        let plan = if i % 2 == 0 { "Pro" } else { "Plus" }
+        let st_id = if i % 2 == 0 { "mac1" } else { "pool1" }
+        let st_name = if i % 2 == 0 { "Home-Mac" } else { "Team-Pool" }
+        let pid = "cx-" + i.to_string()
+        let role = if i == 0 { "host" } else { "user" }
+        items.push(obj([
+          ("key", str("sub:codex:" + email)),
+          ("group", str("chatgpt")),
+          ("groupTitle", str("ChatGPT 订阅")),
+          ("station", str("ws1/" + st_id)),
+          ("title", str(email)),
+          ("usable", codec::Json::True),
+          ("state", codec::Json::Null),
+          ("look", codec::Json::False),
+          ("profile", obj([
+            ("id", str(pid)),
+            ("name", str("Codex " + plan)),
+            ("email", str(email)),
+            ("runtime", str("codex")),
+            ("planText", str(plan)),
+            ("access", obj([("kind", str("subscription"))])),
+          ])),
+          ("stations", codec::Json::Array([
+            obj([("id", str(st_id)), ("name", str(st_name)), ("online", codec::Json::True), ("acceptAutoChats", codec::Json::True)]),
+          ])),
+          ("members", codec::Json::Array([
+            obj([("station", str("ws1/" + st_id)), ("stationId", str(st_id)), ("stationName", str(st_name)), ("profileId", str(pid)), ("role", str(role)), ("about", str("")), ("usable", codec::Json::True), ("online", codec::Json::True), ("checkTone", str("green"))]),
+          ])),
+          ("places", codec::Json::Array([
+            obj([("station", str("ws1/" + st_id)), ("stationName", str(st_name)), ("profileId", str(pid)), ("online", codec::Json::True), ("usable", codec::Json::True), ("sourceName", str("")), ("state", codec::Json::Null)]),
+          ])),
+        ]))
+      }
+      Some(obj([
+        ("items", codec::Json::Array(items)),
+        ("attention", codec::Json::Number(0.0, Option::None)),
+        ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+        ("manages", codec::Json::True),
+      ]))
+    }
+    "profiles" if mode == "settings-skydive" || mode == "settings-skydive-dialog" || mode == "settings-skydive-standalone" =>
     Some(obj([
       ("items", codec::Json::Array([
         obj([

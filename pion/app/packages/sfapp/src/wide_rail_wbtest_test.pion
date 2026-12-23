@@ -2050,14 +2050,17 @@ test "QCC rail button navigates to Route::Skydive when signed out and toggles ca
     panic("signed-out QCC rail click must not invoke toggle_capsule")
   }
 
-  // Signed in: invokes toggle_capsule without navigating away from home.
+  // Signed in (local standalone ready): invokes toggle_capsule without navigating away from home.
   let t_in = wide_tester([], platform=0, before=fn(_src) {
     settings::skydive_set_state(settings::SkydiveUiState::{
       ..settings::skydive_default_state(),
       supported: true,
       available: true,
+      auth_source: "standalone",
       auth_status: "signed_in",
       auth_email: "lin@example.com",
+      standalone_status: "signed_in",
+      standalone_email: "lin@example.com",
       hotkey_enabled: true,
       hotkey_accel: "Ctrl+Shift+K",
     })
@@ -2074,6 +2077,74 @@ test "QCC rail button navigates to Route::Skydive when signed out and toggles ca
   match sfbase::app.nav.top() {
     sfbase::Page::NewChat => ()
     _ => panic("signed-in QCC rail click must keep NewChat active")
+  }
+  settings::reset()
+}
+
+///|
+test "QCC capsule opens via window_open_here, mounts skydive_capsule_window_tree, and closes cleanly" {
+  new_run()
+  let src = sffixture::fixture("home")
+  let t = wsw_tester(src, 60.0, platform=0)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "profile",
+    auth_profile_station: "ws1/mac1",
+    auth_profile_id: "cx-mac1",
+    auth_profile_label: "lin@example.com (Pro)",
+    hotkey_enabled: true,
+    hotkey_registered: true,
+    capsule_open: false,
+    phase: "idle",
+  })
+  let wid = ui::window_open_here(settings::skydive_capsule_window_spec(0))
+  if wid <= 0 {
+    panic("ui::window_open_here must return wid > 0 for skydive capsule")
+  }
+  let has_wid = fn(w : Int) -> Bool {
+    let mut found = false
+    for pair in ui::windows_open_here() {
+      if pair.0 == w { found = true }
+    }
+    found
+  }
+  if !has_wid(wid) {
+    panic("ui::windows_open_here() must include opened capsule wid")
+  }
+  settings::skydive_set_capsule_window_id(wid)
+  settings::skydive_update_state(fn(s) {
+    settings::SkydiveUiState::{ ..s, capsule_open: true }
+  })
+  ui::when_window_closed(fn(closed_wid) {
+    if settings::skydive_is_capsule_window_id(closed_wid) {
+      settings::skydive_set_capsule_window_id(0)
+      settings::skydive_update_state(fn(s) {
+        settings::SkydiveUiState::{ ..s, capsule_open: false }
+      })
+    }
+  })
+  t.set_window_beside_size(wid, 480.0, 120.0)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    let rendered_listening = t.find(sf::t("web-pages.skydive.capsule.listening"))
+    let mut has_capsule_node = rendered_listening is Some(_)
+    if !has_capsule_node {
+      has_capsule_node = t.query(.Button, label=sf::t("web-pages.skydive.capsule.stop")) is Some(_)
+    }
+    if !has_capsule_node {
+      panic("skydive_capsule_window_tree did not mount visible capsule content in beside window")
+    }
+  })
+  ui::window_close_here(wid)
+  t.draw()
+  if settings::skydive_state_untracked().capsule_open || settings::skydive_capsule_window_id() != 0 {
+    panic("closing capsule window must clear capsule_open and capsule_window_id")
+  }
+  if has_wid(wid) {
+    panic("closed capsule wid must be unregistered from ui::windows_open_here()")
   }
   settings::reset()
 }

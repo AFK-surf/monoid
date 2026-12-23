@@ -1,6 +1,9 @@
-// 1:1 port of Comma's Skydive / Quick Control Computer settings card (`settings_pages.pion` L4521–4715)
-// and Unrestricted Control confirmation dialog (`SkydiveUnrestrictedDialog.tsx`).
-// Single grouped card with 0.5px border_primary rules (no Engine dropdown).
+// Skydive / Quick Control Computer settings page (`Route::Skydive`) and Unrestricted Control
+// confirmation dialog (`SkydiveUnrestrictedDialog`).
+// Three decoupled grouped cards using Comma solid surfaces and 0.5px `border_primary` hairlines:
+// 1. Control & Launch (enable toggle, standalone launch/hide button, shortcut recorder)
+// 2. Account (compact 1-row selector with searchable virtual-scrolled popover + pinned direct sign-in)
+// 3. Behavior & Safety (reasoning effort, dry run, unrestricted control with red confirm dialog)
 
 import "codec"
 import "collections"
@@ -11,6 +14,7 @@ import "settings"
 import "sf"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 fn sd_words(
@@ -33,7 +37,10 @@ fn sd_words(
 
 fn sd_section(parent : view::View, label : () -> String, rows : (view::View) -> Unit) -> Unit {
   parent.box(fn(s : view::View) -> Unit {
-    s.gap(.Is(comma_tokens::space_md), loc="src/sfpages/skydive.pion@stillfail") |> ignore
+    s
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive.pion@stillfail")
+    .gap(.Is(comma_tokens::space_md), loc="src/sfpages/skydive.pion@stillfail")
+    |> ignore
     s.box(fn(l : view::View) -> Unit {
       l
       .min_height(.Is(Some(comma_tokens::space_3xl)), loc="src/sfpages/skydive.pion@stillfail")
@@ -44,6 +51,7 @@ fn sd_section(parent : view::View, label : () -> String, rows : (view::View) -> 
     }, loc="src/sfpages/skydive.pion@stillfail") |> ignore
     s.box(fn(card : view::View) -> Unit {
       card
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive.pion@stillfail")
       .clips(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
       .padding(.Is((comma_tokens::border_width_0_5, comma_tokens::border_width_0_5, comma_tokens::border_width_0_5, comma_tokens::border_width_0_5)), loc="src/sfpages/skydive.pion@stillfail")
       |> ignore
@@ -59,6 +67,17 @@ fn sd_section(parent : view::View, label : () -> String, rows : (view::View) -> 
   |> ignore
 }
 
+fn sd_rule(parent : view::View) -> Unit {
+  parent.box(fn(rule : view::View) -> Unit {
+    rule
+    .over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc="src/sfpages/skydive.pion@stillfail")
+    .height(.Is(Some(comma_tokens::border_width_0_5)), loc="src/sfpages/skydive.pion@stillfail")
+    .points(.Is(false))
+    .ground(.By(fn() { comma_ui::colors().border_primary }), loc="src/sfpages/skydive.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+}
+
 fn sd_row(
   card : view::View,
   title : () -> String,
@@ -66,11 +85,11 @@ fn sd_row(
   control : (view::View) -> Unit,
   last~ : Bool = false,
   error_by? : () -> String,
-  title_status? : (view::View) -> Unit,
 ) -> Unit {
   card.box(fn(r : view::View) -> Unit {
     r
     .row(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive.pion@stillfail")
     .gap(.Is(comma_tokens::space_xl), loc="src/sfpages/skydive.pion@stillfail")
     .min_height(.Is(Some(comma_tokens::space_7xl + comma_tokens::space_lg)), loc="src/sfpages/skydive.pion@stillfail")
@@ -83,22 +102,7 @@ fn sd_row(
       .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive.pion@stillfail")
       .gap(.Is(comma_tokens::space_xxs), loc="src/sfpages/skydive.pion@stillfail")
       |> ignore
-      match title_status {
-        Some(draw) => {
-          copy.box(fn(line : view::View) -> Unit {
-            line
-            .row(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
-            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive.pion@stillfail")
-            .gap(.Is(comma_tokens::space_md), loc="src/sfpages/skydive.pion@stillfail")
-            |> ignore
-            sd_words(line, title, comma_tokens::type_small, fn() { comma_ui::colors().text_primary }, max_lines=1) |> ignore
-            draw(line)
-          }, loc="src/sfpages/skydive.pion@stillfail") |> ignore
-        }
-        Option::None => {
-          sd_words(copy, title, comma_tokens::type_small, fn() { comma_ui::colors().text_primary }, max_lines=1) |> ignore
-        }
-      }
+      sd_words(copy, title, comma_tokens::type_small, fn() { comma_ui::colors().text_primary }, max_lines=1) |> ignore
       copy.show(fn() { description() != "" }, fn(w : view::View) -> Unit {
         sd_words(w, description, comma_tokens::type_small, fn() { comma_ui::colors().text_quaternary }, wrap=true, max_lines=2) |> ignore
       }, loc="src/sfpages/skydive.pion@stillfail")
@@ -121,14 +125,7 @@ fn sd_row(
       control(c)
     }, loc="src/sfpages/skydive.pion@stillfail") |> ignore
     if !last {
-      r.box(fn(rule : view::View) -> Unit {
-        rule
-        .over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc="src/sfpages/skydive.pion@stillfail")
-        .height(.Is(Some(comma_tokens::border_width_0_5)), loc="src/sfpages/skydive.pion@stillfail")
-        .points(.Is(false))
-        .ground(.By(fn() { comma_ui::colors().border_primary }), loc="src/sfpages/skydive.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+      sd_rule(r)
     }
   }, loc="src/sfpages/skydive.pion@stillfail")
   |> ignore
@@ -144,71 +141,6 @@ fn sd_toggle(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, label 
     slim=true,
     under=fn() { comma_ui::colors().main_panel_item_bg },
   ) |> ignore
-}
-
-fn sd_status_pill(
-  parent : view::View,
-  label : () -> String,
-  tone : comma_ui::Tone,
-  icon : Option[comma_icons::Icon],
-  spin : Bool,
-) -> Unit {
-  let wash = fn() {
-    let d = comma_ui::is_dark()
-    match tone {
-      comma_ui::Tone::Success => comma_tokens::css_comma_badge_success_bg(d)
-      comma_ui::Tone::Warning => comma_tokens::css_comma_badge_warning_bg(d)
-      _ => comma_tokens::css_comma_badge_gray_bg(d)
-    }
-  }
-  let ink = fn() {
-    let c = comma_ui::colors()
-    match tone {
-      comma_ui::Tone::Success => c.utility_success_700
-      comma_ui::Tone::Warning => c.utility_warning_700
-      _ => c.text_secondary
-    }
-  }
-  parent.box(fn(b : view::View) -> Unit {
-    b
-    .row(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
-    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive.pion@stillfail")
-    .gap(.Is(comma_tokens::space_xs), loc="src/sfpages/skydive.pion@stillfail")
-    .padding(.Is((comma_ui::tw(2.0), comma_ui::tw(0.5), comma_ui::tw(2.0), comma_ui::tw(0.5))), loc="src/sfpages/skydive.pion@stillfail")
-    |> ignore
-    comma_ui::face(b, fn() { comma_tokens::radius_full }, wash)
-    match icon {
-      Some(ic) => {
-        let iv = comma_ui::icon_node(b, ic, comma_tokens::space_lg, ink)
-        if spin {
-          ui::cycle_spin(iv, 1000.0)
-        }
-      }
-      Option::None => ()
-    }
-    let role = comma_tokens::TypeRole::{ ..comma_tokens::type_mini, line: comma_ui::tw(4.0) }
-    sd_words(b, label, role, ink, weight=comma_tokens::weight_medium, max_lines=1) |> ignore
-  }, loc="src/sfpages/skydive.pion@stillfail")
-  |> ignore
-}
-
-fn sd_account_status(parent : view::View) -> Unit {
-  parent.box(fn(at : view::View) -> Unit {
-    at.shrink(.Is(0.0), loc="src/sfpages/skydive.pion@stillfail") |> ignore
-    at.pick(fn() {
-      let s = settings::skydive_state()
-      if !s.available && s.auth_status != "signed_in" { "unavailable" } else { s.auth_status }
-    }, fn(v : view::View, st : String) -> Unit {
-      match st {
-        "signed_in" => sd_status_pill(v, fn() { sf::t("web-pages.skydive.status.connected") }, comma_ui::Tone::Success, Some(comma_icons::outlined_circle_check), false)
-        "signing_in" | "pending" => sd_status_pill(v, fn() { sf::t("web-pages.skydive.status.waiting") }, comma_ui::Tone::Gray, Some(comma_icons::outlined_loading_circle), true)
-        "error" => sd_status_pill(v, fn() { sf::t("web-pages.skydive.status.failed") }, comma_ui::Tone::Warning, Option::None, false)
-        "unavailable" => ()
-        _ => sd_status_pill(v, fn() { sf::t("web-pages.skydive.status.off") }, comma_ui::Tone::Gray, Option::None, false)
-      }
-    })
-  }, loc="src/sfpages/skydive.pion@stillfail")
-  |> ignore
 }
 
 fn sd_keycap(parent : view::View, cap : String, state : Int, held : () -> Bool) -> Unit {
@@ -301,6 +233,8 @@ fn sd_shortcut_keys(x : view::View, caps : Array[String], state : Int, label : (
   |> ignore
 }
 
+// Removed flat `sd_selectable_account_row` in favor of compact 1-row trigger + searchable virtual popover.
+
 fn skydive_unrestricted_dialog(owner : view::View, layer : comma_ui::Layer, open : signals::Signal[Bool]) -> Unit {
   let close = fn() {
     comma_ui::cause(fn() {
@@ -392,42 +326,17 @@ fn skydive_unrestricted_dialog(owner : view::View, layer : comma_ui::Layer, open
   )
 }
 
-fn sd_profile_dropdown_width(options : Array[String]) -> Double {
-  let mut max_units = 0.0
-  for opt in options {
-    let mut u = 0.0
-    let bs = opt.to_bytes()
-    for i in 0..<bs.length() {
-      let v = bs[i].to_int()
-      if v < 0x80 {
-        u += 1.0
-      } else if v >= 0xC0 {
-        u += 1.8
-      }
-    }
-    if u > max_units {
-      max_units = u
-    }
+fn sd_profile_subtitle(choice : settings::SkydiveProfileChoice, needs_station : Bool) -> String {
+  let base = if choice.plan != "" { choice.plan } else { sf::t("web-pages.skydive.account.workspaceSub") }
+  if needs_station && choice.station_name != "" {
+    base + ", " + choice.station_name
+  } else {
+    base
   }
-  let est = (max_units * 8.0 + 76.0).ceil()
-  if est < 248.0 { 248.0 } else if est > 360.0 { 360.0 } else { est }
 }
 
-fn skydive_qcc_card(parent : view::View, core : settings::Core, here : () -> settings::Here, layer : comma_ui::Layer, dialog_open : signals::Signal[Bool]) -> Unit {
-  let reasoning_idx = signals::signal(settings::skydive_reasoning_index(settings::skydive_state_untracked().reasoning))
-  parent.reacts(fn() { settings::skydive_state().reasoning }, fn(r : String) {
-    let want = settings::skydive_reasoning_index(r)
-    if reasoning_idx.untracked() != want {
-      reasoning_idx.set(want)
-    }
-  })
-  parent.reacts(fn() { reasoning_idx.get() }, fn(idx : Int) {
-    let want = settings::skydive_reasoning_of_index(idx)
-    if settings::skydive_state_untracked().reasoning != want {
-      settings::skydive_set_reasoning_mode(want)
-    }
-  }, at_start=false)
-  sd_section(parent, fn() { sf::t("web-pages.skydive.section.title") }, fn(card : view::View) -> Unit {
+fn sd_control_section(parent : view::View) -> Unit {
+  sd_section(parent, fn() { sf::t("web-pages.skydive.section.control") }, fn(card : view::View) -> Unit {
     // 1. Enable Quick Control Computer
     sd_row(
       card,
@@ -442,7 +351,70 @@ fn skydive_qcc_card(parent : view::View, core : settings::Core, here : () -> set
         )
       },
     )
-    // 2. Shortcut keycaps + registration failure message
+    // 2. Standalone Launch / Hide QCC row (decoupled from account rows; sole Primary CTA on page)
+    sd_row(
+      card,
+      fn() { sf::t("web-pages.skydive.launch.title") },
+      fn() {
+        let s = settings::skydive_state()
+        if !s.available {
+          sf::t("web-pages.skydive.launch.unavailable")
+        } else if s.capsule_open {
+          sf::t("web-pages.skydive.launch.open")
+        } else if !settings::skydive_has_ready_account(s) {
+          sf::t("web-pages.skydive.launch.needAccount")
+        } else if s.auth_source == "profile" {
+          let name = if s.auth_profile_label != "" { s.auth_profile_label } else { s.auth_profile_id }
+          sf::t("web-pages.skydive.launch.readyProfile", args=[("label", name)])
+        } else if s.standalone_email != "" {
+          sf::t("web-pages.skydive.launch.readyStandalone", args=[("email", s.standalone_email)])
+        } else {
+          sf::t("web-pages.skydive.account.signedInUnnamed")
+        }
+      },
+      fn(x : view::View) -> Unit {
+        x.pick(fn() {
+          let s = settings::skydive_state()
+          if s.capsule_open {
+            "open"
+          } else if !s.available || !settings::skydive_has_ready_account(s) {
+            "disabled"
+          } else {
+            "ready"
+          }
+        }, fn(slot : view::View, st : String) -> Unit {
+          if st == "open" {
+            comma_ui::button_node(
+              slot,
+              fn() { sf::t("web-pages.skydive.launch.hide") },
+              fn() { (settings::skydive_actions().toggle_capsule)() },
+              hierarchy=comma_ui::Hierarchy::SecondaryGray,
+              size=comma_ui::Size::Md,
+            ) |> ignore
+          } else {
+            comma_ui::button_node(
+              slot,
+              fn() { sf::t("web-pages.skydive.launch.start") },
+              fn() { (settings::skydive_actions().toggle_capsule)() },
+              hierarchy=comma_ui::Hierarchy::Primary,
+              size=comma_ui::Size::Md,
+              disabled=fn() { st == "disabled" },
+            ) |> ignore
+          }
+        })
+      },
+      error_by=fn() {
+        let s = settings::skydive_state()
+        if s.last_error != "" {
+          s.last_error
+        } else if s.auth_source == "profile" && s.auth_status == "error" && s.auth_error != "" {
+          s.auth_error
+        } else {
+          ""
+        }
+      },
+    )
+    // 3. Global shortcut keycaps + registration failure message
     card.pick(fn() {
       let s = settings::skydive_state()
       (s.hotkey_accel, s.hotkey_recording, s.hotkey_enabled && !s.hotkey_registered && s.hotkey_error != "", s.hotkey_error == "conflict")
@@ -454,8 +426,9 @@ fn skydive_qcc_card(parent : view::View, core : settings::Core, here : () -> set
         fn() { sf::t("web-pages.skydive.shortcut.title") },
         fn() { sf::t("web-pages.skydive.shortcut.description") },
         fn(x : view::View) -> Unit {
-          sd_shortcut_keys(x, caps, st, fn() { sf::t("web-pages.skydive.section.title") })
+          sd_shortcut_keys(x, caps, st, fn() { sf::t("web-pages.skydive.shortcut.title") })
         },
+        last=true,
         error_by=fn() {
           if binding.3 {
             sf::t("web-pages.skydive.shortcut.conflict")
@@ -467,208 +440,620 @@ fn skydive_qcc_card(parent : view::View, core : settings::Core, here : () -> set
         },
       )
     })
-    // 3. ChatGPT account (inline status pill beside title + dynamic description + actions)
+  })
+}
+
+#derive(Eq)
+struct SdPickerEntry {
+  key : String
+  is_standalone : Bool
+  station : String
+  id : String
+  label : String
+  title : String
+  subtitle : String
+  search_blob : String
+  is_error : Bool
+}
+
+fn sd_profile_choices_of(core : settings::Core, here : () -> settings::Here) -> (Array[settings::SkydiveProfileChoice], collections::OrderedMap[String, Int]) {
+  let h = here()
+  let ws = h.workspace
+  let choices = if ws == "" {
+    []
+  } else {
+    let tv = (core.topic)("profiles", collections::ordered_map_from_array([("scope", codec::Json::String(ws))])).get().value
+    let sv = settings::stations_of(core, h).value
+    settings::skydive_codex_profile_choices(tv, stations_json=sv)
+  }
+  let email_counts : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  for c in choices {
+    let prev = match email_counts.get(c.email) {
+      Some(n) => n
+      Option::None => 0
+    }
+    email_counts.set(c.email, prev + 1)
+  }
+  (choices, email_counts)
+}
+
+fn sd_picker_entries(
+  s : settings::SkydiveUiState,
+  choices : Array[settings::SkydiveProfileChoice],
+  email_counts : collections::OrderedMap[String, Int],
+) -> Array[SdPickerEntry] {
+  let out : Array[SdPickerEntry] = []
+  let has_standalone = s.standalone_status == "signed_in" || s.standalone_logout_failed
+  if has_standalone {
+    let title_str = if s.standalone_email != "" { s.standalone_email } else { sf::t("web-pages.skydive.account.signedInUnnamed") }
+    let sub_str = if s.standalone_logout_failed {
+      if s.standalone_error != "" { s.standalone_error } else { sf::t("web-pages.skydive.status.failed") }
+    } else {
+      sf::t("web-pages.skydive.account.directSubtitle")
+    }
+    out.push(SdPickerEntry::{
+      key: "standalone",
+      is_standalone: true,
+      station: "",
+      id: "",
+      label: title_str,
+      title: title_str,
+      subtitle: sub_str,
+      search_blob: utf16::to_lower(title_str + " " + sf::t("web-pages.skydive.account.directSubtitle") + " " + sub_str),
+      is_error: s.standalone_logout_failed,
+    })
+  }
+  for c in choices {
+    let needs_station = match email_counts.get(c.email) {
+      Some(n) => n > 1
+      Option::None => false
+    }
+    let title_str = if c.email != "" { c.email } else { c.label }
+    let sub_str = sd_profile_subtitle(c, needs_station)
+    out.push(SdPickerEntry::{
+      key: "p:" + c.station + "#" + c.id,
+      is_standalone: false,
+      station: c.station,
+      id: c.id,
+      label: c.label,
+      title: title_str,
+      subtitle: sub_str,
+      search_blob: utf16::to_lower(title_str + " " + c.plan + " " + c.station_name + " " + c.label + " " + sub_str),
+      is_error: false,
+    })
+  }
+  out
+}
+
+fn sd_picker_entry_selected(s : settings::SkydiveUiState, e : SdPickerEntry) -> Bool {
+  if e.is_standalone {
+    s.auth_source == "standalone"
+  } else {
+    s.auth_source == "profile" && s.auth_profile_station == e.station && s.auth_profile_id == e.id
+  }
+}
+
+fn sd_picker_select(e : SdPickerEntry) -> Unit {
+  if e.is_standalone {
+    settings::skydive_select_standalone()
+  } else {
+    settings::skydive_select_profile(e.station, e.id, e.label)
+  }
+}
+
+fn sd_picker_action_row(
+  parent : view::View,
+  icon_name : String,
+  label : () -> String,
+  on_tap : () -> Unit,
+) -> Unit {
+  parent.box(fn(r : view::View) -> Unit {
+    r
+    .row(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive.pion@stillfail")
+    .gap(.Is(comma_tokens::space_lg), loc="src/sfpages/skydive.pion@stillfail")
+    .min_height(.Is(Some(36.0)), loc="src/sfpages/skydive.pion@stillfail")
+    .padding(.Is((comma_tokens::space_lg, comma_tokens::space_sm, comma_tokens::space_lg, comma_tokens::space_sm)), loc="src/sfpages/skydive.pion@stillfail")
+    .radius(.Is(comma_tokens::radius_md), loc="src/sfpages/skydive.pion@stillfail")
+    .focusable(.Is(true))
+    .presses(.Is(true))
+    .cursor(.Is(Some(.Hand)), loc="src/sfpages/skydive.pion@stillfail")
+    .says(.By(fn() { Some(view::said(view::Role::Button, label=label())) }), loc="src/sfpages/skydive.pion@stillfail")
+    .ground(.By(fn() {
+      if r.pointed_in() {
+        comma_ui::alpha(comma_ui::colors().text_primary, if comma_ui::is_dark() { 0.06 } else { 0.04 })
+      } else {
+        0L
+      }
+    }), loc="src/sfpages/skydive.pion@stillfail")
+    .on_press(on_tap)
+    |> ignore
+    sf::icon_node(r, icon_name, 14.0, .By(fn() { comma_ui::colors().text_tertiary }), loc="src/sfpages/skydive.pion@stillfail") |> ignore
+    sd_words(r, label, comma_tokens::type_small, fn() { comma_ui::colors().text_primary }, weight=comma_tokens::weight_medium, max_lines=1)
+    .grow(.Is(1.0), loc="src/sfpages/skydive.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/skydive.pion@stillfail")
+  |> ignore
+}
+
+fn sd_open_account_picker(
+  anchor : view::View,
+  open_sig : signals::Signal[Bool],
+  core : settings::Core,
+  here : () -> settings::Here,
+  open_import : () -> Unit,
+) -> Unit {
+  if open_sig.untracked() {
+    return
+  }
+  open_sig.set(true)
+  let query_field = ui::Field::new()
+  let active_idx = signals::signal(0)
+  let place : view::ListPlace[String] = view::ListPlace::new()
+  let all_entries_c = signals::computed(fn(_) -> Array[SdPickerEntry] {
+    let s = settings::skydive_state()
+    let (choices, email_counts) = sd_profile_choices_of(core, here)
+    sd_picker_entries(s, choices, email_counts)
+  })
+  let filtered_c = signals::computed(fn(_) -> Array[SdPickerEntry] {
+    let q = utf16::to_lower(query_field.text().trim())
+    let all = all_entries_c.get()
+    if q == "" {
+      all
+    } else {
+      let out : Array[SdPickerEntry] = []
+      for e in all {
+        if e.search_blob.contains(q) {
+          out.push(e)
+        }
+      }
+      out
+    }
+  })
+  let entry_by_key_c = signals::computed_by(fn(_) -> collections::OrderedMap[String, SdPickerEntry] {
+    let m : collections::OrderedMap[String, SdPickerEntry] = collections::ordered_map_new()
+    for e in filtered_c.get() {
+      m.set(e.key, e)
+    }
+    m
+  }, same=fn(a, b) {
+    if a.length() != b.length() {
+      return false
+    }
+    let ka = a.keys()
+    for k in ka {
+      match (a.get(k), b.get(k)) {
+        (Some(ea), Some(eb)) => if ea != eb { return false }
+        _ => return false
+      }
+    }
+    true
+  })
+  let filtered_keys_c = signals::computed(fn(_) -> Array[String] {
+    collections::arr_map(filtered_c.get(), fn(e) { e.key })
+  }, same=fn(a, b) { a == b })
+  let active_key_c = signals::computed(fn(_) -> Option[String] {
+    let items = filtered_c.get()
+    let idx = active_idx.get()
+    if idx >= 0 && idx < items.length() {
+      Some(items[idx].key)
+    } else {
+      Option::None
+    }
+  }, same=fn(a, b) { a == b })
+  let footer_visible = fn() -> Bool {
+    let s = settings::skydive_state()
+    s.standalone_status != "signed_in" && !s.standalone_logout_failed
+  }
+  // Initialize highlight on currently selected entry.
+  let init_all = signals::untracked(fn() { all_entries_c.get() })
+  let cur_s = settings::skydive_state_untracked()
+  for i = 0; i < init_all.length(); i = i + 1 {
+    if sd_picker_entry_selected(cur_s, init_all[i]) {
+      active_idx.set(i)
+      break
+    }
+  }
+  sf::panel_nodes(
+    sf::t("web-pages.skydive.account.useTitle"),
+    w=360.0,
+    from=.Node(anchor),
+    along=.End,
+    side=.Bottom,
+    popover=true,
+    heads_itself=true,
+    hugs=true,
+    gone=fn() { open_sig.set(false) },
+    foot_visible=footer_visible,
+    foot=fn(foot_v : view::View, close : () -> Unit) -> Unit {
+      let has_above = fn() { !all_entries_c.get().is_empty() }
+      foot_v.box(fn(fb : view::View) -> Unit {
+        fb
+        .fills_across(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
+        .grow(.Is(1.0), loc="src/sfpages/skydive.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive.pion@stillfail")
+        .gap(.Is(1.0), loc="src/sfpages/skydive.pion@stillfail")
+        .padding(.Is((comma_tokens::space_sm, comma_tokens::space_xs, comma_tokens::space_sm, comma_tokens::space_xs)), loc="src/sfpages/skydive.pion@stillfail")
+        |> ignore
+        fb.show(has_above, fn(rule_host : view::View) -> Unit {
+          rule_host
+          .fills_across(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
+          .height(.Is(Some(comma_tokens::border_width_0_5)), loc="src/sfpages/skydive.pion@stillfail")
+          .margin(.Is((0.0, 0.0, 0.0, comma_tokens::space_xs)), loc="src/sfpages/skydive.pion@stillfail")
+          .points(.Is(false))
+          .ground(.By(fn() { comma_ui::colors().border_primary }), loc="src/sfpages/skydive.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/skydive.pion@stillfail")
+        sd_picker_action_row(
+          fb,
+          "plus",
+          fn() { sf::t("web-pages.skydive.account.directTitle") },
+          fn() {
+            open_sig.set(false)
+            close()
+            (settings::skydive_actions().auth_login)()
+          },
+        )
+        sd_picker_action_row(
+          fb,
+          "upload",
+          fn() { sf::t("web-pages.skydive.account.importTitle") },
+          fn() {
+            open_sig.set(false)
+            close()
+            open_import()
+          },
+        )
+      }, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+    },
+    fn(body : view::View, close : () -> Unit) -> Unit {
+      let show_search = fn() { all_entries_c.get().length() >= 6 }
+      body.on_key_first(fn(k : view::Key) -> Bool {
+        let items = signals::untracked(fn() { filtered_c.get() })
+        if k.code == ui::key_escape {
+          if signals::untracked(fn() { query_field.text() }) != "" {
+            query_field.set("")
+            active_idx.set(0)
+            return true
+          }
+          open_sig.set(false)
+          close()
+          return true
+        }
+        if k.code == ui::key_code_down {
+          if !items.is_empty() {
+            let next = (active_idx.untracked() + 1) % items.length()
+            active_idx.set(next)
+            let keys = signals::untracked(fn() { filtered_keys_c.get() })
+            sf::list_place_reveal(place, keys, keys[next], 48.0, fallback_room=208.0)
+          }
+          return true
+        }
+        if k.code == ui::key_code_up {
+          if !items.is_empty() {
+            let prev = (active_idx.untracked() - 1 + items.length()) % items.length()
+            active_idx.set(prev)
+            let keys = signals::untracked(fn() { filtered_keys_c.get() })
+            sf::list_place_reveal(place, keys, keys[prev], 48.0, fallback_room=208.0)
+          }
+          return true
+        }
+        if k.code == ui::key_code_enter {
+          let idx = active_idx.untracked()
+          if idx >= 0 && idx < items.length() {
+            sd_picker_select(items[idx])
+            open_sig.set(false)
+            close()
+            return true
+          }
+        }
+        false
+      }) |> ignore
+      body.show(show_search, fn(sh : view::View) -> Unit {
+        sh
+        .padding(.Is((comma_tokens::space_sm, comma_tokens::space_sm, comma_tokens::space_sm, comma_tokens::space_xs)), loc="src/sfpages/skydive.pion@stillfail")
+        |> ignore
+        sf::input_node(
+          sh,
+          query_field,
+          placeholder=sf::t("common.search"),
+          small=true,
+          edited=fn(_v : String) {
+            active_idx.set(0)
+          },
+        ) |> ignore
+      }, loc="src/sfpages/skydive.pion@stillfail")
+      body.show(fn() { !all_entries_c.get().is_empty() }, fn(lh : view::View) -> Unit {
+        lh.show(fn() { filtered_c.get().is_empty() }, fn(empty : view::View) -> Unit {
+          empty
+          .padding(.Is((comma_tokens::space_xl, comma_tokens::space_xl, comma_tokens::space_xl, comma_tokens::space_xl)), loc="src/sfpages/skydive.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive.pion@stillfail")
+          |> ignore
+          sd_words(empty, fn() { sf::t("common.noMatch") }, comma_tokens::type_small, fn() { comma_ui::colors().text_quaternary }) |> ignore
+        }, loc="src/sfpages/skydive.pion@stillfail")
+        lh.show(fn() { !filtered_c.get().is_empty() }, fn(list_box : view::View) -> Unit {
+          list_box
+          .padding(.Is((comma_tokens::space_sm, 0.0, comma_tokens::space_sm, 0.0)), loc="src/sfpages/skydive.pion@stillfail")
+          |> ignore
+          let is_lit = list_box.selected(fn() { active_key_c.get() })
+          sf::panel_list_node(
+            list_box,
+            fn() { filtered_keys_c.get() },
+            est=48.0,
+            most=fn() { 208.0 },
+            place=place,
+            at_once=true,
+            fn(row_host : view::View, key : String) -> Unit {
+              let entry = fn() -> Option[SdPickerEntry] {
+                entry_by_key_c.get().get(key)
+              }
+              let is_sel = fn() -> Bool {
+                match entry() {
+                  Some(e) => sd_picker_entry_selected(settings::skydive_state(), e)
+                  Option::None => false
+                }
+              }
+              let is_hi = fn() -> Bool { is_lit(key) }
+              row_host.box(fn(r : view::View) -> Unit {
+                r
+                .row(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
+                .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive.pion@stillfail")
+                .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive.pion@stillfail")
+                .gap(.Is(comma_tokens::space_md), loc="src/sfpages/skydive.pion@stillfail")
+                .min_height(.Is(Some(48.0)), loc="src/sfpages/skydive.pion@stillfail")
+                .padding(.Is((comma_tokens::space_lg, comma_tokens::space_sm, comma_tokens::space_lg, comma_tokens::space_sm)), loc="src/sfpages/skydive.pion@stillfail")
+                .radius(.Is(comma_tokens::radius_md), loc="src/sfpages/skydive.pion@stillfail")
+                .focusable(.Is(true))
+                .presses(.Is(true))
+                .cursor(.Is(Some(.Hand)), loc="src/sfpages/skydive.pion@stillfail")
+                .says(.By(fn() {
+                  match entry() {
+                    Some(e) => Some(view::said(view::Role::Radio, label=e.title, check=if is_sel() { view::Check::On } else { view::Check::Off }))
+                    Option::None => Option::None
+                  }
+                }), loc="src/sfpages/skydive.pion@stillfail")
+                .ground(.By(fn() {
+                  let c = comma_ui::colors()
+                  if is_sel() || is_hi() {
+                    comma_ui::alpha(c.text_primary, if comma_ui::is_dark() { 0.08 } else { 0.045 })
+                  } else if r.pointed_in() {
+                    comma_ui::alpha(c.text_primary, if comma_ui::is_dark() { 0.045 } else { 0.025 })
+                  } else {
+                    0L
+                  }
+                }), loc="src/sfpages/skydive.pion@stillfail")
+                .on_press(fn() {
+                  match signals::untracked(entry) {
+                    Some(e) => {
+                      sd_picker_select(e)
+                      open_sig.set(false)
+                      close()
+                    }
+                    Option::None => ()
+                  }
+                })
+                |> ignore
+                r.box(fn(copy : view::View) -> Unit {
+                  copy
+                  .grow(.Is(1.0), loc="src/sfpages/skydive.pion@stillfail")
+                  .shrink(.Is(1.0), loc="src/sfpages/skydive.pion@stillfail")
+                  .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive.pion@stillfail")
+                  .gap(.Is(comma_tokens::space_xxs), loc="src/sfpages/skydive.pion@stillfail")
+                  |> ignore
+                  sd_words(
+                    copy,
+                    fn() { match entry() { Some(e) => e.title, Option::None => "" } },
+                    comma_tokens::type_small,
+                    fn() { comma_ui::colors().text_primary },
+                    weight=comma_tokens::weight_medium,
+                    max_lines=1,
+                  ) |> ignore
+                  sd_words(
+                    copy,
+                    fn() { match entry() { Some(e) => e.subtitle, Option::None => "" } },
+                    comma_tokens::type_mini,
+                    fn() {
+                      match entry() {
+                        Some(e) if e.is_error => comma_ui::colors().text_error_primary
+                        _ => comma_ui::colors().text_quaternary
+                      }
+                    },
+                    max_lines=1,
+                  ) |> ignore
+                }, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+                r.box(fn(check_slot : view::View) -> Unit {
+                  check_slot
+                  .width(.Is(Some(comma_tokens::space_xl)), loc="src/sfpages/skydive.pion@stillfail")
+                  .height(.Is(Some(comma_tokens::space_xl)), loc="src/sfpages/skydive.pion@stillfail")
+                  .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive.pion@stillfail")
+                  .lies_along(.Is(.Middle), loc="src/sfpages/skydive.pion@stillfail")
+                  .shrink(.Is(0.0), loc="src/sfpages/skydive.pion@stillfail")
+                  |> ignore
+                  check_slot.show(is_sel, fn(ic : view::View) -> Unit {
+                    comma_ui::icon_node(ic, comma_icons::outlined_checkmark_1_small, comma_tokens::space_xl, fn() { comma_ui::colors().text_primary }) |> ignore
+                  }, loc="src/sfpages/skydive.pion@stillfail")
+                }, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+              }, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+            },
+            loc="src/sfpages/skydive.pion@stillfail",
+          ) |> ignore
+        }, loc="src/sfpages/skydive.pion@stillfail")
+      }, loc="src/sfpages/skydive.pion@stillfail")
+    },
+  )
+}
+
+fn sd_accounts_section(parent : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
+  let picker_open = signals::signal(false)
+  let open_import = fn() {
+    sf::ask(
+      sf::t("web-pages.skydive.account.importTitle"),
+      sf::t("web-pages.skydive.account.importAction"),
+      fn(raw) { (settings::skydive_actions().auth_import_json)(raw) },
+      placeholder=sf::t("web-pages.skydive.account.importPlaceholder"),
+      hint=sf::t("web-pages.skydive.account.importHint"),
+      secret=true,
+    )
+  }
+  let selected_profile_sub = fn(s : settings::SkydiveUiState) -> String {
+    let (choices, email_counts) = sd_profile_choices_of(core, here)
+    for c in choices {
+      if c.station == s.auth_profile_station && c.id == s.auth_profile_id {
+        let needs_station = match email_counts.get(c.email) {
+          Some(n) => n > 1
+          Option::None => false
+        }
+        return sd_profile_subtitle(c, needs_station)
+      }
+    }
+    sf::t("web-pages.skydive.account.workspaceSub")
+  }
+  let selected_profile_title = fn(s : settings::SkydiveUiState) -> String {
+    let (choices, _) = sd_profile_choices_of(core, here)
+    for c in choices {
+      if c.station == s.auth_profile_station && c.id == s.auth_profile_id {
+        return if c.email != "" { c.email } else { c.label }
+      }
+    }
+    if s.auth_profile_label != "" { s.auth_profile_label } else { s.auth_profile_id }
+  }
+  let trigger_text = fn() -> String {
+    let s = settings::skydive_state()
+    if s.auth_source == "profile" && s.auth_profile_station != "" && s.auth_profile_id != "" {
+      selected_profile_title(s)
+    } else if s.auth_source == "standalone" && (s.standalone_status == "signed_in" || s.standalone_logout_failed) {
+      if s.standalone_email != "" { s.standalone_email } else { sf::t("web-pages.skydive.account.signedInUnnamed") }
+    } else {
+      sf::t("web-pages.skydive.account.choose")
+    }
+  }
+  let has_selection = fn() -> Bool {
+    let s = settings::skydive_state()
+    settings::skydive_has_ready_account(s) || (s.auth_source == "standalone" && s.standalone_logout_failed)
+  }
+  sd_section(parent, fn() { sf::t("web-pages.skydive.section.accounts") }, fn(card : view::View) -> Unit {
     sd_row(
       card,
-      fn() { sf::t("web-pages.skydive.account.title") },
+      fn() { sf::t("web-pages.skydive.account.useTitle") },
       fn() {
         let s = settings::skydive_state()
-        if s.auth_status == "signed_in" || (s.auth_status == "error" && s.auth_logout_failed) {
-          if s.auth_source == "profile" && s.auth_profile_label != "" {
-            sf::t("web-pages.skydive.account.usingProfile", args=[("label", s.auth_profile_label)])
-          } else if s.auth_email != "" {
-            sf::t("web-pages.skydive.account.signedIn", args=[("email", s.auth_email)])
-          } else {
-            sf::t("web-pages.skydive.account.signedInUnnamed")
-          }
-        } else if s.auth_status == "signing_in" || s.auth_status == "pending" {
-          sf::t("web-pages.skydive.account.pending")
-        } else if !s.available {
-          sf::t("web-pages.skydive.account.unavailable")
+        if s.standalone_status == "signing_in" || s.standalone_status == "pending" {
+          sf::t("web-pages.skydive.account.directPending")
+        } else if s.auth_source == "profile" && s.auth_profile_station != "" && s.auth_profile_id != "" {
+          selected_profile_sub(s)
+        } else if s.auth_source == "standalone" && (s.standalone_status == "signed_in" || s.standalone_logout_failed) {
+          sf::t("web-pages.skydive.account.directDesc")
         } else {
-          sf::t("web-pages.skydive.account.signedOut")
+          sf::t("web-pages.skydive.account.emptyDesc")
         }
       },
       fn(x : view::View) -> Unit {
         x.pick(fn() {
           let s = settings::skydive_state()
-          if s.auth_status == "error" && s.auth_logout_failed {
-            "logout_error"
-          } else if !s.available && s.auth_status != "signed_in" {
-            "unavailable"
-          } else {
-            s.auth_status
-          }
-        }, fn(acts : view::View, st : String) -> Unit {
-          acts
+          s.standalone_status == "signing_in" || s.standalone_status == "pending"
+        }, fn(slot : view::View, signing_in : Bool) -> Unit {
+          slot
           .row(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive.pion@stillfail")
           .gap(.Is(comma_tokens::space_md), loc="src/sfpages/skydive.pion@stillfail")
           |> ignore
-          let open_import = fn() {
-            sf::ask(
-              sf::t("web-pages.skydive.account.importTitle"),
-              sf::t("web-pages.skydive.account.importAction"),
-              fn(raw) { (settings::skydive_actions().auth_import_json)(raw) },
-              placeholder=sf::t("web-pages.skydive.account.importPlaceholder"),
-              hint=sf::t("web-pages.skydive.account.importHint"),
-              secret=true,
-            )
-          }
-          if st == "signed_in" {
+          if signing_in {
+            let iv = comma_ui::icon_node(slot, comma_icons::outlined_loading_circle, comma_tokens::space_xl, fn() { comma_ui::colors().text_tertiary })
+            ui::cycle_spin(iv, 1000.0)
             comma_ui::button_node(
-              acts,
-              fn() {
-                if settings::skydive_is_open(settings::skydive_state()) {
-                  sf::t("web-pages.skydive.launch.hide")
-                } else {
-                  sf::t("web-pages.skydive.launch.start")
-                }
-              },
-              fn() { (settings::skydive_actions().toggle_capsule)() },
+              slot,
+              fn() { sf::t("web-pages.skydive.account.cancelLogin") },
+              fn() { (settings::skydive_actions().auth_cancel)() },
               hierarchy=comma_ui::Hierarchy::SecondaryGray,
               size=comma_ui::Size::Md,
             ) |> ignore
-            comma_ui::button_node(acts, fn() { sf::t("web-pages.skydive.account.disconnect") }, fn() { (settings::skydive_actions().auth_logout)() }, hierarchy=comma_ui::Hierarchy::Destructive, size=comma_ui::Size::Md) |> ignore
-          } else if st == "logout_error" {
-            comma_ui::button_node(acts, fn() { sf::t("web-pages.skydive.account.disconnect") }, fn() { (settings::skydive_actions().auth_logout)() }, hierarchy=comma_ui::Hierarchy::Destructive, size=comma_ui::Size::Md) |> ignore
-          } else if st == "signing_in" || st == "pending" {
-            comma_ui::button_node(acts, fn() { sf::t("web-pages.skydive.account.cancelLogin") }, fn() { (settings::skydive_actions().auth_cancel)() }, hierarchy=comma_ui::Hierarchy::SecondaryGray, size=comma_ui::Size::Md) |> ignore
-          } else if st != "unavailable" {
-            comma_ui::button_node(acts, fn() { sf::t("web-pages.skydive.account.importJson") }, open_import, hierarchy=comma_ui::Hierarchy::SecondaryGray, size=comma_ui::Size::Md) |> ignore
-            comma_ui::button_node(acts, fn() { sf::t("web-pages.skydive.account.login") }, fn() { (settings::skydive_actions().auth_login)() }, hierarchy=comma_ui::Hierarchy::SecondaryGray, size=comma_ui::Size::Md) |> ignore
+          } else {
+            let toggle_picker = fn(btn : view::View) {
+              sd_open_account_picker(btn, picker_open, core, here, open_import)
+            }
+            comma_ui::dropdown_trigger_node(
+              slot,
+              trigger_text,
+              fn() { picker_open.get() },
+              toggle_picker,
+              min_height=fn() { Some(34.0) },
+              padding=(12.0, 6.0, 10.0, 6.0),
+              gap=comma_tokens::space_sm,
+              radius=comma_tokens::radius_md,
+              ground=fn() { ui::tree_theme().color(.Surface) },
+              edge=fn() { (comma_tokens::border_width_0_5, comma_ui::colors().border_primary) },
+              shadow=fn() { (1.0, 2.0, comma_ui::alpha(0x000000L, if comma_ui::is_dark() { 0.25 } else { 0.05 })) },
+              loc="src/sfpages/skydive.pion@stillfail",
+              fn(b : view::View, _d) -> Unit {
+                b.max_width(.Is(Some(240.0)), loc="src/sfpages/skydive.pion@stillfail") |> ignore
+                b.box(fn(w : view::View) -> Unit {
+                  w
+                  .shrink(.Is(1.0), loc="src/sfpages/skydive.pion@stillfail")
+                  .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive.pion@stillfail")
+                  |> ignore
+                  sd_words(
+                    w,
+                    trigger_text,
+                    comma_tokens::type_small,
+                    fn() {
+                      if has_selection() { comma_ui::colors().text_primary } else { comma_ui::colors().text_tertiary }
+                    },
+                    weight=comma_tokens::weight_medium,
+                    max_lines=1,
+                  ) |> ignore
+                }, loc="src/sfpages/skydive.pion@stillfail") |> ignore
+                let chev = sf::icon_node(b, "chevron-down", 14.0, .By(fn() { comma_ui::colors().text_tertiary }), loc="src/sfpages/skydive.pion@stillfail")
+                chev.turn(.By(fn() { if picker_open.get() { 3.141592653589793 } else { 0.0 } }), loc="src/sfpages/skydive.pion@stillfail") |> ignore
+              },
+            )
+            |> ignore
+            slot.show(fn() {
+              let s = settings::skydive_state()
+              s.standalone_logout_failed || (s.auth_source == "standalone" && s.standalone_status == "signed_in")
+            }, fn(btn_slot : view::View) -> Unit {
+              comma_ui::button_node(
+                btn_slot,
+                fn() { sf::t("web-pages.skydive.account.disconnect") },
+                fn() { (settings::skydive_actions().auth_logout)() },
+                hierarchy=comma_ui::Hierarchy::SecondaryGray,
+                size=comma_ui::Size::Md,
+              ) |> ignore
+            }, loc="src/sfpages/skydive.pion@stillfail")
           }
         })
       },
+      last=true,
       error_by=fn() {
         let s = settings::skydive_state()
-        if s.auth_status == "error" {
-          let detail = if s.auth_error != "" { s.auth_error } else { sf::t("web-pages.skydive.status.failed") }
-          sf::t("web-pages.skydive.account.error", args=[("error", detail)])
+        if s.standalone_logout_failed {
+          if s.standalone_error != "" { s.standalone_error } else { sf::t("web-pages.skydive.status.failed") }
+        } else if s.standalone_status == "error" && s.standalone_error != "" {
+          sf::t("web-pages.skydive.account.error", args=[("error", s.standalone_error)])
         } else {
           ""
         }
       },
-      title_status=sd_account_status,
     )
-    // 3b. Optional workspace GPT (Codex) subscription leased from Monoid Profiles (short-lived access token only)
-    card.pick(fn() {
-      let h = here()
-      let ws = h.workspace
-      let list = if ws == "" {
-        []
-      } else {
-        let tv = (core.topic)("profiles", collections::ordered_map_from_array([("scope", codec::Json::String(ws))])).get().value
-        let sv = settings::stations_of(core, h).value
-        settings::skydive_codex_profile_choices(tv, stations_json=sv)
-      }
-      let parts : Array[String] = []
-      for c in list {
-        parts.push(c.station + "#" + c.id + "|" + c.label)
-      }
-      parts.join("\n")
-    }, fn(slot : view::View, key : String) -> Unit {
-      let choices : Array[settings::SkydiveProfileChoice] = []
-      if key != "" {
-        for raw_entry in key.split("\n") {
-          let entry = raw_entry.to_string()
-          let bar = entry.index_of("|")
-          if bar > 0 {
-            let ref_part = entry.slice(0, bar)
-            let label = entry.slice(bar + 1, entry.length())
-            let hash = ref_part.index_of("#")
-            if hash > 0 {
-              let st = ref_part.slice(0, hash)
-              let pid = ref_part.slice(hash + 1, ref_part.length())
-              choices.push(settings::SkydiveProfileChoice::{
-                key: ref_part,
-                station: st,
-                id: pid,
-                label: label,
-                email: "",
-                plan: "",
-                station_name: "",
-                role: "",
-              })
-            }
-          }
-        }
-      }
-      if choices.is_empty() {
-        sd_row(
-          slot,
-          fn() { sf::t("web-pages.skydive.account.profileSourceTitle") },
-          fn() { sf::t("web-pages.skydive.account.profileSourceEmpty") },
-          fn(x : view::View) -> Unit {
-            sd_words(
-              x,
-              fn() { sf::t("web-pages.skydive.account.profileSourceNoneEmpty") },
-              comma_tokens::type_small,
-              fn() { comma_ui::colors().text_quaternary },
-              max_lines=1,
-            ) |> ignore
-          },
-        )
-        return
-      }
-      let index_of = fn(s : settings::SkydiveUiState) -> Int {
-        if s.auth_source != "profile" {
-          return 0
-        }
-        for i in 0..<choices.length() {
-          if choices[i].station == s.auth_profile_station && choices[i].id == s.auth_profile_id {
-            return i + 1
-          }
-        }
-        -1
-      }
-      let init_idx = index_of(settings::skydive_state_untracked())
-      let profile_idx = signals::signal(if init_idx >= 0 { init_idx } else { 0 })
-      slot.reacts(fn() {
-        let s = settings::skydive_state()
-        (s.auth_source, s.auth_profile_station, s.auth_profile_id)
-      }, fn(_) {
-        let want = index_of(settings::skydive_state_untracked())
-        if want >= 0 && profile_idx.untracked() != want {
-          profile_idx.set(want)
-        }
-      })
-      slot.reacts(fn() { profile_idx.get() }, fn(idx : Int) {
-        let cur = settings::skydive_state_untracked()
-        if idx == 0 {
-          if cur.auth_source == "profile" {
-            settings::skydive_profile_unbind()
-          }
-        } else if idx - 1 < choices.length() {
-          let c = choices[idx - 1]
-          if cur.auth_source != "profile" || cur.auth_profile_station != c.station || cur.auth_profile_id != c.id {
-            settings::skydive_profile_bind_start(c.station, c.id, c.label)
-          }
-        }
-      }, at_start=false)
-      let options : Array[String] = [sf::t("web-pages.skydive.account.profileSourceNone")]
-      for c in choices {
-        options.push(c.label)
-      }
-      sd_row(
-        slot,
-        fn() { sf::t("web-pages.skydive.account.profileSourceTitle") },
-        fn() { sf::t("web-pages.skydive.account.profileSourceDesc") },
-        fn(x : view::View) -> Unit {
-          comma_ui::dropdown_node(
-            x,
-            layer,
-            options,
-            profile_idx,
-            label=sf::t("web-pages.skydive.account.profileSourceTitle"),
-            placeholder=sf::t("web-pages.skydive.account.profileSourceNone"),
-            width=sd_profile_dropdown_width(options),
-            size=comma_ui::ControlSize::ControlSm,
-          ) |> ignore
-        },
-      )
-    })
-    // 4. Reasoning dropdown
+  })
+}
+
+fn sd_behavior_section(parent : view::View, layer : comma_ui::Layer, dialog_open : signals::Signal[Bool]) -> Unit {
+  let reasoning_idx = signals::signal(settings::skydive_reasoning_index(settings::skydive_state_untracked().reasoning))
+  parent.reacts(fn() { settings::skydive_state().reasoning }, fn(r : String) {
+    let want = settings::skydive_reasoning_index(r)
+    if reasoning_idx.untracked() != want {
+      reasoning_idx.set(want)
+    }
+  })
+  parent.reacts(fn() { reasoning_idx.get() }, fn(idx : Int) {
+    let want = settings::skydive_reasoning_of_index(idx)
+    if settings::skydive_state_untracked().reasoning != want {
+      settings::skydive_set_reasoning_mode(want)
+    }
+  }, at_start=false)
+  sd_section(parent, fn() { sf::t("web-pages.skydive.section.behavior") }, fn(card : view::View) -> Unit {
+    // 1. Reasoning dropdown
     sd_row(
       card,
       fn() { sf::t("web-pages.skydive.reasoning.title") },
@@ -689,7 +1074,7 @@ fn skydive_qcc_card(parent : view::View, core : settings::Core, here : () -> set
         ) |> ignore
       },
     )
-    // 5. Observe only (Dry Run)
+    // 2. Observe only (Dry Run)
     sd_row(
       card,
       fn() { sf::t("web-pages.skydive.dryRun.title") },
@@ -703,7 +1088,7 @@ fn skydive_qcc_card(parent : view::View, core : settings::Core, here : () -> set
         )
       },
     )
-    // 6. Unrestricted control (last row; turns on only through the red risk dialog)
+    // 3. Unrestricted control (last row; turns on only through the red risk dialog)
     sd_row(
       card,
       fn() { sf::t("web-pages.skydive.unrestricted.title") },
@@ -738,7 +1123,7 @@ fn skydive_qcc_card(parent : view::View, core : settings::Core, here : () -> set
 }
 
 ///|
-/// Desktop-only Skydive companion settings page (macOS / Windows), matching Comma's QCC card 1:1.
+/// Desktop-only Skydive companion settings page (macOS / Windows) with 3 decoupled sections.
 pub fn skydive_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let layer = comma_ui::Layer::new()
   let dialog_open = signals::signal(settings::skydive_state_untracked().unrestricted_dialog_open)
@@ -774,7 +1159,7 @@ pub fn skydive_node(v : view::View, core : settings::Core, here : () -> settings
       Option::None => false
     }
   }) |> ignore
-  let blocks = fn() { ["qcc"] }
+  let blocks = fn() { ["control", "accounts", "behavior"] }
   sf::page_node(
     v,
     fn() { sf::t("web-pages.skydive.title") },
@@ -783,7 +1168,13 @@ pub fn skydive_node(v : view::View, core : settings::Core, here : () -> settings
     said?=said,
     width?=width,
     blocks,
-    fn(b, _key) { skydive_qcc_card(b, core, here, layer, dialog_open) },
+    fn(b, key) {
+      match key {
+        "control" => sd_control_section(b)
+        "accounts" => sd_accounts_section(b, core, here)
+        _ => sd_behavior_section(b, layer, dialog_open)
+      }
+    },
   )
   comma_ui::layer_node(v, layer)
   skydive_unrestricted_dialog(v, layer, dialog_open)

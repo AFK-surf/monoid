@@ -42,7 +42,7 @@ test "skydive settings row is visible only on macOS and Windows desktops" {
   settings::reset()
 }
 
-test "all 70 web-pages.skydive.* i18n keys resolve via sf::t" {
+test "all web-pages.skydive.* i18n keys resolve via sf::t" {
   sfbase::reset()
   reset()
   settings::reset()
@@ -50,28 +50,23 @@ test "all 70 web-pages.skydive.* i18n keys resolve via sf::t" {
   let _ = ui::Tester::new(fn(_) { }, w=1080.0, h=760.0, platform=0)
   let keys : Array[String] = [
     "web-pages.skydive.account.cancelLogin",
+    "web-pages.skydive.account.choose",
+    "web-pages.skydive.account.directDesc",
+    "web-pages.skydive.account.directPending",
+    "web-pages.skydive.account.directSubtitle",
+    "web-pages.skydive.account.directTitle",
     "web-pages.skydive.account.disconnect",
+    "web-pages.skydive.account.emptyDesc",
     "web-pages.skydive.account.error",
     "web-pages.skydive.account.importAction",
     "web-pages.skydive.account.importHint",
-    "web-pages.skydive.account.importJson",
     "web-pages.skydive.account.importPlaceholder",
     "web-pages.skydive.account.importTitle",
-    "web-pages.skydive.account.login",
-    "web-pages.skydive.account.pending",
-    "web-pages.skydive.account.profileSourceDesc",
-    "web-pages.skydive.account.profileSourceEmpty",
-    "web-pages.skydive.account.profileSourceNone",
-    "web-pages.skydive.account.profileSourceNoneEmpty",
-    "web-pages.skydive.account.profileSourceTitle",
     "web-pages.skydive.account.rowValueOff",
     "web-pages.skydive.account.rowValueOn",
-    "web-pages.skydive.account.signedIn",
     "web-pages.skydive.account.signedInUnnamed",
-    "web-pages.skydive.account.signedOut",
-    "web-pages.skydive.account.title",
-    "web-pages.skydive.account.unavailable",
-    "web-pages.skydive.account.usingProfile",
+    "web-pages.skydive.account.useTitle",
+    "web-pages.skydive.account.workspaceSub",
     "web-pages.skydive.capsule.confirmCancel",
     "web-pages.skydive.capsule.confirmContinue",
     "web-pages.skydive.capsule.confirmRemaining",
@@ -92,22 +87,27 @@ test "all 70 web-pages.skydive.* i18n keys resolve via sf::t" {
     "web-pages.skydive.enable.description",
     "web-pages.skydive.enable.title",
     "web-pages.skydive.launch.hide",
+    "web-pages.skydive.launch.needAccount",
+    "web-pages.skydive.launch.open",
+    "web-pages.skydive.launch.readyProfile",
+    "web-pages.skydive.launch.readyStandalone",
     "web-pages.skydive.launch.start",
+    "web-pages.skydive.launch.title",
+    "web-pages.skydive.launch.unavailable",
     "web-pages.skydive.reasoning.high",
     "web-pages.skydive.reasoning.low",
     "web-pages.skydive.reasoning.medium",
     "web-pages.skydive.reasoning.title",
-    "web-pages.skydive.section.title",
+    "web-pages.skydive.section.accounts",
+    "web-pages.skydive.section.behavior",
+    "web-pages.skydive.section.control",
     "web-pages.skydive.shortcut.clear",
     "web-pages.skydive.shortcut.conflict",
     "web-pages.skydive.shortcut.description",
     "web-pages.skydive.shortcut.failed",
     "web-pages.skydive.shortcut.press",
     "web-pages.skydive.shortcut.title",
-    "web-pages.skydive.status.connected",
     "web-pages.skydive.status.failed",
-    "web-pages.skydive.status.off",
-    "web-pages.skydive.status.waiting",
     "web-pages.skydive.title",
     "web-pages.skydive.unrestricted.confirmAction",
     "web-pages.skydive.unrestricted.confirmApprovals",
@@ -144,8 +144,11 @@ test "skydive settings page renders 1:1 Comma card with zero corner faults and g
     ..settings::skydive_default_state(),
     supported: true,
     available: true,
+    auth_source: "standalone",
     auth_status: "signed_in",
     auth_email: "lin@example.com",
+    standalone_status: "signed_in",
+    standalone_email: "lin@example.com",
     hotkey_enabled: true,
     hotkey_registered: true,
     emergency_stop_registered: false,
@@ -203,8 +206,11 @@ test "skydive settings page shows Start QCC / Hide QCC when signed in and invoke
     ..settings::skydive_default_state(),
     supported: true,
     available: true,
+    auth_source: "standalone",
     auth_status: "signed_in",
     auth_email: "lin@example.com",
+    standalone_status: "signed_in",
+    standalone_email: "lin@example.com",
     capsule_open: false,
   })
   settings::skydive_set_actions(settings::SkydiveUiActions::{
@@ -446,7 +452,7 @@ fn skydive_profiles_core(base : settings::Core, payload : String) -> settings::C
   }
 }
 
-test "skydive settings page shows Profile subscription picker, binds/unbinds, and handles empty and error states" {
+test "skydive settings page shows 3 decoupled sections with compact 1-row picker and zero-connect selection" {
   sfbase::reset()
   reset()
   settings::reset()
@@ -463,24 +469,35 @@ test "skydive settings page shows Profile subscription picker, binds/unbinds, an
   #|      "profile": { "id": "cx-mac1", "email": "lin@example.com", "runtime": "codex", "planText": "Pro", "access": { "kind": "subscription" } },
   #|      "stations": [ { "id": "mac1", "name": "Home-Mac" } ],
   #|      "members": [ { "station": "ws1/mac1", "stationId": "mac1", "profileId": "cx-mac1", "role": "host", "online": true, "usable": true } ]
+  #|    },
+  #|    {
+  #|      "key": "sub:codex:alex@example.com",
+  #|      "title": "alex@example.com",
+  #|      "profile": { "id": "cx-pool", "email": "alex@example.com", "runtime": "codex", "planText": "Plus", "access": { "kind": "subscription" } },
+  #|      "stations": [ { "id": "pool1", "name": "Team-Pool" } ],
+  #|      "members": [ { "station": "ws1/pool1", "stationId": "pool1", "profileId": "cx-pool", "role": "user", "online": true, "usable": true } ]
   #|    }
   #|  ]
   #|}
   let core = skydive_profiles_core(base_core, profiles_json)
   let reqs : signals::Ref[Array[String]] = signals::ref_new([])
+  let opens : signals::Ref[Int] = signals::ref_new(0)
   settings::skydive_set_profile_lease_requester(fn(st, id, label, force) {
     reqs.v.push(st + "#" + id + "|" + label + "|" + force.to_string())
+  })
+  settings::skydive_set_actions(settings::SkydiveUiActions::{
+    ..settings::skydive_noop_actions(),
+    toggle_capsule: fn() { opens.v += 1 },
   })
   settings::skydive_set_state(settings::SkydiveUiState::{
     ..settings::skydive_default_state(),
     supported: true,
     available: true,
-    auth_source: "profile",
-    auth_profile_station: "ws1/mac1",
-    auth_profile_id: "cx-mac1",
-    auth_profile_label: "lin@example.com (Pro)",
+    auth_source: "standalone",
     auth_status: "signed_in",
-    auth_email: "lin@example.com",
+    auth_email: "kai@example.com",
+    standalone_status: "signed_in",
+    standalone_email: "kai@example.com",
     hotkey_enabled: true,
     hotkey_registered: true,
   })
@@ -495,41 +512,54 @@ test "skydive settings page shows Profile subscription picker, binds/unbinds, an
   }, w=1080.0, h=760.0, platform=0)
   t.draw()
   if !t.corner_faults().is_empty() {
-    panic("skydive settings page with Profile picker produced corner faults: " + t.corner_faults().join("; "))
+    panic("skydive settings page produced corner faults: " + t.corner_faults().join("; "))
   }
-  let want_desc = sf::t("web-pages.skydive.account.usingProfile", args=[("label", "lin@example.com (Pro)")])
-  if t.find(want_desc) is None {
-    panic("Row 3 did not show active Profile subscription description: " + want_desc)
+  for key in ["web-pages.skydive.section.control", "web-pages.skydive.section.accounts", "web-pages.skydive.section.behavior"] {
+    if t.find(sf::t(key)) is None {
+      panic("missing section header: " + key)
+    }
   }
-  // Surface error state clearly without exposing tokens.
+  // Open picker from local account trigger -> select Profile A -> reopen -> Profile B -> Local.
+  t.click(.Button, label="kai@example.com")
+  t.draw()
+  t.click(.Radio, label="lin@example.com")
+  t.draw()
+  t.advance(0.35)
+  t.draw()
+  if settings::skydive_state_untracked().auth_source != "profile" || settings::skydive_state_untracked().auth_profile_id != "cx-mac1" {
+    panic("picking Profile A did not select Profile A")
+  }
+  t.click(.Button, label="lin@example.com")
+  t.draw()
+  if t.find("kai@example.com") is None {
+    panic("reopened picker must keep signed-in local account at top of list")
+  }
+  t.click(.Radio, label="alex@example.com")
+  t.draw()
+  t.advance(0.35)
+  t.draw()
+  if settings::skydive_state_untracked().auth_profile_id != "cx-pool" {
+    panic("picking Profile B did not select Profile B")
+  }
+  t.click(.Button, label="alex@example.com")
+  t.draw()
+  t.click(.Radio, label="kai@example.com")
+  t.draw()
+  if settings::skydive_state_untracked().auth_source != "standalone" || settings::skydive_state_untracked().standalone_status != "signed_in" {
+    panic("picking local account did not restore standalone selection")
+  }
+  if !reqs.v.is_empty() || opens.v != 0 {
+    panic("selecting accounts must never request a lease or open capsule")
+  }
+  // Launch row surfaces lease/runtime error clearly.
   settings::skydive_update_state(fn(s) {
-    settings::SkydiveUiState::{ ..s, auth_status: "error", auth_error: "station unavailable" }
+    settings::SkydiveUiState::{ ..s, auth_status: "error", auth_error: "station unavailable", last_error: "station unavailable" }
   })
   t.draw()
   if t.find("station unavailable") is None {
-    panic("skydive settings page did not render Profile error text")
+    panic("skydive launch row did not render lease error text")
   }
-  // Switch back to standalone via dropdown -> unbinds cleanly.
-  let dropdown_label = sf::t("web-pages.skydive.account.profileSourceTitle")
-  let none_label = sf::t("web-pages.skydive.account.profileSourceNone")
-  let prof_label = "lin@example.com (Pro)"
-  t.click(.Button, label=dropdown_label + ": " + prof_label)
-  t.draw()
-  t.click(.MenuItemRadio, label=none_label)
-  t.draw()
-  let after_unbind = settings::skydive_state_untracked()
-  if after_unbind.auth_source != "" || after_unbind.auth_profile_id != "" {
-    panic("selecting standalone must clear Profile binding")
-  }
-  // Re-select the Profile subscription -> invokes requester.
-  t.click(.Button, label=dropdown_label + ": " + none_label)
-  t.draw()
-  t.click(.MenuItemRadio, label=prof_label)
-  t.draw()
-  if reqs.v != ["ws1/mac1#cx-mac1|lin@example.com (Pro)|false"] {
-    panic("selecting Profile must invoke requester once, got " + reqs.v.join(", "))
-  }
-  // Empty profiles state shows placeholder copy instead of an empty dropdown.
+  // Empty profiles + signed-out state: trigger opens pinned footer actions (direct login + import).
   sfbase::reset()
   reset()
   settings::reset()
@@ -537,6 +567,11 @@ test "skydive settings page shows Profile subscription picker, binds/unbinds, an
   sf::presenters_reset()
   sf::set_words(sfbase::fill)
   let empty_core = skydive_profiles_core(sfbase::settings_core(sffixture::fixture("settings"), rig_workspace), "{\"items\":[]}")
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+  })
   let t2 = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
     c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
@@ -547,8 +582,133 @@ test "skydive settings page shows Profile subscription picker, binds/unbinds, an
     sf::presented_nodes(root)
   }, w=1080.0, h=760.0, platform=0)
   t2.draw()
-  if t2.find(sf::t("web-pages.skydive.account.profileSourceNoneEmpty")) is None {
-    panic("empty profiles state must show placeholder copy")
+  if t2.find(sf::t("web-pages.skydive.launch.needAccount")) is None {
+    panic("no-account state must show guidance in independent launch row")
+  }
+  t2.click(.Button, label=sf::t("web-pages.skydive.account.choose"))
+  t2.draw()
+  if t2.query(.Button, label=sf::t("web-pages.skydive.account.directTitle")) is None {
+    panic("empty picker popover must show direct sign-in action")
+  }
+  if t2.query(.Button, label=sf::t("web-pages.skydive.account.importTitle")) is None {
+    panic("empty picker popover must show import auth.json action")
+  }
+  settings::reset()
+}
+
+test "skydive 22-account picker stays 1-row high, searches, selects lazily, and pins footer actions" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let base_core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let items : Array[String] = []
+  let names = [
+    "lin", "alex", "mira", "noah", "sana", "omar", "tessa", "dev", "hana", "ravi", "chloe",
+    "yuto", "nadia", "ben", "iris", "leo", "zoe", "marco", "nina", "taro", "eva", "sam",
+  ]
+  for i = 0; i < names.length(); i = i + 1 {
+    let n = names[i]
+    let plan = if i % 2 == 0 { "Pro" } else { "Plus" }
+    let st = "st-" + i.to_string()
+    let pid = "cx-" + i.to_string()
+    items.push("{\"key\":\"sub:codex:" + n + "@example.com\",\"title\":\"" + n + "@example.com\",\"profile\":{\"id\":\"" + pid + "\",\"email\":\"" + n + "@example.com\",\"runtime\":\"codex\",\"planText\":\"" + plan + "\",\"access\":{\"kind\":\"subscription\"}},\"stations\":[{\"id\":\"" + st + "\",\"name\":\"Node-" + i.to_string() + "\"}],\"members\":[{\"station\":\"ws1/" + st + "\",\"stationId\":\"" + st + "\",\"profileId\":\"" + pid + "\",\"role\":\"user\",\"online\":true,\"usable\":true}]}")
+  }
+  let many_core = skydive_profiles_core(base_core, "{\"items\":[" + items.join(",") + "]}")
+  let reqs : signals::Ref[Array[String]] = signals::ref_new([])
+  let logins : signals::Ref[Int] = signals::ref_new(0)
+  let opens : signals::Ref[Int] = signals::ref_new(0)
+  settings::skydive_set_profile_lease_requester(fn(st, id, _l, _f) { reqs.v.push(st + "#" + id) })
+  settings::skydive_set_actions(settings::SkydiveUiActions::{
+    ..settings::skydive_noop_actions(),
+    auth_login: fn() { logins.v += 1 },
+    toggle_capsule: fn() { opens.v += 1 },
+  })
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "profile",
+    auth_profile_station: "ws1/st-0",
+    auth_profile_id: "cx-0",
+    auth_profile_label: "lin@example.com (Pro)",
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, many_core, fn() { settings::here_of(many_core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1280.0, h=800.0, platform=0)
+  t.draw()
+  // Settings page stays compact: 22nd account is NOT rendered flat on the page.
+  if t.find("sam@example.com") is Some(_) {
+    panic("22 accounts must not be rendered flat on the settings page")
+  }
+  // Open picker popover.
+  let trigger_rect = t.get(.Button, label="lin@example.com").rect
+  t.click(.Button, label="lin@example.com")
+  t.draw()
+  // Search input appears because entries >= 6.
+  let search_rect = t.get(.TextField, label=sf::t("common.search")).rect
+  // Pinned footer actions are visible even with 22 profiles.
+  let direct_rect = t.get(.Button, label=sf::t("web-pages.skydive.account.directTitle")).rect
+  let import_rect = t.get(.Button, label=sf::t("web-pages.skydive.account.importTitle")).rect
+  let overlaps_y = fn(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) -> Bool {
+    a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+  }
+  if overlaps_y(search_rect, trigger_rect) || overlaps_y(direct_rect, trigger_rect) || overlaps_y(import_rect, trigger_rect) {
+    panic("account picker popover overlapped trigger button vertically")
+  }
+  // Search filters down to the matching account.
+  t.tap(search_rect.0 + search_rect.2 / 2.0, search_rect.1 + search_rect.3 / 2.0)
+  t.draw()
+  t.type_text("marco")
+  t.draw()
+  t.advance(0.35)
+  t.draw()
+  let q_val = t.get(.TextField, label=sf::t("common.search")).value
+  if q_val != "marco" {
+    panic("search field did not receive typed query, got: " + q_val)
+  }
+  if t.find("alex@example.com") is Some(_) {
+    panic("search did not filter out non-matching account alex@example.com")
+  }
+  if t.find("marco@example.com") is None {
+    panic("search did not keep matching account marco@example.com")
+  }
+  t.click(.Radio, label="marco@example.com")
+  t.draw()
+  let picked = settings::skydive_state_untracked()
+  if picked.auth_profile_id != "cx-17" {
+    panic("search + pick did not select marco@example.com (cx-17), got source=" + picked.auth_source + " id=" + picked.auth_profile_id)
+  }
+  if !reqs.v.is_empty() || opens.v != 0 {
+    panic("picking from 22-account popover must not lease or open capsule")
+  }
+  t.advance(0.35)
+  t.draw()
+  // Footer direct sign-in triggers auth_login once.
+  t.click(.Button, label="marco@example.com")
+  t.draw()
+  t.click(.Button, label=sf::t("web-pages.skydive.account.directTitle"))
+  t.draw()
+  t.advance(0.35)
+  t.draw()
+  if logins.v != 1 {
+    panic("clicking direct sign-in in popover footer must invoke auth_login once")
+  }
+  // Footer import auth.json opens import dialog.
+  t.click(.Button, label="marco@example.com")
+  t.draw()
+  t.click(.Button, label=sf::t("web-pages.skydive.account.importTitle"))
+  t.draw()
+  if t.find(sf::t("web-pages.skydive.account.importAction")) is None {
+    panic("clicking import auth.json in popover footer must open import dialog")
   }
   settings::reset()
 }
@@ -710,10 +870,10 @@ test "skydive capsule blocks submit and mic across profile switch even with stal
       },
     })
     // Switching from Profile A to Profile B immediately clears prior session fields.
-    settings::skydive_profile_bind_start("ws1/st-b", "cx-b", "b@example.com (Pro)")
+    settings::skydive_select_profile("ws1/st-b", "cx-b", "b@example.com (Pro)")
     let bound = settings::skydive_state_untracked()
     if bound.phase != "idle" || bound.online || bound.mic_on || bound.auth_profile_id != "cx-b" {
-      panic(stale_phase + ": bind_start did not clear stale session fields before switching to B")
+      panic(stale_phase + ": select_profile did not clear stale session fields before switching to B")
     }
     // Deliberately simulate stale helper state remaining on screen before B's lease arrives.
     settings::skydive_update_state(fn(s) {
@@ -803,6 +963,10 @@ test "skydive settings page keeps Disconnect retry button when standalone logout
     auth_logout_failed: true,
     auth_email: "lin@example.com",
     auth_error: "secure secret delete failed",
+    standalone_status: "error",
+    standalone_logout_failed: true,
+    standalone_email: "lin@example.com",
+    standalone_error: "secure secret delete failed",
   })
   settings::skydive_set_actions(settings::SkydiveUiActions::{
     ..settings::skydive_noop_actions(),
@@ -826,20 +990,95 @@ test "skydive settings page keeps Disconnect retry button when standalone logout
   if t.find("lin@example.com") is None {
     panic("logout-error account row must keep signed-in email description")
   }
-  if t.find(sf::t("web-pages.skydive.account.signedOut")) is Some(_) {
-    panic("logout-error account row must never display signedOut copy")
-  }
   if t.find("secure secret delete failed") is None {
     panic("logout-error account row must display delete failure message")
   }
-  if t.query(.Button, label=sf::t("web-pages.skydive.account.login")) is Some(_) {
-    panic("logout-error account row must not fall back to Log in button")
+  if t.query(.Button, label=sf::t("web-pages.skydive.account.choose")) is Some(_) {
+    panic("logout-error account row must not fall back to unassigned picker placeholder")
   }
   let disconnect_label = sf::t("web-pages.skydive.account.disconnect")
   t.click(.Button, label=disconnect_label)
   t.draw()
   if logouts.v != 1 {
-    panic("clicking Disconnect in logout-error state must retry auth_logout once, got " + logouts.v.to_string())
+    panic("clicking Sign out in logout-error state must retry auth_logout once, got " + logouts.v.to_string())
+  }
+  settings::reset()
+}
+
+test "skydive settings page fits narrow width without overflowing controls" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::fixture("settings")
+  let core = sfbase::settings_core(src, rig_workspace)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    standalone_status: "signed_out",
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=440.0, h=844.0, platform=0)
+  t.draw()
+  if !t.corner_faults().is_empty() {
+    panic("narrow skydive settings page produced corner faults: " + t.corner_faults().join("; "))
+  }
+  let launch = t.get(.Button, label=sf::t("web-pages.skydive.launch.start")).rect
+  if launch.0 + launch.2 > 440.0 {
+    panic("launch button overflowed narrow 440px viewport: right=" + (launch.0 + launch.2).to_string())
+  }
+  let picker = t.get(.Button, label=sf::t("web-pages.skydive.account.choose")).rect
+  if picker.0 + picker.2 > 440.0 {
+    panic("account picker trigger overflowed narrow 440px viewport: right=" + (picker.0 + picker.2).to_string())
+  }
+  settings::reset()
+}
+
+test "launch row shows start button when phase is working but capsule window is closed" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::fixture("settings")
+  let core = sfbase::settings_core(src, rig_workspace)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    phase: "working",
+    capsule_open: false,
+    auth_source: "standalone",
+    auth_status: "signed_in",
+    standalone_status: "signed_in",
+    standalone_email: "kai@example.com",
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1080.0, h=760.0, platform=0)
+  t.draw()
+  if t.query(.Button, label=sf::t("web-pages.skydive.launch.start")) is None {
+    panic("launch row must show Start QCC when capsule_open is false even if phase is working")
+  }
+  if t.query(.Button, label=sf::t("web-pages.skydive.launch.hide")) is Some(_) {
+    panic("launch row must not show Hide QCC when capsule_open is false")
   }
   settings::reset()
 }
