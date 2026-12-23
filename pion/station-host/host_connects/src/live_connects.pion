@@ -536,7 +536,10 @@ pub fn connect_worker_fingerprint(data : String, cfg : LiveConnectConfig) -> Str
     "slack|" + en + "|" + cfg.workspace + "|" + (if in_scope { "1" } else { "0" }) + "|" + cfg.slack_app_token + "|" + cfg.slack_bot_token
   } else if cfg.kind == "feishu" {
     let (in_scope, _) = comma_workspace_in_scope(data, cfg.workspace)
-    "feishu|" + en + "|" + cfg.workspace + "|" + (if in_scope { "1" } else { "0" }) + "|" + cfg.feishu_app_id + "|" + cfg.feishu_app_secret + "|" + cfg.feishu_domain
+    let th = if cfg.feishu_threads { "1" } else { "0" }
+    let dth = if cfg.feishu_direct_threads { "1" } else { "0" }
+    let rm = if cfg.require_mention { "1" } else { "0" }
+    "feishu|" + en + "|" + cfg.workspace + "|" + (if in_scope { "1" } else { "0" }) + "|" + cfg.feishu_app_id + "|" + cfg.feishu_app_secret + "|" + cfg.feishu_domain + "|" + th + "|" + dth + "|" + rm
   } else {
     cfg.kind + "|" + en + "|" + cfg.workspace
   }

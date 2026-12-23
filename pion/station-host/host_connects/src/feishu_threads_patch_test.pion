@@ -1,0 +1,184 @@
+import "base_codec"
+import "station_sys"
+
+fn test_feishu_cfg(
+  id : String,
+  threads : Bool,
+  direct_threads : Bool,
+  require_mention : Bool,
+) -> LiveConnectConfig {
+  LiveConnectConfig::{
+    id,
+    name: "FeishuTestBot",
+    bot_name: "FeishuTestBot",
+    kind: "feishu",
+    workspace: "ws-test",
+    enabled: true,
+    hub_transfer_pending: false,
+    mode: "socket",
+    require_mention,
+    bind_runtime: "claude",
+    bind_profile: "",
+    bind_json: base_codec::json_obj([]),
+    slack_app_token: "",
+    slack_bot_token: "",
+    feishu_app_id: "cli_test_app_1",
+    feishu_app_secret: "sec_test_1",
+    feishu_domain: "feishu",
+    feishu_threads: threads,
+    feishu_direct_threads: direct_threads,
+    feishu_bot_open_id: "ou_test_bot",
+    comma_server: "",
+    comma_token: "",
+    comma_product: "",
+    comma_tenant_name: "",
+    comma_group_name: "",
+    group_server: "",
+    group_relays: [],
+    group_ips: [],
+    group_key: "",
+    group_code: "",
+    group_bound: "",
+    group_member_id: "",
+    group_name: "",
+    group_bot_name: "",
+    weixin_bot_token: "",
+    weixin_bot_id: "",
+    weixin_base_url: "",
+    weixin_cdn_base_url: "",
+    weixin_user_id: "",
+    weixin_route_tag: "",
+    weixin_bot_name: "",
+    weixin_binding_id: "",
+    telegram_bot_token: "",
+    telegram_bot_id: "",
+    telegram_username: "",
+    telegram_bot_name: "",
+    telegram_users: [],
+    owner_email: "lin@example.com",
+    starts_on: None,
+    starts_on_stations: None,
+    starts_on_auto: false,
+  }
+}
+
+test "apply_connect_config_patch persists feishu thread modes, domain, tenant, and preserves credentials on blank edit" (w : World) {
+  station_sys::set_world(w)
+  let initial = "{\"connects\":[{\"id\":\"fs-1\",\"kind\":\"feishu\",\"workspace\":\"ws-test\",\"requireMention\":true,\"feishu\":{\"appId\":\"cli_old\",\"appSecret\":\"sec_old\",\"domain\":\"feishu\",\"threads\":false,\"directThreads\":false,\"botName\":\"OldBot\",\"botOpenId\":\"ou_old\",\"extraField\":\"keep-me\"}}]}"
+  let cfg_fields = match base_codec::json_parse(initial) {
+    Ok(Obj(fs)) => fs
+    _ => { debug_assert(false, "parse initial"); return }
+  }
+  let data = make_temp_dir("feishu_patch_verify")
+
+  // Round 1: toggle threads false -> true, directThreads false -> true, requireMention -> false, blank appSecret must not clobber
+  let p1 = match base_codec::json_parse("{\"requireMention\":false,\"feishu\":{\"appSecret\":\"   \",\"threads\":true,\"directThreads\":true,\"domain\":\"lark\"}}") {
+    Ok(v) => v
+    Err(_) => { debug_assert(false, "parse p1"); return }
+  }
+  debug_assert(apply_connect_config_patch(cfg_fields, "fs-1", p1) is Ok(true), "p1 ok")
+  let d1 = base_codec::json_stringify(base_codec::json_obj(cfg_fields))
+  debug_assert(hc_write_raw((data + "/config.json").as_cstr(), d1.as_cstr(), d1.length()) == 0, "write config round 1")
+  let cfgs1 = read_connects_config_path(data)
+  debug_assert(cfgs1.length() == 1, "one connect round 1")
+  debug_assert(cfgs1[0].feishu_threads && cfgs1[0].feishu_direct_threads, "threads & directThreads toggled true")
+  debug_assert(!cfgs1[0].require_mention, "requireMention toggled false")
+  debug_assert(cfgs1[0].feishu_app_secret == "sec_old", "blank appSecret preserved")
+  debug_assert(cfgs1[0].feishu_app_id == "cli_old", "untouched appId preserved")
+  debug_assert(cfgs1[0].feishu_domain == "lark", "domain updated to lark")
+
+  // Round 2: toggle threads true -> false, invalid domain ignored, update appId & tenant
+  let p2 = match base_codec::json_parse("{\"feishu\":{\"appId\":\" cli_new \",\"domain\":\"invalid\",\"threads\":false,\"directThreads\":false,\"botName\":\"NewBot\",\"tenant\":{\"key\":\"t_key_1\",\"name\":\"Example Org\"}}}") {
+    Ok(v) => v
+    Err(_) => { debug_assert(false, "parse p2"); return }
+  }
+  debug_assert(apply_connect_config_patch(cfg_fields, "fs-1", p2) is Ok(true), "p2 ok")
+  let d2 = base_codec::json_stringify(base_codec::json_obj(cfg_fields))
+  debug_assert(hc_write_raw((data + "/config.json").as_cstr(), d2.as_cstr(), d2.length()) == 0, "write config round 2")
+  let cfgs2 = read_connects_config_path(data)
+  debug_assert(cfgs2.length() == 1, "one connect round 2")
+  debug_assert(!cfgs2[0].feishu_threads && !cfgs2[0].feishu_direct_threads, "threads & directThreads toggled false")
+  debug_assert(cfgs2[0].feishu_app_id == "cli_new", "appId trimmed and updated")
+  debug_assert(cfgs2[0].feishu_app_secret == "sec_old", "appSecret still preserved")
+  debug_assert(cfgs2[0].feishu_domain == "lark", "invalid domain ignored")
+  debug_assert(cfgs2[0].bot_name == "NewBot", "botName updated")
+
+  // Round 3: toggle threads false -> true again, verify extraField & tenant persisted in raw JSON
+  let p3 = match base_codec::json_parse("{\"feishu\":{\"threads\":true,\"domain\":\"feishu\"}}") {
+    Ok(v) => v
+    Err(_) => { debug_assert(false, "parse p3"); return }
+  }
+  debug_assert(apply_connect_config_patch(cfg_fields, "fs-1", p3) is Ok(true), "p3 ok")
+  let d3 = base_codec::json_stringify(base_codec::json_obj(cfg_fields))
+  debug_assert(hc_write_raw((data + "/config.json").as_cstr(), d3.as_cstr(), d3.length()) == 0, "write config round 3")
+  let cfgs3 = read_connects_config_path(data)
+  debug_assert(cfgs3.length() == 1 && cfgs3[0].feishu_threads && cfgs3[0].feishu_domain == "feishu", "threads re-enabled and domain restored")
+  let raw_root = match base_codec::json_parse(d3) {
+    Ok(v) => v
+    Err(_) => { debug_assert(false, "parse d3"); return }
+  }
+  let f_obj = match base_codec::json_get(raw_root, "connects") {
+    Some(Arr(xs)) if xs.length() == 1 => base_codec::json_get(xs[0], "feishu").unwrap_or(base_codec::json_null())
+    _ => base_codec::json_null()
+  }
+  debug_assert(j_str(f_obj, "extraField") == "keep-me", "existing unknown feishu field preserved")
+  debug_assert(j_str(f_obj, "botOpenId") == "ou_old", "existing botOpenId preserved")
+  let tenant_obj = base_codec::json_get(f_obj, "tenant").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(tenant_obj, "key") == "t_key_1" && j_str(tenant_obj, "name") == "Example Org", "tenant updated and preserved")
+}
+
+test "connect_worker_fingerprint changes when feishu threads, directThreads, or requireMention change" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("feishu_fp_verify")
+  let base = test_feishu_cfg("fs-fp", false, false, true)
+  let fp_base = connect_worker_fingerprint(data, base)
+  let fp_same = connect_worker_fingerprint(data, test_feishu_cfg("fs-fp", false, false, true))
+  let fp_threads = connect_worker_fingerprint(data, test_feishu_cfg("fs-fp", true, false, true))
+  let fp_direct = connect_worker_fingerprint(data, test_feishu_cfg("fs-fp", false, true, true))
+  let fp_nomention = connect_worker_fingerprint(data, test_feishu_cfg("fs-fp", false, false, false))
+  let fp_both = connect_worker_fingerprint(data, test_feishu_cfg("fs-fp", true, false, false))
+
+  debug_assert(fp_base == fp_same, "identical feishu config produces identical fingerprint")
+  debug_assert(fp_base != fp_threads, "toggling feishu_threads must change fingerprint")
+  debug_assert(fp_base != fp_direct, "toggling feishu_direct_threads must change fingerprint")
+  debug_assert(fp_base != fp_nomention, "toggling require_mention must change fingerprint")
+  debug_assert(fp_threads != fp_both, "toggling require_mention while threads=true must change fingerprint")
+}
+
+test "feishu_inbound_thread_ts tracks non-mention thread roots when requireMention=false and routes interactive cards into thread" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("feishu_nonmention_thread")
+
+  // 1. thread_mode=true, requireMention=true, addressed=true -> records topic root
+  let ts_at = feishu_inbound_thread_ts(data, "fs-1", "oc_grp", "om_at_1", "", "", false, false, true, false, true, false, require_mention=true)
+  debug_assert(ts_at == "om_at_1", "addressed thread_ts")
+  debug_assert(feishu_threads_topic_root(data, "fs-1", "om_at_1") == Some("om_at_1"), "addressed top-level message records topic root")
+
+  // 2. thread_mode=true, requireMention=true, addressed=false -> does NOT record topic root
+  let ts_ignored = feishu_inbound_thread_ts(data, "fs-1", "oc_grp", "om_ign_1", "", "", false, false, true, false, false, false, require_mention=true)
+  debug_assert(ts_ignored == "om_ign_1", "unaddressed thread_ts")
+  debug_assert(feishu_threads_topic_root(data, "fs-1", "om_ign_1") is None, "unaddressed message with requireMention=true must not record topic root")
+
+  // 3. thread_mode=true, requireMention=false, addressed=false -> MUST record topic root
+  let ts_nomention = feishu_inbound_thread_ts(data, "fs-1", "oc_grp", "om_nm_1", "", "", false, false, true, false, false, false, require_mention=false)
+  debug_assert(ts_nomention == "om_nm_1", "non-mention thread_ts")
+  debug_assert(feishu_threads_topic_root(data, "fs-1", "om_nm_1") == Some("om_nm_1"), "non-mention message with requireMention=false must record topic root")
+
+  // 4. feishu_interactive_request routes working card to /messages/<root>/reply with reply_in_thread: true
+  let (url_nm, body_nm) = feishu_interactive_request(data, "fs-1", "https://open.feishu.cn", "oc_grp", ts_nomention, "{\"schema\":\"2.0\"}")
+  debug_assert(url_nm == "https://open.feishu.cn/open-apis/im/v1/messages/om_nm_1/reply", "working card URL must reply to topic root: " + url_nm)
+  let parsed_nm = match base_codec::json_parse(body_nm) {
+    Ok(v) => v
+    Err(_) => { debug_assert(false, "parse body_nm"); return }
+  }
+  debug_assert(base_codec::json_get(parsed_nm, "reply_in_thread") is Some(Bool(true)), "working card body must carry reply_in_thread: true")
+
+  // 5. Flat mode (no topic root) sends to chat_id without reply_in_thread
+  let (url_flat, body_flat) = feishu_interactive_request(data, "fs-1", "https://open.feishu.cn", "oc_grp", "om_ign_1", "{\"schema\":\"2.0\"}")
+  debug_assert(url_flat == "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id", "flat working card URL")
+  let parsed_flat = match base_codec::json_parse(body_flat) {
+    Ok(v) => v
+    Err(_) => { debug_assert(false, "parse body_flat"); return }
+  }
+  debug_assert(base_codec::json_get(parsed_flat, "reply_in_thread").is_none(), "flat working card has no reply_in_thread")
+}
