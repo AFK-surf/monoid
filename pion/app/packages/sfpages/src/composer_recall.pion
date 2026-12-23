@@ -232,6 +232,7 @@ fn recall_back(w : sfbase::Writing, r : Recall) -> Unit {
   match r.kept {
     Some(k) if r.kept_words == now => {
       w.field.put_kept(k)
+      sfbase::refs_clear_menu(w.key)
     }
     _ => {
       sfbase::refs_put(w.key, w.field, now, caret=sfbase::refs_editor_len(now))

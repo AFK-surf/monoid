@@ -432,7 +432,7 @@ fn relay_note(parent : view::View, src : sfbase::Source) -> Unit {
   parent.box(fn(b) {
     sf::style_node(b, fn() { relay_note_field() }, loc="src/sfpages/relay.pion@stillfail")
     sf::words_node(b, fn() { sf::t("web-main.relay.note") }, fn() { relay_note_label }, loc="src/sfpages/relay.pion@stillfail") |> ignore
-    let f = sf::input_node(b, sfbase::relaying.note, placeholder=sf::t("web-main.relay.notePlaceholder"))
+    let f = sf::input_node(b, sfbase::relaying.note, placeholder=sf::t("web-main.relay.notePlaceholder"), edit=sfbase::relay_note_edited)
     relay_focused(f, "note")
     // the `@` the people shown are for as they were last shown: where it starts, the note up to and with it then, and
     // what was after the caret then (the range the choice is for ends where that begins)
