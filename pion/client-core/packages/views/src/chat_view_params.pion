@@ -638,7 +638,7 @@ pub fn project_chat_by_params(
       eff_archived = eff_archived || json_is_archived(chat_doc)
       // Check optimistic `changing` archive and rename overlays for unchatted session/anchor (`views.ts:6238-6240`).
       let mut rename_ov : Option[String] = None
-      match store::list_changing_for_station(db, eff_station) {
+      match store::changing_for_chat_row(db, eff_station) {
         sql::SqlResult::Ok(chs) => {
           let (cid_m, _) = collect_changing_overlays(chs)
           match resolved_session {

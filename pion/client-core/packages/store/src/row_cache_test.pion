@@ -593,7 +593,7 @@ test "chatRow empty station changes respect the row cache bound" {
   for i in 0..<(ROW_CACHE_MAX + 1) {
     let _ = changing_for_chat_row(db, "st-" + i.to_string())
   }
-  match db.row_caches.get(CACHE_CHANGING_EMPTY) {
+  match db.row_caches.get(CACHE_CHANGING_STATION) {
     Some((_, entries)) => rc_must(entries.length() == 1 && entries.contains("st-" + ROW_CACHE_MAX.to_string()), "bounded empty stations")
     None => panic("no station entries")
   }

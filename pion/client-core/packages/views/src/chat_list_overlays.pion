@@ -155,6 +155,35 @@ fn moved_apart(db : sql::Sql, moved : Array[(String, String)], narrow : Bool) ->
   store::rows_typed(db, query, [stations_param(stations)], fn(r : sql::SqlRow) -> String { r.col_text(0) + "\u{1}" + r.col_text(1) })
 }
 
+// Built-in `keys.sort()` compares Pion UTF-8 strings by unsigned byte order (`memcmp` + length),
+// matching SQLite `ORDER BY station, id` (`BINARY` collation) including non-BMP characters above U+FFFF.
+fn flatten_changing_by_station(by_station : Map[String, Array[store::ChangingRow]]) -> Array[store::ChangingRow] {
+  let keys : Array[String] = []
+  for st in by_station.keys() {
+    match by_station.get(st) {
+      Some(rows) if rows.length() > 0 => keys.push(st)
+      _ => ()
+    }
+  }
+  if keys.length() == 0 {
+    return []
+  }
+  if keys.length() == 1 {
+    return by_station.get(keys[0]).unwrap_or([])
+  }
+  keys.sort()
+  let out : Array[store::ChangingRow] = []
+  for st in keys {
+    match by_station.get(st) {
+      Some(rows) => {
+        for r in rows { out.push(r) }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
 fn read_list_overlays_slot(memo : ListOverlayMemo, db : sql::Sql, stations : Array[String], trusted : Bool) -> sql::SqlResult[OverlaySlot] {
   let slot = memo.slot_for(db, stations, trusted)
   let moved_gen = overlay_table_gen(db, "moved")
@@ -188,9 +217,19 @@ fn read_list_overlays_slot(memo : ListOverlayMemo, db : sql::Sql, stations : Arr
     slot.changing_gen = -1L
     slot.changing_parsed_gen = -1L
     slot.changing_parsed = []
-    match store::list_changing_for_stations(db, stations) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => { slot.changing = rows; slot.changing_gen = changing_gen }
+    if trusted {
+      match store::changing_for_chat_rows(db, stations) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(by_station) => {
+          slot.changing = flatten_changing_by_station(by_station)
+          slot.changing_gen = changing_gen
+        }
+      }
+    } else {
+      match store::list_changing_for_stations(db, stations) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => { slot.changing = rows; slot.changing_gen = changing_gen }
+      }
     }
   }
   sql::SqlResult::Ok(slot)

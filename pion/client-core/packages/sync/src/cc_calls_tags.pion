@@ -281,7 +281,7 @@ fn tags_of(v : Option[base_codec::Json]) -> Array[String] {
 /// the latest asked winning (its `changing` rows of kind `classify` that name tags).
 fn classify_tags_asked(db : sql::Sql, st : String) -> Map[Int64, Array[String]] {
   let out : Map[Int64, Array[String]] = Map::new()
-  match store::list_changing_for_station(db, st) {
+  match store::changing_for_chat_row(db, st) {
     sql::SqlResult::Ok(rows) => {
       // (in the order they were asked: the statement's ORDER BY id)
       for c in rows {
