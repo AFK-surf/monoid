@@ -2119,10 +2119,11 @@ jobs:
       - name: Cache key (rustc + Cargo.toml + Cargo.lock)
         id: cargo-key
         run: |
-          k="$({ rustc -vV; echo "test-debug=0"; cat station/native/launcher/Cargo.toml station/native/launcher/Cargo.lock station/native/screen/Cargo.toml station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
+          k="$({ rustc -vV; echo "test-debug=0;mtimes=1"; cat station/native/launcher/Cargo.toml station/native/launcher/Cargo.lock station/native/screen/Cargo.toml station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
           test "${#k}" -eq 32
           echo "key=launcher-windows-$k" >> "$GITHUB_OUTPUT"
-      - if: github.event_name != 'merge_group'
+      - id: launcher-cache-rw
+        if: github.event_name != 'merge_group' && github.ref != 'refs/heads/main'
         uses: actions/cache@v6
         with:
           path: |
@@ -2132,7 +2133,8 @@ jobs:
             station/native/screen/target
           key: ${{ steps.cargo-key.outputs.key }}
           restore-keys: launcher-windows-
-      - if: github.event_name == 'merge_group'
+      - id: launcher-cache-ro
+        if: github.event_name == 'merge_group' || github.ref == 'refs/heads/main'
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -2142,6 +2144,18 @@ jobs:
             station/native/screen/target
           key: ${{ steps.cargo-key.outputs.key }}
           restore-keys: launcher-windows-
+      - name: Restore cached source mtimes
+        if: steps.launcher-cache-rw.outputs.cache-matched-key != '' || steps.launcher-cache-ro.outputs.cache-matched-key != ''
+        run: |
+          PY=""
+          for py in python3 python; do
+            if "$py" -c 'import sys' >/dev/null 2>&1; then PY="$py"; break; fi
+          done
+          if [ -n "$PY" ]; then
+            "$PY" .github/cargo_mtime.py crate-restore station/native/launcher/target station/native/screen/target
+          else
+            echo "crate-restore skipped (no working python3/python interpreter)" >&2
+          fi
       # Disjoint Cargo workspaces (separate target/ dirs): run side by side with 2 build jobs each on the 4-vCPU VM
       # so even a cold rustc-bump rebuild finishes well inside the 5-minute cap.
       - name: The launcher's and screen's tests on Windows
@@ -2149,14 +2163,20 @@ jobs:
           CARGO_INCREMENTAL: '0'
           CARGO_BUILD_JOBS: '2'
           CARGO_PROFILE_TEST_DEBUG: '0'
+          CACHE_HIT: ${{ steps.launcher-cache-rw.outputs.cache-hit == 'true' || steps.launcher-cache-ro.outputs.cache-hit == 'true' }}
         run: |
           export STILLFAIL_NODE="$(command -v node)"
-          # Fetch first, one at a time: two cold `cargo test`s otherwise block each other on ~/.cargo/.package-cache.
-          cargo fetch --locked --manifest-path station/native/launcher/Cargo.toml
-          cargo fetch --locked --manifest-path station/native/screen/Cargo.toml
-          (cargo test --manifest-path station/native/launcher/Cargo.toml --locked -- --test-threads=1) > "$RUNNER_TEMP/launcher-test.log" 2>&1 &
+          offline=()
+          if [ "${CACHE_HIT:-}" = "true" ]; then
+            offline=(--offline)
+          else
+            # Fetch first, one at a time: two cold `cargo test`s otherwise block each other on ~/.cargo/.package-cache.
+            cargo fetch --locked --manifest-path station/native/launcher/Cargo.toml
+            cargo fetch --locked --manifest-path station/native/screen/Cargo.toml
+          fi
+          (cargo test --manifest-path station/native/launcher/Cargo.toml --locked ${offline[@]+"${offline[@]}"} -- --test-threads=1) > "$RUNNER_TEMP/launcher-test.log" 2>&1 &
           pid_launcher=$!
-          (cargo test --manifest-path station/native/screen/Cargo.toml --locked -- --test-threads=1) > "$RUNNER_TEMP/screen-test.log" 2>&1 &
+          (cargo test --manifest-path station/native/screen/Cargo.toml --locked ${offline[@]+"${offline[@]}"} -- --test-threads=1) > "$RUNNER_TEMP/screen-test.log" 2>&1 &
           pid_screen=$!
           rc_launcher=0
           rc_screen=0
@@ -6266,7 +6286,7 @@ jobs:
           }
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 20
+          fetch-depth: 1
           sparse-checkout: &pion-app-win-paths |
             /.github/
             /.node-version
@@ -6310,7 +6330,7 @@ jobs:
         run: rm -rf .git
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 20
+          fetch-depth: 1
           sparse-checkout: *pion-app-win-paths
           sparse-checkout-cone-mode: false
         if: steps.checkout.outcome != 'success'
@@ -6620,7 +6640,7 @@ jobs:
           }
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 20
+          fetch-depth: 1
           sparse-checkout: *pion-app-win-paths
           sparse-checkout-cone-mode: false
         id: checkout
@@ -6631,7 +6651,7 @@ jobs:
         run: rm -rf .git
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 20
+          fetch-depth: 1
           sparse-checkout: *pion-app-win-paths
           sparse-checkout-cone-mode: false
         if: steps.checkout.outcome != 'success'

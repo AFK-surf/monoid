@@ -383,13 +383,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           sparse-checkout: |
+            .github
             station/native/launcher
             station/native/screen
             station/src/ops
       - name: Cache key (rustc + Cargo.toml + Cargo.lock)
         id: cargo-key
         run: |
-          k="$({ rustc -vV; echo "test-debug=0"; cat station/native/launcher/Cargo.toml station/native/launcher/Cargo.lock station/native/screen/Cargo.toml station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
+          k="$({ rustc -vV; echo "test-debug=0;mtimes=1"; cat station/native/launcher/Cargo.toml station/native/launcher/Cargo.lock station/native/screen/Cargo.toml station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
           test "${#k}" -eq 32
           echo "key=launcher-windows-$k" >> "$GITHUB_OUTPUT"
       - id: launcher-cache
@@ -402,6 +403,18 @@ jobs:
             station/native/screen/target
           key: ${{ steps.cargo-key.outputs.key }}
           restore-keys: launcher-windows-
+      - name: Restore cached source mtimes
+        if: steps.launcher-cache.outputs.cache-hit != 'true' && steps.launcher-cache.outputs.cache-matched-key != ''
+        run: |
+          PY=""
+          for py in python3 python; do
+            if "$py" -c 'import sys' >/dev/null 2>&1; then PY="$py"; break; fi
+          done
+          if [ -n "$PY" ]; then
+            "$PY" .github/cargo_mtime.py crate-restore station/native/launcher/target station/native/screen/target
+          else
+            echo "crate-restore skipped (no working python3/python interpreter)" >&2
+          fi
       - name: Warm launcher and screen Cargo test targets
         if: steps.launcher-cache.outputs.cache-hit != 'true'
         env:
@@ -411,9 +424,9 @@ jobs:
         run: |
           cargo fetch --locked --manifest-path station/native/launcher/Cargo.toml
           cargo fetch --locked --manifest-path station/native/screen/Cargo.toml
-          (cargo test --no-run --manifest-path station/native/launcher/Cargo.toml --locked) > "$RUNNER_TEMP/launcher-build.log" 2>&1 &
+          (cargo test --no-run --manifest-path station/native/launcher/Cargo.toml --locked --message-format=json-render-diagnostics) > "$RUNNER_TEMP/launcher-build.jsonl" 2> "$RUNNER_TEMP/launcher-build.log" &
           pid_launcher=$!
-          (cargo test --no-run --manifest-path station/native/screen/Cargo.toml --locked) > "$RUNNER_TEMP/screen-build.log" 2>&1 &
+          (cargo test --no-run --manifest-path station/native/screen/Cargo.toml --locked --message-format=json-render-diagnostics) > "$RUNNER_TEMP/screen-build.jsonl" 2> "$RUNNER_TEMP/screen-build.log" &
           pid_screen=$!
           rc_launcher=0
           rc_screen=0
@@ -427,6 +440,17 @@ jobs:
           echo "::endgroup::"
           [ "$rc_launcher" -eq 0 ] || { echo "::error::launcher build failed ($rc_launcher)"; exit "$rc_launcher"; }
           [ "$rc_screen" -eq 0 ] || { echo "::error::screen build failed ($rc_screen)"; exit "$rc_screen"; }
+          PY=""
+          for py in python3 python; do
+            if "$py" -c 'import sys' >/dev/null 2>&1; then PY="$py"; break; fi
+          done
+          if [ -n "$PY" ]; then
+            "$PY" .github/cargo_mtime.py crate-record station/native/launcher/target "$RUNNER_TEMP/launcher-build.jsonl"
+            "$PY" .github/cargo_mtime.py crate-record station/native/screen/target "$RUNNER_TEMP/screen-build.jsonl"
+          else
+            echo "crate-record skipped (no working python3/python interpreter)" >&2
+          fi
+          rm -f "$RUNNER_TEMP/launcher-build.jsonl" "$RUNNER_TEMP/screen-build.jsonl"
           find station/native/launcher/target station/native/screen/target -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
           find station/native/launcher/target station/native/screen/target -type f -name '*.pdb' -delete 2>/dev/null || true
       - if: steps.launcher-cache.outputs.cache-hit != 'true'
