@@ -11,6 +11,19 @@ test "CoreSimulator publishes only booted UUIDs and gives visionOS its public na
   debug_assert(simulator_screen_id("simulator%3A01234567-89AB-CDEF-0000-123456789ABC") == Some(found[0].id),"encoded screen IDs round-trip")
 }
 
+test "CoreSimulator lookup matches percent-encoded and canonical simulator screen IDs" {
+  let raw = "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-18-2\":[{\"udid\":\"01234567-89AB-CDEF-0000-123456789ABC\",\"state\":\"Booted\",\"name\":\"iPhone 16\"}]}}"
+  let found = decode_simulator_screens(raw,123L)
+  let upper = find_simulator_screen(found,"simulator%3A01234567-89AB-CDEF-0000-123456789ABC")
+  let lower = find_simulator_screen(found,"simulator%3a01234567-89AB-CDEF-0000-123456789ABC")
+  let plain = find_simulator_screen(found,"simulator:01234567-89AB-CDEF-0000-123456789ABC")
+  debug_assert(match upper { Some(d) => d.id == found[0].id; None => false },"uppercase %3A matches booted simulator")
+  debug_assert(match lower { Some(d) => d.id == found[0].id; None => false },"lowercase %3a matches booted simulator")
+  debug_assert(match plain { Some(d) => d.id == found[0].id; None => false },"decoded ID matches booted simulator")
+  debug_assert(find_simulator_screen(found,"simulator%3A01234567-89AB-CDEF-0000-123456789AAA").is_none(),"missing simulator returns None")
+  debug_assert(find_simulator_screen(found,"not-a-simulator").is_none(),"invalid screen ID returns None")
+}
+
 test "CoreSimulator location validation and finger release follow the member wire" {
   debug_assert(simulator_point(" -25.04, 121.56 ") == Some("-25.04,121.56"),"valid coordinates are normalized")
   debug_assert(simulator_point("25.04,-180.1").is_none(),"longitude beyond 180 is invalid")
