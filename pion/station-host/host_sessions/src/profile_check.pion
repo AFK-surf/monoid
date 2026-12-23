@@ -147,6 +147,13 @@ enum StatusRead {
   Ended
 }
 
+// How `status_read_loop` stopped: both streams closed, `stop_when` matched, or deadline/cancellation interrupted it.
+enum StatusReadEnd {
+  Ended
+  Matched
+  Interrupted
+}
+
 // How long a read of a status command's stream waits for it (ms).
 let STATUS_READ_WAIT_MS : Int = 100
 
@@ -161,29 +168,52 @@ fn status_read_loop(
   deadline : Int64,
   stopped : () -> Bool,
   stop_when : (String, String) -> Bool,
-) -> (String, String) {
+) -> (String, String, StatusReadEnd) {
   let out_sb = StringBuilder::new()
   let err_sb = StringBuilder::new()
   let mut out_ended = false
   let mut err_ended = false
-  while !(out_ended && err_ended) && now_ms() < deadline && !stopped() {
+  let mut matched = false
+  let mut interrupted = false
+  while !(out_ended && err_ended) {
+    let cur = now_ms()
+    if cur >= deadline || stopped() {
+      interrupted = true
+      break
+    }
+    let rem = deadline - cur
+    let wait = if rem < STATUS_READ_WAIT_MS.to_int64() { rem.to_int() } else { STATUS_READ_WAIT_MS }
     if !err_ended {
-      match read_err(if out_ended { STATUS_READ_WAIT_MS } else { 0 }) {
+      match read_err(if out_ended { wait } else { 0 }) {
         StatusRead::Chunk(s) => err_sb.write_string(s)
         StatusRead::Quiet => ()
         StatusRead::Ended => err_ended = true
       }
     }
     if !out_ended {
-      match read_out(STATUS_READ_WAIT_MS) {
+      match read_out(wait) {
         StatusRead::Chunk(s) => out_sb.write_string(s)
         StatusRead::Quiet => ()
         StatusRead::Ended => out_ended = true
       }
     }
-    if stop_when(out_sb.to_string(), err_sb.to_string()) { break }
+    if stop_when(out_sb.to_string(), err_sb.to_string()) {
+      if stopped() || now_ms() >= deadline {
+        interrupted = true
+      } else {
+        matched = true
+      }
+      break
+    }
   }
-  (out_sb.to_string(), err_sb.to_string())
+  let end = if matched {
+    StatusReadEnd::Matched
+  } else if interrupted || !(out_ended && err_ended) {
+    StatusReadEnd::Interrupted
+  } else {
+    StatusReadEnd::Ended
+  }
+  (out_sb.to_string(), err_sb.to_string(), end)
 }
 
 // What a runtime's status command (`codex login status`, `grok models`, `devin auth status`, `kiro-cli whoami`) said of
@@ -223,9 +253,8 @@ fn run_status_cmd(
   let child = match proc::child_spawn(w, run_argv, options) { Ok(c) => c; Err(_) => return None }
   if stdin_str != "" { let _ = proc::child_write_stdin_str(w, child, stdin_str) }
   proc::child_close_stdin(w, child)
-  let ended : Array[Bool] = [false]
   let deadline = clock_monotonic_us() / 1000L + deadline_ms
-  let (out, err) = status_read_loop(
+  let (out, err, read_end) = status_read_loop(
     fn(ms : Int) -> StatusRead {
       match proc::child_read_stderr_timeout(w, child, 65536, ms) {
         Ok(Data(b)) => StatusRead::Chunk(b.to_string())
@@ -237,7 +266,7 @@ fn run_status_cmd(
       match proc::child_read_stdout_timeout(w, child, 65536, ms) {
         Ok(Data(b)) => StatusRead::Chunk(b.to_string())
         Ok(Timeout) => StatusRead::Quiet
-        _ => { ended[0] = true; StatusRead::Ended }
+        _ => StatusRead::Ended
       }
     },
     fn() -> Int64 { clock_monotonic_us() / 1000L },
@@ -249,7 +278,12 @@ fn run_status_cmd(
   // closes its output on its way out (coreutils' `close_stdout`), and one killed in that moment says no code at all;
   // only one still running then is ended with its tree)
   let mut status : Option[Result[proc::ExitStatus, String]] = None
-  if ended[0] {
+  let (matched, ended_all) = match read_end {
+    StatusReadEnd::Matched => (true, false)
+    StatusReadEnd::Ended => (false, true)
+    StatusReadEnd::Interrupted => (false, false)
+  }
+  if ended_all {
     while status.is_none() && clock_monotonic_us() / 1000L < deadline && !host_runtime::cancelled(stop) {
       match proc::child_try_wait(w, child) {
         Ok(Some(st)) => status = Some(Ok(st))
@@ -259,9 +293,12 @@ fn run_status_cmd(
     }
   }
   let _ = proc::child_kill_tree(w, child)
-  let status = match status { Some(st) => st; None => match proc::child_wait(w, child) { Ok(st) => Ok(st); Err(e) => Err(e.to_string()) } }
+  let waited = match status { Some(st) => st; None => match proc::child_wait(w, child) { Ok(st) => Ok(st); Err(e) => Err(e.to_string()) } }
   proc::child_close(w, child)
-  let code = match status { Ok(Exited(c)) => c; _ => -1 }
+  if host_runtime::cancelled(stop) || (!matched && (!ended_all || status.is_none())) {
+    return None
+  }
+  let code = match waited { Ok(Exited(c)) => c; _ => -1 }
   Some((code, out, err))
 }
 

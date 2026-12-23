@@ -46,6 +46,11 @@ async function printUsage() {
     process.stdout.write('Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth\n\nWaiting for authentication (timeout 60s)...\n');
     await new Promise(() => {});
   }
+  if (process.env.FAKE_AGY_USAGE_EXIT) {
+    const mode = process.env.FAKE_AGY_USAGE_EXIT;
+    if (mode === 'SIGKILL') process.kill(process.pid, 'SIGKILL');
+    process.exit(Number(mode));
+  }
   if (process.env.FAKE_AGY_USAGE_ERROR) {
     const err = process.env.FAKE_AGY_USAGE_ERROR;
     process.stderr.write(`error: ${err}\n`);

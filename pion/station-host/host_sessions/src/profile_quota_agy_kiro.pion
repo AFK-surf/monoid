@@ -273,7 +273,8 @@ fn has_word_eof(lower : String) -> Bool {
 }
 
 // The status of a provider in trouble that `text` names (agy-quota.ts's
-// `/\bHTTP\s+(429|5\d\d)\b|\bstatus(?:\s+code)?[:=\s]+(429|5\d\d)\b/i`, its first match), if any.
+// `/\bHTTP\s+(429|5\d\d)\b|\bstatus(?:\s+code)?[:=\s]+(429|5\d\d)\b|(?:(?<!\w)"code"|\bcode)[ \t\r\n]*:[ \t\r\n]*(429|5\d\d)\b/i`,
+// its first match), if any.
 fn agy_trouble_status(text : String) -> Option[Int] {
   let b = station_common::ascii_lower(text).to_bytes()
   let n = b.length()
@@ -294,6 +295,15 @@ fn agy_trouble_status(text : String) -> Option[Int] {
     if d(0) < 0 || d(1) < 0 || d(2) < 0 || word(i + 3) { return None }
     let v = d(0) * 100 + d(1) * 10 + d(2)
     if v == 429 || (v >= 500 && v <= 599) { Some(v) } else { None }
+  }
+  let ascii_space = fn(i : Int) -> Bool { let c = at(i); c == 32 || c == 9 || c == 10 || c == 13 }
+  let after_colon = fn(from : Int) -> Option[Int] {
+    let mut j = from
+    while ascii_space(j) { j = j + 1 }
+    if at(j) != 58 { return None }
+    j = j + 1
+    while ascii_space(j) { j = j + 1 }
+    code(j)
   }
   for i in 0..<n {
     if word(i - 1) { continue }
@@ -317,6 +327,12 @@ fn agy_trouble_status(text : String) -> Option[Int] {
       }
       match after_sep(i + 6) { Some(v) => return Some(v); None => () }
     }
+    if lit(i, "\"code\"") {
+      match after_colon(i + 6) { Some(v) => return Some(v); None => () }
+    }
+    if lit(i, "code") {
+      match after_colon(i + 4) { Some(v) => return Some(v); None => () }
+    }
   }
   None
 }
@@ -328,6 +344,7 @@ fn agy_network_failure(text : String) -> Bool {
   lower.contains("connection reset") ||
   lower.contains("no such host") ||
   lower.contains("i/o timeout") ||
+  lower.contains("context canceled") ||
   lower.contains("context deadline exceeded") ||
   lower.contains("tls handshake timeout") ||
   lower.contains("network is unreachable") ||
@@ -480,17 +497,16 @@ fn agy_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, h
     return base_codec::json_obj(fs)
   }
   match agy_usage_run(w, stop, home, deadline_ms, cmd=cmd, data=data, profile_id=profile_id) {
-    Some((_, stdout, stderr)) => {
+    Some((code, stdout, stderr)) => {
+      if code != 0 && stdout.trim() == "" && stderr.trim() == "" {
+        return quota_unanswered(words.tr("station.quota.unreachable", []), now)
+      }
       if direct {
         match agy_direct_read(w, stop, data, home, stdout, stderr, words, now, profile_id=profile_id) { Some(q) => return q; None => () }
       }
       agy_quota_of_output(stdout, stderr, words, now, company=agy_company_sign_in(w, home))
     }
-    None => {
-      let fs = make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now)
-      fs.push(("unanswered", base_codec::json_bool(true)))
-      base_codec::json_obj(fs)
-    }
+    None => quota_unanswered(words.tr("station.quota.unreachable", []), now)
   }
 }
 
