@@ -3978,7 +3978,7 @@ jobs:
           set -euo pipefail
           shell_dir_file="$RUNNER_TEMP/shell-apple-station-dir"
           node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
-          node scripts/native.ts ensure runner:darwin-arm64 & p_runner=$!
+          ( node scripts/native.ts fetch runner darwin-arm64 >/dev/null || node scripts/native.ts ensure runner:darwin-arm64 ) & p_runner=$!
           ( command -v zstd >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet zstd ) & p_zstd=$!
           rc=0
           wait "$p_shell" || rc=1
@@ -4110,7 +4110,7 @@ jobs:
           cli_dir_file="$RUNNER_TEMP/cli-darwin-arm64-dir"
           rm -f "$cli_dir_file"
           node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
-          node scripts/native.ts ensure runner:darwin-arm64 & p_runner=$!
+          ( node scripts/native.ts fetch runner darwin-arm64 >/dev/null || node scripts/native.ts ensure runner:darwin-arm64 ) & p_runner=$!
           node scripts/native.ts fetch cli darwin-arm64 > "$cli_dir_file" & p_cli=$!
           rc=0
           cli_rc=0
@@ -4429,7 +4429,7 @@ jobs:
           set -euo pipefail
           shell_dir_file="$RUNNER_TEMP/shell-apple-station-dir"
           node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
-          node scripts/native.ts ensure runner:darwin-arm64 & p_runner=$!
+          ( node scripts/native.ts fetch runner darwin-arm64 >/dev/null || node scripts/native.ts ensure runner:darwin-arm64 ) & p_runner=$!
           ( command -v zstd >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet zstd ) & p_zstd=$!
           rc=0
           wait "$p_shell" || rc=1
