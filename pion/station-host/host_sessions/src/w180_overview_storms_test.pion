@@ -286,10 +286,17 @@ fn w180_sim_60s(base_policy : Bool) -> W180BenchResult {
   let rows : Array[base_codec::Json] = []
   for i in 0..<40 {
     let used = if i == 2 { 99 } else if i == 0 { 20 } else { 30 }
+    let mut check = base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(3590000L))])
+    let mut quota = sched_j(w175_quota(used, "9000000"))
+    // Give the kind-4 cross-hour rollover rows distinct plans so __quotaNewer legitimately flips true -> false.
+    if i == 10 || i == 12 {
+      check = with_key(check, "plan", base_codec::json_str("pro"))
+      quota = with_key(quota, "plan", base_codec::json_str("max"))
+    }
     rows.push(base_codec::json_obj([
       ("id", base_codec::json_str("p" + i.to_string())),
-      ("check", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(3590000L))])),
-      ("quota", sched_j(w175_quota(used, "9000000"))),
+      ("check", check),
+      ("quota", quota),
     ]))
   }
   let stream = W175Stream::new(w175_profiles(rows))
@@ -377,7 +384,11 @@ fn w180_sim_60s(base_policy : Bool) -> W180BenchResult {
     } else if kind == 3 {
       if base_policy { t.accounts_changed(at) }
     } else if kind == 4 {
-      let next_check = base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(7200000L))])
+      let next_check = base_codec::json_obj([
+        ("state", base_codec::json_str("ok")),
+        ("checkedAt", sql_db::int64_to_json(7200000L)),
+        ("plan", base_codec::json_str("pro")),
+      ])
       rows[idx] = with_key(rows[idx], "check", next_check)
       if base_policy { t.accounts_changed(at) } else { t.accounts_changed_background(at) }
     }

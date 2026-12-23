@@ -785,3 +785,128 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   debug_assert(saw_full && saw_patch, "both table and row streams delivered")
   db.close()
 }
+
+test "parity(profilePatch): __quotaNewer only flips for distinct non-empty plans" (w : World) {
+  station_sys::set_world(w)
+  let inbox = host_mesh::PlaneInbox::new()
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
+    sub: "u1",
+    email: "lin@example.com",
+    name: "Lin",
+    role: "owner",
+    workspace: "w1",
+    device: "d1",
+    home: true,
+    lock_base: None,
+    lock_proof: None,
+  }
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let events = open_member_events("", db, None)
+  events.shared.told = Some(Map::new())
+  let ask = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1&overviewPatch=1&profilePatch=1", "{}", "", 51L, inbox)
+  events.open(ask, fn(_v : host_mesh::Viewer) -> Option[String] { None })
+  match inbox.input.try_recv() {
+    Ok(Some(Streamed(tok, status, _, _, _))) => debug_assert(tok == 51L && status == 200, "expected Streamed 200")
+    _ => panic("expected Streamed 200")
+  }
+  let silent_cases : Array[(String, String, String)] = [
+    ("identical", ",\"plan\":\"max_20x\"", ",\"plan\":\"max_20x\""),
+    ("trimmed identical", ",\"plan\":\" max_20x \"", ",\"plan\":\"max_20x\""),
+    ("ascii ws identical", ",\"plan\":\" \\t\\r\\npro\\n \"", ",\"plan\":\"pro\""),
+    ("both missing", "", ""),
+    ("check missing", "", ",\"plan\":\"max_20x\""),
+    ("quota missing", ",\"plan\":\"max_20x\"", ""),
+    ("check empty", ",\"plan\":\"\"", ",\"plan\":\"max_20x\""),
+    ("quota whitespace", ",\"plan\":\"max_20x\"", ",\"plan\":\"   \""),
+    ("check null", ",\"plan\":null", ",\"plan\":\"max_20x\""),
+    ("quota number", ",\"plan\":\"max_20x\"", ",\"plan\":123"),
+  ]
+  for tc in silent_cases {
+    let ov1 = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\"" + tc.1 + ",\"checkedAt\":200},\"quota\":{\"state\":\"ok\"" + tc.2 + ",\"checkedAt\":100}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+    let ov2 = ov1.replace("\"checkedAt\":100", "\"checkedAt\":300")
+    let ov3 = ov1.replace("\"checkedAt\":100", "\"checkedAt\":50")
+    events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(ov1) })
+    let _ = inbox.input.try_recv()
+    for next in [ov2, ov3] {
+      debug_assert(compute_overview_patch(ov1, next, profile_patch=true).is_none(), tc.0 + ": must not compute patch")
+      events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(next) })
+      match inbox.input.try_recv() {
+        Ok(Some(More(_, text, _))) => panic(tc.0 + ": unexpected SSE overview-patch: " + text)
+        Ok(Some(_)) => panic(tc.0 + ": unexpected SSE frame")
+        _ => ()
+      }
+    }
+  }
+  let distinct_cases : Array[(String, String, String)] = [
+    ("Pro vs Max", ",\"plan\":\"Pro\"", ",\"plan\":\"Max\""),
+    ("case-sensitive pro vs Pro", ",\"plan\":\"pro\"", ",\"plan\":\"Pro\""),
+    ("unicode nbsp pro vs \\u00a0pro", ",\"plan\":\"pro\"", ",\"plan\":\"\\u00a0pro\""),
+  ]
+  for tc in distinct_cases {
+    let ov1 = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\"" + tc.1 + ",\"checkedAt\":200},\"quota\":{\"state\":\"ok\"" + tc.2 + ",\"checkedAt\":100}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+    let ov2 = ov1.replace("\"checkedAt\":100", "\"checkedAt\":300")
+    let ov3 = ov1.replace("\"checkedAt\":100", "\"checkedAt\":50")
+    events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(ov1) })
+    let _ = inbox.input.try_recv()
+    events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(ov2) })
+    match inbox.input.try_recv() {
+      Ok(Some(More(_, text, _))) => debug_assert(text.contains("event: overview-patch\n") && text.contains("\"profilesPatch\""), tc.0 + ": qa>ca crossing emits overview-patch: " + text)
+      _ => panic(tc.0 + ": expected overview-patch on qa>ca crossing")
+    }
+    events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(ov3) })
+    match inbox.input.try_recv() {
+      Ok(Some(More(_, text, _))) => debug_assert(text.contains("event: overview-patch\n") && text.contains("\"profilesPatch\""), tc.0 + ": qa<ca crossing emits overview-patch: " + text)
+      _ => panic(tc.0 + ": expected overview-patch on qa<ca crossing")
+    }
+  }
+  // First-check SSE regressions (no plans, quota.checkedAt=100):
+  // absent -> 0 silent; 0 -> 200, absent -> 200, 200 -> 0 emit profilesPatch; 200 -> 300 & quota 100 -> 350 silent.
+  let fc_absent = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"checkedAt\":100}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  let fc_zero = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":0},\"quota\":{\"state\":\"ok\",\"checkedAt\":100}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  let fc_200 = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":200},\"quota\":{\"state\":\"ok\",\"checkedAt\":100}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  let fc_300 = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":300},\"quota\":{\"state\":\"ok\",\"checkedAt\":100}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  let fc_300_q350 = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"check\":{\"state\":\"ok\",\"checkedAt\":300},\"quota\":{\"state\":\"ok\",\"checkedAt\":350}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_absent) })
+  let _ = inbox.input.try_recv()
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_zero) })
+  match inbox.input.try_recv() {
+    Ok(Some(More(_, text, _))) => panic("absent -> 0 must stay silent, got: " + text)
+    Ok(Some(_)) => panic("absent -> 0 emitted unexpected frame")
+    _ => ()
+  }
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_200) })
+  match inbox.input.try_recv() {
+    Ok(Some(More(_, text, _))) => debug_assert(text.contains("event: overview-patch\n") && text.contains("\"profilesPatch\""), "0 -> 200 emits profilesPatch: " + text)
+    _ => panic("expected overview-patch for 0 -> 200")
+  }
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_300) })
+  match inbox.input.try_recv() {
+    Ok(Some(More(_, text, _))) => panic("200 -> 300 must stay silent, got: " + text)
+    Ok(Some(_)) => panic("200 -> 300 emitted unexpected frame")
+    _ => ()
+  }
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_300_q350) })
+  match inbox.input.try_recv() {
+    Ok(Some(More(_, text, _))) => panic("quota 100 -> 350 same hour must stay silent, got: " + text)
+    Ok(Some(_)) => panic("quota 100 -> 350 emitted unexpected frame")
+    _ => ()
+  }
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_zero) })
+  match inbox.input.try_recv() {
+    Ok(Some(More(_, text, _))) => debug_assert(text.contains("event: overview-patch\n") && text.contains("\"profilesPatch\""), "200 -> 0 emits profilesPatch: " + text)
+    _ => panic("expected overview-patch for 200 -> 0")
+  }
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_absent) })
+  match inbox.input.try_recv() {
+    Ok(Some(More(_, text, _))) => panic("0 -> absent must stay silent, got: " + text)
+    Ok(Some(_)) => panic("0 -> absent emitted unexpected frame")
+    _ => ()
+  }
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(fc_200) })
+  match inbox.input.try_recv() {
+    Ok(Some(More(_, text, _))) => debug_assert(text.contains("event: overview-patch\n") && text.contains("\"profilesPatch\""), "absent -> 200 emits profilesPatch: " + text)
+    _ => panic("expected overview-patch for absent -> 200")
+  }
+  db.close()
+}

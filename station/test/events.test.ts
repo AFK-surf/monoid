@@ -3190,6 +3190,150 @@ test("profilePatch falls back to set.profiles on visibility field change and pre
   }
 });
 
+test("__quotaNewer only flips when check.plan and quota.plan are distinct non-empty strings", async () => {
+  const makeState = (checkPlan: unknown, quotaPlan: unknown, checkAt: number, quotaAt: number, hasCheckPlan: boolean, hasQuotaPlan: boolean) => {
+    const check: Record<string, unknown> = { state: "ok", checkedAt: checkAt };
+    const quota: Record<string, unknown> = { state: "ok", checkedAt: quotaAt };
+    if (hasCheckPlan) check.plan = checkPlan;
+    if (hasQuotaPlan) quota.plan = quotaPlan;
+    return { profiles: [{ id: "p1", runtime: "claude", check, quota }, { id: "p2", runtime: "claude" }] };
+  };
+  const silentCases: Array<[string, boolean, unknown, boolean, unknown]> = [
+    ["identical", true, "max_20x", true, "max_20x"],
+    ["trimmed identical", true, " max_20x ", true, "max_20x"],
+    ["ascii ws identical", true, " \t\r\npro\n ", true, "pro"],
+    ["both missing", false, undefined, false, undefined],
+    ["check missing", false, undefined, true, "max_20x"],
+    ["quota missing", true, "max_20x", false, undefined],
+    ["check empty", true, "", true, "max_20x"],
+    ["quota empty", true, "max_20x", true, ""],
+    ["check whitespace", true, "   ", true, "max_20x"],
+    ["quota whitespace", true, "max_20x", true, "   "],
+    ["check null", true, null, true, "max_20x"],
+    ["quota number", true, "max_20x", true, 123],
+    ["check bool", true, true, true, "max_20x"],
+    ["quota array", true, "max_20x", true, ["max_20x"]],
+  ];
+  for (const [label, hasC, cPlan, hasQ, qPlan] of silentCases) {
+    const s1 = makeState(cPlan, qPlan, 200, 100, hasC, hasQ);
+    const s2 = makeState(cPlan, qPlan, 200, 300, hasC, hasQ);
+    const s3 = makeState(cPlan, qPlan, 200, 50, hasC, hasQ);
+    const c1 = overviewComparable(s1);
+    const c2 = overviewComparable(s2);
+    const c3 = overviewComparable(s3);
+    assert.equal(Object.hasOwn(JSON.parse(c1).profiles[0], "__quotaNewer"), false, `${label}: before omits __quotaNewer`);
+    assert.equal(Object.hasOwn(JSON.parse(c2).profiles[0], "__quotaNewer"), false, `${label}: after omits __quotaNewer`);
+    assert.equal(Object.hasOwn(JSON.parse(c3).profiles[0], "__quotaNewer"), false, `${label}: back omits __quotaNewer`);
+    assert.equal(c1, c2, `${label}: normalized before==after`);
+    assert.equal(c2, c3, `${label}: normalized after==back`);
+    const { events } = setup(testClock().clock);
+    let current = s1;
+    events.follow({ overview: async () => structuredClone(current) });
+    const stream = reader((await events.open({ ...viewer("lin@example.com"), device: "d-qn" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+    try {
+      events.overviewChanged();
+      await settle();
+      for (const next of [s2, s3]) {
+        current = next;
+        events.overviewChanged();
+        await settle();
+        assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 0, `${label}: must not emit overview-patch`);
+      }
+    } finally {
+      await stream.close();
+    }
+  }
+  const distinctCases: Array<[string, string, string]> = [
+    ["Pro vs Max", "Pro", "Max"],
+    ["case-sensitive pro vs Pro", "pro", "Pro"],
+    ["unicode nbsp pro vs \\u00a0pro", "pro", "\u00a0pro"],
+    ["unicode nbsp-only check", "\u00a0", "pro"],
+  ];
+  for (const [label, cPlan, qPlan] of distinctCases) {
+    const s1 = makeState(cPlan, qPlan, 200, 100, true, true);
+    const s2 = makeState(cPlan, qPlan, 200, 300, true, true);
+    const s3 = makeState(cPlan, qPlan, 200, 50, true, true);
+    assert.equal(JSON.parse(overviewComparable(s1)).profiles[0].__quotaNewer, false, `${label}: before false`);
+    assert.equal(JSON.parse(overviewComparable(s2)).profiles[0].__quotaNewer, true, `${label}: after true`);
+    assert.equal(JSON.parse(overviewComparable(s3)).profiles[0].__quotaNewer, false, `${label}: back false`);
+    const { events } = setup(testClock().clock);
+    let current = s1;
+    events.follow({ overview: async () => structuredClone(current) });
+    const stream = reader((await events.open({ ...viewer("lin@example.com"), device: "d-qn" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+    try {
+      events.overviewChanged();
+      await settle();
+      current = s2;
+      events.overviewChanged();
+      await settle();
+      const first = stream.got.filter((e) => e.event === "overview-patch");
+      assert.equal(first.length, 1, `${label}: qa>ca emits overview-patch`);
+      assert.equal(first[0]!.data.profilesPatch?.set?.[0]?.id, "p1", `${label}: qa>ca emits profilesPatch`);
+      current = s3;
+      events.overviewChanged();
+      await settle();
+      const second = stream.got.filter((e) => e.event === "overview-patch");
+      assert.equal(second.length, 2, `${label}: qa<ca emits overview-patch`);
+      assert.equal(second[1]!.data.profilesPatch?.set?.[0]?.id, "p1", `${label}: qa<ca emits profilesPatch`);
+    } finally {
+      await stream.close();
+    }
+  }
+});
+
+test("first check.checkedAt transitions (0/absent <-> nonzero) emit profilesPatch while nonzero ticks stay silent", async () => {
+  const mk = (checkAt: number | undefined, quotaAt: number) => ({
+    profiles: [
+      {
+        id: "p1",
+        runtime: "claude",
+        check: checkAt === undefined ? { state: "ok" } : { state: "ok", checkedAt: checkAt },
+        quota: { state: "ok", checkedAt: quotaAt },
+      },
+      { id: "p2", runtime: "claude" },
+    ],
+  });
+  const sAbsent = mk(undefined, 100);
+  const sZero = mk(0, 100);
+  const s200 = mk(200, 100);
+  const s300 = mk(300, 100);
+  const s300q350 = mk(300, 350);
+  assert.equal(overviewComparable(sAbsent), overviewComparable(sZero), "absent == 0");
+  assert.notEqual(overviewComparable(sZero), overviewComparable(s200), "0 != 200");
+  assert.notEqual(overviewComparable(sAbsent), overviewComparable(s200), "absent != 200");
+  assert.notEqual(overviewComparable(s200), overviewComparable(sZero), "200 != 0");
+  assert.equal(overviewComparable(s200), overviewComparable(s300), "200 == 300");
+  assert.equal(overviewComparable(s300), overviewComparable(s300q350), "300 + quota 100->350 same hour equal");
+
+  const { events } = setup(testClock().clock);
+  let current = sAbsent;
+  events.follow({ overview: async () => structuredClone(current) });
+  const stream = reader((await events.open({ ...viewer("lin@example.com"), device: "d-fc" }, "zh", false, [], [], null, false, [], false, null, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  try {
+    events.overviewChanged();
+    await settle();
+    const steps: Array<[string, typeof sAbsent, number]> = [
+      ["absent -> 0 silent", sZero, 0],
+      ["0 -> 200 emits", s200, 1],
+      ["200 -> 300 silent", s300, 1],
+      ["quota 100 -> 350 same hour silent", s300q350, 1],
+      ["200 -> 0 emits", sZero, 2],
+      ["0 -> absent silent", sAbsent, 2],
+      ["absent -> 200 emits", s200, 3],
+    ];
+    for (const [label, next, want] of steps) {
+      current = next;
+      events.overviewChanged();
+      await settle();
+      const patches = stream.got.filter((e) => e.event === "overview-patch");
+      assert.equal(patches.length, want, label);
+      if (want > 0) assert.equal(patches[want - 1]!.data.profilesPatch?.set?.[0]?.id, "p1", `${label}: profilesPatch`);
+    }
+  } finally {
+    await stream.close();
+  }
+});
+
 test("profilePatch compares quota.seenAt by hour and sends exact turn readings", async () => {
   const time = testClock();
   const { events } = setup(time.clock);

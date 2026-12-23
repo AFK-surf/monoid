@@ -349,6 +349,23 @@ function profilesStampsDifferNearNow(
   return false;
 }
 
+/// Match Pion `pion_str_trim` (`pion_is_ascii_ws`), which strips only ASCII space, tab, LF, and CR.
+function trimAsciiPlan(s: string): string {
+  return s.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, "");
+}
+
+function hasDistinctPlans(check: unknown, quota: unknown): boolean {
+  if (check === null || typeof check !== "object" || Array.isArray(check)) return false;
+  if (quota === null || typeof quota !== "object" || Array.isArray(quota)) return false;
+  const cRec = check as Record<string, unknown>;
+  const qRec = quota as Record<string, unknown>;
+  if (!Object.hasOwn(cRec, "plan") || !Object.hasOwn(qRec, "plan")) return false;
+  if (typeof cRec.plan !== "string" || typeof qRec.plan !== "string") return false;
+  const cp = trimAsciiPlan(cRec.plan);
+  const qp = trimAsciiPlan(qRec.plan);
+  return cp !== "" && qp !== "" && cp !== qp;
+}
+
 function normalizeProfileComparable(p: unknown, stampsOut?: number[]): unknown {
   if (p === null || typeof p !== "object" || Array.isArray(p)) return p;
   const rec = p as Record<string, unknown>;
@@ -359,7 +376,9 @@ function normalizeProfileComparable(p: unknown, stampsOut?: number[]): unknown {
     const { checkedAt, ...rest } = check as Record<string, unknown>;
     if (typeof checkedAt === "number") checkAt = checkedAt;
     copy ??= { ...rec };
-    copy.check = rest;
+    copy.check = typeof checkedAt === "number" && Number.isFinite(checkedAt) && checkedAt !== 0
+      ? { ...rest, checkedAt: 1 }
+      : rest;
   }
   const quota = rec.quota;
   let quotaAt: number | undefined;
@@ -381,9 +400,9 @@ function normalizeProfileComparable(p: unknown, stampsOut?: number[]): unknown {
       copy.quota = normalized;
     }
   }
-  if (checkAt !== undefined && quotaAt !== undefined) {
+  if (checkAt !== undefined && quotaAt !== undefined && hasDistinctPlans(check, quota)) {
     copy ??= { ...rec };
-    // Preserve `present.ts` plan precedence flip (`quota.checkedAt > check.checkedAt`) without churning on every tick.
+    // Preserve `present.ts` plan precedence flip (`quota.checkedAt > check.checkedAt`) only when both plans are non-empty and differ.
     copy.__quotaNewer = quotaAt > checkAt;
   }
   return copy ?? p;
