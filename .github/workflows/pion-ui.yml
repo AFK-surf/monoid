@@ -125,10 +125,15 @@ jobs:
       ui_smoke: ${{ steps.plan.outputs.ui_smoke }}
       ui_suites: ${{ steps.plan.outputs.ui_suites }}
       cold_ui_pin: ${{ steps.cold-pin.outputs.cold_ui_pin }}
-      py_java_e2e: ${{ steps.py-java-e2e.outputs.py_java_e2e }}
+      py_java: ${{ steps.py-java.outputs.py_java }}
       py_plan: ${{ steps.py-plan.outputs.py_plan }}
       py_sharded: ${{ steps.py-sharded.outputs.py_sharded }}
       py_git_mq: ${{ steps.py-git-mq.outputs.py_git_mq }}
+      py_git_co: ${{ steps.py-git-co.outputs.py_git_co }}
+      py_git_sh: ${{ steps.py-git-sh.outputs.py_git_sh }}
+      core_calls: ${{ steps.core-calls.outputs.core_calls }}
+      static_b: ${{ steps.static-b.outputs.static_b }}
+      static_c: ${{ steps.static-c.outputs.static_c }}
       host: ${{ steps.plan.outputs.host }}
       host_win: ${{ steps.plan.outputs.host_win }}
       client_core_test: ${{ steps.plan.outputs.client_core_test }}
@@ -286,17 +291,17 @@ jobs:
           printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
           echo "Plan mode: ${GITHUB_EVENT_NAME:-branch} ($base..HEAD, $count files): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
 
-      - name: Classify whether test_check_android_java E2E needs to run
-        id: py-java-e2e
+      - name: Classify whether test_check_android_java needs to run
+        id: py-java
         run: |
           if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] && [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
-            echo "py_java_e2e=true" >> "$GITHUB_OUTPUT"
-            echo "py_java_e2e: true (event=${GITHUB_EVENT_NAME:-unknown})"
+            echo "py_java=true" >> "$GITHUB_OUTPUT"
+            echo "py_java: true (event=${GITHUB_EVENT_NAME:-unknown})"
             exit 0
           fi
           if [ ! -f "$RUNNER_TEMP/changed.z.ok" ] || [ ! -f "$RUNNER_TEMP/changed.z" ]; then
-            echo "py_java_e2e=true" >> "$GITHUB_OUTPUT"
-            echo "py_java_e2e: true (no verified diff; fail-closed)"
+            echo "py_java=true" >> "$GITHUB_OUTPUT"
+            echo "py_java: true (no verified diff; fail-closed)"
             exit 0
           fi
           if python3 - "$RUNNER_TEMP/changed.z" <<'PY'
@@ -316,13 +321,13 @@ jobs:
               sys.exit(1)
           paths = [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0") if p]
           hit = any(p in EXACT or p.startswith(PREFIXES) for p in paths)
-          print(f"py_java_e2e: {'true' if hit else 'false'} (checked {len(paths)} changed paths)")
+          print(f"py_java: {'true' if hit else 'false'} (checked {len(paths)} changed paths)")
           sys.exit(1 if hit else 0)
           PY
           then
-            echo "py_java_e2e=false" >> "$GITHUB_OUTPUT"
+            echo "py_java=false" >> "$GITHUB_OUTPUT"
           else
-            echo "py_java_e2e=true" >> "$GITHUB_OUTPUT"
+            echo "py_java=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Classify whether test_ci_plan_pion_ui needs to run
@@ -468,6 +473,212 @@ jobs:
             echo "py_git_mq=false" >> "$GITHUB_OUTPUT"
           else
             echo "py_git_mq=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Classify whether test_prune_pion_git_cache and test_pion_git_checkouts need to run
+        id: py-git-co
+        run: |
+          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] && [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
+            echo "py_git_co=true" >> "$GITHUB_OUTPUT"
+            echo "py_git_co: true (event=${GITHUB_EVENT_NAME:-unknown})"
+            exit 0
+          fi
+          if [ ! -f "$RUNNER_TEMP/changed.z.ok" ] || [ ! -f "$RUNNER_TEMP/changed.z" ]; then
+            echo "py_git_co=true" >> "$GITHUB_OUTPUT"
+            echo "py_git_co: true (no verified diff; fail-closed)"
+            exit 0
+          fi
+          if python3 - "$RUNNER_TEMP/changed.z" <<'PY'
+          import sys
+          EXACT = {
+              "pion/app/scripts/test_prune_pion_git_cache.py",
+              "pion/app/scripts/prune_pion_git_cache.py",
+              "pion/app/scripts/test_pion_git_checkouts.py",
+              "pion/app/scripts/pion_git_checkouts.sh",
+              "pion/app/scripts/win_git_cache.py",
+              ".github/ensure-win-unzip.sh",
+              ".github/workflows/pion-ui.yml",
+              ".github/actions/pion-ui/action.yml",
+              "pion/app/pion.lock",
+              "pion/ui/pion.lock",
+          }
+          try:
+              raw = open(sys.argv[1], "rb").read()
+          except OSError:
+              sys.exit(1)
+          paths = [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0") if p]
+          hit = any(p in EXACT for p in paths)
+          print(f"py_git_co: {'true' if hit else 'false'} (checked {len(paths)} changed paths)")
+          sys.exit(1 if hit else 0)
+          PY
+          then
+            echo "py_git_co=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "py_git_co=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Classify whether test_check_shell_syntax needs to run
+        id: py-git-sh
+        run: |
+          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] && [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
+            echo "py_git_sh=true" >> "$GITHUB_OUTPUT"
+            echo "py_git_sh: true (event=${GITHUB_EVENT_NAME:-unknown})"
+            exit 0
+          fi
+          if [ ! -f "$RUNNER_TEMP/changed.z.ok" ] || [ ! -f "$RUNNER_TEMP/changed.z" ]; then
+            echo "py_git_sh=true" >> "$GITHUB_OUTPUT"
+            echo "py_git_sh: true (no verified diff; fail-closed)"
+            exit 0
+          fi
+          if python3 - "$RUNNER_TEMP/changed.z" <<'PY'
+          import sys
+          EXACT = {
+              "pion/app/scripts/check-shell-syntax.py",
+              "pion/app/scripts/test_check_shell_syntax.py",
+              ".github/workflows/pion-ui.yml",
+          }
+          try:
+              raw = open(sys.argv[1], "rb").read()
+          except OSError:
+              sys.exit(1)
+          paths = [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0") if p]
+          hit = any(
+              p in EXACT or (p.startswith("pion/app/scripts/") and p.endswith(".sh"))
+              for p in paths
+          )
+          print(f"py_git_sh: {'true' if hit else 'false'} (checked {len(paths)} changed paths)")
+          sys.exit(1 if hit else 0)
+          PY
+          then
+            echo "py_git_sh=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "py_git_sh=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Classify whether core_calls native tests need to run
+        id: core-calls
+        run: |
+          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] && [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
+            echo "core_calls=true" >> "$GITHUB_OUTPUT"
+            echo "core_calls: true (event=${GITHUB_EVENT_NAME:-unknown})"
+            exit 0
+          fi
+          if [ ! -f "$RUNNER_TEMP/changed.z.ok" ] || [ ! -f "$RUNNER_TEMP/changed.z" ]; then
+            echo "core_calls=true" >> "$GITHUB_OUTPUT"
+            echo "core_calls: true (no verified diff; fail-closed)"
+            exit 0
+          fi
+          if python3 - "$RUNNER_TEMP/changed.z" <<'PY'
+          import sys
+          EXACT = {
+              "pion/app/pion.lock",
+              "pion/base/packages/shell/native/win_pthread.h",
+              ".github/workflows/pion-ui.yml",
+          }
+          PREFIXES = (
+              "pion/client-core/packages/core_runtime/native/",
+              "pion/client-core/packages/core_abi/native/",
+          )
+          try:
+              raw = open(sys.argv[1], "rb").read()
+          except OSError:
+              sys.exit(1)
+          paths = [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0") if p]
+          hit = any(p in EXACT or p.startswith(PREFIXES) for p in paths)
+          print(f"core_calls: {'true' if hit else 'false'} (checked {len(paths)} changed paths)")
+          sys.exit(1 if hit else 0)
+          PY
+          then
+            echo "core_calls=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "core_calls=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Classify whether static_b native C checks need to run
+        id: static-b
+        run: |
+          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] && [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
+            echo "static_b=true" >> "$GITHUB_OUTPUT"
+            echo "static_b: true (event=${GITHUB_EVENT_NAME:-unknown})"
+            exit 0
+          fi
+          if [ ! -f "$RUNNER_TEMP/changed.z.ok" ] || [ ! -f "$RUNNER_TEMP/changed.z" ]; then
+            echo "static_b=true" >> "$GITHUB_OUTPUT"
+            echo "static_b: true (no verified diff; fail-closed)"
+            exit 0
+          fi
+          if python3 - "$RUNNER_TEMP/changed.z" <<'PY'
+          import sys
+          EXACT = {
+              "pion/client-core/packages/core_runtime/native/env_renamed.h",
+              "pion/client-core/packages/core_runtime/native/core_data_dir.h",
+              ".github/workflows/pion-ui.yml",
+          }
+          PREFIXES = (
+              "pion/client-core/packages/core_abi/native/",
+              "pion/app/packages/core/native/",
+              "pion/app/packages/sfreplay/native/",
+              "pion/app/packages/sfscreens/native/",
+              "pion/app/packages/stillfail/native/",
+              "pion/app/packages/stillfail_host/native/",
+              "pion/app/packages/sf_smoke/native/",
+              "pion/app/native/",
+          )
+          try:
+              raw = open(sys.argv[1], "rb").read()
+          except OSError:
+              sys.exit(1)
+          paths = [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0") if p]
+          hit = any(p in EXACT or p.startswith(PREFIXES) for p in paths)
+          print(f"static_b: {'true' if hit else 'false'} (checked {len(paths)} changed paths)")
+          sys.exit(1 if hit else 0)
+          PY
+          then
+            echo "static_b=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "static_b=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Classify whether static_c native C checks need to run
+        id: static-c
+        run: |
+          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] && [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
+            echo "static_c=true" >> "$GITHUB_OUTPUT"
+            echo "static_c: true (event=${GITHUB_EVENT_NAME:-unknown})"
+            exit 0
+          fi
+          if [ ! -f "$RUNNER_TEMP/changed.z.ok" ] || [ ! -f "$RUNNER_TEMP/changed.z" ]; then
+            echo "static_c=true" >> "$GITHUB_OUTPUT"
+            echo "static_c: true (no verified diff; fail-closed)"
+            exit 0
+          fi
+          if python3 - "$RUNNER_TEMP/changed.z" <<'PY'
+          import sys
+          EXACT = {
+              "pion/client-core/packages/core_runtime/native/env_renamed.h",
+              "pion/client-core/packages/core_runtime/native/core_data_dir.h",
+              "bin/stillfail.ps1",
+              ".github/workflows/pion-ui.yml",
+          }
+          PREFIXES = (
+              "pion/client-core/packages/core_abi/native/",
+              "pion/app/packages/core/native/",
+              "pion/app/packages/stillfail_host/native/",
+              "pion/app/native/",
+          )
+          try:
+              raw = open(sys.argv[1], "rb").read()
+          except OSError:
+              sys.exit(1)
+          paths = [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0") if p]
+          hit = any(p in EXACT or p.startswith(PREFIXES) for p in paths)
+          print(f"static_c: {'true' if hit else 'false'} (checked {len(paths)} changed paths)")
+          sys.exit(1 if hit else 0)
+          PY
+          then
+            echo "static_c=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "static_c=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
@@ -648,10 +859,15 @@ jobs:
           USE_SEED: ${{ steps.pin.outputs.use_seed }}
           TC_CACHE_HIT: ${{ steps.toolchain-cache.outputs.cache-hit }}
           GIT_CACHE_HIT: ${{ steps.git-cache.outputs.cache-hit }}
-          PY_JAVA_E2E: ${{ needs.plan.outputs.py_java_e2e }}
+          PY_JAVA: ${{ needs.plan.outputs.py_java }}
           PY_PLAN: ${{ needs.plan.outputs.py_plan }}
           PY_SHARDED: ${{ needs.plan.outputs.py_sharded }}
           PY_GIT_MQ: ${{ needs.plan.outputs.py_git_mq }}
+          PY_GIT_CO: ${{ needs.plan.outputs.py_git_co }}
+          PY_GIT_SH: ${{ needs.plan.outputs.py_git_sh }}
+          CORE_CALLS: ${{ needs.plan.outputs.core_calls }}
+          STATIC_B: ${{ needs.plan.outputs.static_b }}
+          STATIC_C: ${{ needs.plan.outputs.static_c }}
         run: |
           set -euo pipefail
           # Mark the restored Pion CAS before any pionc build/test starts (save-budget checks files newer than this).
@@ -867,66 +1083,76 @@ jobs:
           PID_STATIC_HERMES=$!
           PENDING=$((PENDING + 1))
 
-          (
-            set -euo pipefail
-            t="$(date +%s)"
-            printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native -x c -
-            printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native -x c++ -
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfreplay/native/pion_sfreplay_trace.c
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfscreens/native/pion_sfscreens_text.c
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/stillfail/native/pion_stillfail_stub.c
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
-            # host_tell reports' borrowed UTF-8 slices: Windows' pure logic, and Android's JNI over a made-up JavaVM (the image's JDK jni.h)
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c -o "$RUNNER_TEMP/stillfail_reports_win_test"
-            "$RUNNER_TEMP/stillfail_reports_win_test"
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
-              pion/app/packages/stillfail_host/native/stillfail_reports_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_reports_android_test"
-            "$RUNNER_TEMP/stillfail_reports_android_test"
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
-              pion/app/packages/stillfail_host/native/stillfail_host_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_host_android_test"
-            "$RUNNER_TEMP/stillfail_host_android_test"
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
-            echo "static_b: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_static_b.txt"
-          ) > "$RUNNER_TEMP/static_b.log" 2>&1 &
-          PID_STATIC_B=$!
-          PENDING=$((PENDING + 1))
+          if [ "${STATIC_B:-true}" = "false" ]; then
+            echo "static_b: skipped (unchanged inputs)" > "$RUNNER_TEMP/static_b.log"
+            echo "static_b: skipped" > "$RUNNER_TEMP/t_static_b.txt"
+          else
+            (
+              set -euo pipefail
+              t="$(date +%s)"
+              printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native -x c -
+              printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native -x c++ -
+              cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
+              cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfreplay/native/pion_sfreplay_trace.c
+              cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfscreens/native/pion_sfscreens_text.c
+              cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/stillfail/native/pion_stillfail_stub.c
+              cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
+              # host_tell reports' borrowed UTF-8 slices: Windows' pure logic, and Android's JNI over a made-up JavaVM (the image's JDK jni.h)
+              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c -o "$RUNNER_TEMP/stillfail_reports_win_test"
+              "$RUNNER_TEMP/stillfail_reports_win_test"
+              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+                pion/app/packages/stillfail_host/native/stillfail_reports_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_reports_android_test"
+              "$RUNNER_TEMP/stillfail_reports_android_test"
+              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+                pion/app/packages/stillfail_host/native/stillfail_host_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_host_android_test"
+              "$RUNNER_TEMP/stillfail_host_android_test"
+              cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
+              echo "static_b: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_static_b.txt"
+            ) > "$RUNNER_TEMP/static_b.log" 2>&1 &
+            PID_STATIC_B=$!
+            PENDING=$((PENDING + 1))
+          fi
 
-          (
-            set -euo pipefail
-            t="$(date +%s)"
-            # the glue as the app compiles it (PION_CORE_IN_PION_APP)
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -DPION_CORE_IN_PION_APP -Ipion/client-core/packages/core_abi/native \
-              -Ipion/app/native -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
-            # the Pion core's place on Windows, where the Hermes core's win_core.c kept its, for every variant (pure logic)
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test"
-            "$RUNNER_TEMP/stillfail_host_win_dir_test"
-            # the voice input's microphone pieces and messages, every platform's (speech_pcm.h, pure C)
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/speech_pcm_test.c -lm -o "$RUNNER_TEMP/speech_pcm_test"
-            "$RUNNER_TEMP/speech_pcm_test"
-            # what the hosts hand the station's installer, Windows' uninstall command (bin/stillfail.ps1's, word for word),
-            # monoid->stillfail station home resolution, and Windows setup.c's station_with_app decision
-            cc -Wall -Werror -Ipion/app/native pion/app/native/station_install_test.c -o "$RUNNER_TEMP/station_install_test"
-            "$RUNNER_TEMP/station_install_test"
-            cc -Wall -Werror -Ipion/app/native pion/app/native/station_uninstall_test.c -o "$RUNNER_TEMP/station_uninstall_test"
-            (cd pion/app && "$RUNNER_TEMP/station_uninstall_test")
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_home_test.c -o "$RUNNER_TEMP/station_home_test"
-            "$RUNNER_TEMP/station_home_test"
-            # what the desktop hosts' local_station says, kept and looked at on a thread of its own (POSIX threads)
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_snap_test.c -lpthread -o "$RUNNER_TEMP/station_snap_test"
-            "$RUNNER_TEMP/station_snap_test"
-            # the station the app runs itself: its release unpacked, its door, its end, the login shell's PATH
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -pthread -Ipion/app/native pion/app/native/station_own_test.c -o "$RUNNER_TEMP/station_own_test"
-            "$RUNNER_TEMP/station_own_test"
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_with_app_test.c -o "$RUNNER_TEMP/station_with_app_test"
-            "$RUNNER_TEMP/station_with_app_test"
-            # the Windows installer's dialog words: LANGID mapping and format safety (setup_lang.h, pure C)
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/setup_lang_test.c -o "$RUNNER_TEMP/setup_lang_test"
-            "$RUNNER_TEMP/setup_lang_test"
-            echo "static_c: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_static_c.txt"
-          ) > "$RUNNER_TEMP/static_c.log" 2>&1 &
-          PID_STATIC_C=$!
-          PENDING=$((PENDING + 1))
+          if [ "${STATIC_C:-true}" = "false" ]; then
+            echo "static_c: skipped (unchanged inputs)" > "$RUNNER_TEMP/static_c.log"
+            echo "static_c: skipped" > "$RUNNER_TEMP/t_static_c.txt"
+          else
+            (
+              set -euo pipefail
+              t="$(date +%s)"
+              # the glue as the app compiles it (PION_CORE_IN_PION_APP)
+              cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -DPION_CORE_IN_PION_APP -Ipion/client-core/packages/core_abi/native \
+                -Ipion/app/native -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
+              # the Pion core's place on Windows, where the Hermes core's win_core.c kept its, for every variant (pure logic)
+              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test"
+              "$RUNNER_TEMP/stillfail_host_win_dir_test"
+              # the voice input's microphone pieces and messages, every platform's (speech_pcm.h, pure C)
+              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/speech_pcm_test.c -lm -o "$RUNNER_TEMP/speech_pcm_test"
+              "$RUNNER_TEMP/speech_pcm_test"
+              # what the hosts hand the station's installer, Windows' uninstall command (bin/stillfail.ps1's, word for word),
+              # monoid->stillfail station home resolution, and Windows setup.c's station_with_app decision
+              cc -Wall -Werror -Ipion/app/native pion/app/native/station_install_test.c -o "$RUNNER_TEMP/station_install_test"
+              "$RUNNER_TEMP/station_install_test"
+              cc -Wall -Werror -Ipion/app/native pion/app/native/station_uninstall_test.c -o "$RUNNER_TEMP/station_uninstall_test"
+              (cd pion/app && "$RUNNER_TEMP/station_uninstall_test")
+              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_home_test.c -o "$RUNNER_TEMP/station_home_test"
+              "$RUNNER_TEMP/station_home_test"
+              # what the desktop hosts' local_station says, kept and looked at on a thread of its own (POSIX threads)
+              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_snap_test.c -lpthread -o "$RUNNER_TEMP/station_snap_test"
+              "$RUNNER_TEMP/station_snap_test"
+              # the station the app runs itself: its release unpacked, its door, its end, the login shell's PATH
+              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -pthread -Ipion/app/native pion/app/native/station_own_test.c -o "$RUNNER_TEMP/station_own_test"
+              "$RUNNER_TEMP/station_own_test"
+              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_with_app_test.c -o "$RUNNER_TEMP/station_with_app_test"
+              "$RUNNER_TEMP/station_with_app_test"
+              # the Windows installer's dialog words: LANGID mapping and format safety (setup_lang.h, pure C)
+              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/setup_lang_test.c -o "$RUNNER_TEMP/setup_lang_test"
+              "$RUNNER_TEMP/setup_lang_test"
+              echo "static_c: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_static_c.txt"
+            ) > "$RUNNER_TEMP/static_c.log" 2>&1 &
+            PID_STATIC_C=$!
+            PENDING=$((PENDING + 1))
+          fi
 
           (
             set -euo pipefail
@@ -964,33 +1190,44 @@ jobs:
             PENDING=$((PENDING + 1))
           fi
 
-          (
-            t="$(date +%s)"
-            if [ "${PY_JAVA_E2E:-true}" = "false" ]; then
-              nice -n 10 env STILLFAIL_SKIP_ANDROID_JAVA_E2E=1 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
-            else
+          if [ "${PY_JAVA:-true}" = "false" ]; then
+            echo "py_java: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_java.log"
+            echo "py_java: skipped" > "$RUNNER_TEMP/t_py_java.txt"
+          else
+            (
+              t="$(date +%s)"
               nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
-            fi
-            echo "py_java: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_java.txt"
-          ) &
-          PID_PY_JAVA=$!
-          PENDING=$((PENDING + 1))
+              echo "py_java: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_java.txt"
+            ) &
+            PID_PY_JAVA=$!
+            PENDING=$((PENDING + 1))
+          fi
 
-          (
-            t="$(date +%s)"
-            nice -n 10 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py' > "$RUNNER_TEMP/py_git_co.log" 2>&1
-            echo "py_git_co: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_co.txt"
-          ) &
-          PID_PY_GIT_CO=$!
-          PENDING=$((PENDING + 1))
+          if [ "${PY_GIT_CO:-true}" = "false" ]; then
+            echo "py_git_co: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_git_co.log"
+            echo "py_git_co: skipped" > "$RUNNER_TEMP/t_py_git_co.txt"
+          else
+            (
+              t="$(date +%s)"
+              nice -n 10 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py' > "$RUNNER_TEMP/py_git_co.log" 2>&1
+              echo "py_git_co: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_co.txt"
+            ) &
+            PID_PY_GIT_CO=$!
+            PENDING=$((PENDING + 1))
+          fi
 
-          (
-            t="$(date +%s)"
-            nice -n 10 python3 pion/app/scripts/test_check_shell_syntax.py > "$RUNNER_TEMP/py_git_sh.log" 2>&1
-            echo "py_git_sh: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_sh.txt"
-          ) &
-          PID_PY_GIT_SH=$!
-          PENDING=$((PENDING + 1))
+          if [ "${PY_GIT_SH:-true}" = "false" ]; then
+            echo "py_git_sh: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_git_sh.log"
+            echo "py_git_sh: skipped" > "$RUNNER_TEMP/t_py_git_sh.txt"
+          else
+            (
+              t="$(date +%s)"
+              nice -n 10 python3 pion/app/scripts/test_check_shell_syntax.py > "$RUNNER_TEMP/py_git_sh.log" 2>&1
+              echo "py_git_sh: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_sh.txt"
+            ) &
+            PID_PY_GIT_SH=$!
+            PENDING=$((PENDING + 1))
+          fi
 
           if [ "${PY_GIT_MQ:-true}" = "false" ]; then
             echo "py_git_mq: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_git_mq.log"
@@ -1160,44 +1397,49 @@ jobs:
                 # PION_CORE_IN_PION_APP, plain, ASan + UBSan, and TSan; read-only on ~/.cache/pion/git so it does not
                 # pollute the git cache; what is invar's own told apart: its listener left allocated once closed, and
                 # `accept_main`'s plain read of the `closed` flag its queue sets atomically)
-                (
-                  set -euo pipefail
-                  t="$(date +%s)"
-                  printf 'leak:mb_listen_open\n' > "$RUNNER_TEMP/lsan.supp"
-                  printf 'race:accept_main\n' > "$RUNNER_TEMP/tsan.supp"
-                  export LSAN_OPTIONS="suppressions=$RUNNER_TEMP/lsan.supp" TSAN_OPTIONS="suppressions=$RUNNER_TEMP/tsan.supp"
-                  REV="$(awk '/AFK-surf\/invar.git/ { f = 1 } f && /^rev = / { gsub(/"/, "", $3); print $3; exit }' pion/app/pion.lock)"
-                  LISTEN="$HOME/.cache/pion/git/checkouts/$REV/packages/host/native/linux_listen.c"
-                  test -f "$LISTEN"
-                  sans() {
-                    T="$1"; SAN="$2"
-                    cc -std=gnu11 -Wall -Wextra -Werror $SAN -Ipion/client-core/packages/core_abi/native pion/client-core/packages/core_runtime/native/core_app_calls_test.c \
-                      "$LISTEN" -lpthread -o "$RUNNER_TEMP/core_app_calls_test_$T"
-                    "$RUNNER_TEMP/core_app_calls_test_$T"
-                    cc -std=gnu11 -Wall -Wextra -Werror $SAN -Ipion/client-core/packages/core_abi/native pion/client-core/packages/core_runtime/native/core_app_calls_open_test.c \
-                      -lpthread -o "$RUNNER_TEMP/core_app_calls_open_test_$T"
-                    "$RUNNER_TEMP/core_app_calls_open_test_$T"
-                    cc -std=c11 -Wall -Wextra -Werror $SAN pion/client-core/packages/core_runtime/native/core_worker_slot_test.c \
-                      -lpthread -o "$RUNNER_TEMP/core_worker_slot_test_$T"
-                    "$RUNNER_TEMP/core_worker_slot_test_$T"
-                  }
-                  ( set -euo pipefail; sans plain "" ) &
-                  PID_PLAIN=$!
-                  ( set -euo pipefail; sans asan "-fsanitize=address,undefined" ) &
-                  PID_ASAN=$!
-                  ( set -euo pipefail; sans tsan "-fsanitize=thread" ) &
-                  PID_TSAN=$!
-                  RC_PLAIN=0; RC_ASAN=0; RC_TSAN=0
-                  wait "$PID_PLAIN" || RC_PLAIN=$?
-                  wait "$PID_ASAN" || RC_ASAN=$?
-                  wait "$PID_TSAN" || RC_TSAN=$?
-                  test "$RC_PLAIN" -eq 0
-                  test "$RC_ASAN" -eq 0
-                  test "$RC_TSAN" -eq 0
-                  echo "core_calls: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_core_calls.txt"
-                ) > "$RUNNER_TEMP/core_calls.log" 2>&1 &
-                PID_CORE_CALLS=$!
-                PENDING=$((PENDING + 1))
+                if [ "${CORE_CALLS:-true}" = "false" ]; then
+                  echo "core_calls: skipped (unchanged inputs)" > "$RUNNER_TEMP/core_calls.log"
+                  echo "core_calls: skipped" > "$RUNNER_TEMP/t_core_calls.txt"
+                else
+                  (
+                    set -euo pipefail
+                    t="$(date +%s)"
+                    printf 'leak:mb_listen_open\n' > "$RUNNER_TEMP/lsan.supp"
+                    printf 'race:accept_main\n' > "$RUNNER_TEMP/tsan.supp"
+                    export LSAN_OPTIONS="suppressions=$RUNNER_TEMP/lsan.supp" TSAN_OPTIONS="suppressions=$RUNNER_TEMP/tsan.supp"
+                    REV="$(awk '/AFK-surf\/invar.git/ { f = 1 } f && /^rev = / { gsub(/"/, "", $3); print $3; exit }' pion/app/pion.lock)"
+                    LISTEN="$HOME/.cache/pion/git/checkouts/$REV/packages/host/native/linux_listen.c"
+                    test -f "$LISTEN"
+                    sans() {
+                      T="$1"; SAN="$2"
+                      cc -std=gnu11 -Wall -Wextra -Werror $SAN -Ipion/client-core/packages/core_abi/native pion/client-core/packages/core_runtime/native/core_app_calls_test.c \
+                        "$LISTEN" -lpthread -o "$RUNNER_TEMP/core_app_calls_test_$T"
+                      "$RUNNER_TEMP/core_app_calls_test_$T"
+                      cc -std=gnu11 -Wall -Wextra -Werror $SAN -Ipion/client-core/packages/core_abi/native pion/client-core/packages/core_runtime/native/core_app_calls_open_test.c \
+                        -lpthread -o "$RUNNER_TEMP/core_app_calls_open_test_$T"
+                      "$RUNNER_TEMP/core_app_calls_open_test_$T"
+                      cc -std=c11 -Wall -Wextra -Werror $SAN pion/client-core/packages/core_runtime/native/core_worker_slot_test.c \
+                        -lpthread -o "$RUNNER_TEMP/core_worker_slot_test_$T"
+                      "$RUNNER_TEMP/core_worker_slot_test_$T"
+                    }
+                    ( set -euo pipefail; sans plain "" ) &
+                    PID_PLAIN=$!
+                    ( set -euo pipefail; sans asan "-fsanitize=address,undefined" ) &
+                    PID_ASAN=$!
+                    ( set -euo pipefail; sans tsan "-fsanitize=thread" ) &
+                    PID_TSAN=$!
+                    RC_PLAIN=0; RC_ASAN=0; RC_TSAN=0
+                    wait "$PID_PLAIN" || RC_PLAIN=$?
+                    wait "$PID_ASAN" || RC_ASAN=$?
+                    wait "$PID_TSAN" || RC_TSAN=$?
+                    test "$RC_PLAIN" -eq 0
+                    test "$RC_ASAN" -eq 0
+                    test "$RC_TSAN" -eq 0
+                    echo "core_calls: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_core_calls.txt"
+                  ) > "$RUNNER_TEMP/core_calls.log" 2>&1 &
+                  PID_CORE_CALLS=$!
+                  PENDING=$((PENDING + 1))
+                fi
                 T_CHK0="$(date +%s)"
                 (
                   t="$(date +%s)"
