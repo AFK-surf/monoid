@@ -304,6 +304,7 @@ jobs:
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Start acquiring shell-station in background
         id: start-shell
         env:
@@ -2012,6 +2013,7 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Start acquiring e2e natives in background
         id: start-natives
         env:
@@ -2415,6 +2417,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           pnpm-save: 'false'
+          allow-preinstalled-node: 'true'
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-token }
@@ -3150,7 +3153,7 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/setup
-        with: { pnpm-cache-scope: station }
+        with: { pnpm-cache-scope: station, allow-preinstalled-node: 'true' }
       - name: Download shared Linux station-host binary
         uses: actions/download-artifact@v8
         with:
@@ -3289,6 +3292,7 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Start acquiring rows-parity natives in background
         id: start-natives
         env:
@@ -4103,7 +4107,7 @@ jobs:
         timeout-minutes: 1
 
       - uses: ./.github/actions/setup
-        with: { pnpm-cache-scope: station, pnpm-save: 'false' }
+        with: { pnpm-cache-scope: station, pnpm-save: 'false', allow-preinstalled-node: 'true' }
 
       - name: Cache pinned Pion toolchain
         if: github.ref == 'refs/heads/main'

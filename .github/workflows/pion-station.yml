@@ -1265,6 +1265,7 @@ jobs:
             /pion/station-host/tests/e2e/
 
       - uses: ./.github/actions/setup
+        with: { allow-preinstalled-node: 'true' }
 
       - name: Download and verify Linux binaries
         env:
@@ -1397,6 +1398,7 @@ jobs:
           sparse-checkout: *station-gate-paths
 
       - uses: ./.github/actions/setup
+        with: { allow-preinstalled-node: 'true' }
 
       - name: Download and verify Linux binaries
         env:
@@ -1665,6 +1667,7 @@ jobs:
           sparse-checkout: *station-gate-paths
 
       - uses: ./.github/actions/setup
+        with: { allow-preinstalled-node: 'true' }
 
       - name: Download and verify Linux binaries
         env:
@@ -1894,6 +1897,7 @@ jobs:
           sparse-checkout: *station-gate-paths
 
       - uses: ./.github/actions/setup
+        with: { allow-preinstalled-node: 'true' }
 
       - name: Restore Linux gate natives
         env:
@@ -2095,6 +2099,7 @@ jobs:
           sparse-checkout: *station-gate-paths
 
       - uses: ./.github/actions/setup
+        with: { allow-preinstalled-node: 'true' }
 
       - name: Restore Linux gate natives
         env:

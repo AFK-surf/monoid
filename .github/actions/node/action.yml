@@ -2,7 +2,7 @@ name: node
 description: The Node the repository pins (.node-version), from the runner's tool cache, the Actions cache or nodejs.org once a version
 inputs:
   allow-preinstalled:
-    description: Reuse a preinstalled Node 24.x (PATH or $RUNNER_TOOL_CACHE/node/24.*) passing a .ts type-stripping probe instead of the pinned .node-version cache
+    description: Reuse a preinstalled Node 24.x (PATH or $RUNNER_TOOL_CACHE/node/24.*) passing a single .mts probe (type-stripping, Promise.withResolvers, node:sqlite empty Uint8Array blob, node:zlib zstd/brotli) instead of the pinned .node-version cache
     default: 'false'
 runs:
   using: composite
@@ -30,9 +30,29 @@ runs:
         echo "dir=$d" >> "$GITHUB_OUTPUT"
         echo "key=node-$o-$a-$v" >> "$GITHUB_OUTPUT"
         if [ "$ALLOW_PREINSTALLED" = "true" ]; then
-          probe="${RUNNER_TEMP:-/tmp}/node-ts-probe-$$.ts"
+          probe="${RUNNER_TEMP:-/tmp}/node-probe-$$.mts"
           trap 'rm -f "$probe"' EXIT
-          printf "type P = { ok: number }; const p: P = { ok: 1 }; if (p.ok !== 1) process.exit(1); console.log(process.versions.node + ' ' + process.arch);\n" > "$probe"
+          cat > "$probe" <<'EOF'
+        import { DatabaseSync } from "node:sqlite";
+        import zlib from "node:zlib";
+        type P = { ok: number };
+        const p: P = { ok: 1 };
+        if (p.ok !== 1) process.exit(1);
+        if (process.versions.node.split(".")[0] !== "24") process.exit(1);
+        if (typeof Promise.withResolvers !== "function") process.exit(1);
+        const db = new DatabaseSync(":memory:");
+        const r1 = db.prepare("SELECT typeof(?) AS t").get(new Uint8Array(0));
+        const r2 = db.prepare("SELECT typeof(?) AS t").get(new TextEncoder().encode(""));
+        db.close();
+        if (!r1 || r1.t !== "blob" || !r2 || r2.t !== "blob") process.exit(1);
+        const src = Buffer.from("pion-probe");
+        if (typeof zlib.zstdCompressSync !== "function" || typeof zlib.zstdDecompressSync !== "function" || typeof zlib.createZstdCompress !== "function") process.exit(1);
+        if (typeof zlib.constants?.ZSTD_e_flush !== "number") process.exit(1);
+        if (typeof zlib.brotliCompressSync !== "function" || typeof zlib.brotliDecompressSync !== "function" || typeof zlib.constants?.BROTLI_PARAM_QUALITY !== "number") process.exit(1);
+        if (!zlib.zstdDecompressSync(zlib.zstdCompressSync(src)).equals(src)) process.exit(1);
+        if (!zlib.brotliDecompressSync(zlib.brotliCompressSync(src)).equals(src)) process.exit(1);
+        console.log(process.versions.node + " " + process.arch);
+        EOF
           check_node24() {
             cand="$1"
             [ -x "$cand" ] || return 1
@@ -111,10 +131,30 @@ runs:
         echo "key=node-win32-$a-$v" >> "$GITHUB_OUTPUT"
         if [ "$ALLOW_PREINSTALLED" = "true" ]; then
           tmp_u="$(cygpath -u "${RUNNER_TEMP:-/tmp}")"
-          probe_u="$tmp_u/node-ts-probe-$$.ts"
+          probe_u="$tmp_u/node-probe-$$.mts"
           probe_w="$(cygpath -w "$probe_u")"
           trap 'rm -f "$probe_u"' EXIT
-          printf "type P = { ok: number }; const p: P = { ok: 1 }; if (p.ok !== 1) process.exit(1); console.log(process.versions.node + ' ' + process.arch);\n" > "$probe_u"
+          cat > "$probe_u" <<'EOF'
+        import { DatabaseSync } from "node:sqlite";
+        import zlib from "node:zlib";
+        type P = { ok: number };
+        const p: P = { ok: 1 };
+        if (p.ok !== 1) process.exit(1);
+        if (process.versions.node.split(".")[0] !== "24") process.exit(1);
+        if (typeof Promise.withResolvers !== "function") process.exit(1);
+        const db = new DatabaseSync(":memory:");
+        const r1 = db.prepare("SELECT typeof(?) AS t").get(new Uint8Array(0));
+        const r2 = db.prepare("SELECT typeof(?) AS t").get(new TextEncoder().encode(""));
+        db.close();
+        if (!r1 || r1.t !== "blob" || !r2 || r2.t !== "blob") process.exit(1);
+        const src = Buffer.from("pion-probe");
+        if (typeof zlib.zstdCompressSync !== "function" || typeof zlib.zstdDecompressSync !== "function" || typeof zlib.createZstdCompress !== "function") process.exit(1);
+        if (typeof zlib.constants?.ZSTD_e_flush !== "number") process.exit(1);
+        if (typeof zlib.brotliCompressSync !== "function" || typeof zlib.brotliDecompressSync !== "function" || typeof zlib.constants?.BROTLI_PARAM_QUALITY !== "number") process.exit(1);
+        if (!zlib.zstdDecompressSync(zlib.zstdCompressSync(src)).equals(src)) process.exit(1);
+        if (!zlib.brotliDecompressSync(zlib.brotliCompressSync(src)).equals(src)) process.exit(1);
+        console.log(process.versions.node + " " + process.arch);
+        EOF
           check_node24() {
             cand="$1"
             [ -x "$cand" ] || return 1
