@@ -97,6 +97,9 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
   } else {
     button_height()
   }
+  if tone != Tone::Ghost && tone != Tone::GhostDanger {
+    control_tall_said(parent, height)
+  }
   let comma_corner = if compact { comma_compact_corner } else { comma_control_corner }
   // (what it is to the hand, the keyboard and a screen reader is Invar's headless button's: read out a button called by
   // its label, pressed and focused only while not disabled, Enter and Space pressing it. At work is disabled to all of

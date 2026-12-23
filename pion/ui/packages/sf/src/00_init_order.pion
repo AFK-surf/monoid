@@ -3247,6 +3247,11 @@ let heading_ends_lines : Double = 8.0
 // origin: page_node.mbt:1151:1:39:39
 let on_card_lent : view::Lent[Bool] = view::Lent::new()
 
+// How tall the buttons drawn with an edge in a row's control are (their heights, the tallest of them): lent by a row on
+// a card drawn as Comma's to its control, told by button_node (control_tall_said).
+// monoid-process-global: only the key; each row lends a signal of its own, let go with it
+let control_tall_lent : view::Lent[(signals::Signal[Double], signals::Ref[Array[Double]])] = view::Lent::new()
+
 // Rows on a wide grouped list card drawn as Comma's settings card (card_piece_node's wide_group in Comma's look): each
 // across the card's whole width, square, the card's corners cutting them (list_row_flush).
 let flush_list_lent : view::Lent[Bool] = view::Lent::new()
