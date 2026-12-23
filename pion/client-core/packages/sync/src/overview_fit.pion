@@ -828,24 +828,28 @@ fn ClientCore::overview_readable_cached(self : ClientCore, station : String) -> 
 }
 
 /// Both callers check the table versions once, even when the projection is missing.
-fn ClientCore::borrow_fit_after_sync(self : ClientCore, station : String) -> Option[Bool] {
+fn ClientCore::borrow_fit_after_sync_checked(self : ClientCore, station : String) -> (Option[Bool], Bool) {
   if !self.db.verified_tables.contains("station_fit") {
-    return None
+    return (None, true)
   }
   match self.overview_cache.fit_readable.get(station) {
-    Some(cached) => return cached
+    Some(cached) => return (cached, true)
     None => ()
   }
   let res = match self.overview_readable_result(station) {
     sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => return None
+    sql::SqlResult::Err(_) => return (None, false)
   }
-  if self.db.is_read_only() { return res }
+  if self.db.is_read_only() { return (res, true) }
   if self.overview_cache.fit_readable.length() >= 512 {
     self.overview_cache.fit_readable.clear()
   }
   self.overview_cache.fit_readable.set(station, res)
-  res
+  (res, true)
+}
+
+fn ClientCore::borrow_fit_after_sync(self : ClientCore, station : String) -> Option[Bool] {
+  self.borrow_fit_after_sync_checked(station).0
 }
 
 /// Cross-call cached borrow-relevant overview projection for `station` (`choose.ts` `#stationBorrowOverviewOf`):
@@ -867,10 +871,15 @@ pub fn ClientCore::choose_borrow_overview(self : ClientCore, station : String) -
       None => ()
     }
   }
-  let computed = if self.borrow_fit_after_sync(station) == Some(false) {
+  let (fit_opt, fit_ok) = self.borrow_fit_after_sync_checked(station)
+  if !fit_ok { return base_codec::Json::Null }
+  let mut read_ok = true
+  let computed = if fit_opt == Some(false) {
     base_codec::Json::Null
   } else {
-    match self.overview_profiled_raw(station) {
+    let (raw_opt, ok) = self.overview_profiled_raw_checked(station)
+    read_ok = ok
+    match raw_opt {
       Some(raw) => {
         let prof = if has_edits { self.overview_profiles_shown(station, raw) } else { raw }
         if !present::cj_true(prof, "sharing") {
@@ -885,7 +894,7 @@ pub fn ClientCore::choose_borrow_overview(self : ClientCore, station : String) -
       None => base_codec::Json::Null
     }
   }
-  if !has_edits && !self.db.is_read_only() {
+  if read_ok && !has_edits && !self.db.is_read_only() {
     if self.overview_cache.borrow_overviews.length() >= 512 {
       self.overview_cache.borrow_overviews.clear()
     }

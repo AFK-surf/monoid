@@ -116,8 +116,8 @@ test "overview cold split: Scenario A cold start + overview-patch updates only 2
   let cold = ocs_reopen(rt, sh, name, warm)
   ocs_must(!cold.events.rd.profiles_split_proven && cold.events.rd.kept_json.is_none() && cold.events.rd.kept.is_none(), "cold state starts empty")
 
-  ps[3] = ocs_profile(3, 88, "ok")
-  ps[27] = ocs_profile(27, 91, "warn")
+  ps[3] = ocs_slot_profile(3, 88, "ok")
+  ps[27] = ocs_slot_profile(27, 91, "warn")
   let at = sh.ran.length()
   owf_event(cold, "overview-patch", ocs_profiles_patch([ps[3], ps[27]]))
 

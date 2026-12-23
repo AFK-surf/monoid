@@ -397,13 +397,16 @@ test "overview profile readings: lossless views, quiet chat, mixed overlay, flus
     sql::SqlResult::Err(e) => panic(e.message)
     _ => ()
   }
-  // Structural edit on p-5 flushes held p-3 (68%) and p-4 (37%) atomically and clears profile_slots
+  // Structural edit on p-5 persists only p-5 while held volatile p-3 (68%) and p-4 (37%) stay in profile_slots
   let p5_struct = opr_profile(5, 10, 1797225000000L, 1797225000000L, detail="structural-change")
   let at_flush = o.sh.ran.length()
   owf_event(o.core, "overview-patch", sab_profiles_patch(p5_struct))
-  opr_must(pcs_asked(o.sh, at_flush, o.sh.ran.length(), "UPDATE station_profile ") == 3, "structural flush wrote p-3, p-4, p-5")
-  opr_must(!o.core.overview_readings.has_any_profiles(db.id), "profile_slots cleared after flush")
-  opr_must(opr_slot(o.core, 3).contains("\"usedPercent\":68") && opr_slot(o.core, 4).contains("\"usedPercent\":37"), "flushed slots keep volatile values: s3=" + opr_slot(o.core, 3) + " s4=" + opr_slot(o.core, 4))
+  opr_must(pcs_asked(o.sh, at_flush, o.sh.ran.length(), "UPDATE station_profile ") == 1, "structural edit wrote only p-5")
+  opr_must(o.core.overview_readings.has_station_profiles(db.id, st), "profile_slots keep volatile p-3 and p-4")
+  opr_must(opr_slot(o.core, 5).contains("\"structural-change\""), "p-5 persisted structural change")
+  opr_must(opr_slot(o.core, 3) == p3_old && opr_slot(o.core, 4).contains("\"usedPercent\":5") && !opr_slot(o.core, 4).contains("\"usedPercent\":37"), "volatile slots stay at disk baseline: s3=" + opr_slot(o.core, 3) + " s4=" + opr_slot(o.core, 4))
+  opr_check_all_views(o, "p-3", 68, 1797235800000L, "selective flush keeps p-3")
+  opr_check_all_views(o, "p-4", 37, 1797232200000L, "selective flush keeps p-4")
   // Tagged whole overview (overview_tag) flushes volatile profile atomically and clears overlay
   let p3_tag = opr_profile(3, 72, 1797243000000L, 1797243000000L, borrowed=true)
   owf_event(o.core, "overview-patch", sab_profiles_patch(p3_tag))

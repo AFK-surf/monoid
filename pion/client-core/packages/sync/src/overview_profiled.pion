@@ -13,10 +13,11 @@ import "store"
 /// Raw profiled overview projection (`OVERVIEW_PROFILED_FIELDS`) for `station`, BEFORE optimistic
 /// `profile_models.edits` overlays are applied: projects in-memory from cached full overview when loaded,
 /// otherwise reads `station_part_profiles.profiled` without reading or counting the full overview.
-fn ClientCore::overview_profiled_raw(self : ClientCore, station : String) -> Option[base_codec::Json] {
+/// Returns `(value, read_ok)` where `read_ok` is `false` only on transient SQL read failure.
+fn ClientCore::overview_profiled_raw_checked(self : ClientCore, station : String) -> (Option[base_codec::Json], Bool) {
   self.note_overview_read(station)
   if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
-    return None
+    return (None, true)
   }
   self.sync_overview_cache()
   let scoped = self.overview_cache.scope_depth > 0
@@ -25,7 +26,7 @@ fn ClientCore::overview_profiled_raw(self : ClientCore, station : String) -> Opt
     self.sync_borrow_cache()
   }
   match (if scoped { self.overview_cache.profiled.get(station) } else { None }) {
-    Some(cached) => cached
+    Some(cached) => (cached, true)
     None => {
       let computed = match (if across { self.overview_cache.profiled_overviews.get(station) } else { None }) {
         Some(kept) => kept
@@ -43,7 +44,7 @@ fn ClientCore::overview_profiled_raw(self : ClientCore, station : String) -> Opt
             }
           }
           if !read_ok {
-            return None
+            return (None, false)
           }
           if across {
             if self.overview_cache.profiled_overviews.length() >= 512 {
@@ -57,9 +58,13 @@ fn ClientCore::overview_profiled_raw(self : ClientCore, station : String) -> Opt
       if scoped {
         self.overview_cache.profiled.set(station, computed)
       }
-      computed
+      (computed, true)
     }
   }
+}
+
+fn ClientCore::overview_profiled_raw(self : ClientCore, station : String) -> Option[base_codec::Json] {
+  self.overview_profiled_raw_checked(station).0
 }
 
 /// Profiled overview projection (`OVERVIEW_PROFILED_FIELDS`) for `station`:
