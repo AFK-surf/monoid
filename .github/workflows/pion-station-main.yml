@@ -1589,7 +1589,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Balanced two-shard layout (24 files each, heaviest first; single node --test --test-concurrency=4 per shard).
+          # Balanced two-shard layout (24 faults / 26 moves, heaviest first; single node --test --test-concurrency=6 per shard).
           - shard: faults
           - shard: moves
           # Black-box HTTP shards: weight-balanced LPT across shards and descending execution order inside each shard
@@ -1871,7 +1871,7 @@ jobs:
                   ${flags[@]+"${flags[@]}"} "$@" > "$out"
               }
               if [ "${#parallel_files[@]}" -gt 0 ]; then
-                run_e2e_batch "$unit_tmp/$i" 4 "$tap" "${parallel_files[@]}" || status=$?
+                run_e2e_batch "$unit_tmp/$i" 6 "$tap" "${parallel_files[@]}" || status=$?
               fi
               if [ "$status" -eq 0 ] && [ "${#serial_files[@]}" -gt 0 ]; then
                 mkdir "$unit_tmp/$i-s"
