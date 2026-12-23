@@ -2212,6 +2212,29 @@ export class WorkspaceConnects {
     return c === undefined || c.removed || c.holder === this.d.here() ? null : this.nameOf(ws, c.holder);
   }
 
+  /// Whether this station has a directory claim for `(ws, id)` originated here (even if removed).
+  hasOriginClaim(ws: string, id: string): boolean {
+    const here = this.d.here();
+    if (ws === "" || id === "" || here === "") return false;
+    return this.directory.get(ws, { id, origin: here }) !== undefined;
+  }
+
+  /// Raw local connect entries from `config.json` (enabled or disabled, including `hubTransfer` entries).
+  localEntries(): { id: string; kind: string; workspace?: string; enabled?: boolean }[] {
+    const raw = (this.d.config.raw() as any)?.connects;
+    if (!Array.isArray(raw)) return [];
+    const out: { id: string; kind: string; workspace?: string; enabled?: boolean }[] = [];
+    for (const c of raw) {
+      if (c === null || typeof c !== "object") continue;
+      const id = typeof c.id === "string" ? c.id : "";
+      if (id === "") continue;
+      const kind = kindOf(c);
+      const ws = typeof c.workspace === "string" && c.workspace !== "" ? c.workspace : undefined;
+      out.push({ id, kind, ...(ws !== undefined ? { workspace: ws } : {}), enabled: c.enabled !== false });
+    }
+    return out;
+  }
+
   /// Whether connect `id` is moving now (kept on disk or being asked): not edited meanwhile (409).
   busy(id: string): boolean {
     return this.moving.has(id) || this.asking.has(id);
@@ -2416,6 +2439,9 @@ export const WorkspaceConnectsLive = Layer.effectDiscard(
     yield* Effect.promise(() => connects.remote.ready());
     agents.surfaces((id) => connects.remote.surface(id));
     agents.connects(() => connects.remote.connects());
+    agents.hub.remoteConnectRecords = () => connects.remote.records();
+    agents.hub.localConnectEntries = () => connects.localEntries();
+    agents.hub.hasOriginClaim = (ws, id) => connects.hasOriginClaim(ws, id);
     agents.route((id, event) => connects.receive(id, event));
     agents.connectHeld((ws, kind, own, hubOnly) => connects.heldBy(ws, kind, own, hubOnly));
     agents.workspaceConnects = connects;

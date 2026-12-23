@@ -19,6 +19,7 @@
 // every actor into <data>/run/handover.json; the runners keep the processes. A starting hub takes them up from that
 // file (`takeUp`), and from the runners a crashed station left (no snapshot), then `recover` resumes the turns marked
 // running that nothing took up.
+import type { Remote } from "../connects/remote.ts";
 import { folderInstructions as initialInstructions } from "../projects/folder.ts";
 import { pluginAskWaits, SystemCards } from "./system-cards.ts";
 import type { CloudArchive } from "../replica/cloud-archive.ts";
@@ -608,6 +609,12 @@ export class Hub {
   deliveryCardState: ((thread: number, n: number, signal?: AbortSignal) => Promise<DeliveryCardState | null>) | null = null;
   /// A session's undelivered messages and letters, merged by a reader.
   pendingDeliveries: ((key: string, signal?: AbortSignal) => Promise<PendingMessage[]>) | null = null;
+  /// Remote connect records from `RemoteConnects` (`connects/workspace.ts` sets it); unset in standalone tests.
+  remoteConnectRecords: (() => [string, Remote][]) | null = null;
+  /// Raw local connect entries (enabled or disabled, including `hubTransfer` entries hidden from `config().connects`).
+  localConnectEntries: (() => { id: string; kind: string; workspace?: string; enabled?: boolean }[]) | null = null;
+  /// Whether this station has a directory claim for `(ws, id)` originated here (including removed connects).
+  hasOriginClaim: ((ws: string, id: string) => boolean) | null = null;
   /// Prepare an old session's up-job lookup before its archived actor stops its jobs.
   prepareSessionUpJobs: ((session: string) => Promise<void>) | null = null;
   /// The station's logins (logins/module.ts sets it): the page a Slack login card opens for one (null: no card there,

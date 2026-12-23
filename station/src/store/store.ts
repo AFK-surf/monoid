@@ -4166,6 +4166,35 @@ export class Store {
     return said ? toThread(said) : this.threadAt(surface, channel, ts);
   }
 
+  /// Distinct `thread_ts` roots in `channel` across all `slack:%` surfaces holding message `ts` or rooted at `ts`, sorted.
+  slackThreadRoots(channel: string, ts: string): string[] {
+    const rows = this.#all(
+      `SELECT DISTINCT t.thread_ts FROM (
+         SELECT t.thread_ts FROM entries e JOIN threads t ON t.id = e.thread
+         WHERE t.surface LIKE 'slack:%' AND t.channel = ? AND e.ts = ?
+         UNION
+         SELECT thread_ts FROM threads
+         WHERE surface LIKE 'slack:%' AND channel = ? AND thread_ts = ?
+       ) t
+       ORDER BY t.thread_ts`,
+      channel, ts, channel, ts,
+    ) as { thread_ts: string }[];
+    return rows.map((r) => r.thread_ts);
+  }
+
+  /// Distinct active `thread_sessions.connect` values of other unarchived sessions in `(channel, threadTs)` across all `slack:%` surfaces.
+  slackThreadOtherConnects(channel: string, threadTs: string, excludeSession: string): string[] {
+    const rows = this.#all(
+      `SELECT DISTINCT m.connect FROM thread_sessions m
+       JOIN threads t ON t.id = m.thread
+       JOIN sessions s ON s.key = m.session
+       WHERE t.surface LIKE 'slack:%' AND t.channel = ? AND t.thread_ts = ?
+         AND m.left_at IS NULL AND s.archived_at IS NULL AND m.session <> ?`,
+      channel, threadTs, excludeSession,
+    ) as { connect: string }[];
+    return rows.map((r) => r.connect);
+  }
+
   /// Makes a session take part in a thread, posting through `connect`, or hear it again after it left. False if it
   /// already did.
   joinThread(thread: number, session: string, connect: string): boolean {

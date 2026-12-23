@@ -31,6 +31,8 @@ import { FeishuFile } from "./feishu-file.ts";
 import { REMOTE_FILE, channelKey, personKey } from "./keys.ts";
 import type { NameBook } from "./names.ts";
 
+export { HUB_PEER };
+
 type Json = any;
 
 /// What a station asks of the station a connect runs on: an event of its platform for a chat here; a call of a chat's
@@ -743,6 +745,11 @@ export class RemoteConnects {
     return made;
   }
 
+  /// Remote connect records keyed by local id, for workspace Slack bot matching.
+  records(): [string, Remote][] {
+    return [...this.known];
+  }
+
   /// As the hub reads them, with config.json's.
   connects(): Connect[] {
     return [...this.known].map(([id, r]) => connectOf(id, r.described));
@@ -761,14 +768,14 @@ export class RemoteConnects {
 /// A connect of another station, as remote-connects.json keeps it: where it runs, what that station said of it.
 export type Remote = { station: string; described: Described; connectId?: string };
 
-function describedTeam(d: Described): string {
+export function describedTeam(d: Described): string {
   const top = typeof d.team === "string" ? d.team.trim() : "";
   if (top !== "") return top;
   const inner = typeof d.identity?.teamId === "string" ? d.identity.teamId.trim() : "";
   return inner;
 }
 
-function describedBotUser(d: Described): string {
+export function describedBotUser(d: Described): string {
   const top = typeof d.botUserId === "string" ? d.botUserId.trim() : "";
   if (top !== "") return top;
   const inner = typeof d.identity?.botUserId === "string" ? d.identity.botUserId.trim() : "";
