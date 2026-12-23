@@ -165,9 +165,16 @@ mkdir -p "$(dirname "$out")"
 "${cc[@]}" -O2 "${cc_extra[@]}" -o "$out" "$work/libhost.a" "$PION_RT_LIB" "$shell_lib" "${libs[@]}"
 if [ "$target" = "darwin-arm64" ] && { [ -n "${STATION_HOST_SYMMAP:-}" ] || [ -n "${STATION_HOST_SYMMAP_DIR:-}" ]; }; then
   symmap="${STATION_HOST_SYMMAP:-$STATION_HOST_SYMMAP_DIR/station-pion-$target.nm.gz}"
-  mkdir -p "$(dirname "$symmap")"
-  LC_ALL=C nm -n "$out" | gzip -n -c > "$symmap.tmp"
-  mv -f "$symmap.tmp" "$symmap"
+  # Chain with && inside the subshell because bash ignores set -e inside `if ! ( ... )`.
+  if ! (
+    set -euo pipefail
+    mkdir -p "$(dirname "$symmap")" &&
+      LC_ALL=C nm -n "$out" | gzip -n -c > "$symmap.tmp" &&
+      mv -f "$symmap.tmp" "$symmap"
+  ); then
+    rm -f "$symmap.tmp" || true
+    echo "build.sh: warning: failed to generate symbol map $symmap; continuing build" >&2
+  fi
 fi
 if [ "$target" = "darwin-arm64" ]; then
   strip "$out"
