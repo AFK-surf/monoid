@@ -74,10 +74,11 @@ test "a peer station's Slack connect is the call's, never a missing local one" (
     Err(e) => debug_assert(e == "the connect sl-other@st-c belongs to another workspace", "named other workspace: " + e)
     Ok(_) => panic("another workspace's connect must be refused")
   }
-  // A Feishu chat calling slack_api passes its own connect over (the local Slack lookup answers), but one named is refused.
+  // A Feishu chat calling slack_api passes its own connect over (the workspace's Slack bots answer, two here, so one
+  // must be chosen), but one named is refused.
   match pca_resolve(db, data, pca_args([]), true, "fs@st-b") {
-    Err(e) => debug_assert(e.contains("slack"), "falls back to this station's Slack connects: " + e)
-    Ok(t) => debug_assert(t.station == "", "fell back here")
+    Err(e) => debug_assert(e == "multiple Slack bots available (sl@st-b, hub-sl): pass bot to choose one", "asks which Slack bot: " + e)
+    Ok(t) => panic("two bots must not be guessed between: " + t.id)
   }
   debug_assert(remote_api_station(data, "fs@st-b", true, "ws_a", true) == Err("the connect fs@st-b is not a Slack connect"), "named other provider")
   debug_assert(remote_api_station(data, "hub-sl", true, "ws_a", false) == Err("The Hub connector does not match this workspace or provider"), "hub words kept")
