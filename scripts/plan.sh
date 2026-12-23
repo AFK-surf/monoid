@@ -263,11 +263,6 @@ decide() {
   if [ "${range:-}" = all ] || has '^(station/(src/|native/runner/|assets/|package\.json$|pnpm-lock\.yaml$|test/(setup-env\.mjs|reference/process\.ts|runner-windows\.test\.ts|terminals\.test\.ts|job-cli\.test\.ts)$)|shared/|client/shell/|libs/mesh-transport/|pion/rules/js/|client/whitespace\.ts$|vendor/|client/i18n/(catalog/[^/]+/station(\.refused)?\.json|brand\.ts|notice-code\.ts|notice-codes\.json|notice-edit-vectors\.json)$|client/Cargo\.(toml|lock)$|scripts/native\.ts$)' || has_but '^(pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/(build|ensure-pionc)\.sh$|packages/)|pion/cli/|pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/rules/packages/usage_summary/|pion/base/(packages/base_codec/|pion\.toml$))' '(_test\.(pion|c)$|-interop\.mjs$|/(AGENTS|CLAUDE|README)\.md$)'; then station_win_arm64_tests=true; fi
   # Branch PR non-blocking signal: run side rigs + locks-moved suites when the shared client auth/delta paths, station lock paths, or e2e harnesses
   # (e2e/, the Pion core's stdio driver they run) change.
-  # (a branch: the real core cold started under the pure-Pion web app, to its sign-in page: pipeline.yml's check-cold-start;
-  # the core's core.wasm run by the web's worker host, web/src/core/)
-  cold_start=false
-  local cold_start_test_excl='(_test\.pion$|_wbtest_test\.pion$|/tests?/|/(README|AGENTS|CLAUDE)\.md$|'"${pion_nonshipped_app}|${pion_nonshipped_core}"')'
-  if [ "${GITHUB_REF:-}" != refs/heads/main ] && { has '^(client/(base64|calendar|client-auth|collate|delta-apply|device-topics|format|host-sql|json|whitespace)\.ts$|web/src/core/|package\.json$|pnpm-lock\.yaml$|pion/app/(web/|pion\.(toml|lock)$|TOOLCHAIN$|scripts/(build-stillfail\.sh|cold-start-web\.mjs|memory-idb\.mjs)$)|pion/(ui|client-core)/pion\.(toml|lock)$|scripts/plan\.sh$|\.github/workflows/pipeline\.yml$|\.github/actions/(setup|node)/)' || has_but '^client/i18n/' '^client/i18n/catalog/[^/]+/(station(\.refused)?|cloud|android-(chat|settings)|desktop)\.json$' || has_but '^pion/(app|ui|client-core)/packages/' "$cold_start_test_excl"; }; then cold_start=true; fi
   # Skip standalone check-base / check-linux runners when every changed path is proven a no-op for their heavy steps
   # (inline lightweight guards run in plan instead, backed by STILLFAIL_NO_PREP=1 in scripts/check.sh).
   check_base=true
@@ -371,11 +366,6 @@ decide() {
         station_host_sessions=false
       fi
     fi
-    if [ "$cold_start" = true ]; then
-      if ! has '^(web/src/core/|pion/app/web/|pion/app/scripts/(build-stillfail\.sh|cold-start-web\.mjs|memory-idb\.mjs)$|pion/app/TOOLCHAIN$|scripts/plan\.sh$|\.github/workflows/pipeline\.yml$|\.github/actions/(setup|node)/)'; then
-        cold_start=false
-      fi
-    fi
     if ! has '^(cloud/|\.github/deploy\.sh$)'; then
       bundle=false
     fi
@@ -426,7 +416,6 @@ print() {
     echo "station_windows_test=$station_windows_test"
     echo "station_win_arm64_tests=$station_win_arm64_tests"
     echo "side_core=$side_core"
-    echo "cold_start=$cold_start"
     echo "mac_build_macos=$mac_build_macos"
     echo "station_host_macos=$station_host_macos"
     echo "station_host_macos_unit=$station_host_macos_unit"

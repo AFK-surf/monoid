@@ -1183,50 +1183,12 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   assert.equal(out.check_mac, "false");
 });
 
-test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with inline guards, and excludes Pion tests from beta releases", async () => {
+test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards, and excludes Pion tests from beta releases", async () => {
   const batch = planBatch("merge_group");
   const { checkPlan, verify } = batch.group();
 
 
-  // 1. cold_start excludes Pion unit tests/docs and tiers non-direct paths to merge_group on pull_request.
-  for (const p of [
-    // (the cold start's web worker host and the Pion app read no shared/ module: only the station's and cloud's do)
-    "shared/plain.ts",
-    "shared/rig-form.ts",
-    "pion/app/packages/sfapp/src/app_test.pion",
-    "pion/ui/packages/sf_widgets/src/btn_wbtest_test.pion",
-    "pion/client-core/packages/store/tests/foo.pion",
-    "pion/app/packages/sfapp/README.md",
-  ]) {
-    checkPlan([p], {}, (flags) => assert.equal(flags.cold_start, "false", `merge_group cold_start false for ${p}`));
-    checkPlan([p], { GITHUB_EVENT_NAME: "pull_request" }, (flags) => assert.equal(flags.cold_start, "false", `PR cold_start false for ${p}`));
-  }
-  for (const p of [
-    "pion/app/packages/sfapp/src/app.pion",
-    "pion/ui/packages/sf_widgets/src/btn.pion",
-    "pion/client-core/packages/store/src/schema.pion",
-    "pion/client-core/pion.toml",
-    "pion/client-core/pion.lock",
-    "client/i18n/catalog/en/ui.json",
-    "package.json",
-    "pnpm-lock.yaml",
-  ]) {
-    checkPlan([p], {}, (flags) => assert.equal(flags.cold_start, "true", `merge_group cold_start true for ${p}`));
-    checkPlan([p], { GITHUB_EVENT_NAME: "pull_request" }, (flags) => assert.equal(flags.cold_start, "false", `PR cold_start deferred for ${p}`));
-  }
-  for (const p of [
-    "web/src/core/worker.ts",
-    "pion/app/web/index.js",
-    "pion/app/scripts/cold-start-web.mjs",
-    "pion/app/TOOLCHAIN",
-    "scripts/plan.sh",
-    ".github/workflows/pipeline.yml",
-    ".github/actions/setup/action.yml",
-  ]) {
-    checkPlan([p], { GITHUB_EVENT_NAME: "pull_request" }, (flags) => assert.equal(flags.cold_start, "true", `PR cold_start kept for direct path ${p}`));
-  }
-
-  // 2. bundle skips pure Pion changes and defers non-cloud/deploy.sh changes to merge_group on pull_request.
+  // 1. bundle skips pure Pion changes and defers non-cloud/deploy.sh changes to merge_group on pull_request.
   for (const p of ["pion/app/packages/sfapp/src/app.pion", "pion/ui/packages/sf_widgets/src/btn.pion", "AGENTS.md"]) {
     checkPlan([p], {}, (flags) => assert.equal(flags.bundle, "false", `merge_group bundle false for ${p}`));
     checkPlan([p], { GITHUB_EVENT_NAME: "pull_request" }, (flags) => assert.equal(flags.bundle, "false", `PR bundle false for ${p}`));
@@ -1630,7 +1592,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     });
   }
 
-  // 6. win_installer_test exact transitive closure, pion_scale test/doc exclusions, and cold_start non-web i18n exclusions.
+  // 6. win_installer_test exact transitive closure and pion_scale test/doc exclusions.
   for (const p of [
     "cloud/package.json",
     "cloud/test/install-windows.test.ts",
@@ -1695,29 +1657,6 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   ]) {
     checkPlan([p], {}, (flags) => assert.equal(flags.pion_scale, "true", `merge_group pion_scale true for indirect path ${p}`));
     checkPlan([p], { GITHUB_EVENT_NAME: "pull_request" }, (flags) => assert.equal(flags.pion_scale, "false", `PR pion_scale deferred for indirect path ${p}`));
-  }
-
-  for (const p of [
-    "client/i18n/catalog/en/station.json",
-    "client/i18n/catalog/zh/station.refused.json",
-    "client/i18n/catalog/en/cloud.json",
-    "client/i18n/catalog/en/android-chat.json",
-    "client/i18n/catalog/zh/android-settings.json",
-    "client/i18n/catalog/en/desktop.json",
-  ]) {
-    checkPlan([p], {}, (flags) => assert.equal(flags.cold_start, "false", `merge_group cold_start false for non-web i18n ${p}`));
-  }
-  for (const p of [
-    "client/i18n/catalog/en/common.json",
-    "client/i18n/catalog/zh-TW/core-views.json",
-    "client/i18n/catalog/en/web-pages.json",
-    "client/i18n/catalog/ko/android-misc.json",
-    "client/i18n/catalog/zh/android-misc.json",
-    "client/i18n/brand.ts",
-    "client/i18n/notice-code.ts",
-    "client/i18n/catalog/en/future-web.json",
-  ]) {
-    checkPlan([p], {}, (flags) => assert.equal(flags.cold_start, "true", `merge_group cold_start true for ${p}`));
   }
 
   // pipeline.yml wiring + STILLFAIL_NO_PREP=1 guard in scripts/check.sh.
@@ -1847,7 +1786,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     });
   }
 
-  // 8. Non-shipped Pion test/bench/CLI packages skip beta releases, tui, and cold_start while preserving shipped packages and core_gate's pion_scale.
+  // 8. Non-shipped Pion test/bench/CLI packages skip beta releases and tui while preserving shipped packages and core_gate's pion_scale.
   for (const p of [
     "pion/client-core/packages/core_gate/src/main.pion",
     "pion/client-core/packages/alloc_gate/src/main.pion",
@@ -1862,8 +1801,6 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
       assert.equal(onMain.win_beta, "false", `win_beta skipped for non-shipped ${p}`);
       assert.equal(onMain.tui, "false", `tui skipped for non-shipped ${p}`);
     });
-    checkPlan([p], {}, (flags) => assert.equal(flags.cold_start, "false", `merge_group cold_start false for non-shipped ${p}`));
-    checkPlan([p], { GITHUB_EVENT_NAME: "pull_request" }, (flags) => assert.equal(flags.cold_start, "false", `PR cold_start false for non-shipped ${p}`));
   }
   checkPlan(["pion/client-core/packages/core_gate/src/main.pion"], {}, (flags) => assert.equal(flags.pion_scale, "true", "merge_group pion_scale true for core_gate"));
   checkPlan(["pion/client-core/packages/core_gate/src/main.pion"], { GITHUB_EVENT_NAME: "pull_request" }, (flags) => assert.equal(
@@ -1890,7 +1827,6 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
       assert.equal(onMain.mac_beta, "true", `mac_beta enabled for shipped ${p}`);
       assert.equal(onMain.win_beta, "true", `win_beta enabled for shipped ${p}`);
     });
-    checkPlan([p], {}, (flags) => assert.equal(flags.cold_start, "true", `merge_group cold_start true for shipped ${p}`));
   }
   await batch.run();
   verify();

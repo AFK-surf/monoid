@@ -13,8 +13,8 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
   host                 pion-app-host-build (Linux sffilm + stillfail_host + the Pion core's Linux link + Android arm64)
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host's x64 and ARM64 links)
   web_build            pion-app-web-build (`build-stillfail.sh web`: stillfail_web.wasm over pion/ui and pion/app, core.wasm
-                       over the client core's production sources, then test-stillfail-web.mjs; merge_group packs it for
-                       pipeline.yml's app-web, `ci_mq_artifact.py`'s `web`)
+                       over the client core's production sources, then test-stillfail-web.mjs and cold-start-web.mjs;
+                       merge_group packs it for pipeline.yml's app-web, `ci_mq_artifact.py`'s `web`)
   client_core_test     pion-client-core-test (pion/client-core's format and tests, the structure gate, the generators'
                        checks (math font included) and the secure natives)
   rules_sched          pion-rules-sched (pion/rules and pion/sched, amd64 and arm64)
@@ -269,9 +269,14 @@ def _is_ui_suites_pr_direct(p: str) -> bool:
 _WEB_BUILD_PR_DIRECT_EXACT = frozenset({
     "pion/app/scripts/build-stillfail.sh",
     "pion/app/scripts/ci_mq_artifact.py",
+    "pion/app/scripts/cold-start-web.mjs",
+    "pion/app/scripts/memory-idb.mjs",
     "pion/app/scripts/test-stillfail-web.mjs",
     # (invar's SFDELTA1 decoder the service worker carries: build-stillfail.sh web refuses a copy unlike the pinned invar's)
     "web/vendor/invar-wasm-delta.mjs",
+    "web/src/app/boot-fetch.ts",
+    "package.json",
+    "pnpm-lock.yaml",
 })
 
 
@@ -280,6 +285,8 @@ def _is_web_build_pr_direct(p: str) -> bool:
         "pion/app/packages/stillfail_web/",
         "pion/app/web/",
         "pion/ui/packages/sf_assets_web/",
+        "web/src/core/",
+        ".github/actions/setup/",
     ))
 
 
@@ -470,6 +477,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/ci-upgrade-preflight.sh": ("ui_check",),
     "pion/app/scripts/ci_mq_artifact.py": ("ui_check", "web_build", "host", "host_win"),
     "pion/app/scripts/ci_run_replay_motion.sh": ("ui_check", "ui_suites"),
+    "pion/app/scripts/cold-start-web.mjs": ("web_build",),
     "pion/app/scripts/core-init-sym.sh": ("ui_check", "web_build", "host", "host_win"),
     "pion/app/scripts/core.sh": ("ui_check",),
     "pion/app/scripts/env.sh": ("ui_check", "web_build", "host", "host_win"),
@@ -485,6 +493,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/mac-dmg.sh": ("ui_check",),
     "pion/app/scripts/mac-icon.swift": ("ui_check",),
     "pion/app/scripts/mac-sign-station-tar.sh": ("ui_check",),
+    "pion/app/scripts/memory-idb.mjs": ("web_build",),
     "pion/app/scripts/pages-motion-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/pages-test-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/win_git_cache.py": ("ui_check", "host_win"),
@@ -521,7 +530,6 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
 
 # Existing non-.sh files in `pion/app/scripts/` not referenced by any `pion-ui.yml` job or `pion-ui-check` test.
 _APP_SCRIPT_IGNORED = frozenset({
-    "pion/app/scripts/cold-start-web.mjs",
     "pion/app/scripts/gen-carried.mjs",
     "pion/app/scripts/ios-notify-corpus.mjs",
     "pion/app/scripts/ios-notify-test.m",
@@ -529,7 +537,6 @@ _APP_SCRIPT_IGNORED = frozenset({
     "pion/app/scripts/mac-dmg-bg.swift",
     "pion/app/scripts/mac-dmg-layout.py",
     "pion/app/scripts/mac_dmg_layout_test.py",
-    "pion/app/scripts/memory-idb.mjs",
     "pion/app/scripts/switches_known_upstream_red.json",
     "pion/app/scripts/test-pdf-web.mjs",
     "pion/app/scripts/test_bench_android.py",
@@ -736,6 +743,18 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             out["fullstack"] = True
 
         if p in PLUGIN_MANIFESTS:
+            out["web_build"] = True
+
+        # (inputs read by cold-start-web.mjs and its pnpm setup in pion-app-web-build)
+        if p.startswith(("web/src/core/", ".github/actions/setup/")) or p in (
+            "web/src/app/boot-fetch.ts",
+            "package.json",
+            "pnpm-lock.yaml",
+            "client/collate.ts",
+            "client/host-sql.ts",
+            "client/i18n/catalog/zh/android-misc.json",
+            "client/i18n/catalog/en/android-misc.json",
+        ):
             out["web_build"] = True
 
         if p == ".node-version":
@@ -1121,7 +1140,6 @@ _MAIN_IGNORED_ACTION_PREFIXES: tuple[str, ...] = (
     ".github/actions/setup-android-release/",
     ".github/actions/setup-mac/",
     ".github/actions/setup-native-linux/",
-    ".github/actions/setup/",
 )
 
 # Cone-mode sparse-checkout sibling directories exposed by `pion-client-core-contract` that no pion-ui.yml job reads
