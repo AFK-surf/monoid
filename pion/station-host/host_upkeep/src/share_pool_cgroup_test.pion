@@ -78,6 +78,29 @@ test "pool_is_cgroup_path and account_egress cgroup_path validation and resoluti
   let sharing = sp_sharing(dir)
   let st = sharing.pool_state(Some(w))
   debug_assert(jtrue(st, "login_env_supported"), "pool_state exposes login_env_supported: true")
+  debug_assert(jtrue(st, "account_egress_env_supported"), "pool_state exposes account_egress_env_supported: true")
   let expect_cg = station_sys::os_name() == "linux" && sh_exists(Some(w), "/sys/fs/cgroup/cgroup.controllers")
   debug_assert(jtrue(st, "cgroup_egress_supported") == expect_cg, "pool_state cgroup_egress_supported matches linux cgroup v2")
+
+  let valid_tz_cfg = "{\"revision\":1,\"role\":\"consumer\",\"leases\":[],\"account_egress\":{\"sh-1\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"Asia/Ho_Chi_Minh\"}}}"
+  debug_assert(parse_pool_config(valid_tz_cfg).is_ok(), "valid account_egress timezone accepted")
+  let bad_tz_cfg = "{\"revision\":1,\"role\":\"consumer\",\"leases\":[],\"account_egress\":{\"sh-1\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"Asia/Bad tz\"}}}"
+  debug_assert(parse_pool_config(bad_tz_cfg).is_err(), "invalid account_egress timezone rejected")
+
+  let tz_dir = station_sys::tmpdir() + "/sf-pool-tz-" + station_sys::random_hex(6).unwrap_or("t")
+  debug_assert(station_sys::mkdir_p(tz_dir + "/share"), "mkdir tz share")
+  let tz_pool = "{\"revision\":1,\"role\":\"consumer\",\"account_egress\":{\"sh-tz\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"Asia/Ho_Chi_Minh\"},\"sh-badtz\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"bad tz\"}}}\n"
+  debug_assert(station_sys::write_file_mode(tz_dir + "/share/pool.json", tz_pool.to_bytes(), 384), "write tz pool.json")
+  debug_assert(pool_egress_timezone_for(Some(w), tz_dir, "local-p", share_id="sh-tz") == Some("Asia/Ho_Chi_Minh"), "timezone resolved via share_id")
+  debug_assert(pool_egress_timezone_for(Some(w), tz_dir, "sh-badtz").is_none(), "invalid stored timezone ignored")
+  pool_login_egress_override_set(tz_dir, "sh-tz", "http://u:p@10.77.1.1:12360")
+  debug_assert(pool_egress_timezone_for(Some(w), tz_dir, "local-p", share_id="sh-tz").is_none(), "login override suppresses account_egress timezone")
+  pool_login_egress_override_clear(tz_dir, "sh-tz")
+
+  let before_tz = scg_json("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"hosts\":[],\"told\":{},\"owed\":{},\"heard\":{},\"records\":{},\"local\":[],\"owned\":{},\"paused\":false,\"applied_profile_ops\":[],\"account_egress\":{\"keep\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"Asia/Ho_Chi_Minh\"},\"changed\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"Asia/Ho_Chi_Minh\"}}}")
+  let next_tz = scg_json("{\"revision\":2,\"role\":\"pool\",\"leases\":[],\"hosts\":[],\"told\":{},\"owed\":{},\"heard\":{},\"records\":{},\"local\":[],\"owned\":{},\"paused\":false,\"applied_profile_ops\":[],\"account_egress\":{\"keep\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"Asia/Ho_Chi_Minh\"},\"changed\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"timezone\":\"America/Chicago\"}}}")
+  let met_tz = pool_meet(before_tz, next_tz)
+  let met_eg = jget(met_tz, "account_egress")
+  debug_assert(jstr(jget(met_eg, "keep"), "timezone") == "Asia/Ho_Chi_Minh", "pool_meet keeps matching timezone")
+  debug_assert(jget(met_eg, "changed") is Null, "pool_meet drops changed timezone")
 }

@@ -466,12 +466,20 @@ fn pool_cgroup_prepare_spawn(
   Ok(out)
 }
 
-/// Applies an already-resolved `PoolEgressRoute` (and optional Linux `cgroup_path`) to a CLI `DriverLaunchSpec`.
+fn pool_egress_apply_tz_pairs(env : Array[(String, String)], timezone : Option[String]) -> Unit {
+  match timezone {
+    Some(tz) if tz != "" => env_put(env, "TZ", tz)
+    _ => ()
+  }
+}
+
+/// Applies an already-resolved `PoolEgressRoute` (and optional Linux `cgroup_path` and `timezone`) to a CLI `DriverLaunchSpec`.
 fn apply_pool_egress_route_to_launch(
   route : host_upkeep::PoolEgressRoute,
   spec : station_drivers::DriverLaunchSpec,
   w~ : Option[World] = None,
   cgroup_path~ : Option[String] = None,
+  timezone~ : Option[String] = None,
   os_name~ : String = "",
   check_writable~ : Option[(String) -> Result[Unit, String]] = None,
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
@@ -497,30 +505,41 @@ fn apply_pool_egress_route_to_launch(
         }
       }
       let stripped = pool_egress_strip_proxy_env_pairs(spec.env.to_array())
+      pool_egress_apply_tz_pairs(stripped, timezone)
       let (prog, wrapped_args) = pool_cgroup_wrap_argv(spec.program, spec.args.to_array(), cg)
       return Ok(station_drivers::DriverLaunchSpec::{ ..spec, program: prog, args: wrapped_args.to_imm(), env: stripped.to_imm() })
     }
   }
   match route {
-    host_upkeep::PoolEgressRoute::EgressDefault => Ok(spec)
-    host_upkeep::PoolEgressRoute::EgressCgroup(_) => Ok(spec)
+    host_upkeep::PoolEgressRoute::EgressDefault | host_upkeep::PoolEgressRoute::EgressCgroup(_) => {
+      match timezone {
+        Some(tz) if tz != "" => {
+          let env = spec.env.to_array()
+          env_put(env, "TZ", tz)
+          Ok(station_drivers::DriverLaunchSpec::{ ..spec, env: env.to_imm() })
+        }
+        _ => Ok(spec)
+      }
+    }
     host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
     host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
       let proxy_url = host_connects::ensure_pool_egress_upstream_tcp_proxy(upstream_url, hosts)?
       let env = spec.env.to_array()
       pool_egress_apply_proxy_env(env, proxy_url, hosts=hosts)
+      pool_egress_apply_tz_pairs(env, timezone)
       Ok(station_drivers::DriverLaunchSpec::{ ..spec, env: env.to_imm() })
     }
     host_upkeep::PoolEgressRoute::EgressBind(source_ip, _, hosts) => {
       let proxy_url = host_connects::ensure_pool_egress_tcp_proxy(source_ip, hosts)?
       let env = spec.env.to_array()
       pool_egress_apply_proxy_env(env, proxy_url, hosts=hosts)
+      pool_egress_apply_tz_pairs(env, timezone)
       Ok(station_drivers::DriverLaunchSpec::{ ..spec, env: env.to_imm() })
     }
   }
 }
 
-/// Applies pool egress proxy or Linux cgroup routing for a CLI launch (`launch.pion` / `infer_job.pion`).
+/// Applies pool egress proxy or Linux cgroup routing (plus optional slot `TZ`) for a CLI launch (`launch.pion` / `infer_job.pion`).
 fn apply_pool_egress_to_launch(
   w : World,
   data : String,
@@ -531,15 +550,17 @@ fn apply_pool_egress_to_launch(
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
   if data == "" || (profile_id == "" && share_id == "") { return Ok(spec) }
   let cg = host_upkeep::pool_egress_cgroup_for(Some(w), data, profile_id, share_id=share_id)?
+  let tz = host_upkeep::pool_egress_timezone_for(Some(w), data, profile_id, share_id=share_id)
   apply_pool_egress_route_to_launch(
     host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed),
     spec,
     w=Some(w),
     cgroup_path=cg,
+    timezone=tz,
   )
 }
 
-/// Applies pool egress proxy or Linux cgroup routing to a `Map[String, String]` child process env (e.g. `codex_reset_launch`, `profile_check`).
+/// Applies pool egress proxy or Linux cgroup routing (plus optional slot `TZ`) to a `Map[String, String]` child process env (e.g. `codex_reset_launch`, `profile_check`).
 fn apply_pool_egress_to_env_map(
   w : World,
   data : String,
@@ -554,6 +575,7 @@ fn apply_pool_egress_to_env_map(
   if data == "" || (profile_id == "" && share_id == "") { return Ok(()) }
   let route = host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed)
   let cg_opt = host_upkeep::pool_egress_cgroup_for(Some(w), data, profile_id, share_id=share_id)?
+  let tz = host_upkeep::pool_egress_timezone_for(Some(w), data, profile_id, share_id=share_id)
   let effective_os = if os_name != "" { os_name } else { station_sys::os_name() }
   if effective_os == "linux" {
     if let Some(cg) = cg_opt {
@@ -567,12 +589,15 @@ fn apply_pool_egress_to_env_map(
       }
       pool_egress_strip_proxy_env_map(env_map, env_unset=env_unset)
       env_map.set(POOL_CGROUP_ENV_KEY, cg)
+      if let Some(t) = tz { if t != "" { env_map.set("TZ", t) } }
       return Ok(())
     }
   }
   match route {
-    host_upkeep::PoolEgressRoute::EgressDefault => Ok(())
-    host_upkeep::PoolEgressRoute::EgressCgroup(_) => Ok(())
+    host_upkeep::PoolEgressRoute::EgressDefault | host_upkeep::PoolEgressRoute::EgressCgroup(_) => {
+      if let Some(t) = tz { if t != "" { env_map.set("TZ", t) } }
+      Ok(())
+    }
     host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
     host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
       let proxy_url = host_connects::ensure_pool_egress_upstream_tcp_proxy(upstream_url, hosts)?
@@ -589,6 +614,7 @@ fn apply_pool_egress_to_env_map(
         None => ()
       }
       for kv in arr { env_map.set(kv.0, kv.1) }
+      if let Some(t) = tz { if t != "" { env_map.set("TZ", t) } }
       Ok(())
     }
     host_upkeep::PoolEgressRoute::EgressBind(source_ip, _, hosts) => {
@@ -606,12 +632,13 @@ fn apply_pool_egress_to_env_map(
         None => ()
       }
       for kv in arr { env_map.set(kv.0, kv.1) }
+      if let Some(t) = tz { if t != "" { env_map.set("TZ", t) } }
       Ok(())
     }
   }
 }
 
-/// Applies pool egress proxy routing to an `Array[(String, String)]` child env (e.g. `copilot_sdk_models_with`).
+/// Applies pool egress proxy routing (plus optional slot `TZ`) to an `Array[(String, String)]` child env (e.g. `copilot_sdk_models_with`).
 fn apply_pool_egress_to_env_pairs(
   w : Option[World],
   data : String,
@@ -621,18 +648,23 @@ fn apply_pool_egress_to_env_pairs(
   pool_borrowed~ : Option[Bool] = None,
 ) -> Result[Unit, String] {
   if data == "" || (profile_id == "" && share_id == "") { return Ok(()) }
+  let tz = host_upkeep::pool_egress_timezone_for(w, data, profile_id, share_id=share_id)
   match host_upkeep::pool_egress_for(w, data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed) {
-    host_upkeep::PoolEgressRoute::EgressDefault => Ok(())
-    host_upkeep::PoolEgressRoute::EgressCgroup(_) => Ok(())
+    host_upkeep::PoolEgressRoute::EgressDefault | host_upkeep::PoolEgressRoute::EgressCgroup(_) => {
+      pool_egress_apply_tz_pairs(env_pairs, tz)
+      Ok(())
+    }
     host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
     host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
       let proxy_url = host_connects::ensure_pool_egress_upstream_tcp_proxy(upstream_url, hosts)?
       pool_egress_apply_proxy_env(env_pairs, proxy_url, hosts=hosts)
+      pool_egress_apply_tz_pairs(env_pairs, tz)
       Ok(())
     }
     host_upkeep::PoolEgressRoute::EgressBind(source_ip, _, hosts) => {
       let proxy_url = host_connects::ensure_pool_egress_tcp_proxy(source_ip, hosts)?
       pool_egress_apply_proxy_env(env_pairs, proxy_url, hosts=hosts)
+      pool_egress_apply_tz_pairs(env_pairs, tz)
       Ok(())
     }
   }

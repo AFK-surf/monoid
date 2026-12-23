@@ -477,6 +477,7 @@ describe("Linux cgroup_path zero-proxy child egress primitive", () => {
             "prof-cg": {
               proxy_url: "http://u:p@10.77.1.1:12360",
               cgroup_path: delegatedCg,
+              timezone: "Asia/Ho_Chi_Minh",
             },
           },
         }),
@@ -485,6 +486,24 @@ describe("Linux cgroup_path zero-proxy child egress primitive", () => {
       const delegatedRoute = resolvePoolEgress("prof-cg");
       assert.equal(delegatedRoute.kind, "proxy");
       assert.equal(delegatedRoute.cgroupPath, delegatedCg);
+      assert.equal(delegatedRoute.timezone, "Asia/Ho_Chi_Minh");
+      const delegatedEnv = await childEgressEnv(
+        { HOME: "/tmp/h" },
+        "prof-cg",
+        null,
+        async () => "http://127.0.0.1:18080",
+        { os: "linux", checkWritable: async () => {} },
+      );
+      assert.equal(delegatedEnv.TZ, "Asia/Ho_Chi_Minh");
+      assert.equal(delegatedEnv[POOL_CGROUP_ENV_KEY], delegatedCg);
+      const nonLinuxTzEnv = await childEgressEnv(
+        { HOME: "/tmp/h" },
+        "prof-cg",
+        null,
+        async () => "http://127.0.0.1:18080",
+        { os: "darwin" },
+      );
+      assert.equal(nonLinuxTzEnv.TZ, "Asia/Ho_Chi_Minh");
       const delegatedWrapped = wrapCgroupSpawn("claude", ["--version"], { [POOL_CGROUP_ENV_KEY]: delegatedCg, HTTPS_PROXY: "http://127.0.0.1:9" }, { os: "linux" });
       assert.equal(delegatedWrapped.program, "/bin/sh");
       assert.equal(delegatedWrapped.args[3], delegatedCg);

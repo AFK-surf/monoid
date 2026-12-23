@@ -154,19 +154,20 @@ const BODILESS = [101, 204, 205, 304];
 /// Pool egress configuration read on demand for outbound requests made on a profile's behalf.
 export type PoolEgressConfig = {
   role: string;
-  account_egress?: Record<string, { source_ip?: string; proxy_url?: string; cgroup_path?: string; dns_server?: string; hosts?: string[] }>;
+  account_egress?: Record<string, { source_ip?: string; proxy_url?: string; cgroup_path?: string; dns_server?: string; hosts?: string[]; timezone?: string }>;
   egress_strict?: boolean;
   corrupt_reason?: string;
 };
 
 export type PoolEgressRoute =
   | { kind: "default" }
-  | { kind: "proxy"; proxyUrl: string; hosts: string[]; cgroupPath?: string }
-  | { kind: "bind"; sourceIp: string; dnsServer?: string; hosts: string[]; cgroupPath?: string }
-  | { kind: "cgroup"; cgroupPath: string }
+  | { kind: "proxy"; proxyUrl: string; hosts: string[]; cgroupPath?: string; timezone?: string }
+  | { kind: "bind"; sourceIp: string; dnsServer?: string; hosts: string[]; cgroupPath?: string; timezone?: string }
+  | { kind: "cgroup"; cgroupPath: string; timezone?: string }
   | { kind: "refused"; reason: string };
 
 const POOL_CGROUP_PATH_RE = /^\/sys\/fs\/cgroup\/[A-Za-z0-9_.@/-]{1,200}$/;
+const POOL_TIMEZONE_RE = /^[A-Za-z0-9_+./-]{1,64}$/;
 const POOL_ALL_PROXY_ENV_KEYS = [
   "HTTPS_PROXY",
   "https_proxy",
@@ -621,18 +622,19 @@ export function resolvePoolEgress(
       }
       cgroupPath = entry.cgroup_path;
     }
+    const timezone = typeof entry.timezone === "string" && POOL_TIMEZONE_RE.test(entry.timezone) ? entry.timezone : undefined;
     if (entry.proxy_url !== undefined) {
       if (!isValidPoolProxyUrl(entry.proxy_url)) {
         return { kind: "refused", reason: `account_egress.${k}: invalid proxy_url` };
       }
-      return { kind: "proxy", proxyUrl: entry.proxy_url, hosts, ...(cgroupPath !== undefined ? { cgroupPath } : {}) };
+      return { kind: "proxy", proxyUrl: entry.proxy_url, hosts, ...(cgroupPath !== undefined ? { cgroupPath } : {}), ...(timezone !== undefined ? { timezone } : {}) };
     }
     if (typeof entry.source_ip === "string" && isIP(entry.source_ip) !== 0) {
       const dnsServer = typeof entry.dns_server === "string" && isIP(entry.dns_server) !== 0 ? entry.dns_server : undefined;
-      return { kind: "bind", sourceIp: entry.source_ip, ...(dnsServer !== undefined ? { dnsServer } : {}), hosts, ...(cgroupPath !== undefined ? { cgroupPath } : {}) };
+      return { kind: "bind", sourceIp: entry.source_ip, ...(dnsServer !== undefined ? { dnsServer } : {}), hosts, ...(cgroupPath !== undefined ? { cgroupPath } : {}), ...(timezone !== undefined ? { timezone } : {}) };
     }
     if (cgroupPath !== undefined) {
-      return { kind: "cgroup", cgroupPath };
+      return { kind: "cgroup", cgroupPath, ...(timezone !== undefined ? { timezone } : {}) };
     }
   }
   if (pool.egress_strict === true) {
@@ -749,7 +751,7 @@ export async function withPoolEgressProfile<T extends { id: string; [key: string
     const existingProfileEnv = isObject(profile.env)
       ? stripPoolProxyEnv(Object.fromEntries(Object.entries(profile.env).filter((e): e is [string, string] => typeof e[1] === "string")))
       : {};
-    const egressOverlay: Record<string, string> = { [POOL_CGROUP_ENV_KEY]: cgroupPath };
+    const egressOverlay: Record<string, string> = { [POOL_CGROUP_ENV_KEY]: cgroupPath, ...(route.timezone !== undefined ? { TZ: route.timezone } : {}) };
     const nextProfileEnv: Record<string, string> = { ...existingProfileEnv, ...egressOverlay };
     const wrapped = { ...profile, env: nextProfileEnv };
     Object.defineProperty(wrapped, POOL_EGRESS_PROXY_ENV_SYM, {
@@ -760,7 +762,11 @@ export async function withPoolEgressProfile<T extends { id: string; [key: string
     return wrapped;
   }
   if (route.kind === "cgroup") {
-    return profile;
+    if (route.timezone === undefined) return profile;
+    const existingProfileEnv = isObject(profile.env)
+      ? Object.fromEntries(Object.entries(profile.env).filter((e): e is [string, string] => typeof e[1] === "string"))
+      : {};
+    return { ...profile, env: { ...existingProfileEnv, TZ: route.timezone } };
   }
   let proxyUrl: string;
   if (route.kind === "proxy") {
@@ -784,6 +790,7 @@ export async function withPoolEgressProfile<T extends { id: string; [key: string
     all_proxy: "",
     NO_PROXY: updated.NO_PROXY!,
     no_proxy: updated.no_proxy!,
+    ...(route.timezone !== undefined ? { TZ: route.timezone } : {}),
   };
   const nextProfileEnv: Record<string, string> = {
     ...existingProfileEnv,
@@ -825,10 +832,11 @@ export async function childEgressEnv(
     await (opts?.checkWritable ?? assertCgroupProcsWritable)(cgroupPath);
     const stripped = stripPoolProxyEnv(env);
     stripped[POOL_CGROUP_ENV_KEY] = cgroupPath;
+    if (route.timezone !== undefined) stripped.TZ = route.timezone;
     return stripped;
   }
   if (route.kind === "cgroup") {
-    return env;
+    return route.timezone !== undefined ? { ...env, TZ: route.timezone } : env;
   }
   let proxyUrl: string;
   if (route.kind === "proxy") {
@@ -844,7 +852,9 @@ export async function childEgressEnv(
   for (const [k, v] of Object.entries(env)) {
     if (v !== undefined) clean[k] = v;
   }
-  return applyPoolEgressProxyEnv(clean, proxyUrl, route.hosts);
+  const out = applyPoolEgressProxyEnv(clean, proxyUrl, route.hosts);
+  if (route.timezone !== undefined) out.TZ = route.timezone;
+  return out;
 }
 
 /// Encodes a single-question RFC 1035 DNS query (A=1 or AAAA=28) with a random 16-bit transaction id.
