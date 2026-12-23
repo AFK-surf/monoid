@@ -3032,8 +3032,13 @@ test("pion-ui: test_check_android_java whole-lane path gate fails closed and kee
   assert.match(uiCheck, /"\$\{PY_JAVA:-true\}"\s*=\s*"false"/);
   assert.match(uiCheck, /py_java: skipped \(unchanged inputs\)/);
   assert.doesNotMatch(uiCheck, /STILLFAIL_SKIP_ANDROID_JAVA_E2E/);
-  // Host build keeps running the real check-android-java.py gate unconditionally.
-  assert.doesNotMatch(jobBlock(pionUi, "pion-app-host-build"), /STILLFAIL_SKIP_ANDROID_JAVA_E2E|py_java/);
+  // Host build reuses plan.outputs.py_java fail-closed to skip Android Java cache restore and compile gate when inputs are unchanged.
+  const hostBuild = jobBlock(pionUi, "pion-app-host-build");
+  assert.match(hostBuild, /id:\s*android-java-cache\n\s+if:\s*needs\.plan\.result != 'success' \|\| needs\.plan\.outputs\.py_java != 'false'/);
+  assert.match(hostBuild, /PY_JAVA:\s*\$\{\{\s*needs\.plan\.outputs\.py_java\s*\}\}/);
+  assert.match(hostBuild, /"\$\{PY_JAVA:-true\}"\s*=\s*"false"/);
+  assert.match(hostBuild, /Phase Android Java compile gate: skipped \(unchanged inputs\)/);
+  assert.doesNotMatch(hostBuild, /STILLFAIL_SKIP_ANDROID_JAVA_E2E/);
 });
 
 test("hardened checkout steps bound promisor hangs with 1m timeout, .git cleanup, and retry", () => {

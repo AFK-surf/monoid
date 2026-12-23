@@ -4446,6 +4446,7 @@ jobs:
 
       - name: Restore Android Java apk.lock deps cache
         id: android-java-cache
+        if: needs.plan.result != 'success' || needs.plan.outputs.py_java != 'false'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/stillfail-android-java-gate
@@ -4458,6 +4459,7 @@ jobs:
       - name: Configure toolchain & start Android arm64 gate
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          PY_JAVA: ${{ needs.plan.outputs.py_java }}
         run: |
           set -euo pipefail
           sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
@@ -4497,11 +4499,16 @@ jobs:
             echo "Phase Android arm64 native gate: $(( $(date +%s) - $3 ))s (exit $rc)" >> "$2/android-native.log"
             echo "$rc" > "$2/android-native.rc"' \
             android-native-gate "$PREFIX/bin/pionc" "$RUNNER_TEMP" "$T_A0" > /dev/null 2>&1 &
-          nohup sh -c 'PIONC="$1" python3 pion/app/scripts/check-android-java.py --prune-cache > "$2/android-java.log" 2>&1
-            rc=$?
-            echo "Phase Android Java compile gate: $(( $(date +%s) - $3 ))s (exit $rc)" >> "$2/android-java.log"
-            echo "$rc" > "$2/android-java.rc"' \
-            android-java-gate "$PREFIX/bin/pionc" "$RUNNER_TEMP" "$T_A0" > /dev/null 2>&1 &
+          if [ "${PY_JAVA:-true}" = "false" ]; then
+            echo "Phase Android Java compile gate: skipped (unchanged inputs)" > "$RUNNER_TEMP/android-java.log"
+            echo 0 > "$RUNNER_TEMP/android-java.rc"
+          else
+            nohup sh -c 'PIONC="$1" python3 pion/app/scripts/check-android-java.py --prune-cache > "$2/android-java.log" 2>&1
+              rc=$?
+              echo "Phase Android Java compile gate: $(( $(date +%s) - $3 ))s (exit $rc)" >> "$2/android-java.log"
+              echo "$rc" > "$2/android-java.rc"' \
+              android-java-gate "$PREFIX/bin/pionc" "$RUNNER_TEMP" "$T_A0" > /dev/null 2>&1 &
+          fi
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
           "$PREFIX/bin/pionc" --version
