@@ -724,11 +724,12 @@ test("group 5: auto-nudge running=true rotation, direct SQLite rollback reconcil
 
     const askRpc = async (rpc: number, fn: string, args: Json[]) => {
       receive({ rpc, actor: h2.chatKey, fn, args });
-      for (;;) {
+      for (let tick = 0; tick < 200; tick++) {
         const ans = posted.find((x) => x.answer === rpc);
         if (ans) return ans;
         await new Promise((r) => setImmediate(r));
       }
+      throw new Error(`RPC ${rpc} (${fn}) did not answer within 200 ticks`);
     };
 
     // Format batch A (`mb-A`), then before prompt finishes, mark A delivered and dispatch & format overlapping batch B (`mb-B`).
@@ -853,5 +854,392 @@ test("group 6: 513-frame overflow stability, staged>128 overflow fail-closed, an
     }
   } finally {
     await h.cleanup();
+  }
+});
+
+test("group 7: R3 reverse-order rollback, >512 truncated rollback fail-closed, source_message_ids_truncated, pre-PR _meta, close/reopen, and MbActor scoping", async () => {
+  // 7a. P1-1: Reverse order (`endTurn` + `setRunning(false)` BEFORE `markUndelivered` flips B back to NULL).
+  {
+    const h = setupHarness();
+    try {
+      await h.dispatch("rev-A", "src-rev-A", "tok-rev-A");
+      await h.dispatch("rev-B", "src-rev-B", "tok-rev-B");
+      const rowA = h.store.db
+        .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts='rev-A'")
+        .get(h.chatKey) as { thread: number; n: number };
+      const rowB = h.store.db
+        .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts='rev-B'")
+        .get(h.chatKey) as { thread: number; n: number };
+      h.store.markDelivered(h.chatKey, [
+        { thread: rowA.thread, n: rowA.n, apart: false },
+        { thread: rowB.thread, n: rowB.n, apart: false },
+      ]);
+      h.startTurn("rev-turn-1");
+      h.rt.confirmTurnFrames(h.chatKey, "rev-turn-1", ["rev-A", "rev-B"]);
+
+      // Turn 1 ends FIRST while B is still delivered_at IS NOT NULL (matches `actor_run_turn.pion` ordering).
+      h.endTurn();
+      const client = h.clients[0]!;
+      const callsMid = client.calls.length;
+      assert.equal((await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-rev-A" })).isError, true, "mid-state rejects A");
+      assert.equal((await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-rev-B" })).isError, true, "mid-state rejects B");
+      assert.equal((await h.callTool("cft__im_api.internal.task.create", {})).isError, true, "mid-state rejects unnamed");
+      assert.equal(client.calls.length, callsMid, "mid-state sends zero upstream calls");
+
+      // Milliseconds later `actor_store.pion:markUndelivered` flips B to NULL and notifies session_changed.
+      h.store.db
+        .prepare("UPDATE deliveries SET delivered_at = NULL WHERE thread = ?1 AND n = ?2 AND session = ?3")
+        .run(rowB.thread, rowB.n, h.chatKey);
+      h.store.notify(h.chatKey);
+
+      // Still ended -> B remains unauthorized until Turn 2 actually starts and confirms it.
+      assert.equal((await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-rev-B" })).isError, true, "still unauthorized before Turn 2 starts");
+      assert.equal(client.calls.length, callsMid);
+
+      // Turn 2 starts and confirms restored B -> B succeeds with tok-rev-B, old A fails closed!
+      h.store.markDelivered(h.chatKey, [{ thread: rowB.thread, n: rowB.n, apart: false }]);
+      h.startTurn("rev-turn-2");
+      h.rt.confirmTurnFrames(h.chatKey, "rev-turn-2", ["rev-B"]);
+      const okB = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-rev-B" });
+      assert.notEqual(okB.isError, true, "Turn 2 succeeds with restored B");
+      assert.equal(client.calls.at(-1)!.auth, "Bearer tok-rev-B");
+      assert.deepEqual(client.calls.at(-1)!.meta?.source_message_ids, ["src-rev-B"]);
+      const failA2 = await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-rev-A" });
+      assert.equal(failA2.isError, true, "Turn 2 rejects old A");
+    } finally {
+      await h.cleanup();
+    }
+  }
+
+  // 7b. P1-2: >512 confirmedLog truncated rollback fail-closed (#512 rollback AND #513 unstaged rollback, with zero false-positive on normal #515).
+  {
+    const h = setupHarness();
+    try {
+      // Subcase 1: Confirm 513 frames then roll back #512 -> both explicit and unnamed fail closed (never send #511!).
+      await h.dispatch("t513-1", "src-t513-1", "tok-t513-1");
+      h.startTurn("t513-turn");
+      h.confirmFrames("t513-turn", ["t513-1"]);
+      for (let i = 2; i <= 513; i++) {
+        await h.dispatch(`t513-${i}`, `src-t513-${i}`, `tok-t513-${i}`);
+        h.confirmFrames("t513-turn", [`t513-${i}`]);
+      }
+      const row512 = h.store.db
+        .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts='t513-512'")
+        .get(h.chatKey) as { thread: number; n: number };
+      h.store.db
+        .prepare("UPDATE deliveries SET delivered_at = NULL WHERE thread = ?1 AND n = ?2 AND session = ?3")
+        .run(row512.thread, row512.n, h.chatKey);
+      h.store.notify(h.chatKey);
+
+      const client = h.clients[0]!;
+      const beforeFail = client.calls.length;
+      assert.equal((await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-t513-1" })).isError, true, "truncated rollback #512 rejects explicit");
+      assert.equal((await h.callTool("cft__im_api.internal.task.create", {})).isError, true, "truncated rollback #512 rejects unnamed (never sends #511)");
+      assert.equal(client.calls.length, beforeFail, "zero upstream calls on truncated rollback #512");
+
+      // Subcase 2: Confirm 514 frames where #1..#512 use 49 unique IDs, #513 introduces 50th unique ID (`src-u50`), #514 repeats `src-u50`.
+      const k2 = cmftConnectSessionKey("comma-tt", "cmft:router:proj-514");
+      await h.dispatchCustom("cmft:router:proj-514", "t514-1", "src-u1", "tok-u1");
+      h.startTurnFor(k2, "t514-turn");
+      h.confirmFrames("t514-turn", ["t514-1"], k2);
+      for (let i = 2; i <= 514; i++) {
+        const sid = i <= 49 ? `src-u${i}` : i <= 512 ? "src-u49" : "src-u50";
+        await h.dispatchCustom("cmft:router:proj-514", `t514-${i}`, sid, `tok-u-${i}`);
+        h.confirmFrames("t514-turn", [`t514-${i}`], k2);
+      }
+      // Normal new frame #515 arrives into `stagedFrames` (pending in SQLite) -> MUST NOT false-trigger fail-closed!
+      await h.dispatchCustom("cmft:router:proj-514", "t514-515", "src-u515", "tok-u-515");
+      const c2 = h.clientsByKey.get(k2)![0]!;
+      const okBeforeRb = await h.callToolOn(k2, "cft__im_api.internal.task.create", { source_message_id: "src-u1" });
+      assert.notEqual(okBeforeRb.isError, true, "normal staged #515 must not false-trigger truncated fail-closed");
+      assert.equal(c2.calls.at(-1)!.auth, "Bearer tok-u1");
+
+      // Now roll back #513 (neither in confirmedLog[0..511] nor lastConfirmed #514) -> unstaged pending triggers fail-closed!
+      const row513 = h.store.db
+        .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts='t514-513'")
+        .get(k2) as { thread: number; n: number };
+      h.store.db
+        .prepare("UPDATE deliveries SET delivered_at = NULL WHERE thread = ?1 AND n = ?2 AND session = ?3")
+        .run(row513.thread, row513.n, k2);
+      h.store.notify(k2);
+
+      const callsAt513 = c2.calls.length;
+      assert.equal((await h.callToolOn(k2, "cft__im_api.internal.task.create", { source_message_id: "src-u1" })).isError, true, "unstaged rollback #513 rejects explicit");
+      assert.equal((await h.callToolOn(k2, "cft__im_api.internal.task.create", {})).isError, true, "unstaged rollback #513 rejects unnamed");
+      assert.equal(c2.calls.length, callsAt513, "zero upstream calls after unstaged rollback #513");
+    } finally {
+      await h.cleanup();
+    }
+  }
+
+  // 7c. P1-3: `source_message_ids_truncated` latch on >50 unique IDs even when #52 repeats `src-1`; omitted when <=50 unique.
+  {
+    const h = setupHarness();
+    try {
+      await h.dispatch("tr-1", "src-tr-1", "tok-tr-1");
+      h.startTurn("tr-turn");
+      h.confirmFrames("tr-turn", ["tr-1"]);
+      for (let i = 2; i <= 50; i++) {
+        await h.dispatch(`tr-${i}`, `src-tr-${i}`, `tok-tr-${i}`);
+        h.confirmFrames("tr-turn", [`tr-${i}`]);
+      }
+      // 51st frame repeats src-tr-1 -> still <=50 unique -> MUST omit `source_message_ids_truncated`.
+      await h.dispatch("tr-dup50", "src-tr-1", "tok-tr-dup50");
+      h.confirmFrames("tr-turn", ["tr-dup50"]);
+      const client = h.clients[0]!;
+      await h.callTool("cft__im_api.internal.send_message", {});
+      const meta50 = client.calls.at(-1)!.meta!;
+      assert.equal((meta50.source_message_ids as string[]).length, 50);
+      assert.equal(meta50.source_message_ids_truncated, undefined, "<=50 unique IDs must omit source_message_ids_truncated");
+
+      // 51st unique ID (`src-tr-51`) followed by duplicate `src-tr-1` -> stays truncated!
+      await h.dispatch("tr-51", "src-tr-51", "tok-tr-51");
+      h.confirmFrames("tr-turn", ["tr-51"]);
+      await h.dispatch("tr-52", "src-tr-1", "tok-tr-52");
+      h.confirmFrames("tr-turn", ["tr-52"]);
+      await h.callTool("cft__im_api.internal.send_message", {});
+      const meta51 = client.calls.at(-1)!.meta!;
+      assert.equal((meta51.source_message_ids as string[]).length, 50);
+      assert.equal(meta51.source_message_ids_truncated, true, ">50 unique IDs must emit source_message_ids_truncated=true");
+    } finally {
+      await h.cleanup();
+    }
+  }
+
+  // 7d. P1-4: Pre-PR `_meta` preservation (undefined on 0 deliveries, LIMIT 1 fallback on empty window/idle)
+  // for Worker, `cft_req:`, adopted Router, legacy `type: "sse"`, and non-`cft` HTTP server.
+  {
+    let clockMs = 1_700_001_000_000;
+    const h = setupHarness({ frozenNow: () => clockMs });
+    try {
+      const legacyCases: { threadKey: string; meta: Record<string, unknown>; type: "http" | "sse"; server: "cft" | "extra" }[] = [
+        { threadKey: "cmft:worker:proj-lw:agent-lw", meta: { role: "worker" }, type: "http", server: "cft" },
+        { threadKey: "cft_req:req-1", meta: { role: "router", event_kind: "swarm_task_request" }, type: "http", server: "cft" },
+        { threadKey: "cmft:router:proj-sse", meta: { role: "router" }, type: "sse", server: "cft" },
+        { threadKey: "cmft:router:proj-extra", meta: { role: "router" }, type: "http", server: "extra" },
+      ];
+      for (let idx = 0; idx < legacyCases.length; idx++) {
+        const c = legacyCases[idx]!;
+        const k = cmftConnectSessionKey("comma-tt", c.threadKey);
+        if (c.server === "extra") {
+          await h.rt.dispatch("comma-tt", "https://comma.example", "ws-1", {
+            id: `leg-${idx}`,
+            thread_key: c.threadKey,
+            text: "hi",
+            outbound_mode: "mcp_only",
+            metadata: { source_message_id: `src-leg-${idx}`, ...c.meta },
+            session_mcp: { extra: { type: "http", url: "https://comma.example/api/extra/mcp", auth: "bearer", token: "tok-ex" } },
+          });
+        } else {
+          await h.dispatchCustom(c.threadKey, `leg-${idx}`, `src-leg-${idx}`, "tok-leg", c.meta, "https://comma.example/api/cft/mcp", c.type);
+        }
+        const tool = h.rt.sessionToolsFor(k).tools.find((x) => x.description === `[${c.server}] orig:im_api.internal.send_message`);
+        assert.ok(tool?.content, `missing tool for ${c.threadKey}`);
+
+        // Zero deliveries in SQLite -> pre-PR returns null -> `meta` is undefined!
+        await tool.content(k, {});
+        const cli = h.clients.at(-1)!;
+        assert.equal(cli.calls.at(-1)!.meta, undefined, `0 deliveries must return null/undefined _meta for ${c.threadKey}`);
+
+        // Mark prior message delivered at `clockMs`, then advance clock and start an empty turn -> LIMIT 1 fallback!
+        const r1 = h.store.db
+          .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts=?2")
+          .get(k, `leg-${idx}`) as { thread: number; n: number };
+        h.store.markDelivered(k, [{ thread: r1.thread, n: r1.n, apart: false }]);
+
+        // Idle fallback -> LIMIT 1 latest delivered.
+        await tool.content(k, {});
+        assert.deepEqual(cli.calls.at(-1)!.meta?.source_message_ids, [`src-leg-${idx}`], `idle fallback LIMIT 1 for ${c.threadKey}`);
+
+        // Active empty turn fallback -> LIMIT 1 latest delivered.
+        clockMs += 5000;
+        h.startTurnFor(k, `t-leg-${idx}`);
+        await tool.content(k, {});
+        assert.deepEqual(cli.calls.at(-1)!.meta?.source_message_ids, [`src-leg-${idx}`], `empty turn fallback LIMIT 1 for ${c.threadKey}`);
+      }
+    } finally {
+      await h.cleanup();
+    }
+
+    // Dedicated adopted ordinary Router handover test (0 deliveries -> undefined; prior delivery + empty window -> LIMIT 1).
+    let adoptClock = 1_700_002_000_000;
+    const hAd = setupHarness({ frozenNow: () => adoptClock });
+    try {
+      await hAd.dispatch("ad-1", "src-ad-1", "tok-ad-1");
+      hAd.startTurn("t-ad-1");
+      await hAd.rt.close();
+      const adClients: RecordingMcpClient[] = [];
+      const rt2 = new CmftConnectRuntime({
+        store: hAd.store,
+        hub: {
+          config: () => ({ dataDir: hAd.dir, profiles: [{ id: "p1", enabled: true, runtimes: ["claude"], models: [], named: [] }] }),
+          workspaces: () => ["ws-1"],
+          projectsOn: () => false,
+          accounts: { pick: (fits: Json[]) => fits[0]! },
+          deliver: () => {},
+          notifySessionChanged: async () => {},
+          unarchiveSession: () => {},
+          live: { addHeldListener: () => () => {}, flushUsage: async () => {} },
+        } as Json,
+        dataDir: hAd.dir,
+        sendNotification: () => true,
+        makeClient: (name, cfg) => {
+          const c = new RecordingMcpClient(name, cfg.url, cfg.headers ?? {});
+          adClients.push(c);
+          return c;
+        },
+      });
+      rt2.start();
+      await rt2.syncSessionServers(hAd.chatKey, [
+        {
+          name: "cft",
+          config: { type: "http", url: "https://comma.example/api/cft/mcp", headers: { Authorization: "Bearer tok-ad-1" } },
+          headers: { Authorization: "Bearer tok-ad-1" },
+        },
+      ]);
+      const sendTool = rt2.sessionToolsFor(hAd.chatKey).tools.find((x) => x.description === "[cft] orig:im_api.internal.send_message")!;
+      // No deliveries yet -> adopted turn returns null -> meta undefined.
+      await sendTool.content!(hAd.chatKey, {});
+      assert.equal(adClients[0]!.calls.at(-1)!.meta, undefined, "adopted turn with 0 deliveries returns null/undefined _meta");
+
+      // Mark ad-1 delivered before watermark (at adoptClock - 1000) -> empty window falls back to LIMIT 1!
+      hAd.store.db.prepare("UPDATE deliveries SET delivered_at = ?1 WHERE session = ?2").run(adoptClock - 1000, hAd.chatKey);
+      await sendTool.content!(hAd.chatKey, {});
+      assert.deepEqual(adClients[0]!.calls.at(-1)!.meta?.source_message_ids, ["src-ad-1"], "adopted turn empty window falls back to latest delivered LIMIT 1");
+      await rt2.close();
+    } finally {
+      await hAd.cleanup();
+    }
+  }
+
+  // 7e. P2-1: Session close clears `stagedOverflow` so reopening does not false-reject Turn 1.
+  {
+    const h = setupHarness();
+    try {
+      const th = "cmft:router:proj-reopen";
+      const k = cmftConnectSessionKey("comma-tt", th);
+      for (let i = 1; i <= 129; i++) await h.dispatchCustom(th, `ro-${i}`, `src-ro-${i}`, `tok-ro-${i}`);
+      // Archive session -> triggers `onSessionClosed` (must clear `stagedOverflow` & `recentlyEndedFrames`).
+      h.store.setArchived(k, true, "manual");
+      // Reopen via new dispatch -> Turn 1 must NOT be marked `overflowed`!
+      await h.dispatchCustom(th, "ro-fresh", "src-ro-fresh", "tok-ro-fresh");
+      h.startTurnFor(k, "turn-reopen-1");
+      h.confirmFrames("turn-reopen-1", ["ro-fresh"], k);
+      const rFresh = await h.callToolOn(k, "cft__im_api.internal.task.create", { source_message_id: "src-ro-fresh" });
+      assert.notEqual(rFresh.isError, true, "reopened session must not inherit prior stagedOverflow");
+      const cli = h.clientsByKey.get(k)!.at(-1)!;
+      assert.equal(cli.calls.at(-1)!.auth, "Bearer tok-ro-fresh");
+    } finally {
+      await h.cleanup();
+    }
+  }
+
+  // 7f. P2-2: `MbActor` scoping: non-`channel:c:` skips batch cache, identical-text FIFO, idle->turn preserves batch, turn->null clears leftovers, null startTurnId never borrows post-await turn.
+  {
+    const h = setupHarness();
+    let receive!: (frame: Json) => void;
+    const posted: Json[] = [];
+    const program = ActorsProgram.openForTest(
+      {
+        use(user: Json) { receive = user.said; },
+        post(frame: Json) { posted.push(frame); return true; },
+        hold() {},
+        release() {},
+        kill() {},
+      } as Json,
+      { currentTimeMillisUnsafe: () => 1_700_001_000_000 } as Json,
+    );
+    try {
+      const confirmedCalls: { key: string; turnId: string; frames: readonly string[] }[] = [];
+      let pendingQueue: Json[][] = [];
+      const promptLatch = makeLatch();
+      let blockPrompt = false;
+      const session = {
+        prompt: async (_text: string) => {
+          if (blockPrompt) await promptLatch.promise;
+          return null;
+        },
+        steer: async (_text: string) => true,
+        dispose: async () => {},
+        snapshot: () => null,
+        detach: () => {},
+        busy: () => false,
+      };
+      const makeActor = async (actorKey: string) => {
+        const actor = program.actor(actorKey, "claude", {
+          store: h.store,
+          chat: () => undefined,
+          deliveryCardState: async () => null,
+          pendingDeliveries: async () => pendingQueue.shift() ?? [],
+          onTurnFrames: (k: string, t: string, fs: readonly string[]) => confirmedCalls.push({ key: k, turnId: t, frames: fs }),
+        } as Json);
+        const ready = actor.adopt({ runtime: "claude" } as Json, session as Json, "");
+        const adoption = posted.at(-1);
+        receive({ returned: adoption.call, value: null });
+        await ready;
+        return adoption.args[1].handle as number;
+      };
+      const askRpc = async (actorKey: string, rpc: number, fn: string, args: Json[]) => {
+        receive({ rpc, actor: actorKey, fn, args });
+        for (let tick = 0; tick < 200; tick++) {
+          const ans = posted.find((x) => x.answer === rpc);
+          if (ans) {
+            assert.equal(ans.error, undefined, `RPC ${rpc} (${fn}) failed: ${JSON.stringify(ans.error)}`);
+            return ans;
+          }
+          await new Promise((r) => setImmediate(r));
+        }
+        throw new Error(`RPC ${rpc} (${fn}) did not answer within 200 ticks`);
+      };
+      const fakeMsg = (ts: string, text: string) => ({
+        connect: "channel", channel: "CHAT", threadTs: "t", surface: "chat", hasDeferred: false,
+        message: { ts, thread: 1, n: 1, apart: false, authorKind: "person", author: "alice@example.com", text, createdAt: 1_700_001_000_000, quotes: [], attachments: [], files: [], mentions: [], replyTo: null },
+      });
+      const sendMirror = (actorKey: string, handle: number, turn: string | null) =>
+        receive({ mirror: actorKey, state: { queued: 0, seen: 0, turn, stale: false, warm: true, deferredEnd: false, codexUpdate: false, agent: handle, idleSince: 0, notices: 0, waiting: false, refill: false, toolsRetry: false, startFailed: false, unread: [], identity: null, runtime: "claude", closed: false } });
+
+      // 1) Non-`channel:c:` session NEVER records batches or calls `onTurnFrames`.
+      const nonCftKey = "chat:regular-1";
+      const hNon = await makeActor(nonCftKey);
+      sendMirror(nonCftKey, hNon, "non-t1");
+      pendingQueue.push([fakeMsg("non-f1", "hello non")]);
+      const nonFmt = await askRpc(nonCftKey, 10, "node.pendingAndFormat", [false]);
+      await askRpc(nonCftKey, 11, "agent.prompt", [hNon, nonFmt.value.text]);
+      assert.equal(confirmedCalls.length, 0, "non-channel:c: must not record formatted batches");
+
+      // 2) `channel:c:` idle -> format two equal-length batches -> mirror transitions null -> t1 (preserves batches!) -> prompt matching both consumes FIRST (FIFO `>` not `>=`)!
+      const hCft = await makeActor(h.chatKey);
+      sendMirror(h.chatKey, hCft, null);
+      pendingQueue.push([fakeMsg("fifo-1", "same body")]);
+      const fmt1 = await askRpc(h.chatKey, 20, "node.pendingAndFormat", [false]);
+      pendingQueue.push([fakeMsg("fifo-2", "same body")]);
+      const fmt2 = await askRpc(h.chatKey, 21, "node.pendingAndFormat", [false]);
+      assert.equal(fmt1.value.text.length, fmt2.value.text.length, "equal-length formatted batches");
+
+      sendMirror(h.chatKey, hCft, "t-fifo-1");
+      await askRpc(h.chatKey, 22, "agent.prompt", [hCft, `${fmt1.value.text}\n${fmt2.value.text}`]);
+      assert.equal(confirmedCalls.length, 1);
+      assert.deepEqual(confirmedCalls[0], { key: h.chatKey, turnId: "t-fifo-1", frames: ["fifo-1"] }, "equal-length batches consume FIFO");
+
+      // 3) Turn ends (`t-fifo-1` -> `null`) -> clears leftover `fifo-2` from `#formattedBatches`!
+      sendMirror(h.chatKey, hCft, null);
+      sendMirror(h.chatKey, hCft, "t-fifo-2");
+      await askRpc(h.chatKey, 23, "agent.prompt", [hCft, fmt2.value.text]);
+      assert.equal(confirmedCalls.length, 1, "turn->null mirror must clear leftover formatted batches");
+
+      // 4) `startTurnId === null` during `prompt` where `mirror.turn` changes mid-await -> MUST NOT borrow post-await turn!
+      sendMirror(h.chatKey, hCft, null);
+      pendingQueue.push([fakeMsg("late-mirror", "late body")]);
+      const fmtLate = await askRpc(h.chatKey, 24, "node.pendingAndFormat", [false]);
+      blockPrompt = true;
+      const pLate = askRpc(h.chatKey, 25, "agent.prompt", [hCft, fmtLate.value.text]);
+      sendMirror(h.chatKey, hCft, "t-post-await");
+      promptLatch.resolve();
+      await pLate;
+      assert.equal(confirmedCalls.length, 1, "startTurnId===null must not borrow post-await #mirror.turn");
+    } finally {
+      await program.close();
+      await h.cleanup();
+    }
   }
 });

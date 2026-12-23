@@ -708,6 +708,11 @@ export class MbActor {
 
   mirrored(state: Mirror) {
     if (state.seen < this.#readAt) state = { ...state, unread: [] };
+    // Clear stale formatted batches whenever an active turn ends or rotates; preserve a batch formatted while idle
+    // (`this.#mirror.turn === null`) right before `begin_turn_k` mirrors the new turn id and sends `agent.prompt`.
+    if (this.#mirror.turn !== null && state.turn !== this.#mirror.turn) {
+      this.#formattedBatches = [];
+    }
     const prev = this.processState();
     const prevSettled = this.settled();
     this.#mirror = state;
@@ -1210,16 +1215,16 @@ export class MbActor {
             let batch: { text: string; frames: string[] } | null = null;
             if (payload !== "") {
               for (const b of this.#formattedBatches) {
-                if (payload.includes(b.text) && (batch === null || b.text.length >= batch.text.length)) batch = b;
+                if (payload.includes(b.text) && (batch === null || b.text.length > batch.text.length)) batch = b;
               }
             }
             const res = (await session[name](...rest)) ?? null;
             if (batch && (name === "prompt" || Boolean(res))) {
               const curIdx = this.#formattedBatches.indexOf(batch);
               if (curIdx >= 0) this.#formattedBatches.splice(curIdx, 1);
-              const turnId = startTurnId ?? this.#mirror.turn;
-              if (turnId !== null && turnId !== "" && this.#mirror.turn === turnId) {
-                deps.onTurnFrames?.(this.key, turnId, batch.frames);
+              // `begin_turn_k` (`actor_run_turn.pion:3838-3859`) mirrors `a.turn = Some(id)` before `agent.prompt` / `agent.steer`.
+              if (startTurnId !== null && startTurnId !== "" && this.#mirror.turn === startTurnId) {
+                deps.onTurnFrames?.(this.key, startTurnId, batch.frames);
               }
             }
             return res;
@@ -1526,7 +1531,7 @@ export class MbActor {
         authorKind: m.message.authorKind, person: m.message.authorKind === "person" ? personRef(m) : null, handed: handedOf(m),
       }));
       const frames = light.filter((m: Json) => !m.apart && typeof m.ts === "string" && m.ts !== "").map((m: Json) => m.ts as string);
-      if (frames.length > 0 && text !== "") {
+      if (this.key.startsWith("channel:c:") && frames.length > 0 && text !== "") {
         this.#formattedBatches.push({ text, frames });
         if (this.#formattedBatches.length > 32) this.#formattedBatches.shift();
       }

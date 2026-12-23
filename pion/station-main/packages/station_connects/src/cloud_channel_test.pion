@@ -162,6 +162,9 @@ test "cloud_channel: multi-message batch preserves all distinct source_message_i
         Some(base_codec::Json::Arr(arr)) => cc_t_assert(arr.length() == 2, "mcp meta source_message_ids arr len 2")
         _ => panic("missing source_message_ids in _meta")
       }
+      cc_t_assert(base_codec::json_get(mcp_meta, "source_message_ids_truncated").is_none(), "non-truncated omits source_message_ids_truncated")
+      let mcp_meta_trunc = build_channel_mcp_meta("cmft:router:p1", bm.latest_metadata, source_message_ids=bm.source_message_ids, source_message_ids_truncated=true)
+      cc_t_assert(station_common::json_bool_field(mcp_meta_trunc, "source_message_ids_truncated") == Some(true), "truncated emits source_message_ids_truncated=true")
     }
     None => panic("multi-message batch must NOT fail closed")
   }

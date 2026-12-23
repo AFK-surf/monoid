@@ -725,6 +725,7 @@ export function buildChannelMcpMeta(
   threadKey: string,
   metadata: Record<string, Json>,
   sourceMessageIds: readonly string[] = [],
+  sourceMessageIdsTruncated = false,
 ): Record<string, unknown> {
   const ids: string[] = [];
   const seen = new Set<string>();
@@ -736,11 +737,13 @@ export function buildChannelMcpMeta(
     }
   }
   if (ids.length === 0) collectSourceIds(metadata, ids, seen);
-  return {
+  const meta: Record<string, unknown> = {
     thread_key: threadKey,
     source_message_ids: ids,
     metadata,
   };
+  if (sourceMessageIdsTruncated) meta.source_message_ids_truncated = true;
+  return meta;
 }
 
 export function buildCmftUsagePayload(u: CmftTurnUsage): Record<string, unknown> {
@@ -899,6 +902,7 @@ type ActiveTurn = {
   /// The session's tokens by runtime, model and Fast as the turn began: what it adds to each tells its model.
   baseBuckets: UsageBuckets;
   first50Ids: string[];
+  idsTruncated: boolean;
   idCounts: Map<string, number>;
   first50Tokens: Map<string, CmftFrameToken>;
   lastConfirmed: CmftFrameToken | null;
@@ -1127,6 +1131,9 @@ export class CmftConnectRuntime {
   /// Bounded in-memory inbound frames awaiting confirmation by initial prompt or steer (never persisted to SQLite).
   private readonly stagedFrames = new Map<string, CmftFrameToken[]>();
   private readonly stagedOverflow = new Set<string>();
+  /// Pure rollback buffer for frames confirmed in a just-ended turn whose `markUndelivered` SQLite write arrives after
+  /// `setRunning(false)` / `endTurn` (`actor_run_turn.pion` -> `actor_store.pion`). Never read for tool authorization.
+  private readonly recentlyEndedFrames = new Map<string, { frames: CmftFrameToken[]; truncated: boolean }>();
   private readonly activeTurns = new Map<string, ActiveTurn>();
   private readonly lastReportedUsage = new Map<string, UsageTotals>();
   private readonly pendingUsage: PendingUsage[] = [];
@@ -1174,6 +1181,7 @@ export class CmftConnectRuntime {
         this.reconcileUndelivered(change.key, active);
         if (rotated) this.onTurnEnded(row);
       }
+      this.reconcileRecentlyEnded(change.key);
       if (nowRunning && !this.activeTurns.has(change.key)) {
         if (openTurnId !== null) this.onTurnStarted(row, false, openTurnId);
         else if (!wasRunning) this.onTurnStarted(row, false, "");
@@ -1196,6 +1204,7 @@ export class CmftConnectRuntime {
     this.activeTurns.clear();
     this.stagedFrames.clear();
     this.stagedOverflow.clear();
+    this.recentlyEndedFrames.clear();
     this.runningState.clear();
     this.instructionsCache.clear();
     this.outboundModeCache.clear();
@@ -1578,6 +1587,8 @@ export class CmftConnectRuntime {
         turn.first50Ids.push(sid);
         turn.idCounts.set(sid, 1);
         turn.first50Tokens.set(sid, frame);
+      } else {
+        turn.idsTruncated = true;
       }
     }
     turn.lastConfirmed = frame;
@@ -1636,19 +1647,61 @@ export class CmftConnectRuntime {
     const lastWithdrawn =
       turn.lastConfirmed !== null && !turn.confirmedLog.includes(turn.lastConfirmed) && isUndelivered(turn.lastConfirmed);
     if (lastWithdrawn && turn.lastConfirmed) withdrawn.push(turn.lastConfirmed);
-    if (withdrawn.length === 0) return;
+    const stagedKeys = new Set((this.stagedFrames.get(chatKey) ?? []).map((f) => `${f.thread}:${f.n}`));
+    const hasUnstagedPending =
+      pendingRows.length >= 512 || pendingRows.some((r) => !stagedKeys.has(`${r.thread}:${r.n}`));
+    if (withdrawn.length === 0 && !(turn.confirmedLogTruncated && hasUnstagedPending)) return;
     for (let i = withdrawn.length - 1; i >= 0; i--) this.stageFrame(chatKey, withdrawn[i]!, true);
+    if (turn.confirmedLogTruncated) {
+      turn.overflowed = true;
+      turn.lastConfirmed = null;
+      turn.first50Ids = [];
+      turn.idsTruncated = false;
+      turn.idCounts.clear();
+      turn.first50Tokens.clear();
+      turn.confirmedLog = [];
+      this.stagedOverflow.add(chatKey);
+      return;
+    }
     turn.confirmedLog = kept;
     turn.first50Ids = [];
+    turn.idsTruncated = false;
     turn.idCounts.clear();
     turn.first50Tokens.clear();
     turn.lastConfirmed = null;
     for (const f of kept) this.applyConfirmedFrame(turn, f);
-    if (turn.confirmedLogTruncated) {
-      turn.overflowed = true;
-      if (lastWithdrawn) turn.lastConfirmed = null;
-    }
     this.syncCftHeaders(chatKey, turn.lastConfirmed);
+  }
+
+  /// Restores frames rolled back to `delivered_at IS NULL` after `endTurn`/`setRunning(false)` removed `activeTurns`.
+  private reconcileRecentlyEnded(chatKey: string): void {
+    const ended = this.recentlyEndedFrames.get(chatKey);
+    if (!ended) return;
+    const db = this.deps.store.db;
+    const pendingRows = db
+      .prepare("SELECT thread, n FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL LIMIT 512")
+      .all(chatKey) as { thread: number; n: number }[];
+    if (pendingRows.length === 0) return;
+    const pendingKeys = pendingRows.length < 512 ? new Set(pendingRows.map((r) => `${r.thread}:${r.n}`)) : null;
+    const isUndelivered = (f: CmftFrameToken) =>
+      pendingKeys !== null
+        ? pendingKeys.has(`${f.thread}:${f.n}`)
+        : db.prepare("SELECT 1 FROM deliveries WHERE thread = ?1 AND n = ?2 AND session = ?3 AND delivered_at IS NULL LIMIT 1").get(f.thread, f.n, chatKey) !== undefined;
+    const remaining: CmftFrameToken[] = [];
+    const moved: CmftFrameToken[] = [];
+    for (const f of ended.frames) {
+      if (isUndelivered(f)) moved.push(f);
+      else remaining.push(f);
+    }
+    for (let i = moved.length - 1; i >= 0; i--) this.stageFrame(chatKey, moved[i]!, true);
+    ended.frames = remaining;
+    if (ended.truncated) {
+      const stagedKeys = new Set((this.stagedFrames.get(chatKey) ?? []).map((f) => `${f.thread}:${f.n}`));
+      const hasUnstagedPending =
+        pendingRows.length >= 512 || pendingRows.some((r) => !stagedKeys.has(`${r.thread}:${r.n}`));
+      if (moved.length > 0 || hasUnstagedPending) this.stagedOverflow.add(chatKey);
+    }
+    if (ended.frames.length === 0 && !ended.truncated) this.recentlyEndedFrames.delete(chatKey);
   }
 
   private isSessionOrdinaryRouter(sessionKey: string): boolean {
@@ -1670,10 +1723,11 @@ export class CmftConnectRuntime {
   private resolveCallMetaAndHeaders(
     sessionKey: string, srvName: string, entry: SessionServerEntry, origName: string, args: Record<string, unknown>,
   ): { meta: Record<string, unknown> | null; headersOverride?: Record<string, string> } | { error: string } {
+    const useLiveTokens = srvName === "cft" && entry.type === "http" && this.isSessionOrdinaryRouter(sessionKey);
     const turn = this.activeTurns.get(sessionKey);
-    if (turn && turn.ordinaryRouter && !turn.adopted) this.reconcileUndelivered(sessionKey, turn);
-    const meta = this.buildCallMeta(sessionKey);
-    if (srvName !== "cft" || entry.type !== "http" || !this.isSessionOrdinaryRouter(sessionKey)) return { meta };
+    if (useLiveTokens && turn && turn.ordinaryRouter && !turn.adopted) this.reconcileUndelivered(sessionKey, turn);
+    const meta = this.buildCallMeta(sessionKey, useLiveTokens);
+    if (!useLiveTokens) return { meta };
     const classified = classifyTaskCreateCall(origName, args);
     if (classified !== null) {
       if (classified.sourceId !== null) {
@@ -1698,17 +1752,22 @@ export class CmftConnectRuntime {
     return { meta, headersOverride: { ...entry.headers } };
   }
 
-  private buildCallMeta(sessionKey: string): Record<string, unknown> | null {
+  private buildCallMeta(sessionKey: string, useLiveTokens: boolean): Record<string, unknown> | null {
     const threadKey = cmftThreadKeyOf(sessionKey);
     if (threadKey === null || !this.hasTables()) return null;
     const db = this.deps.store.db;
     const turn = this.activeTurns.get(sessionKey);
-    // Live non-adopted ordinary-router turns read strictly from `first50Ids` / `lastConfirmed` (single source of truth).
-    if (turn && turn.ordinaryRouter && !turn.adopted) {
-      return turn.lastConfirmed ? buildChannelMcpMeta(threadKey, turn.lastConfirmed.metadata, turn.first50Ids) : buildChannelMcpMeta(threadKey, {}, []);
+    // Live non-adopted ordinary-router `cft` HTTP turns read strictly from `first50Ids` / `idsTruncated` / `lastConfirmed`.
+    if (useLiveTokens) {
+      if (turn && turn.ordinaryRouter && !turn.adopted) {
+        return turn.lastConfirmed
+          ? buildChannelMcpMeta(threadKey, turn.lastConfirmed.metadata, turn.first50Ids, turn.idsTruncated)
+          : buildChannelMcpMeta(threadKey, {}, []);
+      }
+      if (!turn) return buildChannelMcpMeta(threadKey, {}, []);
     }
-    if (!turn) return buildChannelMcpMeta(threadKey, {}, []);
-    // Pre-PR SQLite delivery paging for adopted turns and non-ordinary routers (Worker / swarm_task_request).
+    // Pre-PR SQLite delivery paging for adopted turns, non-ordinary routers (Worker / swarm_task_request),
+    // legacy `type: "sse"`, and non-`cft` servers.
     let rows: { metadata_json: string }[] = [];
     if (turn) {
       const page = db.prepare(
@@ -1732,7 +1791,21 @@ export class CmftConnectRuntime {
         rid = got[got.length - 1]!.rid;
       }
     }
-    if (rows.length === 0) return buildChannelMcpMeta(threadKey, {}, []);
+    if (rows.length === 0) {
+      rows = db
+        .prepare(
+          `SELECT ci.metadata_json
+           FROM deliveries d
+           JOIN entries e ON e.thread = d.thread AND e.n = d.n
+           JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session
+           WHERE d.session = ?1
+             AND d.delivered_at IS NOT NULL
+           ORDER BY d.delivered_at DESC, d.rowid DESC
+           LIMIT 1`,
+        )
+        .all(sessionKey) as { metadata_json: string }[];
+    }
+    if (rows.length === 0) return null;
     const ids: string[] = [];
     const seen = new Set<string>();
     let latest: Record<string, Json> = {};
@@ -1935,6 +2008,8 @@ export class CmftConnectRuntime {
     this.activeTurns.get(chatKey)?.stopHeartbeat();
     this.activeTurns.delete(chatKey);
     this.stagedFrames.delete(chatKey);
+    this.stagedOverflow.delete(chatKey);
+    this.recentlyEndedFrames.delete(chatKey);
     this.runningState.delete(chatKey);
     this.instructionsCache.delete(chatKey);
     this.outboundModeCache.delete(chatKey);
@@ -2853,7 +2928,7 @@ export class CmftConnectRuntime {
   private readOpenTurnId(chatKey: string): string | null {
     try {
       const r = this.deps.store.db
-        .prepare("SELECT id FROM turns WHERE session_key = ?1 AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1")
+        .prepare("SELECT id FROM turns INDEXED BY turns_by_end WHERE session_key = ?1 AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1")
         .get(chatKey) as { id?: string } | undefined;
       return typeof r?.id === "string" && r.id !== "" ? r.id : null;
     } catch {
@@ -2898,6 +2973,8 @@ export class CmftConnectRuntime {
   }
 
   private onTurnStarted(row: SessionRow, adopted = false, turnId?: string): void {
+    this.reconcileRecentlyEnded(row.key);
+    this.recentlyEndedFrames.delete(row.key);
     if (!this.hasTables()) return;
     const cc = this.loadSessionRow(this.deps.store.db, row.key);
     if (!cc || cc.transport !== "connect" || cc.connectId === "") return;
@@ -2949,6 +3026,7 @@ export class CmftConnectRuntime {
       baseUsage,
       baseBuckets: cur.buckets,
       first50Ids: [],
+      idsTruncated: false,
       idCounts: new Map(),
       first50Tokens: new Map(),
       lastConfirmed: null,
@@ -3017,6 +3095,13 @@ export class CmftConnectRuntime {
   private onTurnEnded(row: SessionRow): void {
     const turn = this.activeTurns.get(row.key);
     if (!turn) return;
+    if (turn.ordinaryRouter && !turn.adopted && (turn.confirmedLog.length > 0 || turn.lastConfirmed !== null)) {
+      const frames =
+        turn.lastConfirmed && !turn.confirmedLog.includes(turn.lastConfirmed)
+          ? [...turn.confirmedLog, turn.lastConfirmed]
+          : [...turn.confirmedLog];
+      this.recentlyEndedFrames.set(row.key, { frames, truncated: turn.confirmedLogTruncated });
+    }
     this.activeTurns.delete(row.key);
     turn.stopHeartbeat();
     const endMs = this.deps.store.now();

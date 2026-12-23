@@ -143,6 +143,8 @@ fn CmftState::promote_frame(self : CmftState, key : String, t : CmftTurn, frame 
         t.first50_ids.push(sid)
         t.id_counts.set(sid, 1)
         t.first50_tokens.set(sid, frame)
+      } else {
+        t.ids_truncated = true
       }
     }
   }
@@ -576,21 +578,29 @@ fn cmft_session_is_ordinary_router(db : sql_db::Db, owner : TurnOwner, key : Str
   }
 }
 
-/// A call's `_meta` (`buildCallMeta`): live non-adopted ordinary-router turns read strictly from `t.first50_ids` and
-/// `t.last_confirmed` (single source of truth); adopted turns and non-ordinary routers keep pre-PR SQLite paging.
-fn cmft_call_meta(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Option[base_codec::Json], String] {
+/// A call's `_meta` (`buildCallMeta`): when `use_live_tokens` is true (`cft` HTTP on ordinary Router), live non-adopted
+/// turns read strictly from `t.first50_ids` / `t.ids_truncated` / `t.last_confirmed` and idle state returns empty `_meta`;
+/// adopted turns, Workers, `swarm_task_request`, legacy SSE, and non-`cft` servers preserve exact pre-PR SQLite paging.
+fn cmft_call_meta(db : sql_db::Db, owner : TurnOwner, key : String, use_live_tokens : Bool) -> Result[Option[base_codec::Json], String] {
   let thread_key = match station_connects::cloud_channel_thread_key(key) { Some(t) => t; None => return Ok(None) }
-  match owner.cmft.turns.get(key) {
-    Some(t) if t.ordinary_router && !t.adopted => {
-      return Ok(Some(match t.last_confirmed {
-        Some(last) => station_connects::build_channel_mcp_meta(thread_key, last.metadata, source_message_ids=t.first50_ids)
-        None => station_connects::build_channel_mcp_meta(thread_key, base_codec::json_obj([]))
-      }))
+  if use_live_tokens {
+    match owner.cmft.turns.get(key) {
+      Some(t) if t.ordinary_router && !t.adopted => {
+        return Ok(Some(match t.last_confirmed {
+          Some(last) => station_connects::build_channel_mcp_meta(thread_key, last.metadata, source_message_ids=t.first50_ids, source_message_ids_truncated=t.ids_truncated)
+          None => station_connects::build_channel_mcp_meta(thread_key, base_codec::json_obj([]))
+        }))
+      }
+      None => return Ok(Some(station_connects::build_channel_mcp_meta(thread_key, base_codec::json_obj([]))))
+      Some(_) => ()
     }
+  }
+  let metas : Array[base_codec::Json] = []
+  let k = base_codec::json_str(key)
+  let join = "SELECT ci.metadata_json, d.delivered_at, d.rowid AS rid FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session WHERE d.session = ?1 AND d.delivered_at IS NOT NULL"
+  let mut seen = 0
+  match owner.cmft.turns.get(key) {
     Some(t) => {
-      let metas : Array[base_codec::Json] = []
-      let k = base_codec::json_str(key)
-      let join = "SELECT ci.metadata_json, d.delivered_at, d.rowid AS rid FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session WHERE d.session = ?1 AND d.delivered_at IS NOT NULL"
       let mut at = t.after_at
       let mut rid = t.after_rowid
       while true {
@@ -598,23 +608,31 @@ fn cmft_call_meta(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Op
           Ok(p) => p
           Err(e) => return Err("the turn's messages could not be read: " + e.message)
         }
+        seen = seen + page.length()
         for r in page { match base_codec::json_parse(text_column(r, "metadata_json")) { Ok(Obj(fs)) => metas.push(base_codec::json_obj(fs)); _ => () } }
         if page.length() < CMFT_META_PAGE { break }
         at = row_int(page[page.length() - 1], "delivered_at")
         rid = row_int(page[page.length() - 1], "rid")
       }
-      return Ok(Some(match station_connects::cloud_channel_merge_batch_meta(metas) {
-        Some(b) => station_connects::build_channel_mcp_meta(thread_key, b.latest_metadata, source_message_ids=b.source_message_ids)
-        None => station_connects::build_channel_mcp_meta(thread_key, base_codec::json_obj([]))
-      }))
     }
     None => ()
   }
-  Ok(Some(station_connects::build_channel_mcp_meta(thread_key, base_codec::json_obj([]))))
+  if seen == 0 {
+    let last = match db.all(join + " ORDER BY d.delivered_at DESC, d.rowid DESC LIMIT 1", [k]) {
+      Ok(rs) => rs
+      Err(e) => return Err("the turn's messages could not be read: " + e.message)
+    }
+    for r in last { match base_codec::json_parse(text_column(r, "metadata_json")) { Ok(Obj(fs)) => metas.push(base_codec::json_obj(fs)); _ => () } }
+  }
+  if metas.length() == 0 { return Ok(None) }
+  Ok(match station_connects::cloud_channel_merge_batch_meta(metas) {
+    Some(b) => Some(station_connects::build_channel_mcp_meta(thread_key, b.latest_metadata, source_message_ids=b.source_message_ids))
+    None => None
+  })
 }
 
-fn cmft_call_headers(db : sql_db::Db, owner : TurnOwner, key : String, server : String, conn : CmftMcpConn, orig : String, args : base_codec::Json) -> Result[Option[Array[(String, String)]], String] {
-  if server != "cft" || conn.kind != "http" || !cmft_session_is_ordinary_router(db, owner, key) { return Ok(None) }
+fn cmft_call_headers(owner : TurnOwner, key : String, conn : CmftMcpConn, orig : String, args : base_codec::Json, use_live_tokens : Bool) -> Result[Option[Array[(String, String)]], String] {
+  if !use_live_tokens { return Ok(None) }
   match cmft_task_create_call(orig, args) {
     Some(Some(target_id)) => {
       let t = match owner.cmft.turns.get(key) { Some(t) if t.ordinary_router && !t.adopted && !t.overflowed => t; _ => return Err("task_source_invalid: no active-turn credentials for source_message_id " + target_id) }
@@ -646,11 +664,12 @@ fn cmft_call_headers(db : sql_db::Db, owner : TurnOwner, key : String, server : 
 /// A call of session `key`'s server handed to the call pool with its `_meta`, counted as the turn's once it is (None: the
 /// answer is `done`'s), else what to answer now.
 fn cmft_submit_call(db : sql_db::Db, owner : TurnOwner, key : String, server : String, conn : CmftMcpConn, orig : String, args : base_codec::Json, rid : String, done : host_http::Pending) -> Option[base_codec::Json] {
-  let meta_json = match cmft_call_meta(db, owner, key) {
+  let use_live_tokens = server == "cft" && conn.kind == "http" && cmft_session_is_ordinary_router(db, owner, key)
+  let meta_json = match cmft_call_meta(db, owner, key, use_live_tokens) {
     Ok(m) => m
     Err(e) => return Some(text_result(e + "; try again shortly", true))
   }
-  let headers = match cmft_call_headers(db, owner, key, server, conn, orig, args) {
+  let headers = match cmft_call_headers(owner, key, conn, orig, args, use_live_tokens) {
     Ok(h) => h
     Err(e) => return Some(text_result(e, true))
   }

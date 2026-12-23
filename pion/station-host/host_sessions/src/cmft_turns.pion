@@ -58,6 +58,7 @@ struct CmftTurn {
   base : CmftUsage
   buckets : Map[String, (String, Bool, Int64)]
   first50_ids : Array[String]
+  mut ids_truncated : Bool
   id_counts : Map[String, Int]
   first50_tokens : Map[String, CmftFrameToken]
   mut last_confirmed : Option[CmftFrameToken]
@@ -225,7 +226,7 @@ fn cmft_turn_started_on(db : sql_db::Db, state : CmftState, bridge : host_connec
     connect_id: text_column(cc, "connect_id"), project_id: field(meta, "project_id").trim(), agent_id: field(meta, "agent_id").trim(),
     cft_session_id: field(meta, "cft_session_id").trim(), role: field(meta, "role").trim(), conversation_id: field(meta, "conversation_id").trim(),
     runtime: text_column(row, "runtime"), model: text_column(row, "model"), started_at: started, after_at, after_rowid, base: cur, buckets,
-    first50_ids: [], id_counts: Map::new(), first50_tokens: Map::new(), last_confirmed: None,
+    first50_ids: [], ids_truncated: false, id_counts: Map::new(), first50_tokens: Map::new(), last_confirmed: None,
     overflowed: ordinary_router && !adopted && state.staged_overflow.contains(key),
     tool_calls: 0, preview: "", last_draft_ms: 0L, last_sent: "", suppress: kind == "title" || kind == "nudge", text_steps: [], tool_steps: [],
     heartbeat_at: now_mono + CMFT_DRAFT_HEARTBEAT_MS,
@@ -325,6 +326,7 @@ fn cmft_turn_ended_at(db : sql_db::Db, owner : TurnOwner, key : String, turn_id 
   if t.preview != "" && t.preview != t.last_sent { owner.cmft.draft(owner, t, "working", t.preview, now, None) }
   owner.cmft.draft(owner, t, "idle", "", now, None)
   t.first50_ids.clear()
+  t.ids_truncated = false
   t.id_counts.clear()
   t.first50_tokens.clear()
   t.last_confirmed = None

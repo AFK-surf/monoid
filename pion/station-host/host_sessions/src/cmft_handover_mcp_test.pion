@@ -224,7 +224,7 @@ test "cmft_adopt_running_turn_at keeps every message of the turn: cmft_call_meta
   debug_assert(owner.cmft.turns.contains(key), "active CMFT turn restored on adoption")
   debug_assert(drain_comma_notices(out_ch).length() == 0, "adopted turn skips blank initial working draft")
 
-  let call_meta = match cmft_call_meta(db, owner, key) {
+  let call_meta = match cmft_call_meta(db, owner, key, false) {
     Ok(Some(m)) => m
     _ => panic("expected call_meta")
   }
