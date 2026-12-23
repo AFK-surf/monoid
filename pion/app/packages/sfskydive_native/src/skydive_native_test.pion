@@ -297,7 +297,7 @@ test "snapshot fence rejects late profile A snapshot even after profile B acquir
   // Profile A (a@example.com) runs session_gen = 3 in working state.
   let lease_a = profile_lease_matches("ws1/st-a", "cx-a", "tok-a", "ws1/st-a", "cx-a")
   let snap_a = make_test_snapshot(3, 1, "working", "Profile A active task (a@example.com)", true, "")
-  let dec_a = evaluate_helper_snapshot("profile", lease_a, snap_a, tr, fence)
+  let dec_a = evaluate_helper_snapshot(1, 1, "profile", lease_a, snap_a, tr, fence)
   if !dec_a.accepted || dec_a.overlay is None || dec_a.refresh_lease {
     panic("profile A initial snapshot must be accepted")
   }
@@ -319,7 +319,7 @@ test "snapshot fence rejects late profile A snapshot even after profile B acquir
     panic("profile B lease must match")
   }
   let late_a = make_test_snapshot(3, 2, "working", "Profile A leaked", true, "token_expired_relogin_required")
-  let dec_late_a = evaluate_helper_snapshot("profile", lease_b, late_a, tr, fence)
+  let dec_late_a = evaluate_helper_snapshot(1, 1, "profile", lease_b, late_a, tr, fence)
   if dec_late_a.accepted || dec_late_a.overlay is Some(_) || dec_late_a.refresh_lease {
     panic("late profile A snapshot must be rejected even when profile B has lease")
   }
@@ -331,7 +331,7 @@ test "snapshot fence rejects late profile A snapshot even after profile B acquir
   // Profile B starts a new session and receives session_gen = 4, rev = 1.
   fence.begin_session()
   let snap_b = make_test_snapshot(4, 1, "working", "Profile B active task (b@example.com)", true, "")
-  let dec_b = evaluate_helper_snapshot("profile", lease_b, snap_b, tr, fence)
+  let dec_b = evaluate_helper_snapshot(1, 1, "profile", lease_b, snap_b, tr, fence)
   if !dec_b.accepted || dec_b.overlay is None || dec_b.refresh_lease {
     panic("profile B session snapshot must be accepted after begin_session")
   }
@@ -352,7 +352,7 @@ test "snapshot fence blocks late first snapshot when switching before first fram
   let lease_b = profile_lease_matches("ws1/st-b", "cx-b", "tok-b", "ws1/st-b", "cx-b")
 
   let late_a1 = make_test_snapshot(1, 1, "working", "Profile A first frame", true, "token_expired_relogin_required")
-  let dec_a1 = evaluate_helper_snapshot("profile", lease_b, late_a1, tr, fence)
+  let dec_a1 = evaluate_helper_snapshot(1, 1, "profile", lease_b, late_a1, tr, fence)
   if dec_a1.accepted || dec_a1.overlay is Some(_) || dec_a1.refresh_lease {
     panic("late profile A gen=1 snapshot before B session start must be rejected")
   }
@@ -363,13 +363,13 @@ test "snapshot fence blocks late first snapshot when switching before first fram
   // Even after B begins its session, a later rev of A's gen=1 stays rejected.
   fence.begin_session()
   let late_a2 = make_test_snapshot(1, 2, "working", "Profile A gen=1 rev=2", true, "token_expired_relogin_required")
-  let dec_a2 = evaluate_helper_snapshot("profile", lease_b, late_a2, tr, fence)
+  let dec_a2 = evaluate_helper_snapshot(1, 1, "profile", lease_b, late_a2, tr, fence)
   if dec_a2.accepted || dec_a2.overlay is Some(_) || dec_a2.refresh_lease {
     panic("profile A gen=1 rev=2 must remain rejected after stopped_gen reached 1")
   }
 
   let snap_b = make_test_snapshot(2, 1, "working", "Profile B gen=2", true, "")
-  let dec_b = evaluate_helper_snapshot("profile", lease_b, snap_b, tr, fence)
+  let dec_b = evaluate_helper_snapshot(1, 1, "profile", lease_b, snap_b, tr, fence)
   if !dec_b.accepted || dec_b.overlay is None {
     panic("profile B gen=2 snapshot must be accepted")
   }
@@ -383,12 +383,12 @@ test "snapshot fence handles closed capsule updates and cross-profile switches" 
 
   // (a) While capsule is closed, a valid current session snapshot still updates state and refreshes lease.
   let snap_a_first = make_test_snapshot(4, 1, "working", "Profile A closed session", true, "")
-  let dec_a1 = evaluate_helper_snapshot("profile", lease_a, snap_a_first, tr, fence)
+  let dec_a1 = evaluate_helper_snapshot(1, 1, "profile", lease_a, snap_a_first, tr, fence)
   if !dec_a1.accepted || dec_a1.overlay is Some(_) || dec_a1.refresh_lease {
     panic("closed capsule must accept valid current session snapshot without overlay state")
   }
   let snap_a_exp = make_test_snapshot(4, 2, "working", "Profile A expired", true, "token_expired_relogin_required")
-  let dec_a2 = evaluate_helper_snapshot("profile", lease_a, snap_a_exp, tr, fence)
+  let dec_a2 = evaluate_helper_snapshot(1, 1, "profile", lease_a, snap_a_exp, tr, fence)
   if !dec_a2.accepted || dec_a2.overlay is Some(_) || !dec_a2.refresh_lease {
     panic("closed capsule must preserve lease refresh for valid current session")
   }
@@ -401,18 +401,18 @@ test "snapshot fence handles closed capsule updates and cross-profile switches" 
   }
   let lease_b = profile_lease_matches("ws1/st-b", "cx-b", "tok-b", "ws1/st-b", "cx-b")
   let late_a3 = make_test_snapshot(4, 3, "working", "Profile A closed leak", true, "token_expired_relogin_required")
-  let dec_a3 = evaluate_helper_snapshot("profile", lease_b, late_a3, tr, fence)
+  let dec_a3 = evaluate_helper_snapshot(1, 1, "profile", lease_b, late_a3, tr, fence)
   if dec_a3.accepted || dec_a3.overlay is Some(_) || dec_a3.refresh_lease {
     panic("closed capsule must reject late profile A snapshot after switch to B")
   }
   fence.begin_session()
   let late_a4 = make_test_snapshot(4, 4, "working", "Profile A closed leak 2", true, "token_expired_relogin_required")
-  let dec_a4 = evaluate_helper_snapshot("profile", lease_b, late_a4, tr, fence)
+  let dec_a4 = evaluate_helper_snapshot(1, 1, "profile", lease_b, late_a4, tr, fence)
   if dec_a4.accepted || dec_a4.refresh_lease {
     panic("closed capsule must keep rejecting stopped profile A gen after B begins session")
   }
   let snap_b = make_test_snapshot(5, 1, "working", "Profile B closed session", true, "")
-  let dec_b = evaluate_helper_snapshot("profile", lease_b, snap_b, tr, fence)
+  let dec_b = evaluate_helper_snapshot(1, 1, "profile", lease_b, snap_b, tr, fence)
   if !dec_b.accepted || dec_b.overlay is Some(_) || dec_b.refresh_lease {
     panic("closed capsule must accept profile B gen=5 snapshot")
   }
@@ -424,6 +424,8 @@ test "snapshot fence on_helper_spawn resets state so gen=1 is accepted again" {
   let fence = SkydiveSnapshotFence::new()
 
   let _ = evaluate_helper_snapshot(
+    1,
+    1,
     "profile",
     true,
     make_test_snapshot(4, 1, "working", "old helper", true, ""),
@@ -443,6 +445,8 @@ test "snapshot fence on_helper_spawn resets state so gen=1 is accepted again" {
     panic("on_helper_spawn must clear all fence state")
   }
   let dec = evaluate_helper_snapshot(
+    2,
+    2,
     "profile",
     true,
     make_test_snapshot(1, 1, "working", "new helper gen=1", true, ""),
@@ -462,6 +466,8 @@ test "snapshot fence syncs higher stopped_gen from tracker" {
   // Simulate tracker independently recording stopped_gen = 5 while fence has not seen it yet.
   tr.stopped_gen = 5
   let dec = evaluate_helper_snapshot(
+    1,
+    1,
     "profile",
     true,
     make_test_snapshot(5, 1, "working", "tracker stopped", true, "token_expired_relogin_required"),
@@ -473,5 +479,115 @@ test "snapshot fence syncs higher stopped_gen from tracker" {
   }
   if fence.stopped_gen != 5 {
     panic("evaluate_helper_snapshot must sync higher tracker.stopped_gen into fence")
+  }
+}
+
+test "helper_id isolation rejects unseen first frame from retired profile A after profile B submits first" {
+  // Sanity-check active helper matching bounds.
+  if helper_event_matches_active(0, 0) || helper_event_matches_active(-1, -1) || helper_event_matches_active(1, 2) || helper_event_matches_active(1, 3) || !helper_event_matches_active(3, 3) {
+    panic("helper_event_matches_active must require positive exact match")
+  }
+
+  // Profile A started a session on helper_id = 1, before its gen = 1 first frame arrived.
+  let tr_open = skydive_client::SkydiveOverlayTracker::new()
+  tr_open.reset(open=true)
+  let tr_closed = skydive_client::SkydiveOverlayTracker::new()
+  tr_closed.reset(open=false)
+  let fence = SkydiveSnapshotFence::new()
+  let mut active_helper_id = 1
+  let sim = SnapshotSimState::{
+    phase: "idle",
+    activity: "",
+    online: false,
+    last_error: "",
+    refresh_count: 0,
+    overlay_applied_count: 0,
+  }
+
+  // Switch to Profile B: retire helper_id = 1 (active_helper_id advances to 2).
+  active_helper_id = 2
+  fence.on_helper_spawn()
+  tr_open.reset(open=true, stop=true)
+  tr_closed.reset(open=false, stop=true)
+
+  // Profile B acquires its lease and submits its first command first:
+  // spawns helper_id = 3 (active_helper_id = 3) and immediately calls begin_session().
+  let lease_b = profile_lease_matches("ws1/st-b", "cx-b", "tok-b", "ws1/st-b", "cx-b")
+  if !lease_b {
+    panic("profile B lease must match")
+  }
+  active_helper_id = 3
+  fence.on_helper_spawn()
+  tr_open.clear_stopped_gen()
+  tr_closed.clear_stopped_gen()
+  fence.begin_session()
+
+  // Only now does Profile A's unseen gen=1, rev=1 first frame arrive from helper_id = 1.
+  let late_a = make_test_snapshot(1, 1, "working", "Profile A unseen first frame", true, "token_expired_relogin_required")
+  if helper_event_matches_active(1, active_helper_id) {
+    panic("retired helper_id = 1 must not match active_helper_id = 3")
+  }
+  let dec_open = evaluate_helper_snapshot(1, active_helper_id, "profile", lease_b, late_a, tr_open, fence)
+  if dec_open.accepted || dec_open.overlay is Some(_) || dec_open.refresh_lease {
+    panic("late unseen first frame from helper_id = 1 must be rejected while capsule is open")
+  }
+  apply_sim_snapshot(sim, late_a, dec_open)
+  if sim.phase != "idle" || sim.activity != "" || sim.online || sim.last_error != "" || sim.refresh_count != 0 || sim.overlay_applied_count != 0 {
+    panic("rejected profile A first frame must not mutate profile B state or trigger lease refresh")
+  }
+
+  let dec_closed = evaluate_helper_snapshot(1, active_helper_id, "profile", lease_b, late_a, tr_closed, fence)
+  if dec_closed.accepted || dec_closed.overlay is Some(_) || dec_closed.refresh_lease {
+    panic("late unseen first frame from helper_id = 1 must also be rejected while capsule is closed")
+  }
+
+  // Profile B's own gen=1 and gen=2 snapshots on helper_id = 3 are accepted normally.
+  let snap_b1 = make_test_snapshot(1, 1, "working", "Profile B first frame", true, "")
+  let dec_b1 = evaluate_helper_snapshot(3, active_helper_id, "profile", lease_b, snap_b1, tr_open, fence)
+  if !dec_b1.accepted || dec_b1.overlay is None || dec_b1.refresh_lease {
+    panic("profile B helper_id = 3 gen=1 snapshot must be accepted")
+  }
+  apply_sim_snapshot(sim, snap_b1, dec_b1)
+  if sim.phase != "working" || sim.activity != "Profile B first frame" || !sim.online || sim.overlay_applied_count != 1 {
+    panic("profile B gen=1 snapshot must update capsule state")
+  }
+
+  let snap_b2 = make_test_snapshot(2, 1, "working", "Profile B second frame", true, "")
+  let dec_b2 = evaluate_helper_snapshot(3, active_helper_id, "profile", lease_b, snap_b2, tr_open, fence)
+  if !dec_b2.accepted || dec_b2.overlay is None || dec_b2.refresh_lease {
+    panic("profile B helper_id = 3 gen=2 snapshot must be accepted")
+  }
+  apply_sim_snapshot(sim, snap_b2, dec_b2)
+  if sim.activity != "Profile B second frame" || sim.overlay_applied_count != 2 {
+    panic("profile B gen=2 snapshot must update capsule state")
+  }
+}
+
+test "profile_noop_secret_port never reads writes or deletes secrets" {
+  let port = profile_noop_secret_port()
+  let skey = skydive_client::SKYDIVE_SECRET_KEY
+  match (port.get)(skey) {
+    Ok(None) => ()
+    _ => panic("noop secret port get must return Ok(None) for skydive_oauth")
+  }
+  match (port.get)("other_key") {
+    Ok(None) => ()
+    _ => panic("noop secret port get must return Ok(None) for unrelated keys")
+  }
+  match (port.set)(skey, "leaked-token") {
+    Ok(()) => ()
+    _ => panic("noop secret port set must return Ok(()) for skydive_oauth")
+  }
+  match (port.set)("other_key", "value") {
+    Ok(()) => ()
+    _ => panic("noop secret port set must return Ok(()) for unrelated keys")
+  }
+  match (port.delete)(skey) {
+    Ok(()) => ()
+    _ => panic("noop secret port delete must return Ok(()) for skydive_oauth")
+  }
+  match (port.delete)("other_key") {
+    Ok(()) => ()
+    _ => panic("noop secret port delete must return Ok(()) for unrelated keys")
   }
 }
