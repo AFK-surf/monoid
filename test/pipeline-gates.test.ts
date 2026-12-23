@@ -1616,7 +1616,7 @@ test("station-host-macos-build runs host_connects/tests' --terminal-hub-core and
 
 test("station-host-macos-build slims sparse checkout, prefetches host tools, skips duplicate ensure-pionc, and disables provenance on debug test bins only", () => {
   const build = jobBlock(pipeline, "station-host-macos-build");
-  const anchorMatch = build.match(/sparse-checkout: &station-host-macos-build-paths \|\n((?: {12}.+\n)+)/);
+  const anchorMatch = build.match(/(?:INPUT_SPARSE_CHECKOUT|sparse-checkout): &station-host-macos-build-paths \|\n((?: {12}.+\n)+)/);
   assert.ok(anchorMatch, "dedicated sparse-checkout anchor defined");
   const patterns = new Set(anchorMatch[1]!.trim().split("\n").map((l) => l.trim()));
   assert.match(build, /sparse-checkout: \*station-host-macos-build-paths/, "retry checkout reuses dedicated anchor");
@@ -3375,14 +3375,20 @@ test("hardened checkout steps bound promisor hangs with 1m timeout, .git cleanup
         const step = steps[i]!;
         if (step.id === "checkout") {
           hardenedCount++;
-          assert.equal(step.uses, "actions/checkout@v7", `${wf} / ${jobName}: id=checkout must use actions/checkout@v7`);
+          const isSeeded = step.uses === undefined && step.shell === "bash" && step.env?.SEED_DIR === ".git-pack-seed";
+          assert.ok(
+            step.uses === "actions/checkout@v7" || isSeeded,
+            `${wf} / ${jobName}: id=checkout must use actions/checkout@v7 or seeded bash checkout`,
+          );
           assert.equal(step["timeout-minutes"], 1, `${wf} / ${jobName}: primary checkout must set timeout-minutes: 1`);
           assert.equal(step["continue-on-error"], true, `${wf} / ${jobName}: primary checkout must set continue-on-error: true`);
 
           const expectedIf = step.if
             ? (step.if.includes("||") ? `(${step.if}) && steps.checkout.outcome != 'success'` : `${step.if} && steps.checkout.outcome != 'success'`)
             : "steps.checkout.outcome != 'success'";
-          const expectedRm = step.with?.path ? `rm -rf ${step.with.path}/.git` : "rm -rf .git";
+          const expectedRm = isSeeded
+            ? "rm -rf .git .git-pack-seed"
+            : step.with?.path ? `rm -rf ${step.with.path}/.git` : "rm -rf .git";
 
           const cleanup = steps[i + 1];
           assert.ok(cleanup, `${wf} / ${jobName}: missing cleanup step after id=checkout`);
@@ -3396,7 +3402,12 @@ test("hardened checkout steps bound promisor hangs with 1m timeout, .git cleanup
           assert.equal(retry.if, expectedIf, `${wf} / ${jobName}: retry if mismatch`);
           assert.equal(retry["timeout-minutes"], 1, `${wf} / ${jobName}: retry checkout must set timeout-minutes: 1`);
           assert.notEqual(retry["continue-on-error"], true, `${wf} / ${jobName}: retry checkout must fail closed`);
-          assert.deepEqual(retry.with, step.with, `${wf} / ${jobName}: retry checkout with: must match primary`);
+          if (isSeeded) {
+            assert.equal(retry.with?.["sparse-checkout-cone-mode"], false, `${wf} / ${jobName}: seeded retry must be non-cone`);
+            assert.equal(retry.with?.["sparse-checkout"], step.env?.INPUT_SPARSE_CHECKOUT, `${wf} / ${jobName}: seeded sparse-checkout mismatch`);
+          } else {
+            assert.deepEqual(retry.with, step.with, `${wf} / ${jobName}: retry checkout with: must match primary`);
+          }
           i += 2;
           continue;
         }
@@ -4168,6 +4179,54 @@ test("pipeline.yml and pion-station-main.yml only write persistent caches on ref
       `pipeline.yml::${jobName} prefetches toolchain on non-main`,
     );
   }
+});
+
+test("seeded sparse checkouts use portable cross-OS pack-seed cache with main push 2h-bucket writer", () => {
+  assert.equal(existsSync(join(import.meta.dirname, "../.github/actions/checkout-seeded/action.yml")), false);
+  const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
+  for (const name of ["check-station", "station-host-macos", "station-host-macos-sessions", "station-host-macos-build"]) {
+    const steps = jobs[name]!.steps!;
+    const idx = steps.findIndex((s) => s.id === "checkout");
+    assert.ok(idx > 0, name);
+    const restore = steps[idx - 1]!;
+    const seeded = steps[idx]!;
+    const retry = steps[idx + 2]!;
+    assert.equal(restore.id, "pack-seed", name);
+    assert.equal(restore.uses, "actions/cache/restore@v6", name);
+    assert.equal(restore.with?.path, ".git-pack-seed", name);
+    assert.equal(restore.with?.enableCrossOsArchive, true, name);
+    assert.equal(restore.with?.["restore-keys"], "pion-git-pack-seed-v1-", name);
+    assert.equal(restore["continue-on-error"], true, name);
+    assert.equal(restore["timeout-minutes"], 1, name);
+    assert.equal(restore.if, seeded.if, name);
+    assert.equal(seeded.env?.SEED_DIR, ".git-pack-seed", name);
+    assert.equal(retry.uses, "actions/checkout@v7", name);
+    assert.equal(retry.with?.["sparse-checkout"], seeded.env?.INPUT_SPARSE_CHECKOUT, name);
+  }
+
+  const writerSteps = jobs["station-host-sessions"]!.steps!;
+  const keyStep = writerSteps.find((s) => s.id === "pack-seed-key")!;
+  const checkStep = writerSteps.find((s) => s.id === "pack-seed-check")!;
+  const buildStep = writerSteps.find((s) => s.id === "pack-seed-build")!;
+  const saveStep = writerSteps.find((s) => s.uses === "actions/cache/save@v6" && s.with?.path === ".git-pack-seed")!;
+  for (const [label, step] of [["key", keyStep], ["check", checkStep], ["build", buildStep], ["save", saveStep]] as const) {
+    assert.ok(step, `missing pack-seed ${label} step`);
+    assert.match(step.if ?? "", /github\.ref == 'refs\/heads\/main'/, label);
+    assert.match(step.if ?? "", /github\.event_name == 'push'/, label);
+  }
+  assert.equal(checkStep.uses, "actions/cache/restore@v6");
+  assert.equal(checkStep.with?.path, ".git-pack-seed");
+  assert.equal(checkStep.with?.enableCrossOsArchive, true);
+  assert.equal(checkStep.with?.["lookup-only"], true);
+  assert.match(buildStep.if ?? "", /steps\.pack-seed-check\.outputs\.cache-hit != 'true'/);
+  assert.equal(buildStep.run?.trim(), "bash scripts/build-git-pack-seed.sh");
+  const buildScript = readFileSync(join(import.meta.dirname, "../scripts/build-git-pack-seed.sh"), "utf8");
+  assert.doesNotMatch(buildScript, /\bgit\s+(?:-C\s+\S+\s+)?gc\b/);
+  assert.match(buildScript, /gc\.auto 0/);
+  assert.match(saveStep.if ?? "", /steps\.pack-seed-check\.outputs\.cache-hit != 'true'/);
+  assert.match(saveStep.if ?? "", /steps\.pack-seed-build\.outputs\.ok == 'true'/);
+  assert.equal(saveStep.with?.enableCrossOsArchive, true);
+  assert.equal(saveStep.with?.key, "${{ steps.pack-seed-key.outputs.key }}");
 });
 
 test("darwin-arm64 station-pion builds capture nm symbol maps before strip and upload them as artifacts", () => {

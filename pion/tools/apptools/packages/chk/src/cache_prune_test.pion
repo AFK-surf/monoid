@@ -1214,3 +1214,40 @@ test "main_kept_bytes counts deduplicated surviving default-branch bytes against
   let under = main_kept_bytes([a, Cache::{ ..b, size: 3500000000L }, gone], [gone], main)
   cache_prune_must(under == main_floor_warn_bytes, under.to_string())
 }
+
+test "pion-git-pack-seed 2h UTC bucket keys keep two generations and retire older schema versions" {
+  let mb = 1000000L
+  let h = 3600.0
+  let now = 1800000000.0
+  let main = "refs/heads/main"
+  let heads : Map[String, Bool] = Map::new()
+  heads[main] = true
+  let never_missing = fn(_ : String) -> Option[Bool] { Some(false) }
+  let k1 = "pion-git-pack-seed-v1-20261223-16"
+  let k2 = "pion-git-pack-seed-v1-20261223-18"
+  let k3 = "pion-git-pack-seed-v1-20261223-20"
+  let kind = kind_of(k3)
+  cache_prune_must(kind_str(kind) == "Some(pion-git-pack-seed-v1)", "kind_of")
+  cache_prune_must(kept_of("pion-git-pack-seed-v1") == 2, "kept_of")
+  cache_prune_must(
+    match family_of(k3) {
+      Some((fam, true)) => fam == "pion-git-pack-seed"
+      _ => false
+    },
+    "family_of",
+  )
+  let base = Cache::{ id: "0", key: "", ref_: main, size: 48L * mb, created: now, accessed: now }
+  let c1 = Cache::{ ..base, id: "s1", key: k1, created: now - 4.0 * h, accessed: now - 4.0 * h }
+  let c2 = Cache::{ ..base, id: "s2", key: k2, created: now - 2.0 * h, accessed: now - 2.0 * h }
+  let c3 = Cache::{ ..base, id: "s3", key: k3, created: now - 60.0, accessed: now - 60.0 }
+  cache_prune_must(
+    ids_opt(select_prune_targets([c1, c2, c3], main, heads, now, never_missing)) == "Some([s1])",
+    "keep newest two 2h buckets",
+  )
+  let v2 = Cache::{ ..base, id: "v2", key: "pion-git-pack-seed-v2-20261223-20", created: now - 30.0, accessed: now - 30.0 }
+  let c3_old = Cache::{ ..c3, accessed: now - 12.0 * h }
+  cache_prune_must(
+    ids_opt(select_prune_targets([c3_old, v2], main, heads, now, never_missing)) == "Some([s3])",
+    "retire superseded schema version",
+  )
+}
