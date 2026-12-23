@@ -184,8 +184,10 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   const baseNeeds = /needs: \[([^\]]+)\]/.exec(base)![1]!.split(",").map((s) => s.trim());
   assert.deepEqual(baseNeeds, ["plan", "natives-build-linux", "natives-readers-linux"]);
   // (a branch's natives: what station=true wants of Linux, and the runner and mesh always)
-  assert.match(pipeline, /plan_has\(\) \{ \[\[ \$plan_raw == \*\$'\\n'"\$1=true"\$'\\n'\* \]\]; \}/);
-  const want = /if plan_has station; then\n\s+want="\$want ([^"]+)"/.exec(pipeline);
+  const planJob = readFileSync(join(root, "scripts/plan-job.sh"), "utf8");
+  assert.match(pipeline, /run: bash scripts\/plan-job\.sh\n/);
+  assert.match(planJob, /plan_has\(\) \{ \[\[ \$plan_raw == \*\$'\\n'"\$1=true"\$'\\n'\* \]\]; \}/);
+  const want = /if plan_has station; then\n\s+want="\$want ([^"]+)"/.exec(planJob);
   assert.ok(want, "plan's natives step wants the station's parts when station=true");
   for (const part of ["pion-reader:linux-x64", "station-pion:linux-x64"]) assert.ok(want[1]!.split(" ").includes(part), part);
   const branch = /^ {2}BRANCH_NATIVES: (.+)$/m.exec(pipeline)![1]!.split(" ");
@@ -2067,8 +2069,10 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
   assert.match(pipeline, /needs\.plan\.outputs\.bundle == 'true'/);
   assert.match(pipeline, /\(github\.ref != 'refs\/heads\/main' && needs\.plan\.outputs\.check_linux == 'true'\) \|\| github\.event_name == 'workflow_dispatch'/);
   assert.match(pipeline, /STILLFAIL_CHECK_PART: ts\n\s+STILLFAIL_NO_PREP: '1'/);
-  assert.match(pipeline, /source scripts\/plan-inline-guards\.sh/);
-  assert.match(pipeline, /plan_guards_finish "\$\{\{ steps\.plan\.outputs\.range \}\}"/);
+  const planJobSh = readFileSync(join(root, "scripts/plan-job.sh"), "utf8");
+  assert.match(pipeline, /PLAN_RANGE: \$\{\{ steps\.plan\.outputs\.range \}\}\n\s+MINI1: \$\{\{ vars\.MINI1 \}\}\n\s+run: bash scripts\/plan-job\.sh/);
+  assert.match(planJobSh, /source scripts\/plan-inline-guards\.sh/);
+  assert.match(planJobSh, /plan_guards_finish "\$\{PLAN_RANGE:-\}"/);
   const inlineGuards = readFileSync(join(root, "scripts/plan-inline-guards.sh"), "utf8");
   assert.match(inlineGuards, /sh scripts\/check\.sh full "\$range"/);
   assert.match(inlineGuards, /sh scripts\/undone\.sh "\$base" HEAD/);
