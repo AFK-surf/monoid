@@ -203,8 +203,8 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("pion/plugin_sdk/pion.toml", "pion/plugin_sdk/pion.lock"),
      ("ui_check", "ui_smoke", "ui_suites", "host", "host_win", "client_core_test", "rules_sched", "client_core_contract", "fullstack",
       "web_build")),
-    # (the full-stack journeys: run by the sharded runner, over the UI's workspace)
-    (("pion/app/scripts/ci_run_sharded_tests.py", "pion/ui/pion.toml", "pion/ui/pion.lock"), ("fullstack",)),
+    # (the full-stack journeys: over the UI's workspace)
+    (("pion/ui/pion.toml", "pion/ui/pion.lock"), ("fullstack",)),
     # (the workspace `sqlite_ffi` takes its dependencies from: every host links it through `sql_native`)
     (("pion/station/pion.toml", "pion/station/pion.lock"),
      ("ui_check", "host", "host_win", "client_core_test", "client_core_contract", "fullstack")),
@@ -456,8 +456,8 @@ _APP_LEAF_PACKAGE_GROUPS: dict[str, tuple[str, ...]] = {
     "stillfail_host": ("ui_check", "host", "host_win"),
 }
 
-# Explicit consumer groups for existing `pion/app/scripts/*` files (excluding `ALL_TRIGGER_EXACT` and
-# `ci_run_sharded_tests.py`; unknown new files under `pion/app/scripts/` continue to fail open).
+# Explicit consumer groups for existing `pion/app/scripts/*` files (excluding `ALL_TRIGGER_EXACT`; unknown new files under
+# `pion/app/scripts/` continue to fail open).
 _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/android-pion.sh": ("ui_check", "host"),
     "pion/app/scripts/android.sh": ("ui_check",),
@@ -477,6 +477,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/ci-upgrade-preflight.sh": ("ui_check",),
     "pion/app/scripts/ci_mq_artifact.py": ("ui_check", "web_build", "host", "host_win"),
     "pion/app/scripts/ci_run_replay_motion.sh": ("ui_check", "ui_suites"),
+    "pion/app/scripts/ci_run_sharded_tests.py": ("ui_check", "ui_smoke", "ui_suites", "fullstack"),
     "pion/app/scripts/cold-start-web.mjs": ("web_build",),
     "pion/app/scripts/core-init-sym.sh": ("ui_check", "web_build", "host", "host_win"),
     "pion/app/scripts/core.sh": ("ui_check",),
