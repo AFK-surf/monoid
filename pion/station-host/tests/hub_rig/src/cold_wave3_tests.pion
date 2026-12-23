@@ -27,14 +27,14 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
       rig_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','sq-old',1)", []).is_ok(), "sq thread")
       rig_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'worker','ember',1)", []).is_ok(), "join")
       rig_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.1','agent','worker','May I proceed?',1)", []).is_ok(), "q msg")
-      let _ = db.exec("BEGIN")
-      for n in 2..<160 {
-        rig_assert(
-          db.run("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,?1,'edit',1,'agent','worker','May I proceed (v)?',?1)", [base_codec::json_int(n)]).is_ok(),
-          "seed edit",
-        )
-      }
-      let _ = db.exec("COMMIT")
+      rig_assert(
+        db.exec(
+          "WITH RECURSIVE seq(n) AS (SELECT 2 UNION ALL SELECT n + 1 FROM seq WHERE n < 159) " +
+          "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) " +
+          "SELECT 1, n, 'edit', 1, 'agent', 'worker', 'May I proceed (v)?', n FROM seq;",
+        ).is_ok(),
+        "seed edits",
+      )
       rig_assert(host_sessions::read_indexes(db).is_ok(), "install state question indexes")
       let _ = db.run("DELETE FROM card_post_scopes WHERE thread=1", [])
       // `wave3_fresh_db` runs `init_schema` on an empty store, which eagerly creates `entries_edits`.

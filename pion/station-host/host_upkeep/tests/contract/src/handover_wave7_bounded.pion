@@ -64,12 +64,12 @@ fn w7b_seed_n_kept(w : World, a : String, n : Int) -> Result[Unit, String] {
   match sql_db::Db::attach(a + "/stillfail.db", wait_ms=5000) {
     Ok(db) => {
       let r = match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        for i in 0..<n {
-          let jid = "up-job-" + i.to_string()
-          let sk = "up-" + i.to_string()
+        if n > 0 {
           let _ = t.run(
-            "INSERT OR IGNORE INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,restarts,log,watch) VALUES(?1,?2,'dev','npm run dev','/',NULL,'tok','running',100,0,'/dev/null',0)",
-            [base_codec::json_str(jid), base_codec::json_str(sk)],
+            "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < ?1) "
+            + "INSERT OR IGNORE INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,restarts,log,watch) "
+            + "SELECT 'up-job-' || i, 'up-' || i, 'dev', 'npm run dev', '/', NULL, 'tok', 'running', 100, 0, '/dev/null', 0 FROM seq",
+            [base_codec::json_int(n - 1)],
           )?
         }
         Ok(())

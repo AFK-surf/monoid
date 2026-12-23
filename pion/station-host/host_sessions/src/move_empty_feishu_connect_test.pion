@@ -366,17 +366,17 @@ test "empty feishu connect: T4 platform_chats 1000-connector cap and mixed empty
     db_cap.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:many','chat','chat:many','claude','cc','" + dir_cap + "','tok-m',1000,1000,'ws-1')").is_ok(),
     "seed session many",
   )
-  for i in 0..<1001 {
-    let id = (i + 1).to_string()
-    let surf = "slack:T" + i.to_string()
-    efc_check(
-      db_cap.exec(
-        "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(" + id + ",'" + surf + "','C" + id + "','1000." + id + "',1000,NULL);" +
-        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(" + id + ",'chat:many','sl-hub',1000);",
-      ).is_ok(),
-      "seed surface " + surf,
-    )
-  }
+  efc_check(
+    db_cap.exec(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < 1000) " +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) " +
+      "SELECT i + 1, 'slack:T' || i, 'C' || (i + 1), '1000.' || (i + 1), 1000, NULL FROM seq;" +
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < 1000) " +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) " +
+      "SELECT i + 1, 'chat:many', 'sl-hub', 1000 FROM seq;",
+    ).is_ok(),
+    "seed 1001 surfaces",
+  )
   efc_check(db_cap.exec("COMMIT").is_ok(), "commit cap seed")
   db_cap.close()
   efc_check(platform_chats(dir_cap, "ws-1", "ws-1") is Null, "1001 distinct surfaces on 1 non-empty Hub connect must NOT hit 1000-connector cap")
