@@ -190,6 +190,7 @@ pub fn card_posts_step(
     }
   }
   let add_sql = "INSERT INTO card_posts(thread,n) SELECT e.thread,e.n FROM entries e WHERE e.thread=?1 AND e.n=CAST(?2 AS INTEGER) AND e.kind='message' AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM card_posts p WHERE p.thread=e.thread AND p.n=e.n)"
+  let add_range_sql = "INSERT INTO card_posts(thread,n) SELECT e.thread,e.n FROM entries e WHERE e.thread=?1 AND e.n>=CAST(?2 AS INTEGER) AND e.n<=CAST(?3 AS INTEGER) AND e.kind='message' AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM card_posts p WHERE p.thread=e.thread AND p.n=e.n)"
   db.tx_err(
     fn(tx_db : sql_db::Db) -> Result[Bool, StepError] {
       let now = match card_scope_of(tx_db, t) {
@@ -199,10 +200,25 @@ pub fn card_posts_step(
       if !card_same_scope(now, before) {
         return Ok(card_phase(now) == 2)
       }
-      for i in 0..<rows.length() {
-        let _ = match tx_db.run(add_sql, [t, sql_db::row_val(rows[i], "n")]) {
-          Ok(k) => k
-          Err(e) => return Err(StepError::Sql(e))
+      match column {
+        None => {
+          if rows.length() > 0 {
+            let _ = match tx_db.run(
+              add_range_sql,
+              [t, sql_db::row_val(rows[0], "n"), sql_db::row_val(rows[rows.length() - 1], "n")],
+            ) {
+              Ok(k) => k
+              Err(e) => return Err(StepError::Sql(e))
+            }
+          }
+        }
+        Some(_) => {
+          for i in 0..<rows.length() {
+            let _ = match tx_db.run(add_sql, [t, sql_db::row_val(rows[i], "n")]) {
+              Ok(k) => k
+              Err(e) => return Err(StepError::Sql(e))
+            }
+          }
         }
       }
       let end_of_phase = rows.length() < limit
