@@ -5,6 +5,10 @@
 //   search_sidecar_bench unit <dir> [corrupt_file]
 //   search_sidecar_bench parity <dir> [query_count]
 //   search_sidecar_bench bench <dir>
+//   search_sidecar_bench bench-large <dir>
+//   search_sidecar_bench bench-interleaved <dir>
+//   search_sidecar_bench bench-entropy <dir>
+//   search_sidecar_bench bench-entropy-80k <dir>
 
 import "base_codec"
 import "builders_search"
@@ -97,12 +101,12 @@ fn const_epoch(v : Int64) -> (sql_db::Db) -> Result[Int64, String] {
   fn(_db : sql_db::Db) -> Result[Int64, String] { Ok(v) }
 }
 
-fn build_all_sidecar(
+fn build_all_sidecar_with_builder(
   main_db : sql_db::Db,
   sidecar_db : sql_db::Db,
   batch_rows : Int = 256,
   epoch : Int64 = 0L,
-) -> (Int, Int, Int) {
+) -> (Int, Int, Int, builders_search::SidecarIndexBuilder) {
   let builder = builders_search::SidecarIndexBuilder::new()
   let mut steps = 0
   let mut total_entries = 0
@@ -126,6 +130,16 @@ fn build_all_sidecar(
       builders_search::SidecarStepResult::Error(e) => panic("build error: " + e)
     }
   }
+  (steps, total_entries, total_att, builder)
+}
+
+fn build_all_sidecar(
+  main_db : sql_db::Db,
+  sidecar_db : sql_db::Db,
+  batch_rows : Int = 256,
+  epoch : Int64 = 0L,
+) -> (Int, Int, Int) {
+  let (steps, total_entries, total_att, _) = build_all_sidecar_with_builder(main_db, sidecar_db, batch_rows, epoch)
   (steps, total_entries, total_att)
 }
 
@@ -1220,7 +1234,7 @@ fn run_bench(dir : String) -> Unit {
   // Build sidecar index with default batch size 256.
   let sc_w = ok_str(builders_search::open_sidecar_writer(sc_path, main_path), "bench sc w")
   let t_build0 = host_shim::now_ms()
-  let (bsteps, bne, _) = build_all_sidecar(main_db, sc_w, 256, 0L)
+  let (bsteps, bne, _, bld) = build_all_sidecar_with_builder(main_db, sc_w, 256, 0L)
   let build_ms = host_shim::now_ms() - t_build0
   let mut sc_pages = 0L
   let mut sc_page_size = 0L
@@ -1245,10 +1259,19 @@ fn run_bench(dir : String) -> Unit {
     "[bench] sidecar built build_ms=" + build_ms.to_string() +
     " batches=" + bsteps.to_string() +
     " entries=" + bne.to_string() +
+    " flushes=" + bld.flush_count.to_string() +
+    " commits=" + bld.commit_count.to_string() +
+    " selects=" + bld.postings_select_count.to_string() +
+    " inserts=" + bld.postings_insert_count.to_string() +
+    " updates=" + bld.postings_update_count.to_string() +
+    " peak_rows=" + bld.stage_peak_rows.to_string() +
+    " peak_postings=" + bld.stage_peak_postings.to_string() +
+    " peak_bytes=" + bld.stage_peak_bytes.to_string() +
     " blocks=" + blk_total.to_string() +
     " unindexed=" + blk_unidx.to_string() +
     " list_chunks=" + p_list.to_string() +
     " bitmap_chunks=" + p_bm.to_string() +
+    " postings_bytes=" + p_bytes.to_string() +
     " postings_mb=" + (p_bytes.to_double() / 1048576.0).to_string() +
     " sidecar_db_mb=" + (sc_bytes.to_double() / 1048576.0).to_string() +
     " ratio_vs_body=" + (sc_bytes.to_double() / raw_body_bytes.to_double()).to_string() +
@@ -1432,11 +1455,550 @@ fn run_bench(dir : String) -> Unit {
   let _ = main_db.close()
 }
 
+fn run_bench_large(dir : String) -> Unit {
+  host_shim::write_stdout_line("[bench-large] generating 20,000 x 2-4KB large-body DB in " + dir)
+  let main_path = dir + "/bench_large_main.db"
+  let sc_path = dir + "/bench_large_sidecar.db"
+  let main_db = ok_db(sql_db::Db::create(main_path, 5000), "create bench-large main")
+  init_prod_main_schema(main_db, true)
+  ok_db(main_db.set_cache_size_kib(4096), "main cache 4MB")
+
+  let num_threads = 50
+  let msgs_per_thread = 400 // 20,000 rows x 2-4 KB (~60-70 MB DB, triggers repeated flushes on origin/main)
+  let filler_en = "The query planner evaluates B-tree range scans across composite indexes while WAL checkpoints flush dirty pages asynchronously. Profiling SQLite page cache misses highlights the cost of full table scans over multi-kilobyte markdown replies containing stack traces, configuration snippets, deployment logs, and detailed code review comments. "
+  let filler_zh = "在多租户协同与长对话场景下，全量扫描消息表会触发大量随机磁盘页读取和缓存失效，尤其在百兆以上数据库里尾延迟显著放大。旁路分块倒排索引通过将连续消息分块并仅对最稀缺的词项执行交集，能够把需要回表验证的候选块压到极低水平。"
+  let topics = [
+    "architecture", "deployment", "benchmark", "checkpoint", "scheduler", "allocator", "compaction", "snapshot",
+    "replication", "backpressure", "handshake", "telemetry", "firewall", "certificate", "container", "kubernetes",
+    "分布式锁", "倒排索引", "缓存失效", "性能剖析", "增量构建", "并发控制", "消息搜索", "数据库优化",
+  ]
+  let rng = Rng::{ state: 0x13579BDF2468ACE1L }
+  let mut raw_body_bytes = 0L
+  let t_gen0 = host_shim::now_ms()
+
+  for t in 1..<(num_threads + 1) {
+    let tid = t.to_int64()
+    ok_db(
+      main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for m in 0..<msgs_per_thread {
+          let sb = StringBuilder::new()
+          let tp1 = topics[rng.next_int(topics.length())]
+          let tp2 = topics[rng.next_int(topics.length())]
+          sb.write_string("Turn " + m.to_string() + " topic=" + tp1 + " secondary=" + tp2 + " id=msg_" + t.to_string() + "_" + m.to_string() + "\n")
+          let reps = 4 + rng.next_int(4) // ~2.2-4.2 KB per message
+          for r in 0..<reps {
+            sb.write_string(filler_en)
+            if (r % 2) == 0 {
+              sb.write_string(filler_zh)
+            }
+            sb.write_string("\n")
+          }
+          if t == 11 && m == 205 { sb.write_string(" large_unicorn_needle_77 ") }
+          if t == 37 && m == 99 { sb.write_string(" 大正文独角兽探针 ") }
+          if (t == 3 && m == 10) || (t == 24 && m == 250) || (t == 49 && m == 380) {
+            sb.write_string(" large_multiplane_beta ")
+          }
+          if t == 19 && m == 180 {
+            sb.write_string(" large_and_one large_and_two large_and_three ")
+          }
+          let att = if t == 29 && m == 144 {
+            "[{\"name\":\"large_corpus_report_2026.pdf\"}]"
+          } else {
+            "[]"
+          }
+          let txt = sb.to_string()
+          raw_body_bytes = raw_body_bytes + txt.to_bytes().length().to_int64()
+          if att != "[]" {
+            raw_body_bytes = raw_body_bytes + att.to_bytes().length().to_int64()
+          }
+          insert_entry(tx, tid, m.to_int64(), "message", sql_db::SqlArg::Null, txt, att, tid * 10000L + m.to_int64())
+        }
+        Ok(())
+      }),
+      "seed bench-large thread",
+    )
+  }
+  let gen_ms = host_shim::now_ms() - t_gen0
+  let mut main_pages = 0L
+  let mut main_page_size = 0L
+  ok_db(main_db.each_row_args("PRAGMA page_count", [], fn(c : sql_db::RowCursor) -> Unit { main_pages = c.raw_i64(0) }), "main page_count")
+  ok_db(main_db.each_row_args("PRAGMA page_size", [], fn(c : sql_db::RowCursor) -> Unit { main_page_size = c.raw_i64(0) }), "main page_size")
+  let main_db_bytes = main_pages * main_page_size
+  host_shim::write_stdout_line(
+    "[bench-large] main_db ready gen_ms=" + gen_ms.to_string() +
+    " threads=" + num_threads.to_string() +
+    " msgs=" + (num_threads * msgs_per_thread).to_string() +
+    " main_db_mb=" + (main_db_bytes.to_double() / 1048576.0).to_string() +
+    " raw_body_mb=" + (raw_body_bytes.to_double() / 1048576.0).to_string(),
+  )
+
+  let sc_w = ok_str(builders_search::open_sidecar_writer(sc_path, main_path), "bench-large sc w")
+  let t_build0 = host_shim::now_ms()
+  let (bsteps, bne, _, bld) = build_all_sidecar_with_builder(main_db, sc_w, 256, 0L)
+  let build_ms = host_shim::now_ms() - t_build0
+  let mut sc_pages = 0L
+  let mut sc_page_size = 0L
+  ok_db(sc_w.each_row_args("PRAGMA page_count", [], fn(c : sql_db::RowCursor) -> Unit { sc_pages = c.raw_i64(0) }), "sc page_count")
+  ok_db(sc_w.each_row_args("PRAGMA page_size", [], fn(c : sql_db::RowCursor) -> Unit { sc_page_size = c.raw_i64(0) }), "sc page_size")
+  let sc_bytes = sc_pages * sc_page_size
+  let mut p_bytes = 0L
+  let mut p_list = 0
+  let mut p_bm = 0
+  ok_db(sc_w.each_row_args("SELECT data FROM postings", [], fn(c : sql_db::RowCursor) -> Unit {
+    let b = c.blob(0)
+    p_bytes = p_bytes + b.length().to_int64()
+    if b.length() > 0 && (b[0].to_int() & 0xFF) == 2 { p_bm = p_bm + 1 } else { p_list = p_list + 1 }
+  }), "sc postings large")
+  host_shim::write_stdout_line(
+    "[bench-large] sidecar built build_ms=" + build_ms.to_string() +
+    " batches=" + bsteps.to_string() +
+    " entries=" + bne.to_string() +
+    " flushes=" + bld.flush_count.to_string() +
+    " commits=" + bld.commit_count.to_string() +
+    " selects=" + bld.postings_select_count.to_string() +
+    " inserts=" + bld.postings_insert_count.to_string() +
+    " updates=" + bld.postings_update_count.to_string() +
+    " peak_rows=" + bld.stage_peak_rows.to_string() +
+    " peak_postings=" + bld.stage_peak_postings.to_string() +
+    " peak_bytes=" + bld.stage_peak_bytes.to_string() +
+    " list_chunks=" + p_list.to_string() +
+    " bitmap_chunks=" + p_bm.to_string() +
+    " postings_bytes=" + p_bytes.to_string() +
+    " postings_mb=" + (p_bytes.to_double() / 1048576.0).to_string() +
+    " sidecar_db_mb=" + (sc_bytes.to_double() / 1048576.0).to_string(),
+  )
+
+  let sc_r = ok_str(builders_search::open_sidecar_reader(sc_path), "bench-large sc r")
+  assert_true(ok_str(builders_search::verify_sidecar_integrity(sc_r), "bench-large integrity"), "bench-large sidecar integrity ok")
+
+  let queries = [
+    ("single-ascii", "large_unicorn_needle_77"),
+    ("single-cjk", "大正文独角兽探针"),
+    ("multi-ascii", "large_multiplane_beta"),
+    ("and3-ascii", "large_and_one large_and_two large_and_three"),
+    ("attachment", "large_corpus_report_2026.pdf"),
+    ("msg-id", "msg_42_317"),
+    ("topic-zh", "分布式锁 缓存失效"),
+    ("zero-ascii", "large_absent_token_999"),
+  ]
+  for i in 0..<queries.length() {
+    let (label, q) = queries[i]
+    let words = builders_search::terms(q)
+    let mut a_hits = 0
+    for t in 1..<(num_threads + 1) {
+      a_hits = a_hits + scan_thread_range_exact(main_db, t.to_int64(), 0L, 10000L, words, false)
+    }
+    let mut b_hits = 0
+    builders_search::with_sidecar_candidates(main_db, sc_r, words, const_epoch(0L), fn(res : builders_search::SidecarLookup) -> Unit {
+      match res {
+        builders_search::SidecarLookup::Fallback(r) => panic("bench-large unexpected fallback: " + r)
+        builders_search::SidecarLookup::Candidates(c) => {
+          for t in 1..<(num_threads + 1) {
+            let tid = t.to_int64()
+            match c.threads.get(tid) {
+              None => ()
+              Some(builders_search::ThreadCandidate::AllBlocks) => {
+                b_hits = b_hits + scan_thread_range_exact(main_db, tid, 0L, 10000L, words, false)
+              }
+              Some(builders_search::ThreadCandidate::Blocks(bs)) => {
+                let ranges = coalesce_ranges(bs)
+                for ri in 0..<ranges.length() {
+                  let (lo, hi) = ranges[ri]
+                  b_hits = b_hits + scan_thread_range_exact(main_db, tid, lo, hi, words, false)
+                }
+              }
+            }
+          }
+        }
+      }
+    })
+    assert_true(a_hits == b_hits, "bench-large parity mismatch on " + label + ": A=" + a_hits.to_string() + " B=" + b_hits.to_string())
+    host_shim::write_stdout_line("[bench-large-q] " + label + " hits=" + a_hits.to_string())
+  }
+  let _ = sc_r.close()
+  let _ = sc_w.close()
+  let _ = main_db.close()
+}
+
+fn run_bench_interleaved(dir : String) -> Unit {
+  host_shim::write_stdout_line("[bench-interleaved] generating 100,000 rows / 200 interleaved threads in " + dir)
+  let main_path = dir + "/bench_interleaved_main.db"
+  let sc_path = dir + "/bench_interleaved_sidecar.db"
+  let main_db = ok_db(sql_db::Db::create(main_path, 5000), "create bench-interleaved main")
+  init_prod_main_schema(main_db, true)
+  ok_db(main_db.set_cache_size_kib(4096), "main cache 4MB")
+
+  let total_rows = 100000
+  let num_threads = 200
+  let chunk_rows = 1000
+  let filler_en = "Query planner evaluates range scans across composite indexes while WAL checkpoints flush dirty pages asynchronously. Profiling SQLite cache misses shows full scan latency on multi-paragraph replies. "
+  let filler_zh = "在多租户长对话场景下，交错写入的消息按线程分块建索引，需要按块去重避免跨批次重复展开词项。"
+  let topics = [
+    "architecture", "deployment", "benchmark", "checkpoint", "scheduler", "allocator", "compaction", "snapshot",
+    "replication", "backpressure", "handshake", "telemetry", "firewall", "certificate", "container", "kubernetes",
+    "分布式锁", "倒排索引", "缓存失效", "性能剖析", "增量构建", "并发控制", "消息搜索", "数据库优化",
+  ]
+  let rng = Rng::{ state: 0x2468ACE113579BDFL }
+  let mut raw_body_bytes = 0L
+  let t_gen0 = host_shim::now_ms()
+
+  let mut row_idx = 0
+  while row_idx < total_rows {
+    let end_idx = if row_idx + chunk_rows < total_rows { row_idx + chunk_rows } else { total_rows }
+    ok_db(
+      main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for i in row_idx..<end_idx {
+          let t = 1 + (i % num_threads)
+          let m = i / num_threads
+          let tid = t.to_int64()
+          let sb = StringBuilder::new()
+          let tp1 = topics[rng.next_int(topics.length())]
+          let tp2 = topics[rng.next_int(topics.length())]
+          sb.write_string("Turn " + m.to_string() + " topic=" + tp1 + " secondary=" + tp2 + " id=ilv_" + t.to_string() + "_" + m.to_string() + "\n")
+          sb.write_string(filler_en)
+          if (i % 2) == 0 {
+            sb.write_string(filler_zh)
+          }
+          if t == 17 && m == 211 { sb.write_string(" interleaved_unicorn_needle ") }
+          if t == 133 && m == 405 { sb.write_string(" 交错独角兽探针 ") }
+          if (t == 5 && m == 10) || (t == 77 && m == 250) || (t == 199 && m == 480) {
+            sb.write_string(" interleaved_multi_alpha ")
+          }
+          if t == 88 && m == 123 {
+            sb.write_string(" interleaved_and_one interleaved_and_two interleaved_and_three ")
+          }
+          let att = if t == 41 && m == 300 {
+            "[{\"name\":\"interleaved_report_2026.pdf\"}]"
+          } else {
+            "[]"
+          }
+          let txt = sb.to_string()
+          raw_body_bytes = raw_body_bytes + txt.to_bytes().length().to_int64()
+          if att != "[]" {
+            raw_body_bytes = raw_body_bytes + att.to_bytes().length().to_int64()
+          }
+          insert_entry(tx, tid, m.to_int64(), "message", sql_db::SqlArg::Null, txt, att, i.to_int64())
+        }
+        Ok(())
+      }),
+      "seed bench-interleaved chunk",
+    )
+    row_idx = end_idx
+  }
+  let gen_ms = host_shim::now_ms() - t_gen0
+  let mut main_pages = 0L
+  let mut main_page_size = 0L
+  ok_db(main_db.each_row_args("PRAGMA page_count", [], fn(c : sql_db::RowCursor) -> Unit { main_pages = c.raw_i64(0) }), "main page_count")
+  ok_db(main_db.each_row_args("PRAGMA page_size", [], fn(c : sql_db::RowCursor) -> Unit { main_page_size = c.raw_i64(0) }), "main page_size")
+  let main_db_bytes = main_pages * main_page_size
+  host_shim::write_stdout_line(
+    "[bench-interleaved] main_db ready gen_ms=" + gen_ms.to_string() +
+    " threads=" + num_threads.to_string() +
+    " msgs=" + total_rows.to_string() +
+    " main_db_mb=" + (main_db_bytes.to_double() / 1048576.0).to_string() +
+    " raw_body_mb=" + (raw_body_bytes.to_double() / 1048576.0).to_string(),
+  )
+
+  let sc_w = ok_str(builders_search::open_sidecar_writer(sc_path, main_path), "bench-interleaved sc w")
+  let t_build0 = host_shim::now_ms()
+  let (bsteps, bne, _, bld) = build_all_sidecar_with_builder(main_db, sc_w, 256, 0L)
+  let build_ms = host_shim::now_ms() - t_build0
+  let mut sc_pages = 0L
+  let mut sc_page_size = 0L
+  ok_db(sc_w.each_row_args("PRAGMA page_count", [], fn(c : sql_db::RowCursor) -> Unit { sc_pages = c.raw_i64(0) }), "sc page_count")
+  ok_db(sc_w.each_row_args("PRAGMA page_size", [], fn(c : sql_db::RowCursor) -> Unit { sc_page_size = c.raw_i64(0) }), "sc page_size")
+  let sc_bytes = sc_pages * sc_page_size
+  let mut p_bytes = 0L
+  let mut p_list = 0
+  let mut p_bm = 0
+  let mut blk_total = 0
+  let mut blk_unidx = 0
+  ok_db(sc_w.each_row_args("SELECT COUNT(*), SUM(CASE WHEN unindexed=1 THEN 1 ELSE 0 END) FROM blocks", [], fn(c : sql_db::RowCursor) -> Unit {
+    blk_total = c.raw_i64(0).to_int()
+    blk_unidx = c.raw_i64(1).to_int()
+  }), "sc blocks ilv")
+  ok_db(sc_w.each_row_args("SELECT data FROM postings", [], fn(c : sql_db::RowCursor) -> Unit {
+    let b = c.blob(0)
+    p_bytes = p_bytes + b.length().to_int64()
+    if b.length() > 0 && (b[0].to_int() & 0xFF) == 2 { p_bm = p_bm + 1 } else { p_list = p_list + 1 }
+  }), "sc postings ilv")
+  host_shim::write_stdout_line(
+    "[bench-interleaved] sidecar built build_ms=" + build_ms.to_string() +
+    " batches=" + bsteps.to_string() +
+    " entries=" + bne.to_string() +
+    " flushes=" + bld.flush_count.to_string() +
+    " commits=" + bld.commit_count.to_string() +
+    " selects=" + bld.postings_select_count.to_string() +
+    " inserts=" + bld.postings_insert_count.to_string() +
+    " updates=" + bld.postings_update_count.to_string() +
+    " peak_rows=" + bld.stage_peak_rows.to_string() +
+    " peak_postings=" + bld.stage_peak_postings.to_string() +
+    " peak_bytes=" + bld.stage_peak_bytes.to_string() +
+    " blocks=" + blk_total.to_string() +
+    " unindexed=" + blk_unidx.to_string() +
+    " list_chunks=" + p_list.to_string() +
+    " bitmap_chunks=" + p_bm.to_string() +
+    " postings_bytes=" + p_bytes.to_string() +
+    " postings_mb=" + (p_bytes.to_double() / 1048576.0).to_string() +
+    " sidecar_db_mb=" + (sc_bytes.to_double() / 1048576.0).to_string(),
+  )
+
+  let sc_r = ok_str(builders_search::open_sidecar_reader(sc_path), "bench-interleaved sc r")
+  assert_true(ok_str(builders_search::verify_sidecar_integrity(sc_r), "bench-interleaved integrity"), "bench-interleaved sidecar integrity ok")
+
+  let queries = [
+    ("single-ascii", "interleaved_unicorn_needle"),
+    ("single-cjk", "交错独角兽探针"),
+    ("multi-ascii", "interleaved_multi_alpha"),
+    ("and3-ascii", "interleaved_and_one interleaved_and_two interleaved_and_three"),
+    ("attachment", "interleaved_report_2026.pdf"),
+    ("msg-id", "ilv_142_333"),
+    ("topic-zh", "分布式锁 缓存失效"),
+    ("zero-ascii", "interleaved_absent_999"),
+  ]
+  for i in 0..<queries.length() {
+    let (label, q) = queries[i]
+    let words = builders_search::terms(q)
+    let mut a_hits = 0
+    for t in 1..<(num_threads + 1) {
+      a_hits = a_hits + scan_thread_range_exact(main_db, t.to_int64(), 0L, 10000L, words, false)
+    }
+    let mut b_hits = 0
+    builders_search::with_sidecar_candidates(main_db, sc_r, words, const_epoch(0L), fn(res : builders_search::SidecarLookup) -> Unit {
+      match res {
+        builders_search::SidecarLookup::Fallback(r) => panic("bench-interleaved unexpected fallback: " + r)
+        builders_search::SidecarLookup::Candidates(c) => {
+          for t in 1..<(num_threads + 1) {
+            let tid = t.to_int64()
+            match c.threads.get(tid) {
+              None => ()
+              Some(builders_search::ThreadCandidate::AllBlocks) => {
+                b_hits = b_hits + scan_thread_range_exact(main_db, tid, 0L, 10000L, words, false)
+              }
+              Some(builders_search::ThreadCandidate::Blocks(bs)) => {
+                let ranges = coalesce_ranges(bs)
+                for ri in 0..<ranges.length() {
+                  let (lo, hi) = ranges[ri]
+                  b_hits = b_hits + scan_thread_range_exact(main_db, tid, lo, hi, words, false)
+                }
+              }
+            }
+          }
+        }
+      }
+    })
+    assert_true(a_hits == b_hits, "bench-interleaved parity mismatch on " + label + ": A=" + a_hits.to_string() + " B=" + b_hits.to_string())
+    host_shim::write_stdout_line("[bench-interleaved-q] " + label + " hits=" + a_hits.to_string())
+  }
+  let _ = sc_r.close()
+  let _ = sc_w.close()
+  let _ = main_db.close()
+}
+
+fn run_bench_entropy_corpus(
+  dir : String,
+  tag : String,
+  total_rows : Int,
+  max_peak_rss_bytes : Int64,
+) -> Unit {
+  host_shim::write_stdout_line("[" + tag + "] generating " + total_rows.to_string() + " x ~2KB high-entropy rows in " + dir)
+  let main_path = dir + "/" + tag + "_main.db"
+  let sc_path = dir + "/" + tag + "_sidecar.db"
+  let main_db = ok_db(sql_db::Db::create(main_path, 5000), "create " + tag + " main")
+  init_prod_main_schema(main_db, true)
+  ok_db(main_db.set_cache_size_kib(4096), "main cache 4MB")
+
+  let num_threads = 50
+  let chunk_rows = 1000
+  let alnum = "abcdefghijklmnopqrstuvwxyz0123456789"
+  let rng = Rng::{ state: 0x0F1E2D3C4B5A6978L }
+  let mut raw_body_bytes = 0L
+  let t_gen0 = host_shim::now_ms()
+
+  let mut row_idx = 0
+  while row_idx < total_rows {
+    let end_idx = if row_idx + chunk_rows < total_rows { row_idx + chunk_rows } else { total_rows }
+    ok_db(
+      main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        for i in row_idx..<end_idx {
+          let t = 1 + (i % num_threads)
+          let m = i / num_threads
+          let tid = t.to_int64()
+          let sb = StringBuilder::new()
+          // ~2,048 bytes of near-random space-separated 5-char tokens across 50 interleaved threads
+          // so every block spans multiple 256-row batches and exceeds SIDECAR_MAX_GRAMS_PER_BLOCK=16384.
+          for _ in 0..<340 {
+            sb.write_byte(alnum[rng.next_int(36)] as Byte)
+            sb.write_byte(alnum[rng.next_int(36)] as Byte)
+            sb.write_byte(alnum[rng.next_int(36)] as Byte)
+            sb.write_byte(alnum[rng.next_int(36)] as Byte)
+            sb.write_byte(alnum[rng.next_int(36)] as Byte)
+            sb.write_byte(32 as Byte)
+          }
+          if t == 7 && m == 3 { sb.write_string(" entropy_early_needle_77 ") }
+          if t == 23 && m == 180 { sb.write_string(" entropy_mid_needle_88 ") }
+          if t == 49 && m == 395 { sb.write_string(" entropy_late_needle_99 ") }
+          let txt = sb.to_string()
+          raw_body_bytes = raw_body_bytes + txt.to_bytes().length().to_int64()
+          insert_entry(tx, tid, m.to_int64(), "message", sql_db::SqlArg::Null, txt, "[]", i.to_int64())
+        }
+        Ok(())
+      }),
+      "seed " + tag + " chunk",
+    )
+    row_idx = end_idx
+  }
+  let gen_ms = host_shim::now_ms() - t_gen0
+  let mut main_pages = 0L
+  let mut main_page_size = 0L
+  ok_db(main_db.each_row_args("PRAGMA page_count", [], fn(c : sql_db::RowCursor) -> Unit { main_pages = c.raw_i64(0) }), "main page_count")
+  ok_db(main_db.each_row_args("PRAGMA page_size", [], fn(c : sql_db::RowCursor) -> Unit { main_page_size = c.raw_i64(0) }), "main page_size")
+  let main_db_bytes = main_pages * main_page_size
+  host_shim::write_stdout_line(
+    "[" + tag + "] main_db ready gen_ms=" + gen_ms.to_string() +
+    " threads=" + num_threads.to_string() +
+    " msgs=" + total_rows.to_string() +
+    " main_db_mb=" + (main_db_bytes.to_double() / 1048576.0).to_string() +
+    " raw_body_mb=" + (raw_body_bytes.to_double() / 1048576.0).to_string(),
+  )
+
+  let sc_w = ok_str(builders_search::open_sidecar_writer(sc_path, main_path), tag + " sc w")
+  let bld = builders_search::SidecarIndexBuilder::new()
+  let read_ep = const_epoch(0L)
+  let mut bsteps = 0
+  let mut bne = 0
+  let mut peak_rss_bytes = host_shim::rss_bytes()
+  let t_build0 = host_shim::now_ms()
+  while true {
+    bsteps = bsteps + 1
+    match bld.step(main_db, sc_w, 256, read_ep) {
+      builders_search::SidecarStepResult::Progress(ne, _) => {
+        bne = bne + ne
+      }
+      builders_search::SidecarStepResult::Done(ne, _) => {
+        bne = bne + ne
+        let cur_rss = host_shim::rss_bytes()
+        if cur_rss > peak_rss_bytes { peak_rss_bytes = cur_rss }
+        break
+      }
+      builders_search::SidecarStepResult::LegacyUnsupported => panic("unexpected LegacyUnsupported")
+      builders_search::SidecarStepResult::NeedsRebuild(r) => panic("unexpected NeedsRebuild: " + r)
+      builders_search::SidecarStepResult::Conflict(r) => panic("unexpected Conflict: " + r)
+      builders_search::SidecarStepResult::Error(e) => panic("build error: " + e)
+    }
+    let cur_rss = host_shim::rss_bytes()
+    if cur_rss > peak_rss_bytes { peak_rss_bytes = cur_rss }
+  }
+  let build_ms = host_shim::now_ms() - t_build0
+  let mut sc_pages = 0L
+  let mut sc_page_size = 0L
+  ok_db(sc_w.each_row_args("PRAGMA page_count", [], fn(c : sql_db::RowCursor) -> Unit { sc_pages = c.raw_i64(0) }), "sc page_count")
+  ok_db(sc_w.each_row_args("PRAGMA page_size", [], fn(c : sql_db::RowCursor) -> Unit { sc_page_size = c.raw_i64(0) }), "sc page_size")
+  let sc_bytes = sc_pages * sc_page_size
+  let mut p_bytes = 0L
+  let mut p_list = 0
+  let mut p_bm = 0
+  let mut blk_total = 0
+  let mut blk_unidx = 0
+  ok_db(sc_w.each_row_args("SELECT COUNT(*), SUM(CASE WHEN unindexed=1 THEN 1 ELSE 0 END) FROM blocks", [], fn(c : sql_db::RowCursor) -> Unit {
+    blk_total = c.raw_i64(0).to_int()
+    blk_unidx = c.raw_i64(1).to_int()
+  }), "sc blocks ent")
+  ok_db(sc_w.each_row_args("SELECT data FROM postings", [], fn(c : sql_db::RowCursor) -> Unit {
+    let b = c.blob(0)
+    p_bytes = p_bytes + b.length().to_int64()
+    if b.length() > 0 && (b[0].to_int() & 0xFF) == 2 { p_bm = p_bm + 1 } else { p_list = p_list + 1 }
+  }), "sc postings ent")
+  host_shim::write_stdout_line(
+    "[" + tag + "] sidecar built build_ms=" + build_ms.to_string() +
+    " batches=" + bsteps.to_string() +
+    " entries=" + bne.to_string() +
+    " flushes=" + bld.flush_count.to_string() +
+    " commits=" + bld.commit_count.to_string() +
+    " selects=" + bld.postings_select_count.to_string() +
+    " inserts=" + bld.postings_insert_count.to_string() +
+    " updates=" + bld.postings_update_count.to_string() +
+    " peak_rows=" + bld.stage_peak_rows.to_string() +
+    " peak_postings=" + bld.stage_peak_postings.to_string() +
+    " peak_bytes=" + bld.stage_peak_bytes.to_string() +
+    " peak_rss_bytes=" + peak_rss_bytes.to_string() +
+    " peak_rss_mib=" + (peak_rss_bytes.to_double() / 1048576.0).to_string() +
+    " blocks=" + blk_total.to_string() +
+    " unindexed=" + blk_unidx.to_string() +
+    " list_chunks=" + p_list.to_string() +
+    " bitmap_chunks=" + p_bm.to_string() +
+    " postings_bytes=" + p_bytes.to_string() +
+    " postings_mb=" + (p_bytes.to_double() / 1048576.0).to_string() +
+    " sidecar_db_mb=" + (sc_bytes.to_double() / 1048576.0).to_string(),
+  )
+  if max_peak_rss_bytes > 0L {
+    assert_true(
+      peak_rss_bytes > 0L && peak_rss_bytes <= max_peak_rss_bytes,
+      tag + " peak_rss_bytes=" + peak_rss_bytes.to_string() + " exceeds cap=" + max_peak_rss_bytes.to_string(),
+    )
+  }
+
+  let sc_r = ok_str(builders_search::open_sidecar_reader(sc_path), tag + " sc r")
+  assert_true(ok_str(builders_search::verify_sidecar_integrity(sc_r), tag + " integrity"), tag + " sidecar integrity ok")
+
+  let queries = [
+    ("early-needle", "entropy_early_needle_77"),
+    ("mid-needle", "entropy_mid_needle_88"),
+    ("late-needle", "entropy_late_needle_99"),
+    ("zero-needle", "entropy_absent_needle_000"),
+  ]
+  for i in 0..<queries.length() {
+    let (label, q) = queries[i]
+    let words = builders_search::terms(q)
+    let mut a_hits = 0
+    for t in 1..<(num_threads + 1) {
+      a_hits = a_hits + scan_thread_range_exact(main_db, t.to_int64(), 0L, 10000L, words, false)
+    }
+    let mut b_hits = 0
+    builders_search::with_sidecar_candidates(main_db, sc_r, words, const_epoch(0L), fn(res : builders_search::SidecarLookup) -> Unit {
+      match res {
+        builders_search::SidecarLookup::Fallback(r) => panic(tag + " unexpected fallback: " + r)
+        builders_search::SidecarLookup::Candidates(c) => {
+          for t in 1..<(num_threads + 1) {
+            let tid = t.to_int64()
+            match c.threads.get(tid) {
+              None => ()
+              Some(builders_search::ThreadCandidate::AllBlocks) => {
+                b_hits = b_hits + scan_thread_range_exact(main_db, tid, 0L, 10000L, words, false)
+              }
+              Some(builders_search::ThreadCandidate::Blocks(bs)) => {
+                let ranges = coalesce_ranges(bs)
+                for ri in 0..<ranges.length() {
+                  let (lo, hi) = ranges[ri]
+                  b_hits = b_hits + scan_thread_range_exact(main_db, tid, lo, hi, words, false)
+                }
+              }
+            }
+          }
+        }
+      }
+    })
+    assert_true(a_hits == b_hits, tag + " parity mismatch on " + label + ": A=" + a_hits.to_string() + " B=" + b_hits.to_string())
+    host_shim::write_stdout_line("[" + tag + "-q] " + label + " hits=" + a_hits.to_string())
+  }
+  let _ = sc_r.close()
+  let _ = sc_w.close()
+  let _ = main_db.close()
+}
+
+fn run_bench_entropy(dir : String) -> Unit {
+  run_bench_entropy_corpus(dir, "bench-entropy", 20000, 0L)
+}
+
+fn run_bench_entropy_80k(dir : String) -> Unit {
+  run_bench_entropy_corpus(dir, "bench-entropy-80k", 80000, 100L * 1024L * 1024L)
+}
+
 fn main(world : World) -> Unit {
   let _ = world
   let argv = host_shim::args()
   if argv.length() < 3 {
-    host_shim::write_stderr_line("usage: search_sidecar_bench <unit|parity|bench> <dir> [extra]")
+    host_shim::write_stderr_line("usage: search_sidecar_bench <unit|parity|bench|bench-large|bench-interleaved|bench-entropy|bench-entropy-80k> <dir> [extra]")
     host_shim::exit_process(2)
     return
   }
@@ -1457,6 +2019,14 @@ fn main(world : World) -> Unit {
     run_parity(dir, n)
   } else if mode == "bench" {
     run_bench(dir)
+  } else if mode == "bench-large" {
+    run_bench_large(dir)
+  } else if mode == "bench-interleaved" {
+    run_bench_interleaved(dir)
+  } else if mode == "bench-entropy" {
+    run_bench_entropy(dir)
+  } else if mode == "bench-entropy-80k" {
+    run_bench_entropy_80k(dir)
   } else {
     host_shim::write_stderr_line("unknown mode: " + mode)
     host_shim::exit_process(2)

@@ -1042,3 +1042,158 @@ test "search_sidecar_sqlite: P0/P1/P2 regressions, integrity, identity, rowid<=0
   sc_rm_db(sc_path)
   let _ = station_sys::unlink(dir)
 }
+
+test "search_sidecar_epoch v2: safe tail-only DELETE trigger, v1 upgrade, anchor check, and table_gen isolation" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-sc-epv2-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = remove_tree_under_root(root, dir)
+  fw_assert(station_sys::mkdir_p(dir), "mkdir epv2")
+
+  // 1. Old-row delete does NOT bump epoch; sidecar stays hit; subsequent MAX+1 insert is covered by delta & incremental.
+  let main_path = dir + "/main.db"
+  let sc_path = dir + "/sc.db"
+  let main_db = sc_ok_db(sql_db::Db::create(main_path, 250), "create main")
+  sc_init_schema(main_db, true)
+  for i in 1..<6 {
+    sc_insert(main_db, 1L, i.to_int64(), "message", sql_db::SqlArg::Null, "bodymsg_" + i.to_string() + " commonword", "[]", (100 + i).to_int64())
+  }
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(main_db), "install v2")
+  let ep0 = sc_ok_str(builders_search::read_sidecar_epoch(main_db), "read ep0")
+  let sc_w = sc_ok_str(builders_search::open_sidecar_writer(sc_path, main_path), "open sc_w")
+  let b = builders_search::SidecarIndexBuilder::new()
+  match b.step(main_db, sc_w, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Done(5, 0) => ()
+    _ => panic("expected initial Done(5,0)")
+  }
+  let sc_r = sc_ok_str(builders_search::open_sidecar_reader(sc_path), "open sc_r")
+
+  // Simulate cloud_archive_write evicting an old row (rowid 2 < MAX 5).
+  let _ = sc_ok_db(main_db.run("DELETE FROM entries WHERE thread = 1 AND n = 2", []), "delete old row")
+  let ep_old = sc_ok_str(builders_search::read_sidecar_epoch(main_db), "ep after old delete")
+  fw_assert(ep_old == ep0, "old-row DELETE must not bump v2 epoch")
+
+  sc_insert(main_db, 1L, 6L, "message", sql_db::SqlArg::Null, "tail_delta_token commonword", "[]", 106L)
+  let mut delta_hit = false
+  builders_search::with_sidecar_candidates(main_db, sc_r, ["tail_delta_token"], builders_search::read_sidecar_epoch, fn(res : builders_search::SidecarLookup) -> Unit {
+    match res {
+      builders_search::SidecarLookup::Candidates(c) => {
+        fw_assert(c.delta_rows == 1, "expected 1 live delta row, got " + c.delta_rows.to_string())
+        delta_hit = sc_cand_covers(c, 1L, Some(6L))
+      }
+      builders_search::SidecarLookup::Fallback(r) => panic("unexpected fallback after old-row delete: " + r)
+    }
+  })
+  fw_assert(delta_hit, "tail_delta_token covered via live delta")
+  match b.step(main_db, sc_w, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Done(1, 0) => ()
+    _ => panic("expected incremental Done(1,0)")
+  }
+  let mut inc_hit = false
+  builders_search::with_sidecar_candidates(main_db, sc_r, ["tail_delta_token"], builders_search::read_sidecar_epoch, fn(res : builders_search::SidecarLookup) -> Unit {
+    match res {
+      builders_search::SidecarLookup::Candidates(c) => {
+        fw_assert(c.delta_rows == 0, "expected 0 live delta rows after incremental step")
+        inc_hit = sc_cand_covers(c, 1L, Some(6L))
+      }
+      builders_search::SidecarLookup::Fallback(r) => panic("unexpected fallback after incremental: " + r)
+    }
+  })
+  fw_assert(inc_hit, "tail_delta_token covered after incremental step")
+
+  // 2. Deleting MAX rowid, multi-row delete containing MAX, and deleting table empty MUST bump epoch.
+  let _ = sc_ok_db(main_db.run("DELETE FROM entries WHERE thread = 1 AND n = 6", []), "delete max")
+  let ep_max = sc_ok_str(builders_search::read_sidecar_epoch(main_db), "ep after max delete")
+  fw_assert(ep_max == ep0 + 1L, "deleting MAX rowid must bump epoch")
+
+  let _ = sc_ok_db(main_db.run("DELETE FROM entries WHERE thread = 1 AND n IN (4, 5)", []), "multi-row delete with max")
+  let ep_multi = sc_ok_str(builders_search::read_sidecar_epoch(main_db), "ep after multi delete")
+  fw_assert(ep_multi > ep_max, "multi-row delete containing MAX must bump epoch")
+
+  let _ = sc_ok_db(main_db.run("DELETE FROM entries", []), "delete empty")
+  let ep_empty = sc_ok_str(builders_search::read_sidecar_epoch(main_db), "ep after empty delete")
+  fw_assert(ep_empty > ep_multi, "deleting table empty must bump epoch")
+
+  // 3. Deleting meta.last_rowid while newer unindexed row exists -> check_main_anchor catches anchor_changed.
+  let anc_main_path = dir + "/anc_main.db"
+  let anc_sc_path = dir + "/anc_sc.db"
+  let anc_m = sc_ok_db(sql_db::Db::create(anc_main_path, 250), "create anc_m")
+  sc_init_schema(anc_m, true)
+  sc_insert(anc_m, 1L, 1L, "message", sql_db::SqlArg::Null, "anc_one", "[]", 1L)
+  sc_insert(anc_m, 1L, 2L, "message", sql_db::SqlArg::Null, "anc_two", "[]", 2L)
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(anc_m), "install anc v2")
+  let anc_ep0 = sc_ok_str(builders_search::read_sidecar_epoch(anc_m), "anc ep0")
+  let anc_w = sc_ok_str(builders_search::open_sidecar_writer(anc_sc_path, anc_main_path), "open anc_w")
+  sc_build_all(anc_m, anc_w, 256, 0L)
+  // Actually align sidecar epoch with v2 trigger by rebuilding cleanly:
+  anc_w.close()
+  sc_rm_db(anc_sc_path)
+  let anc_w2 = sc_ok_str(builders_search::open_sidecar_writer(anc_sc_path, anc_main_path), "open anc_w2")
+  let anc_b = builders_search::SidecarIndexBuilder::new()
+  match anc_b.step(anc_m, anc_w2, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Done(2, 0) => ()
+    _ => panic("expected anc Done(2,0)")
+  }
+  sc_insert(anc_m, 1L, 3L, "message", sql_db::SqlArg::Null, "anc_three", "[]", 3L)
+  let _ = sc_ok_db(anc_m.run("DELETE FROM entries WHERE thread = 1 AND n = 2", []), "delete last_rowid")
+  fw_assert(sc_ok_str(builders_search::read_sidecar_epoch(anc_m), "anc ep1") == anc_ep0, "epoch unchanged when newer rowid exists")
+  let anc_r = sc_ok_str(builders_search::open_sidecar_reader(anc_sc_path), "open anc_r")
+  let mut got_anchor_changed = false
+  builders_search::with_sidecar_candidates(anc_m, anc_r, ["anc_three"], builders_search::read_sidecar_epoch, fn(res : builders_search::SidecarLookup) -> Unit {
+    match res {
+      builders_search::SidecarLookup::Fallback(r) if r == "anchor_changed" => got_anchor_changed = true
+      builders_search::SidecarLookup::Fallback(r) => panic("expected anchor_changed, got " + r)
+      builders_search::SidecarLookup::Candidates(_) => panic("expected Fallback(anchor_changed)")
+    }
+  })
+  fw_assert(got_anchor_changed, "deleting meta.last_rowid must trigger anchor_changed")
+  anc_r.close()
+  anc_w2.close()
+  anc_m.close()
+
+  // 4. Upgrading legacy v1 DB drops v1, installs v2, preserves epoch, and subsequent old-row delete keeps epoch.
+  let up_path = dir + "/upgrade.db"
+  let up_db = sc_ok_db(sql_db::Db::create(up_path, 250), "create up_db")
+  sc_init_schema(up_db, true)
+  let _ = sc_ok_db(up_db.exec("ALTER TABLE entries ADD COLUMN letter TEXT"), "add letter col")
+  sc_insert(up_db, 1L, 1L, "message", sql_db::SqlArg::Null, "u1", "[]", 1L)
+  sc_insert(up_db, 1L, 2L, "message", sql_db::SqlArg::Null, "u2", "[]", 2L)
+  sc_insert(up_db, 1L, 3L, "message", sql_db::SqlArg::Null, "u3", "[]", 3L)
+  sc_ok_db(up_db.exec("CREATE TABLE search_sidecar_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch INTEGER NOT NULL); INSERT INTO search_sidecar_epoch(id, epoch) VALUES(1, 7); CREATE TRIGGER search_sidecar_epoch_entries_delete AFTER DELETE ON entries BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END;"), "seed v1")
+  match builders_search::read_sidecar_epoch(up_db) {
+    Err("epoch_not_installed") => ()
+    _ => panic("read_sidecar_epoch must fail closed on v1-only DB")
+  }
+  let g_outflow0 = sql_db::outflow_chats_write_gen()
+  let g_search0 = sql_db::search_threads_write_gen()
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(up_db), "upgrade v1 -> v2")
+  fw_assert(sql_db::outflow_chats_write_gen() == g_outflow0, "v2 DDL must not bump outflow_chats_write_gen")
+  fw_assert(sql_db::search_threads_write_gen() == g_search0, "v2 DDL must not bump search_threads_write_gen")
+  fw_assert(sc_ok_str(builders_search::read_sidecar_epoch(up_db), "upgraded epoch") == 7L, "epoch preserved across v1->v2 upgrade")
+  let sv1 = sc_ok_db(up_db.schema_version_i64(), "sv1")
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(up_db), "v2 fast path")
+  fw_assert(sc_ok_db(up_db.schema_version_i64(), "sv2") == sv1, "v2 fast path must not bump schema_version")
+  let trigs = sc_ok_db(up_db.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'entries' AND name LIKE 'search_sidecar_epoch%'", []), "list triggers")
+  fw_assert(trigs.length() == 2, "expected 2 epoch triggers after upgrade, got " + trigs.length().to_string())
+  for r in trigs {
+    let tname = match r.get("name") { Some(Str(s)) => s; _ => "" }
+    let tsql = match r.get("sql") { Some(Str(s)) => s; _ => "" }
+    fw_assert(tname != builders_search::SIDECAR_EPOCH_DELETE_TRIGGER_V1, "v1 trigger must be removed")
+    fw_assert(!tsql.contains("INSERT"), "0 INSERT triggers allowed")
+    fw_assert(!tsql.contains("attachments"), "attachments must not be tracked")
+  }
+  let _ = sc_ok_db(up_db.run("DELETE FROM entries WHERE thread = 1 AND n = 1", []), "old delete after upgrade")
+  fw_assert(sc_ok_str(builders_search::read_sidecar_epoch(up_db), "ep after old del") == 7L, "old delete does not bump after upgrade")
+  let _ = sc_ok_db(up_db.run("UPDATE entries SET attachments = '[{\"name\":\"a.pdf\"}]' WHERE thread = 1 AND n = 2", []), "att update")
+  fw_assert(sc_ok_str(builders_search::read_sidecar_epoch(up_db), "ep after att upd") == 7L, "attachment update does not bump")
+  let _ = sc_ok_db(up_db.run("UPDATE entries SET text = 'u2-edited' WHERE thread = 1 AND n = 2", []), "text update")
+  fw_assert(sc_ok_str(builders_search::read_sidecar_epoch(up_db), "ep after text upd") == 8L, "non-attachment UPDATE still bumps epoch")
+  let _ = sc_ok_db(up_db.run("DELETE FROM entries WHERE thread = 1 AND n = 3", []), "max delete after upgrade")
+  fw_assert(sc_ok_str(builders_search::read_sidecar_epoch(up_db), "ep after max del") == 9L, "max delete bumps epoch after upgrade")
+
+  up_db.close()
+  sc_r.close()
+  sc_w.close()
+  main_db.close()
+  let _ = remove_tree_under_root(root, dir)
+}

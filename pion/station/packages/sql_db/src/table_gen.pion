@@ -2881,7 +2881,9 @@ fn is_non_shared_ddl(sql : String) -> Bool {
   }
   let trimmed = sql.slice(start, end)
   trimmed == "CREATE TABLE IF NOT EXISTS search_sidecar_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch INTEGER NOT NULL)" ||
+  trimmed == "DROP TRIGGER IF EXISTS search_sidecar_epoch_entries_delete" ||
   trimmed == "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_delete AFTER DELETE ON entries BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END" ||
+  trimmed == "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_delete_v2 AFTER DELETE ON entries WHEN OLD.rowid >= (SELECT COALESCE(MAX(rowid), 0) FROM entries) BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END" ||
   trimmed == "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_update AFTER UPDATE OF rowid, _rowid_, oid, thread, n, kind, target, text, letter ON entries WHEN OLD.rowid IS NOT NEW.rowid OR OLD.thread IS NOT NEW.thread OR OLD.n IS NOT NEW.n OR OLD.kind IS NOT NEW.kind OR OLD.target IS NOT NEW.target OR OLD.text IS NOT NEW.text OR OLD.letter IS NOT NEW.letter BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END" ||
   trimmed == "ALTER TABLE usage_counter ADD COLUMN timed_v INTEGER NOT NULL DEFAULT 0"
 }

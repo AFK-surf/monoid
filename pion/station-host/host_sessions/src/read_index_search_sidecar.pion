@@ -27,6 +27,7 @@ struct SearchSidecarWorkerState {
   mut force_new_gen : Bool
   mut next_gen_hint : Int64
   mut skip_main_file_id : Option[String]
+  mut logged_legacy_fid : Option[String]
   mut rebuild_fid : String
   mut consecutive_rebuilds : Int
   mut backoff_until_ms : Int64
@@ -45,6 +46,7 @@ fn SearchSidecarWorkerState::new() -> SearchSidecarWorkerState {
     force_new_gen: false,
     next_gen_hint: 0L,
     skip_main_file_id: None,
+    logged_legacy_fid: None,
     rebuild_fid: "",
     consecutive_rebuilds: 0,
     backoff_until_ms: 0L,
@@ -289,6 +291,7 @@ fn ReadIndexBuilder::step_search_sidecar(
   }
   if state.rebuild_fid != cur_fid.unwrap_or("") {
     state.rebuild_fid = cur_fid.unwrap_or("")
+    state.logged_legacy_fid = None
     state.consecutive_rebuilds = 0
     state.backoff_until_ms = 0L
   }
@@ -300,6 +303,7 @@ fn ReadIndexBuilder::step_search_sidecar(
   match disk_free_fn(db_path) {
     Some(free) if free < SIDECAR_MIN_FREE_BYTES => {
       state.close_db_discard()
+      emit_sidecar_build_log(w_opt, log_fn, "skipped", "low_disk", 0L, 0, 0, 0L, 0L)
       state.backoff_until_ms = now + SIDECAR_RETRY_BASE_MS
       return Ok(true)
     }
@@ -335,12 +339,14 @@ fn ReadIndexBuilder::step_search_sidecar(
         return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: msg }))
       }
       state.close_db()
+      emit_sidecar_build_log(w_opt, log_fn, "skipped", "epoch_error", 0L, 0, 0, 0L, 0L)
       state.backoff_until_ms = now + SIDECAR_RETRY_BASE_MS
       return Ok(true)
     }
   }
   if !station_sys::mkdir_p(dir) {
     state.close_db()
+    emit_sidecar_build_log(w_opt, log_fn, "skipped", "mkdir_failed", 0L, 0, 0, 0L, 0L)
     state.backoff_until_ms = now + SIDECAR_RETRY_BASE_MS
     return Ok(true)
   }
@@ -583,6 +589,11 @@ fn ReadIndexBuilder::step_search_sidecar(
       state.build_start_us = 0L
       state.build_verify_ms = 0L
       state.skip_main_file_id = cur_fid
+      let legacy_key = cur_fid.unwrap_or("")
+      if state.logged_legacy_fid != Some(legacy_key) {
+        state.logged_legacy_fid = Some(legacy_key)
+        emit_sidecar_build_log(w_opt, log_fn, "skipped", "legacy_said", 0L, 0, 0, 0L, 0L)
+      }
       state.force_new_gen = false
       state.next_gen_hint = 0L
       Ok(true)

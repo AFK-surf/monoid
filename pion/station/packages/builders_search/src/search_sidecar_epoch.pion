@@ -12,19 +12,22 @@ import "sql_db"
 pub let SIDECAR_DIR_NAME : String = "search-index"
 pub let SIDECAR_CURRENT_FILE : String = "current"
 pub let SIDECAR_EPOCH_TABLE : String = "search_sidecar_epoch"
-pub let SIDECAR_EPOCH_DELETE_TRIGGER : String = "search_sidecar_epoch_entries_delete"
+pub let SIDECAR_EPOCH_DELETE_TRIGGER_V1 : String = "search_sidecar_epoch_entries_delete"
+pub let SIDECAR_EPOCH_DELETE_TRIGGER : String = "search_sidecar_epoch_entries_delete_v2"
 pub let SIDECAR_EPOCH_UPDATE_TRIGGER : String = "search_sidecar_epoch_entries_update"
 
-/// Atomically installs `search_sidecar_epoch` and its `DELETE`/`UPDATE` triggers on `entries`
-/// without altering `station_store::init_schema` or bumping `schema_version` on already-installed
-/// databases. Fast path performs zero writes.
+/// Atomically installs `search_sidecar_epoch` and its `DELETE` (v2 safe tail-only) / `UPDATE`
+/// triggers on `entries` without altering `station_store::init_schema` or bumping
+/// `schema_version` on already-upgraded databases. Upgrades existing v1 DELETE triggers in place
+/// while preserving `search_sidecar_epoch.epoch`. Fast path performs zero writes.
 pub fn ensure_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit, String] {
   match main_db.has_schemas([
     ("table", SIDECAR_EPOCH_TABLE),
     ("trigger", SIDECAR_EPOCH_DELETE_TRIGGER),
     ("trigger", SIDECAR_EPOCH_UPDATE_TRIGGER),
+    ("trigger", SIDECAR_EPOCH_DELETE_TRIGGER_V1),
   ]) {
-    Ok(xs) if xs.length() == 3 && xs[0] && xs[1] && xs[2] => {
+    Ok(xs) if xs.length() == 4 && xs[0] && xs[1] && xs[2] && !xs[3] => {
       match read_sidecar_epoch_row(main_db) {
         Ok(_) => return Ok(())
         Err(_) => ()
@@ -41,7 +44,10 @@ pub fn ensure_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit, Stri
       "INSERT OR IGNORE INTO search_sidecar_epoch(id, epoch) VALUES(1, 1)",
     )?;
     tx.exec(
-      "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_delete AFTER DELETE ON entries BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END",
+      "DROP TRIGGER IF EXISTS search_sidecar_epoch_entries_delete",
+    )?;
+    tx.exec(
+      "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_delete_v2 AFTER DELETE ON entries WHEN OLD.rowid >= (SELECT COALESCE(MAX(rowid), 0) FROM entries) BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END",
     )?;
     tx.exec(
       "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_update AFTER UPDATE OF rowid, _rowid_, oid, thread, n, kind, target, text, letter ON entries WHEN OLD.rowid IS NOT NEW.rowid OR OLD.thread IS NOT NEW.thread OR OLD.n IS NOT NEW.n OR OLD.kind IS NOT NEW.kind OR OLD.target IS NOT NEW.target OR OLD.text IS NOT NEW.text OR OLD.letter IS NOT NEW.letter BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END",
@@ -239,6 +245,12 @@ pub fn sidecar_fallback_reason_code(reason : String) -> String {
     | "sidecar_handle_exposed"
     | "anchor_changed"
     | "anchor_missing"
+    | "cold"
+    | "incremental"
+    | "legacy_said"
+    | "low_disk"
+    | "mkdir_failed"
+    | "epoch_error"
     | "internal_error" => reason
     _ => "other"
   }

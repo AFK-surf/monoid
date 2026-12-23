@@ -726,6 +726,8 @@ pub fn run_local_search_with(
         }
       }
     }
+  } else if remaining_kinds.contains("message") && words.length() > 0 && file_backed && !fid_ok {
+    acq_sidecar_status = if !conn_verified { "not_verified" } else { "main_file_drifted" }
   } else if sidecar_db.is_some() && remaining_kinds.contains("message") && (!file_backed || fid_ok) {
     active_sidecar = sidecar_db
     acq_sidecar_status = sidecar_fallback_status.unwrap_or("ok")
@@ -810,7 +812,7 @@ pub fn run_local_search_with(
       q_obs.deadline_truncated,
       q_obs.more_hits,
       (q_obs.msg_ms, q_obs.chat_ms, q_obs.history_ms, q_obs.file_ms, q_obs.job_ms, q_obs.other_ms),
-      None,
+      Some(remaining_kinds.contains("message") && words.length() > 0 && search_is_file_backed(db.path())),
     )
   }
   if pending != 0 && try_enqueue_search_index(db, (pending & 1) != 0, (pending & 2) != 0, sidecar_pending=eff_sidecar_needs_build, now_ms=now_ms) {
