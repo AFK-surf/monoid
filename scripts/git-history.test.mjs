@@ -3,7 +3,7 @@
 // how often it retries, and the exit status it returns. No network, no long waits (retry delays of 0 s).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -129,7 +129,9 @@ function history(t) {
   const local = (...args) => git(cwd, ...args);
   const fetch = (extra = {}) => spawnSync("bash", [script, "--bounded", "main"],
     { cwd, encoding: "utf8", env: { ...env, ...extra } });
-  return { clone, commit, local, fetch, root, main, repo, git };
+  const fetchUndone = (extra = {}) => spawnSync("bash", [script, "--undone", "main"],
+    { cwd, encoding: "utf8", env: { ...env, ...extra } });
+  return { clone, commit, local, fetch, fetchUndone, root, main, repo, git };
 }
 
 test("a recent branch fetches the checked-out SHA and main, and keeps the shallow boundary", t => {
@@ -200,4 +202,119 @@ test("a visible range base outside HEAD's ancestry requires the full graph for w
   assert.match(r.stderr, /fetching full history/);
   assert.equal(h.local("rev-parse", "--is-shallow-repository"), "false");
   assert.equal(h.local("merge-base", h.main, "HEAD"), parent);
+});
+
+function datedHistory(t) {
+  const dir = mkdtempSync(join(tmpdir(), "history-undone-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = join(dir, "origin");
+  const cwd = join(dir, "checkout");
+  const env = {
+    ...process.env,
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_ALLOW_PROTOCOL: "file",
+    GIT_HISTORY_RETRY_DELAYS: "0 0",
+  };
+  delete env.PLAN_RANGE;
+  delete env.GITHUB_REF;
+  const git = (where, extraEnv, ...args) => {
+    const r = spawnSync("git", ["-c", "user.name=Lin", "-c", "user.email=lin@example.com", ...args],
+      { cwd: where, env: { ...env, ...extraEnv }, encoding: "utf8", input: "" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  git(dir, {}, "init", "-q", "-b", "main", repo);
+  git(repo, {}, "config", "uploadpack.allowFilter", "true");
+  const now = Math.floor(Date.now() / 1000);
+  const commitFile = (rel, body, ts, parents) => {
+    const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: repo, env, input: body, encoding: "utf8" });
+    assert.equal(blob.status, 0, blob.stderr);
+    const parentTree = parents.length ? [parents[0]] : [];
+    let entries = [];
+    if (parentTree.length) {
+      entries = git(repo, {}, "ls-tree", "-r", parentTree[0]).split("\n").filter(Boolean);
+    }
+    const others = entries.filter((e) => !e.endsWith("\t" + rel));
+    const idx = join(dir, "tmp-idx");
+    if (existsSync(idx)) rmSync(idx);
+    const rIdx = spawnSync("git", ["update-index", "--index-info"], {
+      cwd: repo,
+      env: { ...env, GIT_INDEX_FILE: idx },
+      input: [...others, `100644 blob ${blob.stdout.trim()}\t${rel}`].join("\n") + "\n",
+      encoding: "utf8",
+    });
+    assert.equal(rIdx.status, 0, rIdx.stderr);
+    const tree = git(repo, { GIT_INDEX_FILE: idx }, "write-tree");
+    const stamp = `${ts} +0000`;
+    return git(repo, { GIT_AUTHOR_DATE: stamp, GIT_COMMITTER_DATE: stamp }, "commit-tree", tree, "-m", rel, ...parents.flatMap((p) => ["-p", p]));
+  };
+  const c0 = commitFile("a.txt", "0\n", now - 6 * 86400, []);
+  const c1 = commitFile("a.txt", "1\n", now - 4 * 86400, [c0]);
+  const c2 = commitFile("a.txt", "2\n", now - 3 * 86400, [c1]);
+  const c3 = commitFile("a.txt", "3\n", now - 3600, [c2]);
+  git(repo, {}, "update-ref", "refs/heads/main", c3);
+  const clone = (head) => {
+    git(repo, {}, "update-ref", "refs/heads/topic", head);
+    git(dir, {}, "clone", "-q", "--no-tags", "--depth=1", "-b", "topic", pathToFileURL(repo).href, cwd);
+  };
+  const local = (...args) => git(cwd, {}, ...args);
+  const fetchUndone = (extra = {}) => spawnSync("bash", [script, "--undone", "main"],
+    { cwd, encoding: "utf8", env: { ...env, ...extra } });
+  return { dir, repo, cwd, now, c0, c1, c2, c3, commitFile, clone, local, fetchUndone, git };
+}
+
+test("--undone keeps shallow history when reachable boundaries are strictly older than base_ct - 2d", (t) => {
+  const h = datedHistory(t);
+  const head = h.commitFile("b.txt", "ok\n", h.now - 1800, [h.c3]);
+  h.clone(head);
+  const r = h.fetchUndone({
+    PLAN_RANGE: `${h.c3}..${head}`,
+    GIT_HISTORY_UNDONE_SINCE: `@${h.now - 3 * 86400}`,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /verified undone window/);
+  assert.equal(h.local("rev-parse", "--is-shallow-repository"), "true");
+  assert.equal(h.local("merge-base", "HEAD", "origin/main"), h.c3);
+  const boundaryCt = Number(h.local("log", "-1", "--format=%ct", h.local("rev-list", "--max-parents=0", "origin/main")));
+  const baseCt = Number(h.local("log", "-1", "--format=%ct", h.c3));
+  assert.ok(boundaryCt < baseCt - 2 * 86400, `expected ${boundaryCt} < ${baseCt - 2 * 86400}`);
+});
+
+test("--undone fails open to full history when a reachable boundary equals or exceeds base_ct - 2d", (t) => {
+  for (const offset of [0, 60]) {
+    const h = datedHistory(t);
+    const baseCt = h.now - 3600;
+    const eqTip = h.commitFile("eq.txt", "eq\n", baseCt - 2 * 86400 + offset, [h.c0]);
+    const main = h.commitFile("main.txt", "main\n", baseCt, [eqTip]);
+    h.git(h.repo, {}, "update-ref", "refs/heads/main", main);
+    const head = h.commitFile("topic.txt", "t\n", h.now - 1800, [main]);
+    h.clone(head);
+    const r = h.fetchUndone({
+      PLAN_RANGE: `${main}..${head}`,
+      GIT_HISTORY_UNDONE_SINCE: `@${baseCt - 2 * 86400}`,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /fetching full history/);
+    assert.equal(h.local("rev-parse", "--is-shallow-repository"), "false");
+    assert.equal(h.local("merge-base", "HEAD", "origin/main"), main);
+  }
+});
+
+test("--undone fails open for changelog inputs, PLAN_RANGE=all, and refs/heads/main", (t) => {
+  for (const [label, extra, file] of [
+    ["docs/releases", {}, "docs/releases/0.1.9.md"],
+    ["scripts/changelog.ts", {}, "scripts/changelog.ts"],
+    ["PLAN_RANGE=all", { PLAN_RANGE: "all" }, "b.txt"],
+    ["main ref", { GITHUB_REF: "refs/heads/main" }, "b.txt"],
+  ]) {
+    const h = datedHistory(t);
+    const head = h.commitFile(file, "x\n", h.now - 1800, [h.c3]);
+    h.clone(head);
+    const r = h.fetchUndone({
+      GIT_HISTORY_UNDONE_SINCE: `@${h.now - 3 * 86400}`,
+      ...extra,
+    });
+    assert.equal(r.status, 0, `${label}: ${r.stderr}`);
+    assert.equal(h.local("rev-parse", "--is-shallow-repository"), "false", label);
+  }
 });

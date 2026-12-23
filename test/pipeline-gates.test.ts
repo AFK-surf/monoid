@@ -3475,10 +3475,13 @@ test("plan names the base owner and only check-linux can skip its check cache", 
   const cache = linux.split(/^      - /m).filter(s => s.includes("~/.cache/stillfail-check"));
   assert.equal(cache.length, 4);
   for (const step of cache) assert.ok(step.includes("if: needs.plan.outputs.check_linux_cache != 'false'"));
-  for (const name of ["plan", "check-base"]) {
-    assert.ok(jobBlock(pipeline, name).includes("bash scripts/git-history.sh main"));
-    assert.ok(!jobBlock(pipeline, name).includes("git-history.sh --bounded"));
-  }
+  assert.ok(jobBlock(pipeline, "plan").includes("bash scripts/git-history.sh main"));
+  assert.ok(!jobBlock(pipeline, "plan").includes("git-history.sh --bounded"));
+  const base = jobBlock(pipeline, "check-base");
+  assert.ok(base.includes("bash scripts/git-history.sh --undone main"));
+  assert.ok(base.includes("bash scripts/git-history.sh --tags main"));
+  assert.ok(base.includes("bash scripts/git-history.sh main"));
+  assert.ok(!base.includes("git-history.sh --bounded"));
 });
 
 test("monoid.yml default parts exist in cloud/deploy.py and its parts step rejects unknown or empty parts", () => {

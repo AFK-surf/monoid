@@ -2890,6 +2890,25 @@ jobs:
             !/pion/app/**
             !/pion/ui/**
             !/pion/client-core/**
+            !/web/public/**
+            !/docs/**
+            !/website/**
+            !/design/**
+            !/apps/**
+            !/pion/tui/**
+            !/pion/wasm_vm/**
+            !/pion/updater/**
+            !/pion/tools/**
+            !/pion/**/*_test.pion
+            !/pion/**/*_test.c
+            !/pion/**/integration/**
+            !/pion/sched/packages/sched_plugin/testdata/**
+            !/pion/**/AGENTS.md
+            !/pion/**/CLAUDE.md
+            !/pion/**/README.md
+            /pion/cli/**
+            /pion/tools/codecgen/packages/codecgen_rt/**
+            /pion/tools/codecgen/pion.toml
             /pion/**/pion.toml
             /pion/**/tests/**
             /pion/app/TOOLCHAIN*
@@ -2909,7 +2928,14 @@ jobs:
       - name: Fetch minimal git history
         env:
           PLAN_RANGE: ${{ needs.plan.outputs.range }}
-        run: if [ "$GITHUB_REF" = refs/heads/main ]; then bash scripts/git-history.sh --tags main; else bash scripts/git-history.sh main; fi
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            bash scripts/git-history.sh --tags main
+          elif [ "$PLAN_RANGE" = all ]; then
+            bash scripts/git-history.sh main
+          else
+            bash scripts/git-history.sh --undone main
+          fi
       - id: base-inputs
         run: |
           range='${{ needs.plan.outputs.range }}'
@@ -2918,7 +2944,7 @@ jobs:
           # dots need no history.
           if [ "$range" != all ]; then
             ci_changed=$(git diff --name-only "$range")
-            if printf '%s\n' "$ci_changed" | grep '^\.github/' | grep -vE '^\.github/(deploy-enterprise\.sh$|workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|deploy-enterprise\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)' >/dev/null; then range=all; fi
+            if printf '%s\n' "$ci_changed" | grep '^\.github/' | grep -vE '^\.github/(deploy-enterprise\.sh$|release-desktop(-both)?\.sh$|workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|deploy-enterprise\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)' >/dev/null; then range=all; fi
           fi
           echo "range=$range" >> "$GITHUB_OUTPUT"
           if [[ $GITHUB_EVENT_NAME = pull_request || $GITHUB_EVENT_NAME = merge_group ]] &&
@@ -2940,14 +2966,14 @@ jobs:
       # (what passed before at the same inputs, scripts/check.sh's `remembered`: a self-hosted runner keeps its own;
       # save only when the check wrote or changed a file under ~/.cache/stillfail-check so unchanged runs do not
       # create 0 MB caches that cache-prune must delete one REST call at a time)
-      - if: steps.base-inputs.outputs.cache != 'false' && runner.environment != 'self-hosted'
+      - if: steps.base-inputs.outputs.cache != 'false' && runner.environment != 'self-hosted' && github.event_name != 'merge_group' && github.ref == 'refs/heads/main'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/stillfail-check
           key: check-sc-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: check-sc-${{ runner.os }}-
       - id: check-sc-cache-before
-        if: steps.base-inputs.outputs.cache != 'false' && runner.environment != 'self-hosted'
+        if: steps.base-inputs.outputs.cache != 'false' && runner.environment != 'self-hosted' && github.event_name != 'merge_group' && github.ref == 'refs/heads/main'
         run: |
           if [ -d ~/.cache/stillfail-check ] && [ -n "$(find ~/.cache/stillfail-check -type f -print -quit)" ]; then
             digest=$(cd ~/.cache/stillfail-check && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
@@ -2985,7 +3011,7 @@ jobs:
           fi
           exit $status
       - id: check-sc-cache-after
-        if: steps.base-inputs.outputs.cache != 'false' && runner.environment != 'self-hosted'
+        if: steps.base-inputs.outputs.cache != 'false' && runner.environment != 'self-hosted' && github.event_name != 'merge_group' && github.ref == 'refs/heads/main'
         run: |
           if [ -d ~/.cache/stillfail-check ] && [ -n "$(find ~/.cache/stillfail-check -type f -print -quit)" ]; then
             digest=$(cd ~/.cache/stillfail-check && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
@@ -3289,7 +3315,7 @@ jobs:
           # dots need no history.
           if [ "$range" != all ]; then
             ci_changed=$(git diff --name-only "$range")
-            if printf '%s\n' "$ci_changed" | grep '^\.github/' | grep -vE '^\.github/(deploy-enterprise\.sh$|workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|deploy-enterprise\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)' >/dev/null; then range=all; fi
+            if printf '%s\n' "$ci_changed" | grep '^\.github/' | grep -vE '^\.github/(deploy-enterprise\.sh$|release-desktop(-both)?\.sh$|workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|deploy-enterprise\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)' >/dev/null; then range=all; fi
           fi
           # exec: the runner's signal when the job's time is up goes to this shell alone; so it reaches the check, which
           # says then which steps were still running and where each had got to.

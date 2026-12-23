@@ -774,6 +774,9 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^\.github/sign-station\.sh$|^pion/app/scripts/mac-sign-station-tar\.sh$|^test/mac-sign-station-tar\.test\.ts$'; then
     step "macOS station: its programs signed for notarization" node --test test/mac-sign-station-tar.test.ts
   fi
+  if [ $tests_ran = 0 ] && touches '^\.github/release-desktop(-both)?\.sh$|^test/release-(app|mac-handoff)\.test\.ts$'; then
+    step "macOS desktop release scripts" node --test test/release-app.test.ts test/release-mac-handoff.test.ts
+  fi
   if touches '^scripts/(release-(included(\.test)?|prune|sign)|tui-release)\.ts$|^shared/release-signed\.ts$|^test/(release-prune|tui-release)\.test\.ts$'; then
     if [ $tests_ran = 1 ]; then
       step "release included-changes manifest test" node --test scripts/release-included.test.ts
