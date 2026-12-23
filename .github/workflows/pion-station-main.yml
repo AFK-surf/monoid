@@ -303,8 +303,43 @@ jobs:
         timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
+      - uses: ./.github/actions/node
+      - name: Start acquiring shell-station in background
+        id: start-shell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git update-index -q --refresh > /dev/null 2>&1 || true
+          rm -f "$RUNNER_TEMP/acq-shell.log" "$RUNNER_TEMP/acq-shell.status" "$RUNNER_TEMP/acq-shell.status.tmp" "$RUNNER_TEMP/acq-shell.pid"
+          # Detach into its own session so download and unpack overlap setup, pion-cas, toolchain, and reach restores.
+          # Unset GITHUB_ENV in the worker so it never writes step env files asynchronously.
+          nohup setsid env -u GITHUB_ENV bash -c '
+            set -uo pipefail
+            rc=0
+            {
+              bash scripts/acquire-shell-station.sh linux-x64 70 &&
+              mkdir -p "$1/natives" &&
+              STILLFAIL_NATIVE_INBOX="$1/natives" node scripts/native.ts ensure shell-station:linux-x64
+            } > "$1/acq-shell.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$1/acq-shell.status.tmp"
+            mv "$1/acq-shell.status.tmp" "$1/acq-shell.status"
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/acq-shell.pid"
       - uses: ./.github/actions/setup
-        with: { pnpm-cache-scope: station }
+        with: { node: 'false', pnpm-cache-scope: station }
+      - name: Start station pnpm install in background
+        id: start-pnpm
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/pnpm.log" "$RUNNER_TEMP/pnpm-bg.status" "$RUNNER_TEMP/pnpm-bg.status.tmp" "$RUNNER_TEMP/pnpm-bg.pid"
+          nohup setsid env -u GITHUB_ENV -u GH_TOKEN -u PION_TOKEN bash -c '
+            rc=0
+            pnpm --dir station install --frozen-lockfile --prefer-offline > "$1/pnpm.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$1/pnpm-bg.status.tmp"
+            mv "$1/pnpm-bg.status.tmp" "$1/pnpm-bg.status"
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/pnpm-bg.pid"
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host, seed: station-host-e2e-faults-0 }
@@ -378,13 +413,37 @@ jobs:
           unit_tmp=""
           # The way out stops what is still running with what it started, and removes unit_tmp once none is left to
           # write in it (pion/client-core/test/ci-node-tmp.sh --leave).
-          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_shell:-} ${p_other:-} ${p_codec:-} ${p_fmt:-} ${p_test:-} ${p_bin:-} ${p_rss:-} ${p_cli:-} ${p_live:-} ${p_rig:-} ${p_peers:-} ${p_life:-} ${p_sm:-}' EXIT
-          # actions/checkout writes the files and the index within the same second, so git takes every file for racily
-          # clean and hashes it again on each `git ls-files -m` native.ts reads a part's inputs with (here and in
-          # launcher-install-guards-parity's keys: 3.5 of its 4 s on an idle fresh checkout, 23 s beside Phase 1). Its
-          # stat data taken once, they read the index alone. (It only speeds git up: a failure leaves things as they were.)
-          git update-index -q --refresh > /dev/null 2>&1 || true
-          GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          stop_bg() {
+            local prefix=$1 pid
+            if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
+              pid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+              [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && kill -- "-$pid" 2>/dev/null || true
+            fi
+          }
+          wait_bg() {
+            local prefix=$1 label=$2 log=$3 limit=$4 pid="" rc
+            [ -f "$RUNNER_TEMP/$prefix.pid" ] && pid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+            while [ ! -s "$RUNNER_TEMP/$prefix.status" ]; do
+              if [ "$(date +%s)" -ge "$limit" ]; then
+                echo "::error::$label did not finish before wait deadline"
+                cat "$log" 2>/dev/null || true
+                return 124
+              fi
+              if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+                [ ! -s "$RUNNER_TEMP/$prefix.status" ] || break
+                echo "::error::$label exited without status"
+                cat "$log" 2>/dev/null || true
+                return 1
+              fi
+              sleep 0.2
+            done
+            rc="$(cat "$RUNNER_TEMP/$prefix.status")"
+            if [ "$rc" != 0 ]; then
+              cat "$log" 2>/dev/null || true
+              return "$rc"
+            fi
+          }
+          trap 'stop_bg acq-shell; stop_bg pnpm-bg; bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_shell:-} ${p_other:-} ${p_codec:-} ${p_fmt:-} ${p_test:-} ${p_bin:-} ${p_rss:-} ${p_cli:-} ${p_live:-} ${p_rig:-} ${p_peers:-} ${p_life:-} ${p_sm:-}' EXIT
           # Phase 1 (fmt, codecgen, slab RSS, the workspace unit tests it runs, host_main's build) reads none of
           # runner, mesh, cli or launcher: only Phase 3's suites do (given as they start), so they are acquired and
           # ensured from an inbox of their own beside Phase 1, not before it. native.ts locks each part's directory and
@@ -401,22 +460,20 @@ jobs:
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
-          wait "$p_shell" || { p_shell=""; cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
-          p_shell=""
+          wait_bg acq-shell "acquire-shell-station" "$RUNNER_TEMP/acq-shell.log" "$((JOB_END - 25))" || exit $?
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
           mkdir -p "$STILLFAIL_NATIVE_INBOX"
           GH_TOKEN="$gh_token" node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           at "shell ready"
           export PATH="$(dirname "$compiler"):$PATH"
-          # Phase 1: fmt + codecgen checks + station pnpm install + the host_main ELF build in parallel with workspace
+          # Phase 1: fmt + codecgen checks + station pnpm install (started after setup) + the host_main ELF build in parallel with workspace
           # unit tests (Linux host_sessions unit tests run in pipeline.yml's gate-blocking station-host-sessions shard;
           # host_upkeep/host_connects unit tests run in station-host-upkeep, host_mesh unit tests in
           # station-host-sessions, and the standalone pionc integration contract suites are split between the two, so
           # every job stays comfortably below the 3m cap). Phase 3 needs only the
           # binary, pnpm install and the natives, so it starts as soon as they are done, beside the unit tests still
           # running.
-          pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           export CODECGEN="$RUNNER_TEMP/host-codecgen"
           (
             [ "${#git_auth[@]}" -eq 0 ] || export "${git_auth[@]}"
@@ -470,8 +527,7 @@ jobs:
           wait "$p_bin" || { echo "FAILED: host_main build rc=$?"; rc=1; bin_ok=0; }
           p_bin=""
           at "host_main built (ok=$bin_ok)"
-          wait "$p_pnpm" || { echo "FAILED: pnpm install rc=$?"; cat "$RUNNER_TEMP/pnpm.log"; rc=1; bin_ok=0; }
-          p_pnpm=""
+          wait_bg pnpm-bg "station pnpm install" "$RUNNER_TEMP/pnpm.log" "$((JOB_END - 25))" || { echo "FAILED: pnpm install rc=$?"; rc=1; bin_ok=0; }
           at "pnpm ready"
           wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
           p_other=""
@@ -652,6 +708,15 @@ jobs:
           verify_suite station-host:host "$RUNNER_TEMP/host.tap"
           verify_suite station-host:live-peers "$RUNNER_TEMP/live-peers.tap"
           echo "STILLFAIL_MB_STATION_BIN=$binary" >> "$GITHUB_ENV"
+      - name: Stop background shell-station and pnpm if skipped
+        if: always() && (steps.start-shell.outcome == 'success' || steps.start-pnpm.outcome == 'success') && steps.host.outcome != 'success'
+        run: |
+          for prefix in acq-shell pnpm-bg; do
+            if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
+              spid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+              [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
+            fi
+          done
       - name: Dump unprinted station-host suite log tails on failure or cancellation
         if: always() && (steps.host.outcome == 'failure' || steps.host.outcome == 'cancelled')
         timeout-minutes: 1
@@ -813,6 +878,26 @@ jobs:
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/node
+      - name: Start acquiring shell-station in background
+        id: start-shell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git update-index -q --refresh > /dev/null 2>&1 || true
+          rm -f "$RUNNER_TEMP/acq-shell.log" "$RUNNER_TEMP/acq-shell.status" "$RUNNER_TEMP/acq-shell.status.tmp" "$RUNNER_TEMP/acq-shell.pid"
+          nohup setsid env -u GITHUB_ENV bash -c '
+            set -uo pipefail
+            rc=0
+            {
+              bash scripts/acquire-shell-station.sh linux-x64 70 &&
+              mkdir -p "$1/natives" &&
+              STILLFAIL_NATIVE_INBOX="$1/natives" node scripts/native.ts ensure shell-station:linux-x64
+            } > "$1/acq-shell.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$1/acq-shell.status.tmp"
+            mv "$1/acq-shell.status.tmp" "$1/acq-shell.status"
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/acq-shell.pid"
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-sessions, seed: station-host }
@@ -891,8 +976,14 @@ jobs:
           # deepest first, by exact PID read from /proc: never by name, never a PID below 2; unit_tmp is removed once none
           # of them is left to write in it (pion/client-core/test/ci-node-tmp.sh --leave).
           lane_ev="" unit_tmp=""
-          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_shell:-} ${p_other:-} ${p_bhr:-} ${p_bup:-} ${p_mesh:-} ${p_shards:-} ${p_contracts:-} ${p_up:-}; exec 9>&- 2>/dev/null || true; rm -f "${lane_ev:-}"' EXIT
-          GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          stop_bg() {
+            local prefix=$1 pid
+            if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
+              pid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+              [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && kill -- "-$pid" 2>/dev/null || true
+            fi
+          }
+          trap 'stop_bg acq-shell; bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_shell:-} ${p_other:-} ${p_bhr:-} ${p_bup:-} ${p_mesh:-} ${p_shards:-} ${p_contracts:-} ${p_up:-}; exec 9>&- 2>/dev/null || true; rm -f "${lane_ev:-}"' EXIT
           # Each lane run_lanes counts says it ended, with its status, on one FIFO the step holds open for reading and
           # writing (fd 9), so a line written before anyone reads stays in it and a read never sees an end of file.
           lane_ev="$RUNNER_TEMP/sessions-lanes-$$.fifo"
@@ -919,8 +1010,27 @@ jobs:
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path 9>&-)
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
-          wait "$p_shell" || { p_shell=""; cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
-          p_shell=""
+          shell_pid=""
+          [ -f "$RUNNER_TEMP/acq-shell.pid" ] && shell_pid="$(cat "$RUNNER_TEMP/acq-shell.pid")"
+          while [ ! -s "$RUNNER_TEMP/acq-shell.status" ]; do
+            if [ "$(date +%s)" -ge "$((JOB_END - 25))" ]; then
+              echo "::error::acquire-shell-station did not finish before wait deadline"
+              cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
+              exit 124
+            fi
+            if [ -n "$shell_pid" ] && ! kill -0 "$shell_pid" 2>/dev/null; then
+              [ ! -s "$RUNNER_TEMP/acq-shell.status" ] || break
+              echo "::error::acquire-shell-station exited without status"
+              cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
+              exit 1
+            fi
+            sleep 0.2
+          done
+          shell_rc="$(cat "$RUNNER_TEMP/acq-shell.status")"
+          if [ "$shell_rc" != 0 ]; then
+            cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
+            exit "$shell_rc"
+          fi
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
           mkdir -p "$STILLFAIL_NATIVE_INBOX"
           GH_TOKEN="$gh_token" node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
@@ -1138,6 +1248,13 @@ jobs:
           rm -f "$hub_rig_bin" "$upkeep_bin"
           at "hub_rig, host_upkeep, vault, runtime, streams, plugins, devices and mesh checks and host_mesh unit tests ended"
           exit "$rc"
+      - name: Stop background shell-station acquire if skipped
+        if: always() && steps.start-shell.outcome == 'success' && steps.sessions.outcome != 'success'
+        run: |
+          if [ -f "$RUNNER_TEMP/acq-shell.pid" ] && [ ! -s "$RUNNER_TEMP/acq-shell.status" ]; then
+            spid="$(cat "$RUNNER_TEMP/acq-shell.pid")"
+            [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
+          fi
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -1307,6 +1424,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          git update-index -q --refresh > /dev/null 2>&1 || true
           rm -f "$RUNNER_TEMP/acq-shell.log" "$RUNNER_TEMP/acq-shell.status" "$RUNNER_TEMP/acq-shell.status.tmp" "$RUNNER_TEMP/acq-shell.pid"
           # Detach into its own session so the download overlaps setup, toolchain, Zig, sysroot, and pion-cas restores.
           # Unset GITHUB_ENV in the worker so it never writes step env files asynchronously; build-portable exports STILLFAIL_NATIVE_INBOX.
@@ -1609,6 +1727,26 @@ jobs:
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/node
+      - name: Start acquiring shell-station in background
+        id: start-shell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git update-index -q --refresh > /dev/null 2>&1 || true
+          rm -f "$RUNNER_TEMP/acq-shell.log" "$RUNNER_TEMP/acq-shell.status" "$RUNNER_TEMP/acq-shell.status.tmp" "$RUNNER_TEMP/acq-shell.pid"
+          nohup setsid env -u GITHUB_ENV bash -c '
+            set -uo pipefail
+            rc=0
+            {
+              bash scripts/acquire-shell-station.sh linux-x64 70 &&
+              mkdir -p "$1/natives" &&
+              STILLFAIL_NATIVE_INBOX="$1/natives" node scripts/native.ts ensure shell-station:linux-x64
+            } > "$1/acq-shell.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$1/acq-shell.status.tmp"
+            mv "$1/acq-shell.status.tmp" "$1/acq-shell.status"
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/acq-shell.pid"
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-e2e-faults-0, seed: station-host }
@@ -1635,6 +1773,7 @@ jobs:
             pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
             pion-station-host-toolchain-${{ runner.os }}-
       - name: Build shared Linux station-host binary
+        id: build-linux-bin
         env:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -1647,17 +1786,41 @@ jobs:
             git_auth=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
               "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)")
           fi
-          p_shell=""
-          trap 'kill ${p_shell:-} 2>/dev/null || true' EXIT
-          GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          stop_bg_shell() {
+            if [ -f "$RUNNER_TEMP/acq-shell.pid" ] && [ ! -s "$RUNNER_TEMP/acq-shell.status" ]; then
+              local spid
+              spid="$(cat "$RUNNER_TEMP/acq-shell.pid")"
+              [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
+            fi
+          }
+          trap 'stop_bg_shell' EXIT
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
           export PATH="$(dirname "$compiler"):$PATH"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           at "compiler ready"
-          wait "$p_shell" || { p_shell=""; cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
-          p_shell=""
+          shell_pid=""
+          [ -f "$RUNNER_TEMP/acq-shell.pid" ] && shell_pid="$(cat "$RUNNER_TEMP/acq-shell.pid")"
+          while [ ! -s "$RUNNER_TEMP/acq-shell.status" ]; do
+            if [ "$(date +%s)" -ge "$((JOB_END - 25))" ]; then
+              echo "::error::acquire-shell-station did not finish before wait deadline"
+              cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
+              exit 124
+            fi
+            if [ -n "$shell_pid" ] && ! kill -0 "$shell_pid" 2>/dev/null; then
+              [ ! -s "$RUNNER_TEMP/acq-shell.status" ] || break
+              echo "::error::acquire-shell-station exited without status"
+              cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
+              exit 1
+            fi
+            sleep 0.2
+          done
+          shell_rc="$(cat "$RUNNER_TEMP/acq-shell.status")"
+          if [ "$shell_rc" != 0 ]; then
+            cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
+            exit "$shell_rc"
+          fi
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
           mkdir -p "$STILLFAIL_NATIVE_INBOX"
           GH_TOKEN="$gh_token" node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
@@ -1668,6 +1831,13 @@ jobs:
           chmod +x "$host_bin"
           ls -lh "$host_bin"
           at "host built"
+      - name: Stop background shell-station acquire if skipped
+        if: always() && steps.start-shell.outcome == 'success' && steps.build-linux-bin.outcome != 'success'
+        run: |
+          if [ -f "$RUNNER_TEMP/acq-shell.pid" ] && [ ! -s "$RUNNER_TEMP/acq-shell.status" ]; then
+            spid="$(cat "$RUNNER_TEMP/acq-shell.pid")"
+            [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
+          fi
       - name: Upload shared Linux station-host binary
         if: ${{ needs.pion-main-unit.outputs.host_e2e == 'true' || needs.pion-main-unit.outputs.host_engines == 'true' || needs.pion-main-unit.outputs.host_rows_parity == 'true' || needs.pion-main-unit.outputs.host_token == 'true' }}
         uses: actions/upload-artifact@v7
@@ -1818,25 +1988,18 @@ jobs:
         with: *station-host-e2e-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
-      - uses: ./.github/actions/setup
-        with: { pnpm-cache-scope: station }
-      - name: Download shared Linux station-host binary
-        uses: actions/download-artifact@v8
-        with:
-          name: station-host-linux-x64-${{ github.sha }}
-          path: ${{ runner.temp }}
-      - name: Move chats between two stations
+      - uses: ./.github/actions/node
+      - name: Start acquiring e2e natives in background
+        id: start-natives
         env:
-          # Each suite runs in its own process. Let later suites reuse the modules earlier ones compiled.
-          NODE_COMPILE_CACHE: ${{ runner.temp }}/station-host-e2e-node
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           SHARD: ${{ matrix.shard }}
           SUITES: ${{ matrix.suites }}
           MODE: ${{ matrix.mode }}
-          BLACKBOX_SHARD: ${{ matrix.blackbox_shard }}
         run: |
           set -euo pipefail
+          git update-index -q --refresh > /dev/null 2>&1 || true
           NEED_RESCUE=false
           if [ "${MODE:-}" != blackbox ]; then
             source /dev/stdin <<< "$TAP_SUITES"
@@ -1851,35 +2014,108 @@ jobs:
           fi
           NEED_CLI=false
           if [ "${MODE:-}" = "blackbox" ]; then NEED_CLI=true; fi
-          p_pnpm="" p_other="" unit_tmp=""
-          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_other:-}' EXIT
-          env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-            pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
+          [ "$NEED_CLI" = "true" ] || unset PION_TOKEN
           other_parts=(runner mesh)
           other_ensure_specs=(runner:linux-x64 mesh:linux-x64)
           [ "$NEED_RESCUE" = "true" ] && other_parts+=(rescue) && other_ensure_specs+=(rescue:linux-x64)
           [ "$NEED_CLI" = "true" ] && other_parts+=(cli) && other_ensure_specs+=(cli:linux-x64)
-          # runner, mesh, rescue and cli are acquired and ensured beside pnpm install; PION_TOKEN stays in this
-          # subshell alone in case cli is not prebuilt for this tree.
-          (
-            set -euo pipefail
-            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" "${other_parts[@]}" > "$RUNNER_TEMP/acq-other.log" 2>&1
-            mkdir -p "$RUNNER_TEMP/natives-other"
-            STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
-              node scripts/native.ts ensure "${other_ensure_specs[@]}" > "$RUNNER_TEMP/natives-other.log" 2>&1
-          ) & p_other=$!
+          rm -f "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" "$RUNNER_TEMP/acq-other.status" "$RUNNER_TEMP/acq-other.status.tmp" "$RUNNER_TEMP/acq-other.pid"
+          # Unset GITHUB_ENV in the detached worker; pass PION_TOKEN only when cli may be built locally.
+          nohup setsid env -u GITHUB_ENV bash -c '
+            set -uo pipefail
+            rc=0
+            dir=$1
+            shift
+            n_parts=$1
+            shift
+            parts=("${@:1:n_parts}")
+            shift "$n_parts"
+            specs=("$@")
+            {
+              bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$dir/natives-other" "${parts[@]}" > "$dir/acq-other.log" 2>&1 &&
+              mkdir -p "$dir/natives-other" &&
+              STILLFAIL_NATIVE_INBOX="$dir/natives-other" node scripts/native.ts ensure "${specs[@]}" > "$dir/natives-other.log" 2>&1
+            } || rc=$?
+            printf "%s\n" "$rc" > "$dir/acq-other.status.tmp"
+            mv "$dir/acq-other.status.tmp" "$dir/acq-other.status"
+          ' _ "$RUNNER_TEMP" "${#other_parts[@]}" "${other_parts[@]}" "${other_ensure_specs[@]}" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/acq-other.pid"
+      - uses: ./.github/actions/setup
+        with: { node: 'false', pnpm-cache-scope: station }
+      - name: Start station pnpm install in background
+        id: start-pnpm
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/pnpm.log" "$RUNNER_TEMP/pnpm-bg.status" "$RUNNER_TEMP/pnpm-bg.status.tmp" "$RUNNER_TEMP/pnpm-bg.pid"
+          nohup setsid env -u GITHUB_ENV -u GH_TOKEN -u PION_TOKEN bash -c '
+            rc=0
+            pnpm --dir station install --frozen-lockfile --prefer-offline > "$1/pnpm.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$1/pnpm-bg.status.tmp"
+            mv "$1/pnpm-bg.status.tmp" "$1/pnpm-bg.status"
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/pnpm-bg.pid"
+      - name: Download shared Linux station-host binary
+        uses: actions/download-artifact@v8
+        with:
+          name: station-host-linux-x64-${{ github.sha }}
+          path: ${{ runner.temp }}
+      - name: Move chats between two stations
+        id: e2e
+        env:
+          # Each suite runs in its own process. Let later suites reuse the modules earlier ones compiled.
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/station-host-e2e-node
+          SHARD: ${{ matrix.shard }}
+          SUITES: ${{ matrix.suites }}
+          MODE: ${{ matrix.mode }}
+          BLACKBOX_SHARD: ${{ matrix.blackbox_shard }}
+        run: |
+          set -euo pipefail
+          NEED_RESCUE=false
+          if [ "${MODE:-}" != blackbox ]; then
+            source /dev/stdin <<< "$TAP_SUITES"
+            read -ra suites <<< "${SUITES:-$SHARD}"
+            for suite in "${suites[@]}"; do
+              [ -f "$RUNNER_TEMP/$suite.argv" ] || { load_suite "e2e:$suite"; printf '%s\0' "${suite_args[@]}" > "$RUNNER_TEMP/$suite.argv"; }
+              mapfile -d '' -t suite_args < "$RUNNER_TEMP/$suite.argv"
+              for f in "${suite_args[@]}"; do
+                if [ "${f##*/}" = rescue.test.ts ]; then NEED_RESCUE=true; fi
+              done
+            done
+          fi
+          wait_bg() {
+            local prefix=$1 label=$2 limit=$3 pid="" rc
+            shift 3
+            [ -f "$RUNNER_TEMP/$prefix.pid" ] && pid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+            while [ ! -s "$RUNNER_TEMP/$prefix.status" ]; do
+              if [ "$(date +%s)" -ge "$limit" ]; then
+                echo "::error::$label did not finish before wait deadline"
+                cat "$@" 2>/dev/null || true
+                return 124
+              fi
+              if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+                [ ! -s "$RUNNER_TEMP/$prefix.status" ] || break
+                echo "::error::$label exited without status"
+                cat "$@" 2>/dev/null || true
+                return 1
+              fi
+              sleep 0.2
+            done
+            rc="$(cat "$RUNNER_TEMP/$prefix.status")"
+            if [ "$rc" != 0 ]; then
+              cat "$@" 2>/dev/null || true
+              return "$rc"
+            fi
+          }
+          unit_tmp=""
+          trap 'for p in acq-other pnpm-bg; do if [ -f "$RUNNER_TEMP/$p.pid" ] && [ ! -s "$RUNNER_TEMP/$p.status" ]; then spid="$(cat "$RUNNER_TEMP/$p.pid")"; [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true; fi; done; bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp"' EXIT
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           chmod +x "$host_bin"
           reader_bin="$RUNNER_TEMP/stillfail-pion"
           ln -sf "$host_bin" "$reader_bin"
-          wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
-          p_other=""
+          wait_bg acq-other "acquire-pipeline-natives" "$((JOB_END - 25))" "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" || exit $?
           at "natives ready"
-          # The suites never see the private packages' token or git credentials.
-          unset PION_TOKEN GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
-          wait "$p_pnpm" || { p_pnpm=""; cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
-          p_pnpm=""
+          wait_bg pnpm-bg "station pnpm install" "$((JOB_END - 25))" "$RUNNER_TEMP/pnpm.log" || exit $?
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
@@ -2028,6 +2264,15 @@ jobs:
           fi
           at "suites ended"
           exit "$rc"
+      - name: Stop background e2e natives and pnpm if skipped
+        if: always() && (steps.start-natives.outcome == 'success' || steps.start-pnpm.outcome == 'success') && steps.e2e.outcome != 'success'
+        run: |
+          for prefix in acq-other pnpm-bg; do
+            if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
+              spid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+              [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
+            fi
+          done
       - name: Keep the shard's black-box evidence for people to read (the gate above decided)
         if: always() && !cancelled() && matrix.mode == 'blackbox'
         continue-on-error: true
@@ -2389,13 +2634,33 @@ jobs:
         timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
+      - uses: ./.github/actions/node
+      - name: Start acquiring shell-station in background
+        id: start-shell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git update-index -q --refresh > /dev/null 2>&1 || true
+          rm -f "$RUNNER_TEMP/acq-shell.log" "$RUNNER_TEMP/acq-shell.status" "$RUNNER_TEMP/acq-shell.status.tmp" "$RUNNER_TEMP/acq-shell.pid"
+          nohup setsid env -u GITHUB_ENV bash -c '
+            set -uo pipefail
+            rc=0
+            {
+              bash scripts/acquire-shell-station.sh linux-x64 70 &&
+              mkdir -p "$1/natives" &&
+              STILLFAIL_NATIVE_INBOX="$1/natives" node scripts/native.ts ensure shell-station:linux-x64
+            } > "$1/acq-shell.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$1/acq-shell.status.tmp"
+            mv "$1/acq-shell.status.tmp" "$1/acq-shell.status"
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/acq-shell.pid"
       - name: Ensure X11 screen test tools
         uses: ./.github/actions/apt
         with:
           name: pion-host-x11
           packages: ffmpeg xdotool xvfb
           background: 'true'
-      - uses: ./.github/actions/node
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-upkeep, seed: station-host }
@@ -2466,8 +2731,14 @@ jobs:
           p_shell="" p_other="" p_bhc="" p_hc="" p_unit="" unit_tmp=""
           # The way out stops what is still running with what it started, and removes unit_tmp once none is left to
           # write in it (pion/client-core/test/ci-node-tmp.sh --leave).
-          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_shell:-} ${p_other:-} ${p_bhc:-} ${p_hc:-} ${p_unit:-}' EXIT
-          GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          stop_bg() {
+            local prefix=$1 pid
+            if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
+              pid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+              [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && kill -- "-$pid" 2>/dev/null || true
+            fi
+          }
+          trap 'stop_bg acq-shell; bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_shell:-} ${p_other:-} ${p_bhc:-} ${p_hc:-} ${p_unit:-}' EXIT
           # The host_connects tests' build links shell-station alone: runner and archive-rs are the runs' and the unit
           # tests' (cold_compat's interop reads ARCHIVE_RS), so they are acquired and ensured from an inbox of their own
           # beside that build, waited for only before the unit tests and the runs.
@@ -2483,8 +2754,27 @@ jobs:
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
-          wait "$p_shell" || { p_shell=""; cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
-          p_shell=""
+          shell_pid=""
+          [ -f "$RUNNER_TEMP/acq-shell.pid" ] && shell_pid="$(cat "$RUNNER_TEMP/acq-shell.pid")"
+          while [ ! -s "$RUNNER_TEMP/acq-shell.status" ]; do
+            if [ "$(date +%s)" -ge "$((JOB_END - 25))" ]; then
+              echo "::error::acquire-shell-station did not finish before wait deadline"
+              cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
+              exit 124
+            fi
+            if [ -n "$shell_pid" ] && ! kill -0 "$shell_pid" 2>/dev/null; then
+              [ ! -s "$RUNNER_TEMP/acq-shell.status" ] || break
+              echo "::error::acquire-shell-station exited without status"
+              cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
+              exit 1
+            fi
+            sleep 0.2
+          done
+          shell_rc="$(cat "$RUNNER_TEMP/acq-shell.status")"
+          if [ "$shell_rc" != 0 ]; then
+            cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
+            exit "$shell_rc"
+          fi
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
           mkdir -p "$STILLFAIL_NATIVE_INBOX"
           GH_TOKEN="$gh_token" node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 || { cat "$RUNNER_TEMP/natives-shell.log"; exit 1; }
@@ -2624,9 +2914,9 @@ jobs:
                 {
                   bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --feishu-wsr
                   bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --r2-parity
-                  bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --account-profile
                 } 2>&1 | sed -u 's/^/[connects-core-b2] /'
               ) & p_hc1c=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --account-profile 2>&1 | sed -u 's/^/[connects-account-profile] /' ) & p_hc1d=$!
               ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --linux-desktop-media-portal 2>&1 | sed -u 's/^/[connects-ldm-portal] /' ) & p_hc2a1=$!
               ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --comma-ws 2>&1 | sed -u 's/^/[connects-comma-ws] /' ) & p_hc2b=$!
               ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --tail-only --without-x11 2>&1 | sed -u 's/^/[connects-tail] /' ) & p_hc3a=$!
@@ -2679,6 +2969,7 @@ jobs:
               wait "$p_hc1a" || rc_hc=1
               wait "$p_hc1b" || rc_hc=1
               wait "$p_hc1c" || rc_hc=1
+              wait "$p_hc1d" || rc_hc=1
               wait "$p_hc2a1" || rc_hc=1
               if [ -n "$p_hc2a2" ]; then wait "$p_hc2a2" || rc_hc=1; fi
               wait "$p_hc2b" || rc_hc=1
@@ -2701,6 +2992,13 @@ jobs:
           rm -f "$hc_bin"
           at "host_upkeep and host_connects unit tests and connects contract ended"
           exit "$rc"
+      - name: Stop background shell-station acquire if skipped
+        if: always() && steps.start-shell.outcome == 'success' && steps.upkeep.outcome != 'success'
+        run: |
+          if [ -f "$RUNNER_TEMP/acq-shell.pid" ] && [ ! -s "$RUNNER_TEMP/acq-shell.status" ]; then
+            spid="$(cat "$RUNNER_TEMP/acq-shell.pid")"
+            [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
+          fi
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -2966,44 +3264,93 @@ jobs:
         with: *station-host-rows-parity-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
+      - uses: ./.github/actions/node
+      - name: Start acquiring rows-parity natives in background
+        id: start-natives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          git update-index -q --refresh > /dev/null 2>&1 || true
+          rm -f "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" "$RUNNER_TEMP/acq-other.status" "$RUNNER_TEMP/acq-other.status.tmp" "$RUNNER_TEMP/acq-other.pid"
+          # Unset GITHUB_ENV in the detached worker; PION_TOKEN stays in this worker alone for local launcher builds.
+          nohup setsid env -u GITHUB_ENV bash -c '
+            set -uo pipefail
+            rc=0
+            {
+              bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$1/natives-other" launcher mesh runner > "$1/acq-other.log" 2>&1 &&
+              mkdir -p "$1/natives-other" &&
+              STILLFAIL_NATIVE_INBOX="$1/natives-other" node scripts/native.ts ensure launcher:linux-x64 mesh:linux-x64 runner:linux-x64 > "$1/natives-other.log" 2>&1
+            } || rc=$?
+            printf "%s\n" "$rc" > "$1/acq-other.status.tmp"
+            mv "$1/acq-other.status.tmp" "$1/acq-other.status"
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/acq-other.pid"
       - uses: ./.github/actions/setup
-        with: { pnpm-cache-scope: station }
+        with: { node: 'false', pnpm-cache-scope: station }
+      - name: Start station pnpm install in background
+        id: start-pnpm
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/pnpm.log" "$RUNNER_TEMP/pnpm-bg.status" "$RUNNER_TEMP/pnpm-bg.status.tmp" "$RUNNER_TEMP/pnpm-bg.pid"
+          nohup setsid env -u GITHUB_ENV -u GH_TOKEN -u PION_TOKEN bash -c '
+            rc=0
+            pnpm --dir station install --frozen-lockfile --prefer-offline > "$1/pnpm.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$1/pnpm-bg.status.tmp"
+            mv "$1/pnpm-bg.status.tmp" "$1/pnpm-bg.status"
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/pnpm-bg.pid"
       - name: Download shared Linux station-host binary
         uses: actions/download-artifact@v8
         with:
           name: station-host-linux-x64-${{ github.sha }}
           path: ${{ runner.temp }}
       - name: Compare Node and Pion rows
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        id: rows-parity
         run: |
           set -euo pipefail
-          gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}
-          unset GH_TOKEN PION_TOKEN
-          p_pnpm="" p_other=""
-          trap 'kill ${p_pnpm:-} ${p_other:-} 2>/dev/null || true' EXIT
-          pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
-          # launcher, mesh and runner are acquired and ensured beside pnpm install; host_bin comes from station-host-linux-bin.
-          (
-            set -euo pipefail
-            export GH_TOKEN="$gh_token" PION_TOKEN="$pion_token"
-            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" launcher mesh runner > "$RUNNER_TEMP/acq-other.log" 2>&1
-            mkdir -p "$RUNNER_TEMP/natives-other"
-            STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
-              node scripts/native.ts ensure launcher:linux-x64 mesh:linux-x64 runner:linux-x64 > "$RUNNER_TEMP/natives-other.log" 2>&1
-          ) & p_other=$!
+          stop_bg() {
+            local prefix=$1 pid
+            if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
+              pid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+              [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && kill -- "-$pid" 2>/dev/null || true
+            fi
+          }
+          wait_bg() {
+            local prefix=$1 label=$2 limit=$3 pid="" rc
+            shift 3
+            [ -f "$RUNNER_TEMP/$prefix.pid" ] && pid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+            while [ ! -s "$RUNNER_TEMP/$prefix.status" ]; do
+              if [ "$(date +%s)" -ge "$limit" ]; then
+                echo "::error::$label did not finish before wait deadline"
+                cat "$@" 2>/dev/null || true
+                return 124
+              fi
+              if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+                [ ! -s "$RUNNER_TEMP/$prefix.status" ] || break
+                echo "::error::$label exited without status"
+                cat "$@" 2>/dev/null || true
+                return 1
+              fi
+              sleep 0.2
+            done
+            rc="$(cat "$RUNNER_TEMP/$prefix.status")"
+            if [ "$rc" != 0 ]; then
+              cat "$@" 2>/dev/null || true
+              return "$rc"
+            fi
+          }
+          trap 'stop_bg acq-other; stop_bg pnpm-bg' EXIT
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           chmod +x "$host_bin"
           reader_bin="$RUNNER_TEMP/stillfail-pion"
           ln -sf "$host_bin" "$reader_bin"
           at "host ready"
-          wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
-          p_other=""
+          wait_bg acq-other "acquire-pipeline-natives" "$((JOB_END - 25))" "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" || exit $?
           at "natives ready"
-          wait "$p_pnpm" || { p_pnpm=""; cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
-          p_pnpm=""
+          wait_bg pnpm-bg "station pnpm install" "$((JOB_END - 25))" "$RUNNER_TEMP/pnpm.log" || exit $?
           at "packages installed"
           export STILLFAIL_MB_STATION_BIN="$host_bin"
           export STILLFAIL_LAUNCHER="$(node scripts/native.ts file launcher linux-x64)"
@@ -3029,6 +3376,15 @@ jobs:
           fi
           verify_suite rows-parity:side-by-side "$RUNNER_TEMP/side-by-side.tap"
           verify_suite rows-parity:handover "$RUNNER_TEMP/handover.tap"
+      - name: Stop background rows-parity natives and pnpm if skipped
+        if: always() && (steps.start-natives.outcome == 'success' || steps.start-pnpm.outcome == 'success') && steps.rows-parity.outcome != 'success'
+        run: |
+          for prefix in acq-other pnpm-bg; do
+            if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
+              spid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+              [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
+            fi
+          done
       - name: Warn if job exceeded 60s budget
         if: always()
         run: |
