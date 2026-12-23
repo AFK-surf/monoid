@@ -783,3 +783,63 @@ test "skydive capsule blocks submit and mic across profile switch even with stal
   }
   settings::reset()
 }
+
+test "skydive settings page keeps Disconnect retry button when standalone logout fails" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::fixture("settings")
+  let core = sfbase::settings_core(src, rig_workspace)
+  let logouts = signals::ref_new(0)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "standalone",
+    auth_status: "error",
+    auth_logout_failed: true,
+    auth_email: "lin@example.com",
+    auth_error: "secure secret delete failed",
+  })
+  settings::skydive_set_actions(settings::SkydiveUiActions::{
+    ..settings::skydive_noop_actions(),
+    auth_logout: fn() {
+      logouts.v += 1
+    },
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1080.0, h=760.0, platform=0)
+  t.draw()
+  if !t.corner_faults().is_empty() {
+    panic("skydive logout-error settings page produced corner faults: " + t.corner_faults().join("; "))
+  }
+  if t.find("lin@example.com") is None {
+    panic("logout-error account row must keep signed-in email description")
+  }
+  if t.find(sf::t("web-pages.skydive.account.signedOut")) is Some(_) {
+    panic("logout-error account row must never display signedOut copy")
+  }
+  if t.find("secure secret delete failed") is None {
+    panic("logout-error account row must display delete failure message")
+  }
+  if t.query(.Button, label=sf::t("web-pages.skydive.account.login")) is Some(_) {
+    panic("logout-error account row must not fall back to Log in button")
+  }
+  let disconnect_label = sf::t("web-pages.skydive.account.disconnect")
+  t.click(.Button, label=disconnect_label)
+  t.draw()
+  if logouts.v != 1 {
+    panic("clicking Disconnect in logout-error state must retry auth_logout once, got " + logouts.v.to_string())
+  }
+  settings::reset()
+}
