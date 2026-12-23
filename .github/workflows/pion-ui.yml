@@ -4735,35 +4735,98 @@ jobs:
         run: |
           # Record JOB_START_EPOCH inside PowerShell before launching Git Bash: running a separate bash step before
           # Defender is disabled stalled up to 83 s on cold Windows runners (#47179365170).
-          $t = Get-Date
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
           Add-Content -Path $env:GITHUB_ENV -Value "JOB_START_EPOCH=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
-          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", $env:LOCALAPPDATA)
-          if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
           $kits = "${env:ProgramFiles(x86)}\Windows Kits"
-          if (Test-Path $kits) { $paths += $kits }
+          $vsRoot = $null
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           if (Test-Path $vswhere) {
             $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
             if ($vs) {
-              $vsRoot = $vs.Trim()
-              if (Test-Path $vsRoot) { $paths += $vsRoot }
-              $llvm = Join-Path $vsRoot "VC\Tools\Llvm\x64\bin"
+              $cand = $vs.Trim()
+              if (Test-Path $cand) { $vsRoot = $cand }
+              $llvm = Join-Path $cand "VC\Tools\Llvm\x64\bin"
               if (Test-Path $llvm) {
                 Add-Content -Path $env:GITHUB_ENV -Value "VS_LLVM_DIR=$llvm"
               }
             }
           }
+          # Throwaway runner: call native CimCmdlets directly to avoid loading the Defender CDXML/WinCompat module on
+          # pwsh, turn real-time monitoring off first, and only add path exclusions if it is still not disabled.
           # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
           if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
-            $rt = "exclusions-only"
-            try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
-            if ($rt -ne "unavailable") {
-              try {
-                Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-                if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-              } catch {}
+            $ns = 'root/Microsoft/Windows/Defender'
+            $tSet = [System.Diagnostics.Stopwatch]::StartNew()
+            $setVia = 'cim'
+            $rtp = $null
+            try {
+              $r = Invoke-CimMethod -Namespace $ns -ClassName MSFT_MpPreference -MethodName Set -Arguments @{ DisableRealtimeMonitoring = $true } -ErrorAction Stop
+              if ($null -ne $r -and $null -ne $r.ReturnValue -and $r.ReturnValue -ne 0) { throw "ReturnValue=$($r.ReturnValue)" }
+            } catch {
+              if ($_.Exception.Message -match '0x800106ba|800106ba') {
+                Write-Host "Defender service unavailable (skipping): $($_.Exception.Message)"
+                $setVia = 'unavailable'
+                $rtp = 'unavailable'
+              } else {
+                Write-Host "Defender real-time off cim failed (fallback): $($_.Exception.Message)"
+                $setVia = 'cmdlet'
+                try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop } catch { $setVia = 'failed'; Write-Host "Defender real-time off failed: $($_.Exception.Message)" }
+              }
             }
-            "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+            $setMs = $tSet.ElapsedMilliseconds
+            $statMs = 0
+            $statVia = 'skipped'
+            if ($setVia -eq 'cim' -or $setVia -eq 'cmdlet' -or $setVia -eq 'failed') {
+              $tStat = [System.Diagnostics.Stopwatch]::StartNew()
+              $statVia = 'cim'
+              $rtp = try {
+                $st = Get-CimInstance -Namespace $ns -ClassName MSFT_MpComputerStatus -ErrorAction Stop
+                if ($null -eq $st -or $null -eq $st.RealTimeProtectionEnabled) { throw 'missing RealTimeProtectionEnabled' }
+                if ($st.RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' }
+              } catch {
+                Write-Host "Defender status cim failed (fallback): $($_.Exception.Message)"
+                $statVia = 'cmdlet'
+                try {
+                  $st = Get-MpComputerStatus -ErrorAction Stop
+                  if ($null -eq $st -or $null -eq $st.RealTimeProtectionEnabled) { throw 'missing RealTimeProtectionEnabled' }
+                  if ($st.RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' }
+                } catch {
+                  $statVia = 'failed'
+                  "unknown ($($_.Exception.Message))"
+                }
+              }
+              $statMs = $tStat.ElapsedMilliseconds
+            }
+            $excluded = 0
+            $addMs = 0
+            $addVia = 'skipped'
+            if ($rtp -ne 'disabled' -and $rtp -ne 'unavailable') {
+              $userCache = if ($env:USERPROFILE) { Join-Path $env:USERPROFILE '.cache' } else { $null }
+              $pathList = [System.Collections.Generic.List[string]]::new()
+              foreach ($p in @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $userCache, $env:LOCALAPPDATA)) {
+                if ($p) { $pathList.Add($p) }
+              }
+              foreach ($p in @($env:RUNNER_TOOL_CACHE, $kits, $vsRoot)) {
+                if ($p -and (Test-Path $p)) { $pathList.Add($p) }
+              }
+              $paths = [string[]]$pathList.ToArray()
+              if ($paths.Length -gt 0) {
+                $tAdd = [System.Diagnostics.Stopwatch]::StartNew()
+                $addVia = 'cim'
+                try {
+                  $r = Invoke-CimMethod -Namespace $ns -ClassName MSFT_MpPreference -MethodName Add -Arguments @{ ExclusionPath = $paths } -ErrorAction Stop
+                  if ($null -ne $r -and $null -ne $r.ReturnValue -and $r.ReturnValue -ne 0) { throw "ReturnValue=$($r.ReturnValue)" }
+                  $excluded = $paths.Count
+                } catch {
+                  Write-Host "Defender exclusions cim failed (fallback): $($_.Exception.Message)"
+                  $addVia = 'cmdlet'
+                  $excluded = $paths.Count
+                  try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $excluded = 0; $addVia = 'failed'; Write-Host "Defender exclusions failed: $($_.Exception.Message)" }
+                }
+                $addMs = $tAdd.ElapsedMilliseconds
+              }
+            }
+            Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms (set=$setVia/${setMs}ms status=$statVia/${statMs}ms add=$addVia/${addMs}ms)"
           }
 
       - uses: actions/checkout@v7
@@ -5192,35 +5255,98 @@ jobs:
         run: |
           # Record JOB_START_EPOCH inside PowerShell before launching Git Bash: running a separate bash step before
           # Defender is disabled stalled up to 83 s on cold Windows runners (#47179365170).
-          $t = Get-Date
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
           Add-Content -Path $env:GITHUB_ENV -Value "JOB_START_EPOCH=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
-          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", $env:LOCALAPPDATA)
-          if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
           $kits = "${env:ProgramFiles(x86)}\Windows Kits"
-          if (Test-Path $kits) { $paths += $kits }
+          $vsRoot = $null
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           if (Test-Path $vswhere) {
             $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
             if ($vs) {
-              $vsRoot = $vs.Trim()
-              if (Test-Path $vsRoot) { $paths += $vsRoot }
-              $llvm = Join-Path $vsRoot "VC\Tools\Llvm\x64\bin"
+              $cand = $vs.Trim()
+              if (Test-Path $cand) { $vsRoot = $cand }
+              $llvm = Join-Path $cand "VC\Tools\Llvm\x64\bin"
               if (Test-Path $llvm) {
                 Add-Content -Path $env:GITHUB_ENV -Value "VS_LLVM_DIR=$llvm"
               }
             }
           }
+          # Throwaway runner: call native CimCmdlets directly to avoid loading the Defender CDXML/WinCompat module on
+          # pwsh, turn real-time monitoring off first, and only add path exclusions if it is still not disabled.
           # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
           if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
-            $rt = "exclusions-only"
-            try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
-            if ($rt -ne "unavailable") {
-              try {
-                Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-                if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-              } catch {}
+            $ns = 'root/Microsoft/Windows/Defender'
+            $tSet = [System.Diagnostics.Stopwatch]::StartNew()
+            $setVia = 'cim'
+            $rtp = $null
+            try {
+              $r = Invoke-CimMethod -Namespace $ns -ClassName MSFT_MpPreference -MethodName Set -Arguments @{ DisableRealtimeMonitoring = $true } -ErrorAction Stop
+              if ($null -ne $r -and $null -ne $r.ReturnValue -and $r.ReturnValue -ne 0) { throw "ReturnValue=$($r.ReturnValue)" }
+            } catch {
+              if ($_.Exception.Message -match '0x800106ba|800106ba') {
+                Write-Host "Defender service unavailable (skipping): $($_.Exception.Message)"
+                $setVia = 'unavailable'
+                $rtp = 'unavailable'
+              } else {
+                Write-Host "Defender real-time off cim failed (fallback): $($_.Exception.Message)"
+                $setVia = 'cmdlet'
+                try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop } catch { $setVia = 'failed'; Write-Host "Defender real-time off failed: $($_.Exception.Message)" }
+              }
             }
-            "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+            $setMs = $tSet.ElapsedMilliseconds
+            $statMs = 0
+            $statVia = 'skipped'
+            if ($setVia -eq 'cim' -or $setVia -eq 'cmdlet' -or $setVia -eq 'failed') {
+              $tStat = [System.Diagnostics.Stopwatch]::StartNew()
+              $statVia = 'cim'
+              $rtp = try {
+                $st = Get-CimInstance -Namespace $ns -ClassName MSFT_MpComputerStatus -ErrorAction Stop
+                if ($null -eq $st -or $null -eq $st.RealTimeProtectionEnabled) { throw 'missing RealTimeProtectionEnabled' }
+                if ($st.RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' }
+              } catch {
+                Write-Host "Defender status cim failed (fallback): $($_.Exception.Message)"
+                $statVia = 'cmdlet'
+                try {
+                  $st = Get-MpComputerStatus -ErrorAction Stop
+                  if ($null -eq $st -or $null -eq $st.RealTimeProtectionEnabled) { throw 'missing RealTimeProtectionEnabled' }
+                  if ($st.RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' }
+                } catch {
+                  $statVia = 'failed'
+                  "unknown ($($_.Exception.Message))"
+                }
+              }
+              $statMs = $tStat.ElapsedMilliseconds
+            }
+            $excluded = 0
+            $addMs = 0
+            $addVia = 'skipped'
+            if ($rtp -ne 'disabled' -and $rtp -ne 'unavailable') {
+              $userCache = if ($env:USERPROFILE) { Join-Path $env:USERPROFILE '.cache' } else { $null }
+              $pathList = [System.Collections.Generic.List[string]]::new()
+              foreach ($p in @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $userCache, $env:LOCALAPPDATA)) {
+                if ($p) { $pathList.Add($p) }
+              }
+              foreach ($p in @($env:RUNNER_TOOL_CACHE, $kits, $vsRoot)) {
+                if ($p -and (Test-Path $p)) { $pathList.Add($p) }
+              }
+              $paths = [string[]]$pathList.ToArray()
+              if ($paths.Length -gt 0) {
+                $tAdd = [System.Diagnostics.Stopwatch]::StartNew()
+                $addVia = 'cim'
+                try {
+                  $r = Invoke-CimMethod -Namespace $ns -ClassName MSFT_MpPreference -MethodName Add -Arguments @{ ExclusionPath = $paths } -ErrorAction Stop
+                  if ($null -ne $r -and $null -ne $r.ReturnValue -and $r.ReturnValue -ne 0) { throw "ReturnValue=$($r.ReturnValue)" }
+                  $excluded = $paths.Count
+                } catch {
+                  Write-Host "Defender exclusions cim failed (fallback): $($_.Exception.Message)"
+                  $addVia = 'cmdlet'
+                  $excluded = $paths.Count
+                  try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $excluded = 0; $addVia = 'failed'; Write-Host "Defender exclusions failed: $($_.Exception.Message)" }
+                }
+                $addMs = $tAdd.ElapsedMilliseconds
+              }
+            }
+            Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms (set=$setVia/${setMs}ms status=$statVia/${statMs}ms add=$addVia/${addMs}ms)"
           }
 
       - uses: actions/checkout@v7
