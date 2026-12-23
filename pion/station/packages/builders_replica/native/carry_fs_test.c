@@ -838,6 +838,7 @@ int main(void) {
             REQUIRE(rfd >= 0 && st[0] == out[0] && st[1] == out[1] && st[2] == out[2]);
             uint8_t got[PLAIN];
             REQUIRE(sfc_pread(rfd, got, PLAIN, 0) == PLAIN && memcmp(got, hdr + 16, PLAIN) == 0);
+            REQUIRE(sfc_next_data(rfd, 0) == -2);
             REQUIRE(sfc_close(rfd) == 0);
             printf("carry_fs_test: a UF_COMPRESSED file listed with its stat as sfc_lstat_floor says it, read whole\n");
         } else {
@@ -847,6 +848,103 @@ int main(void) {
         REQUIRE(unlink(p_packed) == 0 && rmdir(p_cdir) == 0);
     }
 #endif
+
+    // 16. sfc_next_data: invalid args, empty, dense, all-hole trailing ENXIO, leading data + trailing hole, unaligned
+    // middle data, and >2 GiB sparse hole. Filesystems without SEEK_DATA or hole support may return -2 or offset.
+    {
+        char p_sp[512];
+        double st[3];
+        struct stat sb;
+        REQUIRE(sfc_next_data(-1, 0) == -2);
+        snprintf(p_sp, sizeof(p_sp), "%s/sparse.bin", root);
+
+        // Empty file.
+        int32_t fd = sfc_open(p_sp, 0);
+        REQUIRE(fd >= 0 && sfc_close(fd) == 0);
+        int32_t rfd = sfc_open_read_reg(p_sp, st);
+        REQUIRE(rfd >= 0);
+        REQUIRE(sfc_next_data(rfd, -1) == -2);
+        REQUIRE(sfc_next_data(rfd, 0) == -2);
+        REQUIRE(sfc_close(rfd) == 0);
+
+        // Dense 16 KiB file.
+        uint8_t dense[16384];
+        memset(dense, 0x5a, sizeof(dense));
+        fd = sfc_open(p_sp, 0);
+        REQUIRE(fd >= 0 && sfc_write(fd, dense, (int64_t)sizeof(dense)) == 0 && sfc_close(fd) == 0);
+        rfd = sfc_open_read_reg(p_sp, st);
+        REQUIRE(rfd >= 0);
+        int64_t nd = sfc_next_data(rfd, 0);
+        REQUIRE(nd == -2 || nd == 0);
+        nd = sfc_next_data(rfd, 4096);
+        REQUIRE(nd == -2 || nd == 4096);
+        REQUIRE(sfc_next_data(rfd, (int64_t)sizeof(dense)) == -2);
+        REQUIRE(sfc_close(rfd) == 0);
+
+        // All-hole 8 MiB file (ENXIO -> st_size).
+        const int64_t m8 = 8LL * 1024 * 1024;
+        fd = sfc_open(p_sp, 0);
+        REQUIRE(fd >= 0 && ftruncate(fd, (off_t)m8) == 0 && sfc_close(fd) == 0);
+        rfd = sfc_open_read_reg(p_sp, st);
+        REQUIRE(rfd >= 0 && fstat(rfd, &sb) == 0);
+        nd = sfc_next_data(rfd, 0);
+        if (sb.st_blocks == 0) {
+            REQUIRE(nd == -2 || nd == m8);
+        } else {
+            REQUIRE(nd == -2 || (nd >= 0 && nd <= m8));
+        }
+        REQUIRE(sfc_next_data(rfd, m8) == -2);
+        REQUIRE(sfc_close(rfd) == 0);
+
+        // Leading data [0, 4096) + trailing hole [4096, 8 MiB) (ENXIO after data).
+        fd = sfc_open(p_sp, 0);
+        REQUIRE(fd >= 0 && sfc_write(fd, dense, 4096) == 0 && ftruncate(fd, (off_t)m8) == 0 && sfc_close(fd) == 0);
+        rfd = sfc_open_read_reg(p_sp, st);
+        REQUIRE(rfd >= 0 && fstat(rfd, &sb) == 0);
+        nd = sfc_next_data(rfd, 0);
+        REQUIRE(nd == -2 || nd == 0);
+        nd = sfc_next_data(rfd, 1024 * 1024);
+        if (nd != -2) REQUIRE(nd >= 1024 * 1024 && nd <= m8);
+        if (nd == m8) printf("carry_fs_test: sfc_next_data ENXIO trailing hole -> %lld\n", (long long)nd);
+        REQUIRE(sfc_close(rfd) == 0);
+
+        // Mixed unaligned middle data: [0, 8 MiB) hole, [8 MiB + 123, +77) data, [.., 16 MiB) hole, [16 MiB, +4096) data.
+        const int64_t m16 = 16LL * 1024 * 1024;
+        const int64_t mid = m8 + 123;
+        fd = sfc_open(p_sp, 0);
+        REQUIRE(fd >= 0 && ftruncate(fd, (off_t)(m16 + 4096)) == 0);
+        REQUIRE(pwrite(fd, dense, 77, (off_t)mid) == 77);
+        REQUIRE(pwrite(fd, dense, 4096, (off_t)m16) == 4096);
+        REQUIRE(sfc_close(fd) == 0);
+        rfd = sfc_open_read_reg(p_sp, st);
+        REQUIRE(rfd >= 0);
+        nd = sfc_next_data(rfd, 0);
+        REQUIRE(nd == -2 || (nd >= 0 && nd <= mid));
+        int64_t after_mid = mid + 1024 * 1024;
+        nd = sfc_next_data(rfd, after_mid);
+        REQUIRE(nd == -2 || (nd >= after_mid && nd <= m16));
+        nd = sfc_next_data(rfd, m16);
+        REQUIRE(nd == -2 || nd == m16);
+        REQUIRE(sfc_next_data(rfd, m16 + 4096) == -2);
+        REQUIRE(sfc_close(rfd) == 0);
+
+        // >2 GiB sparse hole + 4 KiB trailing data.
+        const int64_t g2 = 2147483648LL;
+        fd = sfc_open(p_sp, 0);
+        REQUIRE(fd >= 0 && ftruncate(fd, (off_t)(g2 + 4096)) == 0);
+        REQUIRE(pwrite(fd, dense, 4096, (off_t)g2) == 4096);
+        REQUIRE(sfc_close(fd) == 0);
+        rfd = sfc_open_read_reg(p_sp, st);
+        REQUIRE(rfd >= 0);
+        nd = sfc_next_data(rfd, 0);
+        REQUIRE(nd == -2 || (nd >= 0 && nd <= g2));
+        if (nd == g2) printf("carry_fs_test: sfc_next_data 2 GiB hole -> %lld\n", (long long)nd);
+        nd = sfc_next_data(rfd, g2);
+        REQUIRE(nd == -2 || nd == g2);
+        REQUIRE(sfc_next_data(rfd, g2 + 4096) == -2);
+        REQUIRE(sfc_close(rfd) == 0);
+        REQUIRE(unlink(p_sp) == 0);
+    }
 
     test_write_atomic_fsync(root);
 

@@ -32,6 +32,7 @@ extern "C" fn sfc_listing(path : Ptr, out_len : Ptr) -> Ptr
 extern "C" fn sfc_listing_stat(path : Ptr, out_len : Ptr) -> Ptr
 extern "C" fn sfc_open_read_reg(path : Ptr, out : Ptr) -> Int
 extern "C" fn sfc_pread(fd : Int, buf : Ptr, len : Int64, offset : Int64) -> Int64
+extern "C" fn sfc_next_data(fd : Int, offset : Int64) -> Int64
 extern "C" fn sfc_free(p : Ptr) -> Unit
 extern "C" fn sfc_write_atomic_fsync(path : Ptr, data : Ptr, byte_len : Int64, mode : Int) -> Int
 extern "C" fn sfc_sync_dir(dir : Ptr) -> Int
@@ -1712,6 +1713,13 @@ pub fn RegularFile::read_at(self : RegularFile, offset : Int64, want : Int) -> O
     return None
   }
   if n == want.to_int64() { Some(buf) } else { Some(buf.slice(0, n.to_int())) }
+}
+
+/// Byte offset of the first allocated data byte at or after `offset` (or current file size when `[offset, EOF)` is
+/// all hole), or None when `SEEK_DATA` is unavailable or fails and the caller must read via `read_at`.
+pub fn RegularFile::next_data(self : RegularFile, offset : Int64) -> Option[Int64] {
+  let n = sfc_next_data(self.fd, offset)
+  if n < offset { None } else { Some(n) }
 }
 
 pub fn RegularFile::close(self : RegularFile) -> Unit {
