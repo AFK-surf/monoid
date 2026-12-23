@@ -18,8 +18,8 @@ const LONG = [
   "test/gen-carried.test.ts", // 18
   "test/release-deltas.test.ts", // 17
   "test/g3-gate-plan.test.ts", // 17
-  "test/delta-fast.test.ts", // 15
   "test/deploy-enterprise-sh.test.ts", // 9
+  "test/delta-fast.test.ts", // 15
   "test/pipeline-gates.test.ts", // 8
   "test/native-handoff-direct.test.ts", // 7
   "test/station-pion-bundle.test.ts", // 5 (PRs and merge groups compare keys with the merge base)

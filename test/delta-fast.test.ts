@@ -565,8 +565,8 @@ function ensureVariantBins() {
   const dl = join(dir, "delta-fast-dl");
   const raw = join(dir, "stillfail-delta-fast-test-raw");
   variantBins = Promise.all([
-    execFileAsync("cc", ["-O3", "-std=c11", "-DDELTA_DLOPEN_ZLIB", "-o", dl, source, "-ldl"]),
-    execFileAsync("cc", ["-O3", "-std=c11", "-DDELTA_NO_ZLIB", "-o", raw, source]),
+    execFileAsync("cc", ["-O0", "-std=c11", "-DDELTA_DLOPEN_ZLIB", "-o", dl, source, "-ldl"]),
+    execFileAsync("cc", ["-O0", "-std=c11", "-DDELTA_NO_ZLIB", "-o", raw, source]),
   ]).then(() => ({ dl, raw }));
   return variantBins;
 }
