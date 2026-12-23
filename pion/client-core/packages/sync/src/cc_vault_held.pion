@@ -77,10 +77,10 @@ struct VaultMem {
   save_read : Map[String, Bool]
   came_read : Map[String, Bool]
   mut host : Option[VaultHost]
-  /// The spreads waiting on a station's (`scheduler.enqueue` of `<address> vault-spread`): one at a time a station,
-  /// a background one already waiting not queued again.
   refusals : Array[base_codec::Json]
   mut warn_refusal : (String) -> Unit
+  /// The spreads waiting on a station's (`scheduler.enqueue` of `<address> vault-spread`): one at a time a station,
+  /// a background one already waiting not queued again.
   spreads : Map[String, TurnQueue[QueuedVaultSpread]]
   /// What was held changed since the runtime last asked (`take_vault_touched`): its own chats told again.
   mut chats_touched : Bool

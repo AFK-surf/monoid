@@ -45,8 +45,9 @@ test "vault refusals keep spreading after a box, vault or item fails" {
   for n in 0..<40 {
     core.vault_note_refusal(vt_addr(), "/vault/boxes", 400 + n, base_codec::json_null())
   }
+  core.vault_note_refusal(vt_addr(), "/vault/reset", 0, base_codec::json_null())
   let rows = core.vault_refusals()
-  vt_must(rows.length() == 32 && vj_num(rows[0], "status") == 408L && vj_num(rows[31], "status") == 439L, "last 32")
+  vt_must(rows.length() == 32 && vj_num(rows[0], "status") == 408L && vj_num(rows[31], "status") == 439L, "disconnects do not evict the last 32 refusals")
   rows.clear()
   vt_must(core.vault_refusals().length() == 32, "snapshot")
 }

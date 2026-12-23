@@ -12,6 +12,9 @@ test "vault refusals include only fixed fields and short identifiers" {
   let gone = "the box certificate's device is not an app device in the lock"
   let line = vault_refusal_line("PUT", "/boxes", [], said(400, "vault_invalid", gone), true, "", "").unwrap_or("")
   if !line.contains(gone) || !line.contains("station.refused.vault.personalKeyDeviceGone") { panic("missing device reason") }
+  let retired = "target personal lock chain is retired"
+  let reset = vault_refusal_line("PUT", "/reset", [], said(400, "vault_invalid", retired), true, "", "").unwrap_or("")
+  if !reset.contains(retired) { panic("missing reset reason") }
   let missing = said(404, "vault_unknown", "no such vault here, or not one of yours")
   if vault_refusal_line("GET", "/items", [], missing, false, "", "").is_some() ||
   vault_refusal_line("PUT", "/items", [], missing, false, "", "").is_none() { panic("read and write misses") }

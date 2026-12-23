@@ -25,10 +25,15 @@ test("vault write refusals log only fixed fields", async (t) => {
   const warn = t.mock.method(log, "warn", () => {});
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
-  const table = routes({ vaults: new VaultStore(db), lock: () => ({ ...state, genesis: "" }) });
-  for (const [path, status, code, copy] of [
-    ["/vault/boxes", 403, "vault_not_device", false],
-    ["/vault/vaults", 400, "vault_invalid", true],
+  const conflict = "vault reset is superseded by the current winner";
+  const table = routes({
+    vaults: new VaultStore(db), lock: () => ({ ...state, genesis: "" }),
+    putReset: () => ({ status: 409, body: { code: "vault_reset_conflict", error: conflict } }),
+  });
+  for (const [path, status, code, copy, error] of [
+    ["/vault/boxes", 403, "vault_not_device", false, "a device publishes its own box certificate"],
+    ["/vault/vaults", 400, "vault_invalid", true, "a vault, as JSON"],
+    ["/vault/reset", 409, "vault_reset_conflict", false, conflict],
   ] as const) {
     const r: Request = { method: "PUT", path, query: copy ? [["copy", "1"]] : [], headers: {}, lang: "en",
       viewer: { sub: "member01private", device: "device01private", workspace: v.ws, email: "lin@example.com", name: "Lin", role: "owner" },
@@ -36,11 +41,10 @@ test("vault write refusals log only fixed fields", async (t) => {
     const reply = await table.find(x => x.method === "PUT" && x.pattern.test(path))!.handle(r, []);
     assert.equal(reply.status, status);
     assert.deepEqual(warn.mock.calls.at(-1)?.arguments, ["vault", "vault request refused", {
-      method: "PUT", path, status, code, errorKey: "", copy, personal: true, sub: "member01", device: "device01",
-      error: copy ? "a vault, as JSON" : "a device publishes its own box certificate",
+      method: "PUT", path, status, code, errorKey: "", copy, error, personal: path !== "/vault/reset", sub: "member01", device: "device01",
     }]);
   }
-  assert.equal(warn.mock.callCount(), 2);
+  assert.equal(warn.mock.callCount(), 3);
 });
 
 const pionReasons = (dir: string) => {
@@ -51,6 +55,7 @@ const pionReasons = (dir: string) => {
 test("vault refusal reasons match both Pion logs and normalize safely", () => {
   assert.deepEqual(pionReasons("station-host/host_vault"), [...FIXED_REASONS]);
   assert.deepEqual(pionReasons("client-core/packages/sync"), [...FIXED_REASONS]);
+  assert.equal(safeReason("invalid target personal lock chain: secret-sentinel"), "vault request refused");
   const gone = "the box certificate's device is not an app device in the lock";
   assert.equal(safeReason(gone), gone);
   assert.equal(safeReason("member secret-sentinel is not in the lock"), "vault request refused");

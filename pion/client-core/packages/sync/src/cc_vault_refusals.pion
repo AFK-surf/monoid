@@ -10,7 +10,7 @@ fn ClientCore::vault_refusals(self : ClientCore) -> Array[base_codec::Json] {
 
 // Only the station id and fixed strings cross into diagnostics. Conflict replies can carry whole items.
 fn ClientCore::vault_note_refusal(self : ClientCore, address : String, path : String, status : Int, said : base_codec::Json) -> Unit {
-  if vault_ok_status(status) { return }
+  if status == 0 || vault_ok_status(status) { return }
   let code = vj_text(said, "code")
   let safe = match code {
     "vault_invalid" | "vault_not_device" | "vault_not_admin" | "vault_unknown" | "vault_conflict" |
