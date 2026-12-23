@@ -401,6 +401,16 @@ pub fn reconcile_home_workspace(
   } else {
     ""
   }
+  if db.has_schema("table", "station_home_ws")? {
+    if let Some(row) = db.first("SELECT home, last_move FROM station_home_ws WHERE id = 1", [])? {
+      let prev_home = match sql_db::row_val(row, "home") { Str(s) => s; _ => "" }
+      let last_move = match sql_db::row_val(row, "last_move") { Str(s) => s; _ => "" }
+      let pending_enroll = move_kind == "enroll" && move_from != "" && move_from != curr_home && last_move != move_tag
+      if prev_home == curr_home && !pending_enroll {
+        return Ok(false)
+      }
+    }
+  }
   db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let _ = t.exec(STATION_HOME_WS_DDL)?
     match t.first("SELECT home, last_move FROM station_home_ws WHERE id = 1", [])? {

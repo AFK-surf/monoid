@@ -77,6 +77,12 @@ pub enum Command {
   AccountLease(String, String, String, String)
 }
 
+pub enum ReconcileHomeOutcome {
+  Reconciled(Bool)
+  Busy
+  Failed(String)
+}
+
 pub enum Request {
   Lease(String,Int64,Bool,Channel[Bool])
   LeaseArchive(String, Int64, String, String, Channel[Option[ImmArray[String]]])
@@ -136,7 +142,7 @@ pub enum Request {
   // Real actor-side rig downgrade stop: (due_workspaces_csv, home_ws, rig_only, persons_by_ws_json, reply)
   RigDowngrade(String, String, Bool, String, Channel[Result[Unit, String]])
   // Reconcile persisted station_home_ws & session ws ownership: (curr_home, move_from, move_kind, reply)
-  ReconcileHomeWorkspace(String, String, String, Channel[Result[Bool, String]])
+  ReconcileHomeWorkspace(String, String, String, Channel[ReconcileHomeOutcome])
   RuntimeId(String,String,String)
   Usage(String,String,String,String)
   // What a turn said as its result (runner.pion), the words forwarded if it and its nudges end without a state.
