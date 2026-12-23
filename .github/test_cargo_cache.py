@@ -376,7 +376,7 @@ class CargoCacheTest(unittest.TestCase):
             ends = [i for i in (rest.find("\n  " + c) for c in "abcdefghijklmnopqrstuvwxyz#") if i > 0]
             return text, rest[:min(ends)] if ends else rest
 
-        key = ('k="$({ rustc -vV; echo "test-debug=0"; cat station/native/launcher/Cargo.toml '
+        key = ('k="$({ rustc -vV; echo "test-debug=0;mtimes=1"; cat station/native/launcher/Cargo.toml '
                'station/native/launcher/Cargo.lock station/native/screen/Cargo.toml station/native/screen/Cargo.lock; }'
                ' | sha256sum | cut -c1-32)"')
         paths = ("          path: |\n            ~/.cargo/registry\n            ~/.cargo/git\n"
@@ -391,11 +391,26 @@ class CargoCacheTest(unittest.TestCase):
                 self.assertIn("CARGO_PROFILE_TEST_DEBUG: '0'", body)
                 self.assertLess(body.index("git config --global core.autocrlf false"), body.index("actions/checkout@v7"))
                 self.assertGreaterEqual(body.count(paths), 2)
+                self.assertLess(
+                    body.index('"$PY" .github/cargo_mtime.py crate-restore station/native/launcher/target station/native/screen/target'),
+                    body.index("--manifest-path station/native/launcher/Cargo.toml --locked"),
+                )
+                self.assertIn('for py in python3 python; do', body)
                 for manifest in ["launcher", "screen"]:
                     self.assertLess(body.index(f"cargo fetch --locked --manifest-path station/native/{manifest}/Cargo.toml"),
                                     body.index(f"--manifest-path station/native/{manifest}/Cargo.toml --locked"))
-        for sparse in ["station/native/launcher", "station/native/screen", "station/src/ops"]:
+        self.assertIn("if: github.event_name != 'merge_group' && github.ref != 'refs/heads/main'", test)
+        self.assertIn("if: github.event_name == 'merge_group' || github.ref == 'refs/heads/main'", test)
+        self.assertIn('if [ "${CACHE_HIT:-}" = "true" ]; then\n            offline=(--offline)', test)
+        self.assertIn("${offline[@]+\"${offline[@]}\"}", test)
+        for sparse in [".github", "station/native/launcher", "station/native/screen", "station/src/ops"]:
             self.assertIn("            " + sparse + "\n", warm)
+        self.assertIn("--message-format=json-render-diagnostics", warm)
+        for manifest in ["launcher", "screen"]:
+            self.assertLess(
+                warm.index(f"--manifest-path station/native/{manifest}/Cargo.toml --locked --message-format=json-render-diagnostics"),
+                warm.index(f'"$PY" .github/cargo_mtime.py crate-record station/native/{manifest}/target'),
+            )
         self.assertIn("actions/cache/save@v6", warm)
         self.assertNotIn("STILLFAIL_CARGO_REPORT", warm)
         push = cache[cache.index("  push:\n"):cache.index("  schedule:\n")]
@@ -532,6 +547,57 @@ class CargoMtimeTest(unittest.TestCase):
                                             check=True, capture_output=True, text=True)
                     self.assertNotIn("skipped", result.stderr)
                 self.assertEqual(self.mtime("vendor/noq-udp/src/lib.rs"), self.OLD)
+
+    def test_crate_record_and_restore_via_cli(self):
+        script = Path(__file__).with_name("cargo_mtime.py")
+        crate_target = self.repo / "crate" / "target"
+        crate_target.mkdir(parents=True)
+        (crate_target / "debug").mkdir()
+        (crate_target / "debug" / "x.d").write_text(f"out: {self.repo}/client/shell/src/mesh.rs /usr/lib/y.rs\n")
+        report_file = self.native.parent / "crate.jsonl"
+        report_file.write_bytes(self.report.read_bytes())
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        res = subprocess.run([sys.executable, script, "crate-record", str(crate_target), str(report_file)],
+                             cwd=self.repo, env=env, check=True, capture_output=True, text=True)
+        self.assertIn("recorded 3 source mtimes", res.stdout)
+        self.assertNotIn("skipped", res.stderr)
+        self.checkout()
+        res = subprocess.run([sys.executable, script, "crate-restore", str(crate_target)],
+                             cwd=self.repo, env=env, check=True, capture_output=True, text=True)
+        self.assertIn("restored 3 source mtimes, 0 changed", res.stdout)
+        self.assertNotIn("skipped", res.stderr)
+        self.assertEqual(self.mtime("vendor/noq-udp/src/lib.rs"), self.OLD)
+        self.assertEqual(self.mtime("client/shell/src/mesh.rs"), self.OLD)
+        self.assertEqual(self.mtime("client/shell/src/unread.rs"), self.OLD + 10**12)
+        # Missing manifest fails closed (keeps checkout time and exits 0).
+        (crate_target / cargo_mtime.NAME).unlink()
+        self.checkout()
+        res = subprocess.run([sys.executable, script, "crate-restore", str(crate_target)],
+                             cwd=self.repo, env=env, check=True, capture_output=True, text=True)
+        self.assertIn("skipped", res.stderr)
+        self.assertEqual(self.mtime("vendor/noq-udp/src/lib.rs"), self.OLD + 10**12)
+
+    def test_record_resolves_non_canonical_dep_and_manifest_paths(self):
+        alias_root = self.repo.parent / "repo-link"
+        alias_root.symlink_to(self.repo, target_is_directory=True)
+        target = self.native / "alias-target"
+        deps = target / "debug/deps"
+        deps.mkdir(parents=True)
+        (deps / "app.d").write_text(f"out: {alias_root}/client/shell/src/mesh.rs\n")
+        pkg = {"reason": "compiler-artifact", "fresh": False, "filenames": [],
+               "package_id": f"path+file://{alias_root}/vendor/noq-udp#1.3.0",
+               "manifest_path": f"{alias_root}/vendor/noq-udp/Cargo.toml"}
+        rep = self.native / "alias.jsonl"
+        rep.write_text(report(pkg))
+        self.assertEqual(cargo_mtime.record(self.repo, target, rep), 3)
+
+    def test_restore_omits_follow_symlinks_when_unsupported(self):
+        cargo_mtime.record(self.repo, self.root, self.report)
+        self.checkout()
+        with mock.patch("cargo_mtime.os.supports_follow_symlinks", set()):
+            self.assertEqual(cargo_mtime.restore(self.repo, self.root), (3, 0))
+        for rel in self.manifest()["files"]:
+            self.assertEqual(self.mtime(rel), self.OLD, rel)
 
     def test_cli_fails_closed(self):
         script = Path(__file__).with_name("cargo_mtime.py")

@@ -2027,6 +2027,14 @@ test("merge groups only restore launcher, Mac check, bundle and Windows desktop 
     assert.equal(saves.length, name === "desktop-win" ? 2 : 1, name);
     count += saves.length;
     for (const save of saves) {
+      if (name === "launcher-windows") {
+        // warm-launcher-windows owns writes on main; workflow_dispatch on main must only restore.
+        assert.equal(save.if, "github.event_name != 'merge_group' && github.ref != 'refs/heads/main'", name);
+        const restore = steps.find((step) => step.uses === "actions/cache/restore@v6" && step.with?.key === save.with?.key);
+        assert.deepEqual(restore?.with, save.with, name);
+        assert.equal(restore?.if, "github.event_name == 'merge_group' || github.ref == 'refs/heads/main'", name);
+        continue;
+      }
       assert.match(save.if ?? "", /github\.event_name != 'merge_group'$/, name);
       const restore = steps.find((step) => step.uses === "actions/cache/restore@v6" && step.with?.key === save.with?.key);
       assert.deepEqual(restore?.with, save.with, name);

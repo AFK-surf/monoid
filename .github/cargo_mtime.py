@@ -76,7 +76,7 @@ def record(repo, root, report):
         pid = m.get("package_id", "") if m.get("reason") == "compiler-artifact" else ""
         # Path packages only (registry and git sources are fingerprinted by version / revision).
         if pid.startswith("path+file://"):
-            d = Path(m["manifest_path"]).parent
+            d = Path(m["manifest_path"]).parent.resolve()
             if d.is_relative_to(repo):
                 dirs.add(d.relative_to(repo).as_posix())
     tracked = set()
@@ -85,8 +85,13 @@ def record(repo, root, report):
         tracked.update(p for p in out.decode().split("\0") if p)
     for dep in dep_files(root):
         p = Path(dep)
-        if p.is_absolute() and p.is_relative_to(repo):
-            tracked.add(p.relative_to(repo).as_posix())
+        if p.is_absolute():
+            try:
+                p = p.resolve()
+            except OSError:
+                continue
+            if p.is_relative_to(repo):
+                tracked.add(p.relative_to(repo).as_posix())
     files = {}
     for rel in sorted(tracked):
         path = inside(repo, rel)
@@ -111,12 +116,13 @@ def restore(repo, root):
                 and type(entry[1]) is int and entry[1] > 0):
             raise ValueError("bad manifest entry")
     kept = changed = 0
+    utime_kw = {"follow_symlinks": False} if os.utime in os.supports_follow_symlinks else {}
     for rel, (sha, mtime) in entries:
         path = inside(repo, rel)
         if path is None or digest(path) != sha:
             changed += 1
             continue
-        os.utime(path, ns=(mtime, mtime), follow_symlinks=False)
+        os.utime(path, ns=(mtime, mtime), **utime_kw)
         kept += 1
     return kept, changed
 
@@ -124,6 +130,22 @@ def restore(repo, root):
 def main(argv):
     mode, parts = argv[0], argv[1:]
     repo = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], check=True, capture_output=True, text=True).stdout.strip()).resolve()
+    if mode == "crate-record":
+        root, report = Path(parts[0]).resolve(), Path(parts[1]).resolve()
+        try:
+            print(f"{parts[0]}: recorded {record(repo, root, report)} source mtimes")
+        except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as error:
+            print(f"{parts[0]}: crate-record skipped ({error})", file=sys.stderr)
+        return
+    if mode == "crate-restore":
+        for raw in parts:
+            root = Path(raw).resolve()
+            try:
+                kept, changed = restore(repo, root)
+                print(f"{raw}: restored {kept} source mtimes, {changed} changed or gone (left to Cargo)")
+            except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as error:
+                print(f"{raw}: crate-restore skipped ({error})", file=sys.stderr)
+        return
     native = Path(os.environ["CARGO_TARGET_DIR"]).resolve() / "native"
     for part in parts:
         try:
