@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createPrivateKey, sign } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { FIXED_REASONS, safeReason } from "../src/vault/refusal-log.ts";
 import { log } from "../src/ops/log.ts";
 import { DatabaseSync } from "node:sqlite";
@@ -48,18 +48,10 @@ const pionReasons = (dir: string) => {
   return [...source.matchAll(/^    (".*?") (?:\||=>)/gm)].map(m => JSON.parse(m[1]!));
 };
 
-test("vault refusal reasons match station-host and normalize safely", () => {
+test("vault refusal reasons match both Pion logs and normalize safely", () => {
   assert.deepEqual(pionReasons("station-host/host_vault"), [...FIXED_REASONS]);
+  assert.deepEqual(pionReasons("client-core/packages/sync"), [...FIXED_REASONS]);
   const gone = "the box certificate's device is not an app device in the lock";
   assert.equal(safeReason(gone), gone);
   assert.equal(safeReason("member secret-sentinel is not in the lock"), "vault request refused");
-});
-
-test("vault refusal reasons match client-core when checked out", (t) => {
-  // check-station-pr uses a sparse checkout that includes pion/station-host but not pion/client-core.
-  if (!existsSync(new URL("../../pion/client-core/packages/sync/src/vault_safe_reason.pion", import.meta.url))) {
-    t.skip("pion/client-core is not in sparse checkout");
-    return;
-  }
-  assert.deepEqual(pionReasons("client-core/packages/sync"), [...FIXED_REASONS]);
 });
