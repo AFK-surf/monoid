@@ -1421,7 +1421,7 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
-      - if: runner.environment != 'self-hosted' && matrix.family == 'client' && matrix.cache_part != ''
+      - if: runner.environment != 'self-hosted' && matrix.cache_part != ''
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           RUST_TOOLCHAIN="$(rustc --version | awk '{print $2}')"
@@ -1463,14 +1463,34 @@ jobs:
         run: |
           python3 .github/cargo_cache.py unpack "${{ matrix.cache_part }}"
           python3 .github/cargo_mtime.py restore "${{ matrix.cache_part }}"
-      # Mesh and rescue keep only the partial target of a failed build.
-      - id: native-mac-cargo
-        if: runner.environment != 'self-hosted' && matrix.family != 'client' && matrix.cache_part != ''
+      - id: apple-mesh
+        if: runner.environment != 'self-hosted' && matrix.family == 'mesh' && matrix.cache_part != ''
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
-          key: native-mac-cargo-v1-${{ matrix.cache_part }}-${{ hashFiles(matrix.lockfile) }}
-          restore-keys: native-mac-cargo-v1-${{ matrix.cache_part }}-
+          key: native-mesh-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          restore-keys: |
+            native-mesh-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-mesh-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-mac-cargo-v1-${{ matrix.cache_part }}-
+      - if: steps.apple-mesh.outputs.cache-matched-key != ''
+        run: |
+          python3 .github/cargo_cache.py unpack "${{ matrix.cache_part }}"
+          python3 .github/cargo_mtime.py restore "${{ matrix.cache_part }}"
+      - id: apple-rescue
+        if: runner.environment != 'self-hosted' && matrix.family == 'rescue' && matrix.cache_part != ''
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
+          key: native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
+          restore-keys: |
+            native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-rescue-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-mac-cargo-v1-${{ matrix.cache_part }}-
+      - if: steps.apple-rescue.outputs.cache-matched-key != ''
+        run: |
+          python3 .github/cargo_cache.py unpack "${{ matrix.cache_part }}"
+          python3 .github/cargo_mtime.py restore "${{ matrix.cache_part }}"
       - if: runner.environment != 'self-hosted' && (contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:'))
         uses: actions/cache/restore@v6
         with:
@@ -1534,6 +1554,52 @@ jobs:
         with:
           path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
           key: native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+      - id: trim-apple-mesh
+        if: github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && matrix.family == 'mesh' && matrix.cache_part != '' && steps.build.outcome == 'success' && steps.apple-mesh.outputs.cache-hit != 'true'
+        continue-on-error: true
+        env:
+          CACHE_PART: ${{ matrix.cache_part }}
+        run: |
+          left=$((JOB_END - $(date +%s)))
+          d="$CARGO_TARGET_DIR/native/$CACHE_PART"
+          [ "$left" -ge 25 ] && [ -d "$d" ] || exit 0
+          # A prebuilt archive can satisfy ensure without running Cargo.
+          compgen -G "$d.*.jsonl" >/dev/null || exit 0
+          python3 .github/cargo_mtime.py record "$CACHE_PART"
+          python3 .github/cargo_cache.py "$CACHE_PART"
+          find "$d" -maxdepth 4 -type f \( -name 'libstillfail_mesh*' -o -name 'stillfail_mesh*' -o -name '*.d' \) -delete
+          find "$d" -type d -name incremental -prune -exec rm -rf {} +
+          python3 .github/cargo_cache.py pack "$CACHE_PART"
+          echo "save=true" >> "$GITHUB_OUTPUT"
+      - if: steps.trim-apple-mesh.outputs.save == 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
+          key: native-mesh-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+      - id: trim-apple-rescue
+        if: github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && matrix.family == 'rescue' && matrix.cache_part != '' && steps.build.outcome == 'success' && steps.apple-rescue.outputs.cache-hit != 'true'
+        continue-on-error: true
+        env:
+          CACHE_PART: ${{ matrix.cache_part }}
+        run: |
+          left=$((JOB_END - $(date +%s)))
+          d="$CARGO_TARGET_DIR/native/$CACHE_PART"
+          [ "$left" -ge 25 ] && [ -d "$d" ] || exit 0
+          # A prebuilt archive can satisfy ensure without running Cargo.
+          compgen -G "$d.*.jsonl" >/dev/null || exit 0
+          python3 .github/cargo_mtime.py record "$CACHE_PART"
+          python3 .github/cargo_cache.py "$CACHE_PART"
+          find "$d" -maxdepth 4 -type f \( -name 'stillfail-rescue*' -o -name '*.d' \) -delete
+          find "$d" -type d -name incremental -prune -exec rm -rf {} +
+          python3 .github/cargo_cache.py pack "$CACHE_PART"
+          echo "save=true" >> "$GITHUB_OUTPUT"
+      - if: steps.trim-apple-rescue.outputs.save == 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
+          key: native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
       - id: cargo-save-budget
         if: always() && !cancelled() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.build.outcome == 'failure' && matrix.cache_part != ''
         env:
@@ -1646,6 +1712,38 @@ jobs:
         if: runner.environment != 'self-hosted' && contains(needs.plan.outputs.missing_mac_reader_list, 'pion-reader:')
         uses: ./.github/actions/pion-cas
         with: { slot: natives-mac-reader-darwin-arm64 }
+      - if: runner.environment != 'self-hosted' && contains(needs.plan.outputs.missing_mac_reader_list, 'pion-reader:')
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          RUST_TOOLCHAIN="$(rustc --version | awk '{print $2}')"
+          # rustEnv selects the pinned compiler even when the runner defaults to a newer one.
+          pinned=$(sed -n 's/^const TOOLCHAIN = "\([^"]*\)".*/\1/p' scripts/native.ts)
+          [ "$RUST_TOOLCHAIN" = "$pinned" ] || RUST_TOOLCHAIN="$pinned"
+          [[ "$RUST_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          echo "RUST_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - if: runner.environment != 'self-hosted' && contains(needs.plan.outputs.missing_mac_reader_list, 'pion-reader:')
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+          key: native-cargo-reg-v3-client-mac-${{ hashFiles('client/Cargo.lock') }}
+          restore-keys: native-cargo-reg-v3-client-mac-
+      - id: apple-shell
+        if: runner.environment != 'self-hosted' && contains(needs.plan.outputs.missing_mac_reader_list, 'pion-reader:')
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/target/native/shell-apple-darwin-arm64
+          key: native-shell-cargo-v4-darwin-arm64-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          restore-keys: |
+            native-shell-cargo-v4-darwin-arm64-${{ env.RUST_TOOLCHAIN }}-
+            native-shell-cargo-v3-darwin-arm64-${{ env.RUST_TOOLCHAIN }}-
+            native-mac-cargo-v1-shell-apple-darwin-arm64-
+      - if: steps.apple-shell.outputs.cache-matched-key != ''
+        run: |
+          python3 .github/cargo_cache.py unpack shell-apple-darwin-arm64
+          python3 .github/cargo_mtime.py restore shell-apple-darwin-arm64
       - name: Get or build the Mac's reader
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1745,6 +1843,15 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+      - if: runner.environment != 'self-hosted'
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          RUST_TOOLCHAIN="$(rustc --version | awk '{print $2}')"
+          # rustEnv selects the pinned compiler even when the runner defaults to a newer one.
+          pinned=$(sed -n 's/^const TOOLCHAIN = "\([^"]*\)".*/\1/p' scripts/native.ts)
+          [ "$RUST_TOOLCHAIN" = "$pinned" ] || RUST_TOOLCHAIN="$pinned"
+          [[ "$RUST_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          echo "RUST_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
       - if: runner.environment != 'self-hosted' && github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
@@ -1763,17 +1870,33 @@ jobs:
             ~/.cargo/git
           key: native-cargo-reg-v3-client-mac-${{ hashFiles('client/Cargo.lock') }}
           restore-keys: native-cargo-reg-v3-client-mac-
+      - id: apple-shell-station
+        if: runner.environment != 'self-hosted'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/target/native/shell-apple-station
+          key: native-shell-cargo-v4-darwin-arm64-station-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          restore-keys: |
+            native-shell-cargo-v4-darwin-arm64-station-${{ env.RUST_TOOLCHAIN }}-
+            native-shell-cargo-v3-darwin-arm64-station-${{ env.RUST_TOOLCHAIN }}-
+            native-mac-cargo-v1-shell-apple-station-
+      - if: steps.apple-shell-station.outputs.cache-matched-key != ''
+        run: |
+          python3 .github/cargo_cache.py unpack shell-apple-station
+          python3 .github/cargo_mtime.py restore shell-apple-station
       - name: Get or build the Mac's station shell (shell-apple-station)
+        id: build
         env:
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           GITHUB_RUNNER: ${{ runner.environment }}
+          STILLFAIL_CARGO_REPORT: "1"
           MISSING_MAC: ${{ needs.plan.outputs.missing_mac_shell_station_list }}
         run: |
           limit=()
           if [ "$GITHUB_RUNNER" != self-hosted ]; then
             if [ "$GITHUB_REF" = refs/heads/main ]; then
-              limit=(bash scripts/with-timeout.sh @$((JOB_END - 25)))
+              limit=(bash scripts/with-timeout.sh @$((JOB_END - 45)))
             else
               limit=(bash scripts/with-timeout.sh @$((JOB_END - 18)))
             fi
@@ -1787,6 +1910,46 @@ jobs:
           else
             ${limit[@]+"${limit[@]}"} node scripts/native.ts ensure --outbox "$RUNNER_TEMP/natives" $MISSING_MAC
           fi
+      - id: trim-apple-shell-station
+        if: github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && steps.build.outcome == 'success' && steps.apple-shell-station.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: |
+          left=$((JOB_END - $(date +%s)))
+          d="$CARGO_TARGET_DIR/native/shell-apple-station"
+          [ "$left" -ge 25 ] && [ -d "$d" ] || exit 0
+          # A prebuilt archive can satisfy ensure without running Cargo.
+          compgen -G "$d.*.jsonl" >/dev/null || exit 0
+          python3 .github/cargo_mtime.py record shell-apple-station
+          python3 .github/cargo_cache.py shell-apple-station
+          find "$d" -maxdepth 4 -type f \( -name 'libstillfail_shell*' -o -name 'stillfail_shell*' -o -name '*.d' \) -delete
+          find "$d" -type d -name incremental -prune -exec rm -rf {} +
+          python3 .github/cargo_cache.py pack shell-apple-station
+          echo "save=true" >> "$GITHUB_OUTPUT"
+      - if: steps.trim-apple-shell-station.outputs.save == 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/target/native/shell-apple-station
+          key: native-shell-cargo-v4-darwin-arm64-station-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+      - id: cargo-save-budget
+        if: always() && !cancelled() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.build.outcome == 'failure'
+        env:
+          CACHE_DIR: ${{ runner.temp }}/target/native/shell-apple-station
+        run: |
+          left=$((JOB_END - $(date +%s)))
+          if [ "$left" -ge 20 ] && [ -d "$CACHE_DIR" ]; then
+            find "$CACHE_DIR" -name '*.d' -type f -delete || true
+            find "$CACHE_DIR" -type d -name incremental -prune -exec rm -rf {} + || true
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no target saved: ${left}s left"
+          fi
+      - if: always() && !cancelled() && steps.cargo-save-budget.outputs.save == 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/target/native/shell-apple-station
+          key: native-mac-cargo-v1-shell-apple-station-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Stage native archives in R2
         if: github.ref != 'refs/heads/main'
         env:

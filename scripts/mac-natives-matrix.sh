@@ -35,9 +35,9 @@ if [ "${#parts[@]}" -gt 0 ]; then
           t=${spec#*:}
           entries+=("$(entry "shell-$t" "$t · shell" client client/Cargo.lock "shell-apple-$t" "$spec" "$t")") ;;
         mesh:darwin-arm64)
-          entries+=("$(entry mesh-darwin-arm64 "darwin-arm64 · mesh" mesh station/native/mesh/Cargo.lock mesh-darwin-arm64 "$spec")") ;;
+          entries+=("$(entry mesh-darwin-arm64 "darwin-arm64 · mesh" mesh station/native/mesh/Cargo.lock mesh-darwin-arm64 "$spec" darwin-arm64)") ;;
         rescue:darwin-arm64)
-          entries+=("$(entry rescue-darwin-arm64 "darwin-arm64 · rescue" rescue station/native/rescue/Cargo.lock rescue-darwin-arm64 "$spec")") ;;
+          entries+=("$(entry rescue-darwin-arm64 "darwin-arm64 · rescue" rescue station/native/rescue/Cargo.lock rescue-darwin-arm64 "$spec" darwin-arm64)") ;;
         *)
           rest+=("$spec") ;;
       esac

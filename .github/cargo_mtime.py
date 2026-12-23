@@ -18,7 +18,7 @@ import subprocess
 import sys
 
 NAME = ".source-mtimes.json"
-PART = re.compile(r"shell(-station|-apple-(darwin|ios|ios-sim)-arm64)?|(mesh|rescue)-(linux|win32)-(x64|arm64)")
+PART = re.compile(r"shell(-station|-apple-(station|(darwin|ios|ios-sim)-arm64))?|(mesh|rescue)-(darwin-arm64|(linux|win32)-(x64|arm64))")
 
 
 def digest(path):
