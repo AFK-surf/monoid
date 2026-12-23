@@ -187,7 +187,7 @@ class PlanPionUiTest(unittest.TestCase):
     def test_core_gate_runs_the_client_core_jobs_alone(self) -> None:
         # (the gates' driver: no app, host or UI suite links it, and its `sfreplay-rpc` is the contract job's, on a PR too)
         for event in ("pull_request", "merge_group", None):
-            for source in ("core_gate/src/perf_gate.pion", "core_gate/src/frame_told.pion", "core_gate/src/scale_rpc.pion"):
+            for source in ("core_gate/src/perf_gate.pion", "gate_session/src/frame_told.pion", "pc_alloc_gate/src/main.pion", "core_gate/src/scale_rpc.pion"):
                 res = plan_paths(["pion/client-core/packages/" + source], event=event)
                 self.assertEqual(res, {k: k in ("client_core_test", "client_core_contract") for k in ALL_KEYS}, msg=event)
 
@@ -1113,7 +1113,7 @@ class JobInputsTest(unittest.TestCase):
         blocks = _job_blocks(text)
         contract = _code_of(blocks["pion-client-core-contract"])
         self.assertEqual(contract.count('build --release -o "$RUNNER_TEMP/core_gate"'), 1)
-        self.assertEqual(contract.count('build --release --profile=alloc -o "$RUNNER_TEMP/core_gate_alloc"'), 1)
+        self.assertEqual(contract.count('build --release --profile=alloc -o "$RUNNER_TEMP/pc_alloc_gate" pion/client-core/packages/pc_alloc_gate'), 1)
         core_test = _code_of(blocks["pion-client-core-test"])
         # (core_gate is built once, in the contract job: the test job builds and runs none of its gates)
         self.assertNotIn("packages/core_gate", core_test)
@@ -1126,7 +1126,7 @@ class JobInputsTest(unittest.TestCase):
             self.assertEqual(contract.count(suite), 1, suite)
             self.assertNotIn(suite, core_test, suite)
         # Some workspace manifests only trigger on main. A PR must keep every input the old job covered.
-        for p in sorted(_package_closure("pion/client-core/packages/core_gate")):
+        for p in sorted(_package_closure("pion/client-core/packages/core_gate") | _package_closure("pion/client-core/packages/pc_alloc_gate")):
             self.assertTrue(plan_paths([p], main=True)["client_core_contract"], p)
             pr = plan_paths([p])
             self.assertTrue(pr["client_core_contract"] or not pr["client_core_test"], p)

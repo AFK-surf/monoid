@@ -8,12 +8,12 @@ import "sync"
 
 let BA_LEGACY_PERSON : String = "DROP INDEX entry_person; CREATE INDEX entry_person ON entry (station, thread, n) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'"
 
-fn ba_person_ddl(gs : GateSql) -> Result[String,String] {
+fn ba_person_ddl(gs : gate_session::GateSql) -> Result[String,String] {
   let rows = gs.all("SELECT sql FROM sqlite_master WHERE type='index' AND name='entry_person'",[])?
   Ok(ba_text(ba_at(rows[0],0)))
 }
 
-fn ba_deferred(gs : GateSql) -> Result[(Int,Int),String] {
+fn ba_deferred(gs : gate_session::GateSql) -> Result[(Int,Int),String] {
   let sh = gate_shell(effect::Runtime::new(),gs)
   let db = match sql::Sql::open(sh,"real") {
     sql::SqlResult::Ok(d) => d
@@ -38,12 +38,12 @@ fn ba_deferred(gs : GateSql) -> Result[(Int,Int),String] {
   Ok((indexes,sessions))
 }
 
-fn ba_steady(gs : GateSql) -> Result[Unit,String] {
+fn ba_steady(gs : gate_session::GateSql) -> Result[Unit,String] {
   let (_,count) = ba_init(gs)?
   ensure(count.writes == 0 && count.transactions == 0,"steady open wrote or began a transaction")
 }
 
-fn ba_covering(gs : GateSql,last : Int) -> Result[Unit,String] {
+fn ba_covering(gs : gate_session::GateSql,last : Int) -> Result[Unit,String] {
   let q = "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author') FROM entry INDEXED BY entry_person WHERE station = ?1 AND thread = ?2 AND n BETWEEN 1 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n"
   let args = [js(BA_ST),ji(77),ji(last)]
   let plan = joined(gs.plan(q,args)?," ")
@@ -93,7 +93,7 @@ fn budget_covering_outline(g : Budgets,world : World) -> Result[Unit,String] {
   seed.put("INSERT OR REPLACE INTO thread(station,id,listed,last,json) VALUES (?,77,1,?,?)",[js(BA_ST),ji(last),js(encoded(jobj([("id",ji(77)),("title",js("Long")),("last",ji(last)),("sessions",jarr([]))])))])?
   seed.exec(BA_LEGACY_PERSON+"; COMMIT")?
   seed.close()
-  let gs = GateSql::open(path)?
+  let gs = gate_session::GateSql::open(path)?
   let (_,cold) = ba_init(gs)?
   ensure(cold.writes == 0 && !ba_person_ddl(gs)?.contains("$.at"),"premature index rebuild")?
   let (steps,_) = ba_deferred(gs)?
@@ -119,7 +119,7 @@ fn budget_covering_outline(g : Budgets,world : World) -> Result[Unit,String] {
   ba_eq(ba_get(said,"first"),jb(false),"not first")?
   ba_eq(ba_get(ba_find(ba_get(said,"items"),changed),"text"),js("edited-outline-msg"),"edited text")?
   d.close()
-  let rw = GateSql::open(path)?
+  let rw = gate_session::GateSql::open(path)?
   rw.exec(BA_LEGACY_PERSON+"; PRAGMA user_version=1000")?
   rw.close()
   let ro = ba_open(path,["maple"],query_only=true)?
@@ -133,7 +133,7 @@ fn budget_covering_outline(g : Budgets,world : World) -> Result[Unit,String] {
 fn budget_deferred_backfill(g : Budgets,world : World) -> Result[Unit,String] {
   let path = g.dir+"/pre-bot"
   let st = js("ws/st-up")
-  let seed = GateSql::open(path)?
+  let seed = gate_session::GateSql::open(path)?
   let _ = ba_init(seed)?
   seed.exec("BEGIN")?
   for i in 1..<26 {

@@ -5,7 +5,6 @@ import "base_codec"
 extern "C" fn gate_compile(compiler : Ptr, bin : Ptr, package_path : Ptr) -> Int
 extern "C" fn gate_profile(bin : Ptr, spec : Ptr, out : Ptr) -> Int
 
-let ALLOC_READS : Int = 2
 let SLACK : Double = 0.1
 
 fn alloc_binary(w : World, root : String, dir : String) -> Result[String, String] {
@@ -13,7 +12,7 @@ fn alloc_binary(w : World, root : String, dir : String) -> Result[String, String
     Some(bin) if bin != "" => return Ok(bin)
     _ => ()
   }
-  let bin = dir + "/core_gate_alloc"
+  let bin = dir + "/pc_alloc_gate"
   let mut compiler = env_get(w, "PION_CI_COMPILER").unwrap_or(env_get(w, "PIONC").unwrap_or(""))
   if compiler == "" {
     let home = env_get(w, "HOME").unwrap_or("")
@@ -21,7 +20,7 @@ fn alloc_binary(w : World, root : String, dir : String) -> Result[String, String
     let pinned = home + "/.cache/pion-ui-toolchain/" + pin + "/bin/pionc"
     compiler = if fs_exists(w, pinned) { pinned } else { home + "/.pion/bin/pionc" }
   }
-  let pkg = root + "/pion/client-core/packages/core_gate"
+  let pkg = root + "/pion/client-core/packages/pc_alloc_gate"
   ensure_eq_int(gate_compile(compiler.as_cstr(), bin.as_cstr(), pkg.as_cstr()), 0, "build alloc driver")?
   let _ = pkg.length() + compiler.length()
   Ok(bin)
@@ -46,48 +45,7 @@ fn totals_of(raw : String) -> Result[base_codec::Json, String] {
     bytes += b
   }
   ensure(count > 0L && bytes > 0L, "empty allocation profile")?
-  Ok(allocation(count.to_double() / ALLOC_READS.to_double(), bytes.to_double() / ALLOC_READS.to_double()))
-}
-
-fn pc_reads(s : ViewWorkSession, whole : Bool) -> Result[(base_codec::Json, Array[(String, base_codec::Json)]), String] {
-  let cold = pc_read(s, detail())?
-  let key = j_get(cold.last(), "key")
-  ensure(j_s(cold.last(), "state") == "fresh" && as_text(key) != "", "account made whole")?
-  if whole {
-    ensure(j_s(cold.first(), "state") == "fresh" && cold.count.writes == 0, "later run should read fresh without writes")?
-    return Ok((key, [("whole", pc_topic("profiles"))]))
-  }
-  ensure(j_s(cold.first(), "state") == "notReady", "first open should be notReady")?
-  let cursor = pc_cursor(s, key)?
-  Ok((key, [("detail", detail()), ("detailByKey", patch(pc_topic("profileDetail"), [("key", key)])),
-    ("places", patch(pc_target("profilePlaces", PC_ID), [("rows", ji(8))])), ("list", window(8, cursor))]))
-}
-
-fn alloc_worker(w : World, path : String) -> Result[Unit, String] {
-  let spec = decoded(fs_read(w, path)?)?
-  let gs = GateSql::open(j_s(spec, "db"))?
-  let s = pc_open(gs, get_arr(spec, "stations"), j_i64(spec, "now"))?
-  let (_, reads) = pc_reads(s, j_b(spec, "whole"))?
-  pion_prof_reset()
-  for _ in 0..<ALLOC_READS {
-    for read in reads {
-      let id = s.id()
-      let frames = s.wire(jobj([("id", ji(id)), ("subscribe", read.1)]))?
-      ensure(has(by_field(frames, "id", ji(id)), "value"), read.0)?
-    }
-  }
-  gs.close()
-  Ok(())
-}
-
-fn pc_alloc_main(w : World, path : String) -> Int {
-  match alloc_worker(w, path) {
-    Ok(_) => 0
-    Err(e) => {
-      io_eprintln(w, "pc-scale-alloc: " + e)
-      return 1
-    }
-  }
+  Ok(allocation(count.to_double() / gate_session::ALLOC_READS.to_double(), bytes.to_double() / gate_session::ALLOC_READS.to_double()))
 }
 
 fn pc_measure(w : World, f : PcFixture, bin : String, dim : String, n : Int) -> Result[base_codec::Json, String] {
@@ -99,7 +57,7 @@ fn pc_measure(w : World, f : PcFixture, bin : String, dim : String, n : Int) -> 
   for whole in [false, true] {
     let name = if whole { "wholeAlloc" } else { "alloc" }
     let prefix = path + name
-    let copy = GateSql::open(prefix + ".sqlite")?
+    let copy = gate_session::GateSql::open(prefix + ".sqlite")?
     match copy.db.backup_from(gs.db) {
       Ok(_) => ()
       Err(e) => return Err(e.message)

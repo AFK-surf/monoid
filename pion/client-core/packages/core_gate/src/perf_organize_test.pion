@@ -1,5 +1,5 @@
-fn org_count(op : String, statements : Int, writes : Int = 0, transactions : Int = 0) -> GateCount {
-  let c = GateCount::new(op)
+fn org_count(op : String, statements : Int, writes : Int = 0, transactions : Int = 0) -> gate_session::GateCount {
+  let c = gate_session::GateCount::new(op)
   c.statements = statements
   c.writes = writes
   c.transactions = transactions

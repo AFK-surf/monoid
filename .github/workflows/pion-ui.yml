@@ -6587,6 +6587,7 @@ jobs:
           # pion/rules: for the CAS key too, which hashes these as pion-client-core-test's does
           # station/src/mesh/ws-records-routes.ts & pion/station-host/host_mesh/src/ws_records_plane.pion: a workspace's records' routes the contract pins, both stations'
           # pion/app/{packages,e2e/traces,e2e/tapes}: the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against
+          # (skip coverage-ledger.mjs's skipDir packages and non-.pion files; keep sfkept, sfreplay_flows, and manifest [targets] tests)
           # client/math & pion/ui/packages/sf_assets_data: the outlines and the UIs' glyph table `math-drawing.test.mjs` holds the core's drawings to
           # Cone mode pulls in every sibling of the station sources and fixtures. Keep root files, then opt into subtrees explicitly.
           sparse-checkout-cone-mode: false
@@ -6656,6 +6657,23 @@ jobs:
             /web/public/avatars
             /scripts/**
             /pion/app/packages
+            !/pion/app/packages/sffixture/**
+            !/pion/app/packages/sfrealsize/**
+            !/pion/app/packages/sfreplay/**
+            !/pion/app/packages/sfstorybook/**
+            !/pion/app/packages/sfstories/**
+            !/pion/app/packages/sfapptest/**
+            !/pion/app/packages/sfapp_realsize/**
+            !/pion/app/packages/sfapp_pages_test/**
+            !/pion/app/packages/sf_smoke/**
+            !/pion/app/packages/sfscreens/**
+            !/pion/app/packages/sffilm/**
+            !/pion/app/packages/**/*.c
+            !/pion/app/packages/**/*.h
+            !/pion/app/packages/**/*.m
+            !/pion/app/packages/**/*.gz
+            !/pion/app/packages/**/*.md
+            !/pion/app/packages/**/*.toml
             /pion/app/e2e/traces
             /pion/app/e2e/tapes
             /client/math
@@ -6684,13 +6702,69 @@ jobs:
           # pion/rules: for the CAS key too, which hashes these as pion-client-core-test's does
           # station/src/mesh/ws-records-routes.ts & pion/station-host/host_mesh/src/ws_records_plane.pion: a workspace's records' routes the contract pins, both stations'
           # pion/app/{packages,e2e/traces,e2e/tapes}: the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against
+          # (skip coverage-ledger.mjs's skipDir packages and non-.pion files; keep sfkept, sfreplay_flows, and manifest [targets] tests)
           # client/math & pion/ui/packages/sf_assets_data: the outlines and the UIs' glyph table `math-drawing.test.mjs` holds the core's drawings to
           sparse-checkout-cone-mode: false
           sparse-checkout: *pion-ui-pion-client-core-contract-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
-      - uses: ./.github/actions/node
+      - id: sys-node
+        shell: bash
+        run: |
+          set -euo pipefail
+          probe_mts="${RUNNER_TEMP:-/tmp}/node-probe-$$.mts"
+          trap 'rm -f "$probe_mts"' EXIT
+          cat > "$probe_mts" <<'EOF'
+          import { DatabaseSync } from "node:sqlite";
+          import zlib from "node:zlib";
+          type P = { ok: number };
+          const p: P = { ok: 1 };
+          if (p.ok !== 1) process.exit(1);
+          if (process.versions.node.split(".")[0] !== "24") process.exit(1);
+          if (typeof Promise.withResolvers !== "function") process.exit(1);
+          const db = new DatabaseSync(":memory:");
+          const row = db.prepare("SELECT typeof(?) AS t").get(new Uint8Array(0));
+          db.close();
+          if (!row || row.t !== "blob") process.exit(1);
+          const src = Buffer.from("pion-probe");
+          if (typeof zlib.zstdCompressSync !== "function" || typeof zlib.createZstdCompress !== "function") process.exit(1);
+          if (typeof zlib.constants?.ZSTD_e_flush !== "number") process.exit(1);
+          if (typeof zlib.brotliCompressSync !== "function" || typeof zlib.constants?.BROTLI_PARAM_QUALITY !== "number") process.exit(1);
+          if (!zlib.zstdDecompressSync(zlib.zstdCompressSync(src)).equals(src)) process.exit(1);
+          if (!zlib.brotliDecompressSync(zlib.brotliCompressSync(src)).equals(src)) process.exit(1);
+          console.log(process.versions.node);
+          EOF
+          check_node24() {
+            local bin="$1" ver
+            [ -x "$bin" ] || return 1
+            ver="$("$bin" "$probe_mts" 2>/dev/null)" || return 1
+            [[ "$ver" == 24.* ]] || return 1
+            printf '%s\n' "$ver"
+          }
+          arch="x64"
+          case "$(uname -m)" in
+            aarch64|arm64) arch="arm64" ;;
+          esac
+          if path_bin="$(command -v node 2>/dev/null)" && ver="$(check_node24 "$path_bin")"; then
+            echo "Using Node 24 from PATH: v$ver ($path_bin)"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -n "${RUNNER_TOOL_CACHE:-}" ] && [ -d "$RUNNER_TOOL_CACHE/node" ]; then
+            while IFS= read -r cand; do
+              [ -n "$cand" ] || continue
+              if ver="$(check_node24 "$cand")"; then
+                dirname "$cand" >> "$GITHUB_PATH"
+                echo "Using preinstalled toolcache Node 24: v$ver ($cand)"
+                echo "ok=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done < <(find "$RUNNER_TOOL_CACHE/node/" -maxdepth 4 \( -type f -o -type l \) -path "$RUNNER_TOOL_CACHE/node/24.*/$arch/bin/node" 2>/dev/null | sort -Vr)
+          fi
+          echo "No compatible Node 24 found; falling back to ./.github/actions/node"
+      - if: steps.sys-node.outputs.ok != 'true'
+        uses: ./.github/actions/node
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -6832,13 +6906,13 @@ jobs:
             echo "Phase client-core wasm32 (5 pkgs): $(( $(date +%s) - TW ))s"
           ) > "$RUNNER_TEMP/wasm.log" 2>&1 &
           PID_WASM=$!
-          # Build core_gate (nice 0) and core_gate_alloc (nice -n 2, independent --profile=alloc key) in parallel
+          # Build core_gate (nice 0) and pc_alloc_gate (nice -n 2, minimal --profile=alloc worker sharing gate_session) in parallel
           # beside the live contract, then fan out the deterministic lanes as soon as their inputs are ready:
           # (1) 3-scale view-work (after core_gate; counts SQL/wire work only, no wall-clock thresholds),
           # (2) sfreplay-audit, math drawing + tofu vectors (after core_gate),
           # (3) core_gate perf and core_gate budgets, each its own process (after core_gate; the store's plans and reads
           #     at 1x and 3x the workspace, and the wire budgets: KNOWN_*, GROWS and the budgets' lists only fall),
-          # (4) pc-scale (after both core_gate and core_gate_alloc; counts SQL/wire/allocations only), alongside the
+          # (4) pc-scale (after both core_gate and pc_alloc_gate; counts SQL/wire/allocations only), alongside the
           #     allocation gate (what the hot steps allocate over the real-size pages, counted by the profiling runtime:
           #     ALLOC_BUDGET only falls), its alloc_gate reusing the two native builds' CAS entries.
           (
@@ -6846,8 +6920,8 @@ jobs:
             (
               set -euo pipefail
               TA="$(date +%s)"
-              env -u PION_RT_LIB nice -n 2 "$PIONC" build --release --profile=alloc -o "$RUNNER_TEMP/core_gate_alloc" pion/client-core/packages/core_gate
-              echo "core_gate_alloc: $(( $(date +%s) - TA ))s"
+              env -u PION_RT_LIB nice -n 2 "$PIONC" build --release --profile=alloc -o "$RUNNER_TEMP/pc_alloc_gate" pion/client-core/packages/pc_alloc_gate
+              echo "pc_alloc_gate: $(( $(date +%s) - TA ))s"
             ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
             PID_ALLOC_BUILD=$!
             T1="$(date +%s)"
@@ -6906,7 +6980,7 @@ jobs:
               time nice -n 2 "$RUNNER_TEMP/core_gate" budgets "$PWD"
             ) > "$RUNNER_TEMP/budgets.log" 2>&1 &
             PID_BUDGETS=$!
-            # This gate builds its own alloc_gate and reads the replay corpus, independent of pc-scale and core_gate_alloc.
+            # This gate builds its own alloc_gate and reads the replay corpus, independent of pc-scale and pc_alloc_gate.
             (
               set -euo pipefail
               alloc_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
@@ -6923,7 +6997,7 @@ jobs:
             if wait "$PID_ALLOC_BUILD"; then
               (
                 set -euo pipefail
-                export PION_CORE_GATE_ALLOC_BIN="$RUNNER_TEMP/core_gate_alloc"
+                export PION_CORE_GATE_ALLOC_BIN="$RUNNER_TEMP/pc_alloc_gate"
                 scale_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
                 if [ -n "$scale_tmp" ]; then
                   trap 'rm -rf "$scale_tmp" 2>/dev/null || true' EXIT

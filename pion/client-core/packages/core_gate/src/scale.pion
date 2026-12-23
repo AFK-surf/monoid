@@ -3,66 +3,6 @@ import "base_codec"
 import "flate"
 import "protocol"
 
-fn j_i64(j : base_codec::Json, k : String) -> Int64 {
-  match j_get(j, k) {
-    base_codec::Json::Num(n, _) => n.to_int64()
-    _ => 0L
-  }
-}
-
-fn as_text(j : base_codec::Json) -> String {
-  match j {
-    base_codec::Json::Str(s) => s
-    _ => ""
-  }
-}
-
-fn as_arr(j : base_codec::Json) -> Array[base_codec::Json] {
-  match j {
-    base_codec::Json::Arr(a) => a
-    _ => []
-  }
-}
-
-fn fields(j : base_codec::Json) -> Array[(String, base_codec::Json)] {
-  match j {
-    base_codec::Json::Obj(a) => a
-    _ => []
-  }
-}
-
-fn get_str_arr(j : base_codec::Json, k : String) -> Array[String] {
-  let xs : Array[String] = []
-  for x in get_arr(j, k) {
-    if x is base_codec::Json::Str(_) { xs.push(as_text(x)) }
-  }
-  xs
-}
-
-fn patch(j : base_codec::Json, changes : Array[(String, base_codec::Json)]) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
-  for f in fields(j) { out.push(f) }
-  for f in changes { base_codec::json_obj_set(out, f.0, f.1) }
-  jobj(out)
-}
-
-fn omit(j : base_codec::Json, k : String) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
-  for f in fields(j) { if f.0 != k { out.push(f) } }
-  jobj(out)
-}
-
-fn has(j : base_codec::Json, k : String) -> Bool { base_codec::json_get(j, k).is_some() }
-
-fn encoded(j : base_codec::Json) -> String { base_codec::json_stringify(j) }
-
-fn decoded(s : String) -> Result[base_codec::Json, String] {
-  match base_codec::json_parse(s) {
-    base_codec::JsonParseResult::Ok(j) => Ok(j)
-    base_codec::JsonParseResult::Err(e) => Err(e)
-  }
-}
-
 /// A recorded corpus's text with its lists grouped by project asked as the Arc sidebar's: the one grouped list the
 /// core serves since `groupBy: "project"` was retired (the values recorded stand as the grouped list's).
 fn arc_asked(s : String) -> String {
@@ -75,11 +15,6 @@ fn fixture_bytes(w : World, path : String) -> Result[Bytes, String] {
     Ok(b) => Ok(b)
     Err(_) => Err("cannot decompress " + path)
   }
-}
-
-fn by_field(xs : Array[base_codec::Json], k : String, v : base_codec::Json) -> base_codec::Json {
-  for x in xs { if base_codec::json_eq(j_get(x, k), v) { return x } }
-  base_codec::json_null()
 }
 
 fn frames_of(xs : Array[base_codec::Json], id : Int) -> Array[base_codec::Json] {
@@ -98,38 +33,12 @@ fn held_after(v : base_codec::Json, frames : Array[base_codec::Json]) -> base_co
   held
 }
 
-fn ViewWorkSession::id(self : ViewWorkSession) -> Int {
-  let id = self.next
-  self.next += 1
-  id
-}
-
-fn ViewWorkSession::send(self : ViewWorkSession, op : String, args : base_codec::Json) -> Result[Array[base_codec::Json], String] {
-  Ok(as_arr(self.call("viewwork." + op, args)?))
-}
-
-fn ViewWorkSession::wire(self : ViewWorkSession, msg : base_codec::Json) -> Result[Array[base_codec::Json], String] {
-  self.send("wire", jobj([("msg", msg)]))
-}
-
-fn ViewWorkSession::advance(self : ViewWorkSession, ms : Int) -> Result[Array[base_codec::Json], String] {
-  self.send("advance", jobj([("ms", ji(ms))]))
-}
-
 fn append_frames(out : Array[base_codec::Json], fs : Array[base_codec::Json]) -> Unit {
   for f in fs { out.push(f) }
 }
 
-fn event(st : String, name : String, body : base_codec::Json) -> base_codec::Json {
-  jobj([("station", js(st)), ("event", js(name)), ("body", body)])
-}
-
 fn delta(st : String, rows : Array[base_codec::Json]) -> base_codec::Json {
   jobj([("station", js(st)), ("rows", jarr(rows)), ("gone", jarr([]))])
-}
-
-fn attach(st : String, ws : String, online : Bool) -> base_codec::Json {
-  jobj([("station", js(st)), ("workspace", js(ws)), ("online", jb(online))])
 }
 
 fn scale_main(w : World, cmd : String, root : String) -> Int {

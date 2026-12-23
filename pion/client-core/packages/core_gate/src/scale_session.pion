@@ -14,7 +14,7 @@ struct ScaleSession {
   fixture_replies : Map[String, Map[String, Bytes]]
   fixture_unanswered : Map[String, Array[String]]
   live : Bool
-  direct_sql : Option[GateSql]
+  direct_sql : Option[gate_session::GateSql]
 }
 
 fn ScaleSession::close(self : ScaleSession) -> Unit {
@@ -40,14 +40,14 @@ fn scale_open(args : base_codec::Json, world : World) -> Result[ScaleSession, St
   let direct = if j_b(args, "direct") {
     let path = j_s(args, "dbPath")
     if path == "" { return Err("direct sqlite requires dbPath") }
-    Some(GateSql::open(path)?)
+    Some(gate_session::GateSql::open(path)?)
   } else { None }
   let opened = scale_account(args, world, direct)
   if opened is Err(_) && direct is Some(gs) { gs.close() }
   opened
 }
 
-fn scale_account(args : base_codec::Json, world : World, direct : Option[GateSql]) -> Result[ScaleSession, String] {
+fn scale_account(args : base_codec::Json, world : World, direct : Option[gate_session::GateSql]) -> Result[ScaleSession, String] {
   if let Some(gs) = direct {
     let pragma = j_s(args, "pragma")
     if pragma != "" { gs.exec(pragma)? }
@@ -112,7 +112,7 @@ fn scale_account(args : base_codec::Json, world : World, direct : Option[GateSql
 }
 
 /// Cold builds use the file directly. Replay asks the host so its WASM meter sees every statement.
-fn scale_shell(rt : effect::Runtime, world : World, direct : Option[GateSql], random_seed : Option[Int]) -> shell::Shell {
+fn scale_shell(rt : effect::Runtime, world : World, direct : Option[gate_session::GateSql], random_seed : Option[Int]) -> shell::Shell {
   let rng = match random_seed { Some(seed) => Some(effect::Rng::new(seed)); None => None }
   shell::Shell::stood_in(
     rt,

@@ -1,0 +1,203 @@
+// Shared JSON, assertion, and pc-scale session helpers used by `core_gate` and `pc_alloc_gate`.
+import "base_codec"
+
+pub let PC_ID : String = "claude-maple-0"
+pub let PC_MAPLE : String = "ws/maple"
+pub let ALLOC_READS : Int = 2
+
+pub fn j_i64(j : base_codec::Json, k : String) -> Int64 {
+  match j_get(j, k) {
+    base_codec::Json::Num(n, _) => n.to_int64()
+    _ => 0L
+  }
+}
+
+pub fn as_text(j : base_codec::Json) -> String {
+  match j {
+    base_codec::Json::Str(s) => s
+    _ => ""
+  }
+}
+
+pub fn as_arr(j : base_codec::Json) -> Array[base_codec::Json] {
+  match j {
+    base_codec::Json::Arr(a) => a
+    _ => []
+  }
+}
+
+pub fn fields(j : base_codec::Json) -> Array[(String, base_codec::Json)] {
+  match j {
+    base_codec::Json::Obj(a) => a
+    _ => []
+  }
+}
+
+pub fn get_str_arr(j : base_codec::Json, k : String) -> Array[String] {
+  let xs : Array[String] = []
+  for x in get_arr(j, k) {
+    if x is base_codec::Json::Str(_) { xs.push(as_text(x)) }
+  }
+  xs
+}
+
+pub fn patch(j : base_codec::Json, changes : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  for f in fields(j) { out.push(f) }
+  for f in changes { base_codec::json_obj_set(out, f.0, f.1) }
+  jobj(out)
+}
+
+pub fn omit(j : base_codec::Json, k : String) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  for f in fields(j) { if f.0 != k { out.push(f) } }
+  jobj(out)
+}
+
+pub fn has(j : base_codec::Json, k : String) -> Bool { base_codec::json_get(j, k).is_some() }
+
+pub fn encoded(j : base_codec::Json) -> String { base_codec::json_stringify(j) }
+
+pub fn decoded(s : String) -> Result[base_codec::Json, String] {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => Ok(j)
+    base_codec::JsonParseResult::Err(e) => Err(e)
+  }
+}
+
+pub fn by_field(xs : Array[base_codec::Json], k : String, v : base_codec::Json) -> base_codec::Json {
+  for x in xs { if base_codec::json_eq(j_get(x, k), v) { return x } }
+  base_codec::json_null()
+}
+
+pub fn event(st : String, name : String, body : base_codec::Json) -> base_codec::Json {
+  jobj([("station", js(st)), ("event", js(name)), ("body", body)])
+}
+
+pub fn attach(st : String, ws : String, online : Bool) -> base_codec::Json {
+  jobj([("station", js(st)), ("workspace", js(ws)), ("online", jb(online))])
+}
+
+pub fn fail(msg : String) -> Result[Unit, String] {
+  Err(msg)
+}
+
+pub fn ensure(cond : Bool, msg : String) -> Result[Unit, String] {
+  if cond { Ok(()) } else { Err(msg) }
+}
+
+pub fn joined(xs : Array[String], sep : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<xs.length() {
+    if i > 0 {
+      sb.write_string(sep)
+    }
+    sb.write_string(xs[i])
+  }
+  sb.to_string()
+}
+
+pub fn in_list(xs : Array[String], v : String) -> Bool {
+  for x in xs { if x == v { return true } }
+  false
+}
+
+pub fn ViewWorkSession::id(self : ViewWorkSession) -> Int {
+  let id = self.next
+  self.next += 1
+  id
+}
+
+pub fn ViewWorkSession::send(self : ViewWorkSession, op : String, args : base_codec::Json) -> Result[Array[base_codec::Json], String] {
+  Ok(as_arr(self.call("viewwork." + op, args)?))
+}
+
+pub fn ViewWorkSession::wire(self : ViewWorkSession, msg : base_codec::Json) -> Result[Array[base_codec::Json], String] {
+  self.send("wire", jobj([("msg", msg)]))
+}
+
+pub fn ViewWorkSession::advance(self : ViewWorkSession, ms : Int) -> Result[Array[base_codec::Json], String] {
+  self.send("advance", jobj([("ms", ji(ms))]))
+}
+
+pub fn put_field(j : base_codec::Json, k : String, v : base_codec::Json) -> Unit { base_codec::json_obj_set(fields(j), k, v) }
+pub fn address(s : base_codec::Json) -> String { "ws/" + j_s(s, "id") }
+pub fn pc_topic(name : String) -> base_codec::Json { jobj([("topic", js(name)), ("scope", js("ws"))]) }
+pub fn pc_target(name : String, id : String) -> base_codec::Json { patch(pc_topic(name), [("station", js(PC_MAPLE)), ("id", js(id))]) }
+pub fn detail() -> base_codec::Json { pc_target("profileDetail", PC_ID) }
+pub fn with_cursor(t : base_codec::Json, cursor : base_codec::Json) -> base_codec::Json {
+  if cursor is base_codec::Json::Null || base_codec::json_eq(cursor, js("")) { t } else { patch(t, [("cursor", cursor)]) }
+}
+pub fn window(rows : Int, cursor : base_codec::Json) -> base_codec::Json { with_cursor(patch(pc_topic("profiles"), [("rows", ji(rows))]), cursor) }
+
+pub struct PcRead {
+  pub count : GateCount
+  pub values : Array[base_codec::Json]
+  pub others : Int
+}
+
+pub fn PcRead::first(self : PcRead) -> base_codec::Json { self.values[0] }
+pub fn PcRead::last(self : PcRead) -> base_codec::Json { self.values[self.values.length() - 1] }
+
+pub fn pc_open(gs : GateSql, xs : Array[base_codec::Json], now : Int64) -> Result[ViewWorkSession, String] {
+  let who = jobj([("sub", js("s1")), ("email", js("me@x.com"))])
+  let ws = jobj([("id", js("ws")), ("name", js("Acme"))])
+  let me = jobj([("user", patch(who, [("name", js("Me"))])), ("workspaces", jarr([patch(ws, [("role", js("owner"))])])), ("relay_urls", jarr([]))])
+  let s = vw_open(gs, patch(who, [("workspace", js("ws")), ("station", js(PC_MAPLE)), ("openAccount", jb(true)), ("startMs", ji64(now)), ("me", me)]))?
+  let stations : Array[base_codec::Json] = []
+  for a in xs {
+    let _ = s.send("attachStation", attach(address(a), "ws", j_b(a, "online")))?
+    stations.push(jobj([("id", j_get(a, "id")), ("name", j_get(a, "name")), ("online", j_get(a, "online")), ("joined", jb(true))]))
+  }
+  let view = patch(ws, [("rev", ji(1)), ("members", jarr([patch(who, [("role", js("owner"))])])), ("stations", jarr(stations))])
+  let _ = s.send("cloudWorkspace", jobj([("value", view)]))?
+  Ok(s)
+}
+
+pub fn pc_read(s : ViewWorkSession, t : base_codec::Json) -> Result[PcRead, String] {
+  let id = s.id()
+  s.gs.measure(j_s(t, "topic"))
+  let frames = s.wire(jobj([("id", ji(id)), ("subscribe", t)]))?
+  let count = s.gs.measured()
+  let values : Array[base_codec::Json] = []
+  let mut others = 0
+  for f in frames {
+    if j_i(f, "id") != id { others += 1 }
+    else if has(f, "value") { values.push(j_get(f, "value")) }
+  }
+  if values.length() == 0 { return Err("no answer for " + encoded(t) + " " + encoded(jarr(frames))) }
+  Ok(PcRead::{ count, values, others })
+}
+
+pub fn pc_cursor(s : ViewWorkSession, key : base_codec::Json) -> Result[base_codec::Json, String] {
+  let mut cursor = base_codec::json_null()
+  for _ in 0..<101 {
+    let page = pc_read(s, window(200, cursor))?.first()
+    let items = get_arr(page, "items")
+    for i in 0..<items.length() {
+      if base_codec::json_eq(j_get(items[i], "key"), key) {
+        if i == 0 { return Ok(cursor) }
+        let upto = pc_read(s, window(i, cursor))?.first()
+        ensure(has(upto, "cursor"), "window before account")?
+        return Ok(j_get(upto, "cursor"))
+      }
+    }
+    ensure(has(page, "cursor"), "account outside list")?
+    cursor = j_get(page, "cursor")
+  }
+  Err("too many windows")
+}
+
+pub fn pc_reads(s : ViewWorkSession, whole : Bool) -> Result[(base_codec::Json, Array[(String, base_codec::Json)]), String] {
+  let cold = pc_read(s, detail())?
+  let key = j_get(cold.last(), "key")
+  ensure(j_s(cold.last(), "state") == "fresh" && as_text(key) != "", "account made whole")?
+  if whole {
+    ensure(j_s(cold.first(), "state") == "fresh" && cold.count.writes == 0, "later run should read fresh without writes")?
+    return Ok((key, [("whole", pc_topic("profiles"))]))
+  }
+  ensure(j_s(cold.first(), "state") == "notReady", "first open should be notReady")?
+  let cursor = pc_cursor(s, key)?
+  Ok((key, [("detail", detail()), ("detailByKey", patch(pc_topic("profileDetail"), [("key", key)])),
+    ("places", patch(pc_target("profilePlaces", PC_ID), [("rows", ji(8))])), ("list", window(8, cursor))]))
+}
