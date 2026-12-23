@@ -18,6 +18,16 @@ fn mac_j(raw : String) -> base_codec::Json {
 test "parity(mcp-args): fail-closed validation for chat_post, chat_create, chat_list, session_history, feedback, relays, skill_read, and workspace_limit" {
   // chat_post
   debug_assert(validate_chat_post_args(mac_j("{\"text\":\"hi\",\"title\":\"t\",\"kind\":\"all_done\",\"done\":\"ok\",\"files\":[\"a.txt\"],\"watch\":false,\"seconds\":10,\"card\":{\"type\":\"options\"}}")).is_ok(), "valid chat_post")
+  debug_assert(validate_chat_post_args(mac_j("{\"to\":\"CHAT/1\",\"edit\":\"1.1\",\"text\":\"hi\"}")).is_ok(), "legacy edit param allowed")
+  match validate_chat_post_args(mac_j("{\"thread\":\"CHAT/1\",\"text\":\"hi\"}")) {
+    Err(e) => {
+      debug_assert(e.contains("missing required parameter \"to\""), "reports missing to: " + e)
+      debug_assert(e.contains("unknown parameter \"thread\""), "reports unknown thread: " + e)
+      debug_assert(!e.contains("CHAT/1"), "never echoes raw arg value")
+    }
+    Ok(_) => panic("expected schema error for unknown thread")
+  }
+  debug_assert(validate_chat_post_args(mac_j("{\"to\":123}")).is_err(), "non-string to rejected")
   debug_assert(validate_chat_post_args(mac_j("{\"files\":[123]}")).is_err(), "non-string files rejected")
   debug_assert(validate_chat_post_args(mac_j("{\"card\":\"bad\"}")).is_err(), "non-object card rejected")
 

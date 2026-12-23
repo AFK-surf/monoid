@@ -612,11 +612,20 @@ export function sessionUsageOf(hub: Hub, key: string): string {
   return JSON.stringify({ session: key, total: sessionUsage(hub.store.usageOfSession(key)), byPerson: people, note: USAGE_ESTIMATE });
 }
 
+const CHAT_POST_KEYS = new Set([...Object.keys(CHAT_POST.inputSchema.properties), "edit"]);
+
 export function chatTools(hub: Hub): Tool[] {
   return [
     {
       ...CHAT_POST,
       run: async (key, given) => {
+        const unknown = Object.keys(given).filter((k) => !CHAT_POST_KEYS.has(k)).slice(0, 8);
+        if (unknown.length > 0) {
+          const errs: string[] = [];
+          if (typeof given.to !== "string" || given.to.trim() === "") errs.push('missing required parameter "to"');
+          for (const k of unknown) errs.push(`unknown parameter "${k}"`);
+          throw new Error(`invalid arguments for chat_post: ${errs.join("; ")}`);
+        }
         // (what an agent says never ends as a station's notice does: chat.ts NOTICE_MARK)
         const args = typeof given.text === "string" && given.text.includes(NOTICE_MARK) ? { ...given, text: given.text.replaceAll(NOTICE_MARK, "") } : given;
         // Its files and local links in a folder macOS protects copied first, never touched on the station's thread
