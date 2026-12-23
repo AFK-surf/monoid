@@ -95,6 +95,8 @@ struct PersonalRead {
   /// The last answer of each station to a read of the person's lock, and the station's stream it was sent on
   /// (`personLanded`, `streamOf`).
   landed : Map[String, (Int, PersonAsked)]
+  /// Open stations whose read ran before `/v1/me` or their workspace roster listed them: `(stream_no, join)`.
+  awaiting_roster : Map[String, (Int, Bool)]
 }
 
 fn PersonalRead::new() -> PersonalRead {
@@ -131,6 +133,7 @@ fn PersonalRead::new() -> PersonalRead {
     asks: Map::new(),
     tags: Map::new(),
     landed: Map::new(),
+    awaiting_roster: Map::new(),
   }
 }
 
@@ -854,6 +857,7 @@ fn ClientCore::personal_read_stations_k(
     }
   }
   if asked.length() == 0 {
+    match only { Some(addr) => self.personal_note_awaiting_roster(addr, join); None => () }
     if only.is_none() {
       self.personal_read_ended(fence, Map::new())
     }
@@ -1307,6 +1311,7 @@ fn ClientCore::personal_background_plan_k(
   // Account bootstrap can precede both `/v1/me` and workspace metadata/station rosters:
   // never fall through to Cloud and falsely record heard_none when zero stations are known yet.
   if asked.length() == 0 {
+    match at { Some(addr) => self.personal_note_awaiting_roster(addr, true); None => () }
     k(Some([]))
     return
   }

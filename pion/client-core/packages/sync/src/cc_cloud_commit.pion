@@ -624,6 +624,9 @@ pub fn ClientCore::commit_cloud_me(
       None => ()
     }
   }
+  if !tombstone {
+    self.personal_retry_awaiting_roster()
+  }
   Ok(true)
 }
 
@@ -1052,6 +1055,7 @@ pub fn ClientCore::commit_cloud_workspace(
     Some(l) => self.read_lock_said(ws.id, match proto_str(l, "hash") { Some(h) => h; None => "" })
     None => ()
   }
+  self.personal_retry_awaiting_roster()
   Ok(true)
 }
 

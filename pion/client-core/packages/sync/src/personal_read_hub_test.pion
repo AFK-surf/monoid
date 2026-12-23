@@ -359,3 +359,96 @@ test "personal lock: the Security subscription checks a hint once and tells the 
     core.stop()
   }
 }
+
+test "personal lock: per-station read run before /v1/me or workspace roster retries once committed, respects Hub, opening_read, join=false, and detach" {
+  let a1 = LW_WS + "/" + LW_ST
+
+  // 1. workspace row present (with stations) while /v1/me is absent: exact fb241 startup race.
+  let w1 = pr_world("personal-await-me", lw_seed(410), true, with_me=false)
+  w1.core.device_kind = "web"
+  let ws_raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\"}]}"
+  let _ = w1.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(ws_raw), base_codec::json_int64(1000L)])
+  w1.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+  w1.core.personal_read_soon(Some(a1), join=true)
+  let _ = w1.rt.run_ready()
+  pr_must(w1.s1.count("GET /lock/person") == 0, "no GET /lock/person before /v1/me")
+  pr_must(w1.core.lock_writes.personal.read.awaiting_roster.contains(a1), "station recorded in awaiting_roster")
+  let me1 = mt_make_me("u-alice", "alice@example.com", [(LW_WS, "W", "owner")])
+  pr_must(w1.core.commit_cloud_me(me1, req_seq=1L) == Ok(true), "commit /v1/me")
+  let _ = w1.rt.run_ready()
+  pr_must(w1.s1.count("GET /lock/person") == 1, "GET /lock/person retried once /v1/me commits: " + w1.s1.seen.join("|"))
+  pr_must(!w1.core.lock_writes.personal.read.awaiting_roster.contains(a1), "awaiting_roster cleared after retry")
+  // A subsequent /v1/me commit must not re-read GET /lock/person.
+  let me2 = mt_make_me("u-alice", "alice@example.com", [(LW_WS, "W2", "owner")])
+  pr_must(w1.core.commit_cloud_me(me2, req_seq=2L) == Ok(true), "commit second /v1/me")
+  let _ = w1.rt.run_ready()
+  pr_must(w1.s1.count("GET /lock/person") == 1, "second /v1/me must not re-send GET /lock/person")
+  w1.core.stop()
+
+  // 2. /v1/me present while workspace stations roster is empty: retries when commit_cloud_workspace lists the station.
+  let w2 = pr_world("personal-await-roster", lw_seed(411), true, with_me=false)
+  w2.core.device_kind = "web"
+  pr_must(w2.core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [(LW_WS, "W", "owner")]), req_seq=1L) == Ok(true), "seed /v1/me")
+  let empty_ws = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[]}"
+  let _ = w2.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(empty_ws), base_codec::json_int64(1000L)])
+  w2.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+  w2.core.personal_read_soon(Some(a1), join=true)
+  let _ = w2.rt.run_ready()
+  pr_must(w2.s1.count("GET /lock/person") == 0 && w2.core.lock_writes.personal.read.awaiting_roster.contains(a1), "waiting on roster")
+  pr_must(w2.core.commit_cloud_workspace(mt_make_ws(LW_WS, "W", "owner", [LW_ST]), req_seq=2L) == Ok(true), "commit workspace roster")
+  let _ = w2.rt.run_ready()
+  pr_must(w2.s1.count("GET /lock/person") == 1 && !w2.core.lock_writes.personal.read.awaiting_roster.contains(a1), "retried once roster commits")
+  w2.core.stop()
+
+  // 3. Hub-carried workspace: join=true stays quiet after /v1/me; join=false (person event) still fires.
+  let w3 = pr_world("personal-await-hub-join", lw_seed(412), true, with_me=false)
+  w3.core.device_kind = "web"
+  let _ = w3.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(ws_raw), base_codec::json_int64(1000L)])
+  prh_hub(w3.core, a1, [true])
+  w3.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+  w3.core.personal_read_soon(Some(a1), join=true)
+  let _ = w3.rt.run_ready()
+  let hub_me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"User\"},\"hub_url\":\"wss://hub.example.com/v1/hub/ws\",\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"created_at\":1700000000,\"stations\":1,\"members\":1}]}"
+  let hub_parsed = match parse_cloud_me_strict(w7_parse(hub_me)) { Ok(m) => m; Err(e) => panic("hub me: " + e) }
+  pr_must(w3.core.commit_cloud_me(hub_parsed, req_seq=1L) == Ok(true), "commit hub /v1/me")
+  let _ = w3.rt.run_ready()
+  pr_must(w3.s1.count("GET /lock/person") == 0, "Hub-carried join=true must not dial station")
+  w3.core.stop()
+
+  let w4 = pr_world("personal-await-hub-force", lw_seed(413), true, with_me=false)
+  w4.core.device_kind = "web"
+  let _ = w4.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(ws_raw), base_codec::json_int64(1000L)])
+  prh_hub(w4.core, a1, [true])
+  w4.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+  w4.core.personal_read_soon(Some(a1), join=true)
+  w4.core.personal_read_soon(Some(a1), join=false)
+  let _ = w4.rt.run_ready()
+  pr_must(w4.core.commit_cloud_me(hub_parsed, req_seq=1L) == Ok(true), "commit hub /v1/me for join=false")
+  let _ = w4.rt.run_ready()
+  pr_must(w4.s1.count("GET /lock/person") == 1, "merged join=false must still read Hub-carried station")
+  w4.core.stop()
+
+  // 4. opening_read in flight skips premature retry (vault read must finish before /lock/person).
+  let w5 = pr_world("personal-await-opening", lw_seed(414), true, with_me=false)
+  w5.core.device_kind = "web"
+  let _ = w5.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(ws_raw), base_codec::json_int64(1000L)])
+  w5.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+  w5.core.personal_read_soon(Some(a1), join=true)
+  let _ = w5.rt.run_ready()
+  w5.core.vault.opening_read.set(a1, 77L)
+  pr_must(w5.core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [(LW_WS, "W", "owner")]), req_seq=1L) == Ok(true), "commit /v1/me during opening_read")
+  let _ = w5.rt.run_ready()
+  pr_must(w5.s1.count("GET /lock/person") == 0 && !w5.core.lock_writes.personal.read.awaiting_roster.contains(a1), "opening_read defers retry to read_personal")
+  w5.core.stop()
+
+  // 5. detach_station_transport drops awaiting_roster cleanly.
+  let w6 = pr_world("personal-await-detach", lw_seed(415), true, with_me=false)
+  w6.core.device_kind = "web"
+  let _ = w6.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(ws_raw), base_codec::json_int64(1000L)])
+  w6.core.personal_read_soon(Some(a1), join=true)
+  let _ = w6.rt.run_ready()
+  pr_must(w6.core.lock_writes.personal.read.awaiting_roster.contains(a1), "noted before detach")
+  w6.core.detach_station_transport(a1)
+  pr_must(!w6.core.lock_writes.personal.read.awaiting_roster.contains(a1), "cleared on detach")
+  w6.core.stop()
+}
