@@ -175,6 +175,10 @@ fn production_oom_sample_option(_os_name : String, sample : () -> Unit) -> Optio
   Some(sample)
 }
 
+fn is_recent_oom_seen(done_at : Int64, now_ms : Int64) -> Bool {
+  now_ms >= done_at && now_ms - done_at < FIRST_MS
+}
+
 pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : host_runtime::CancelToken) -> ProcessWatchHandle {
   let h = ProcessWatchHandle::new(ASKS_MOST)
   let os_name = station_sys::os_name()
@@ -186,6 +190,7 @@ pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : ho
     let paused_file = data + "/run/paused-commands.json"
     let warn = fn(msg : String) -> Unit { io_eprintln(w, msg) }
     let ports = production_pressure_ports(w, data, token, paused_file, warn)
+    let mut last_oom_seen : Option[(Int64, Seen)] = None
     start_process_watch_loop(
       h,
       lp,
@@ -195,10 +200,20 @@ pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : ho
       ports,
       fn() -> Int64 { clock_now_ms(w) },
       fn(on_seen : (Seen) -> Unit) -> Unit {
-        look_once(w, data, token, lp.watch, app_bundles=Some(lp.app_bundles), io_scope=Some(s), watch_db=Some(lp.watch_db), on_need_dir=fn() -> Unit { h.signal_need_session_dir() }, on_need_process_jobs=fn() -> Unit { h.signal_need_process_jobs() }, on_need_sandbox_names=fn() -> Unit { h.signal_need_sandbox_names() }, on_seen=on_seen)
+        let now_ms = clock_now_ms(w)
+        let reused = match last_oom_seen {
+          Some((done_at, seen)) if is_recent_oom_seen(done_at, now_ms) => Some(seen)
+          _ => None
+        }
+        last_oom_seen = None
+        look_once(w, data, token, lp.watch, app_bundles=Some(lp.app_bundles), io_scope=Some(s), watch_db=Some(lp.watch_db), on_need_dir=fn() -> Unit { h.signal_need_session_dir() }, on_need_process_jobs=fn() -> Unit { h.signal_need_process_jobs() }, on_need_sandbox_names=fn() -> Unit { h.signal_need_sandbox_names() }, on_seen=on_seen, reused_seen=reused)
       },
       fn(on_seen : (Seen) -> Unit) -> Unit {
-        oom_sample_once(w, data, token, lp.watch, watch_db=Some(lp.watch_db), on_need_dir=fn() -> Unit { h.signal_need_session_dir() }, on_need_process_jobs=fn() -> Unit { h.signal_need_process_jobs() }, on_need_sandbox_names=fn() -> Unit { h.signal_need_sandbox_names() }, on_seen=on_seen)
+        last_oom_seen = None
+        oom_sample_once(w, data, token, lp.watch, app_bundles=Some(lp.app_bundles), io_scope=Some(s), watch_db=Some(lp.watch_db), on_need_dir=fn() -> Unit { h.signal_need_session_dir() }, on_need_process_jobs=fn() -> Unit { h.signal_need_process_jobs() }, on_need_sandbox_names=fn() -> Unit { h.signal_need_sandbox_names() }, on_seen=fn(seen : Seen) -> Unit {
+          last_oom_seen = Some((clock_now_ms(w), seen))
+          on_seen(seen)
+        })
       },
       fn(now : Int64) -> Unit {
         kills_due(w, data, token, lp, now)
@@ -473,14 +488,19 @@ fn drive_process_watch(h : ProcessWatchHandle, lp : WatchLoop, now : () -> Int64
     let t0 = now()
     lp.due_now(t0, look, h.has_followers(), notify)
     // (asks and followers taken before the OOM sample: their look samples too and moves `oom_due` on, so a start
-    // already followed or asked makes one look, not a sample and then a look)
+    // already followed or asked makes one look, not a sample and then a look. Guard `lp.due < 0L` so an active
+    // follower whose next look is already scheduled still lets `oom_due_now` advance `oom_due` instead of spinning
+    // in `recv_timeout(0)`.)
     for done in h.take(false) { lp.asked(done, now(), look, notify) }
-    if h.has_followers() { lp.wake_followers(now(), look, notify) }
-    lp.oom_due_now(now(), oom_sample)
+    if h.has_followers() && lp.due < 0L {
+      lp.wake_followers(now(), look, notify)
+    } else {
+      lp.oom_due_now(now(), oom_sample)
+    }
     chores()
     let at = now()
     let due = lp.next_due()
-    // timer: local machine sampling (page asks WANTED_MS, SSE followers, OOM_WATCH_MS = 10s on Linux, and SIGKILL KILL_AFTER_MS)
+    // timer: local machine sampling (page asks WANTED_MS, SSE followers, OOM_WATCH_MS = 10s, and SIGKILL KILL_AFTER_MS)
     let got = if due < 0L { match h.wake.recv() { Some(_) => Ok(Some(true)); None => Ok(None) } } else { h.wake.recv_timeout(if due > at { due - at } else { 0L }) }
     match got { Ok(None) => break; Ok(Some(_)) => h.woken.store(0); Err(_) => () }
     chores()
@@ -1109,15 +1129,20 @@ fn seen_of(
 }
 
 // Lightweight background OOM unit snapshot (WATCH_MS = 10s on Linux, independent of `/resources` page opens).
-fn oom_sample_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, watch_db : Option[WatchDb] = None, on_need_dir : () -> Unit = fn() -> Unit { () }, on_need_process_jobs : () -> Unit = fn() -> Unit { () }, on_need_sandbox_names : () -> Unit = fn() -> Unit { () }, on_seen : (Seen) -> Unit = fn(_ : Seen) -> Unit { () }) -> Unit {
-  let seen = match seen_now(w, data, token, watch_db=watch_db, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs, on_need_sandbox_names=on_need_sandbox_names) { Some(s) => s; None => return }
+fn oom_sample_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, app_bundles : Option[AppBundles] = None, io_scope : Option[Scope] = None, watch_db : Option[WatchDb] = None, on_need_dir : () -> Unit = fn() -> Unit { () }, on_need_process_jobs : () -> Unit = fn() -> Unit { () }, on_need_sandbox_names : () -> Unit = fn() -> Unit { () }, on_seen : (Seen) -> Unit = fn(_ : Seen) -> Unit { () }) -> Unit {
+  let seen = match seen_now(w, data, token, app_bundles=app_bundles, io_scope=io_scope, watch_db=watch_db, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs, on_need_sandbox_names=on_need_sandbox_names) { Some(s) => s; None => return }
   watch.record_oom_snapshot(seen.at, seen.table, seen.whose, seen.own, seen.jobs_info)
   on_seen(seen)
 }
 
 // One look: the machine's table, the store's running jobs and live chats, the runners, what each used.
-fn look_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, app_bundles : Option[AppBundles] = None, io_scope : Option[Scope] = None, watch_db : Option[WatchDb] = None, on_need_dir : () -> Unit = fn() -> Unit { () }, on_need_process_jobs : () -> Unit = fn() -> Unit { () }, on_need_sandbox_names : () -> Unit = fn() -> Unit { () }, on_seen : (Seen) -> Unit = fn(_ : Seen) -> Unit { () }) -> Unit {
-  let seen = match seen_now(w, data, token, app_bundles=app_bundles, io_scope=io_scope, watch_db=watch_db, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs, on_need_sandbox_names=on_need_sandbox_names) { Some(s) => s; None => return }
+// When `reused_seen` carries the snapshot `oom_sample_once` just collected, skip the duplicate `seen_now` pass and
+// skip re-invoking `on_seen` so pressure recovery hysteresis is not ticked twice.
+fn look_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch, app_bundles : Option[AppBundles] = None, io_scope : Option[Scope] = None, watch_db : Option[WatchDb] = None, on_need_dir : () -> Unit = fn() -> Unit { () }, on_need_process_jobs : () -> Unit = fn() -> Unit { () }, on_need_sandbox_names : () -> Unit = fn() -> Unit { () }, on_seen : (Seen) -> Unit = fn(_ : Seen) -> Unit { () }, reused_seen : Option[Seen] = None) -> Unit {
+  let (seen, already_seen) = match reused_seen {
+    Some(s) => (s, true)
+    None => match seen_now(w, data, token, app_bundles=app_bundles, io_scope=io_scope, watch_db=watch_db, on_need_dir=on_need_dir, on_need_process_jobs=on_need_process_jobs, on_need_sandbox_names=on_need_sandbox_names) { Some(s) => (s, false); None => return }
+  }
   let mine : Array[WatchedProc] = []
   let pids : Array[Int] = []
   for p in seen.table { if seen.whose.contains(p.pid) { mine.push(p); pids.push(p.pid) } }
@@ -1145,7 +1170,7 @@ fn look_once(w : World, data : String, token : host_runtime::CancelToken, watch 
   // On macOS, per-PID nettop is authoritative; if nettop fails, do not fall back to machine-wide net_bytes().
   let machine_net = if is_darwin { None } else { net_bytes() }
   watch.look(seen.at, seen.table, seen.whose, seen.own, mine, used, machine_net, jobs_info=seen.jobs_info, traffic=traffic)
-  on_seen(seen)
+  if !already_seen { on_seen(seen) }
 }
 
 /// How long after SIGTERM one still there (the same) is sent SIGKILL.
